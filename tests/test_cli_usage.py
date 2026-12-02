@@ -3,8 +3,10 @@
 import datetime as dt
 import io
 import json
+import os
 import stat
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -570,6 +572,7 @@ def test_update_antigravity_token_ledger_multi_generation_aggregation(monkeypatc
         db_dir = tmp_path / "convs"
         db_dir.mkdir()
         (db_dir / "test.db").write_text("")
+        _stamp_now(db_dir / "test.db")
         monkeypatch.setattr(costmod, "ANTIGRAVITY_CONVERSATION_DIRS", (db_dir,))
 
         res = costmod.update_antigravity_token_ledger()
@@ -591,6 +594,12 @@ def test_update_antigravity_token_ledger_multi_generation_aggregation(monkeypatc
 _USAGE_BLOB_F6_24 = bytes([0x08, 0xED, 0x08, 0x10, 0x64, 0x18, 0x32, 0x30, 0x18])
 
 
+def _stamp_now(path):
+    """Date a fixture DB by the test's clock: the scan skips a DB older than its window, and
+    a bare utime would stamp the kernel's real time, not the shifted session clock."""
+    os.utime(path, (time.time(), time.time()))
+
+
 def _make_steps_db(path, indices, blob=_USAGE_BLOB_F6_24):
     """Write a REAL plaintext SQLite trajectory DB with a steps(idx, metadata) table.
 
@@ -603,6 +612,7 @@ def _make_steps_db(path, indices, blob=_USAGE_BLOB_F6_24):
                     [(i, blob) for i in indices])
     con.commit()
     con.close()
+    _stamp_now(path)
 
 
 def test_real_temp_db_two_phase_scan_short_circuits(monkeypatch, tmp_path):
@@ -1133,6 +1143,7 @@ def _make_gen_metadata_db(path, blobs):
                     list(enumerate(blobs)))
     con.commit()
     con.close()
+    _stamp_now(path)
 
 
 def test_pb_generations_counts_each_generation_once_dated_by_timestamp():
@@ -1500,6 +1511,7 @@ def test_marker26_and_marker24_steps_disjoint_keys(tmp_path, monkeypatch):
                 (_blob(26, u=200, o=80, c=30, model=1026), 0))  # new -> must ingest
     con.commit()
     con.close()
+    _stamp_now(db)
 
     monkeypatch.setattr(cm, "ANTIGRAVITY_CONVERSATION_DIRS", (conv,))
     monkeypatch.setattr(cm, "ANTIGRAVITY_LEDGER_PATH", tmp_path / "ledger.json")

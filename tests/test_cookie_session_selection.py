@@ -14,7 +14,7 @@ from cookies import (BrowserCookie, _chromium_time_unix, _unix_time_any_unit, co
                      has_session_cookies, read_chromium_cookies, read_firefox_cookies,
                      select_session_cookies, CookieStore)
 
-NOW = 1_790_000_000.0  # 2026-09-21
+NOW = time.time()
 
 
 def _c(browser, name, value, *, host=".claude.ai", expires=None, used=None, profile="Default"):

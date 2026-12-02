@@ -258,6 +258,7 @@ def _iso(delta):
     return (dt.datetime.now(dt.timezone.utc) + delta).astimezone().isoformat(timespec="seconds")
 
 
+@pytest.mark.real_clock("the QML child process reads the real clock")
 def test_stale_provider_subtitle_ages_from_its_own_time(tmp_path):
     snap = _snapshot(grok={"stale": True, "fetchedAt": _iso(-dt.timedelta(days=3))},
                      claude={"stale": True, "staleAsOf": _iso(-dt.timedelta(hours=2))})
@@ -268,6 +269,7 @@ def test_stale_provider_subtitle_ages_from_its_own_time(tmp_path):
     assert "just now" in fresh and "(cached)" not in fresh
 
 
+@pytest.mark.real_clock("the QML child process reads the real clock")
 def test_cost_title_marks_stale_totals(tmp_path):
     snap = _snapshot(codex={"costSummary": {**json.loads(MOCK.read_text())["providers"]["codex"]["costSummary"],
                                             "stale": True, "staleAsOf": _iso(-dt.timedelta(hours=5))}})
@@ -439,6 +441,7 @@ def test_compact_empty_state_keeps_the_body_free_of_a_scrollbar(tmp_path):
     assert mirror == 50 + 40 + 8 + cost  # message + sign-in button, one gap, the cost section
 
 
+@pytest.mark.real_clock("the QML child process reads the real clock")
 def test_compact_panel_counts_the_reset_down_and_flags_a_stale_reading(tmp_path):
     soon = _iso(dt.timedelta(hours=3, minutes=10))
     snap = _snapshot(grok={"stale": True, "fetchedAt": _iso(-dt.timedelta(days=1)),

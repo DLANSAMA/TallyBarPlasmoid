@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import shutil
+from pathlib import Path
 from typing import Any
 
 from accounting import (
@@ -19,6 +21,20 @@ from parsers import (
     extract_limits_from_json,
     normalize_tier,
 )
+
+
+_METADATA_PATH = Path(__file__).resolve().parents[3] / "metadata.json"
+
+
+@functools.lru_cache(maxsize=1)
+def widget_version() -> str:
+    """The installed widget's version: the release stamp lives in metadata.json, so reading
+    it there keeps this in step with the tag. Never fatal: "unknown" when unreadable."""
+    try:
+        version = json.loads(_METADATA_PATH.read_text(encoding="utf-8"))["KPlugin"]["Version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "unknown"
+    return version if isinstance(version, str) and version else "unknown"
 
 
 OPENAI_COOKIE_DOMAINS = ("chatgpt.com", "openai.com")
@@ -312,7 +328,7 @@ async def run_codex_rpc(timeout: float) -> dict[str, Any]:
 
         await child.request(
             "initialize",
-            {"clientInfo": {"name": "tallybar-plasma", "version": "0.2.1"}},
+            {"clientInfo": {"name": "tallybar-plasma", "version": widget_version()}},
             timeout=remaining(),
         )
         child.notify("initialized")

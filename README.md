@@ -365,8 +365,8 @@ against local files only. That is what most of the test suite exercises. The UI
 can be run without Plasma — see
 [`tools/preview/README.md`](tools/preview/README.md).
 
-CI runs lint, type-checking, packaging, and tests across Python 3.11–3.13 on every pull
-request and every push to `main`; pushing a `v*` tag builds the `.plasmoid`, stamps the
+CI runs the tests on Python 3.11–3.14, and lint, type-checking and packaging on 3.11 (the
+oldest supported), on every pull request and every push to `main`; pushing a `v*` tag builds the `.plasmoid`, stamps the
 version into `metadata.json`, generates `SHA256SUMS`, and attaches both to a GitHub
 release. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contribution checklist.
 

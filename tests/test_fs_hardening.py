@@ -91,6 +91,7 @@ def test_cookie_tmp_falls_back_when_xdg_nonexistent(tmp_path, monkeypatch):
 
 # --- (c) stale cookie-dir sweep ----------------------------------------------
 
+@pytest.mark.real_clock("ages are judged from real file mtimes")
 def test_sweep_removes_stale_owned_dir_and_spares_others(tmp_path, monkeypatch):
     # Point BOTH candidate bases at tmp_path so the sweep scans it.
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
