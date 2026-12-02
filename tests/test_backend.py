@@ -1707,3 +1707,249 @@ async def test_build_snapshot_starts_the_cost_scan_before_the_provider_fetches()
          patch("pricing_data.refresh_pricing", noop_pricing):
         await backend.build_snapshot(args)
     assert seen.get("started_before_provider_done") is True
+
+
+async def _pricing_diagnostics(fetched_ago_days, refresh, no_network=False):
+    """build_snapshot's pricing diagnostics for a price cache fetched N days ago (None = no cache)."""
+    import time as _time
+    import pricing_data
+    args = MagicMock()
+    args.no_network = no_network
+    args.timeout = 1.0
+    cache = pricing_data.PRICING_CACHE_PATH
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    if fetched_ago_days is not None:
+        cache.write_text(json.dumps({
+            "version": pricing_data.PRICING_CACHE_VERSION,
+            "fetchedAt": _time.time() - fetched_ago_days * 86400,
+            "pricing": [["m", {"input": 1.0}]]}), encoding="utf-8")
+
+    async def ok(*a, **k):
+        return {"status": "ok", "limits": []}
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.collect_browser_sessions", return_value=([], {})), \
+         patch("backend.run_threaded_provider", side_effect=ok), \
+         patch("backend.run_codex_rpc", side_effect=ok), \
+         patch("backend.run_openai_cookie_api", side_effect=ok), \
+         patch("backend.run_claude_api", side_effect=ok), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}), \
+         patch("pricing_data.refresh_pricing", refresh):
+        snap = await backend.build_snapshot(args)
+    return snap["diagnostics"]
+
+
+@pytest.mark.asyncio
+async def test_failed_price_refresh_is_recorded_with_its_reason(monkeypatch):
+    import pricing_data
+
+    async def failing(*a, **k):
+        monkeypatch.setattr(pricing_data, "last_fetch_error",
+                            "URLError: <urlopen error offline> access_token=abc123def456ghi789")
+        return False
+
+    diag = await _pricing_diagnostics(3, failing)
+    assert "URLError" in diag["pricing_refresh_error"]
+    assert "abc123def456ghi789" not in diag["pricing_refresh_error"]
+    assert diag["pricing_catalog_age_days"] == 3 and "pricing_catalog_old" not in diag
+
+
+@pytest.mark.asyncio
+async def test_failed_price_refresh_without_a_reason_still_reports(monkeypatch):
+    import pricing_data
+
+    async def failing(*a, **k):
+        monkeypatch.setattr(pricing_data, "last_fetch_error", None)
+        return False
+
+    assert (await _pricing_diagnostics(2, failing))["pricing_refresh_error"]
+
+
+@pytest.mark.asyncio
+async def test_successful_price_refresh_reports_nothing_wrong():
+    async def fine(*a, **k):
+        return True
+
+    diag = await _pricing_diagnostics(0.5, fine)
+    assert "pricing_refresh_error" not in diag and "pricing_catalog_old" not in diag
+
+
+@pytest.mark.asyncio
+async def test_old_price_catalog_is_reported_with_its_age():
+    async def failing(*a, **k):
+        return False
+
+    diag = await _pricing_diagnostics(30, failing)
+    assert diag["pricing_catalog_old"] is True and diag["pricing_catalog_age_days"] == 30
+
+
+@pytest.mark.asyncio
+async def test_no_price_cache_reports_the_built_in_table():
+    async def failing(*a, **k):
+        return False
+
+    diag = await _pricing_diagnostics(None, failing)
+    assert diag["pricing_catalog"] == "built-in" and "pricing_catalog_age_days" not in diag
+
+
+@pytest.mark.asyncio
+async def test_no_network_claims_no_failed_refresh_but_reports_an_old_catalog():
+    async def must_not_run(*a, **k):
+        raise AssertionError("refresh ran under --no-network")
+
+    diag = await _pricing_diagnostics(30, must_not_run, no_network=True)
+    assert "pricing_refresh_error" not in diag
+    assert diag["pricing_catalog_old"] is True
+
+
+def test_fetch_failure_leaves_its_reason(monkeypatch):
+    import urllib.request
+    import pricing_data
+
+    def boom(*a, **k):
+        raise OSError("network is unreachable")
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    monkeypatch.setattr(pricing_data, "last_fetch_error", None)
+    assert pricing_data._fetch_litellm_pricing(0.1) is None
+    assert "network is unreachable" in pricing_data.last_fetch_error
+
+
+def test_catalog_age_days_ignores_the_ttl_and_a_foreign_version():
+    import time as _time
+    import pricing_data
+    pricing_data.invalidate_cache()
+    assert pricing_data.catalog_age_days() is None
+    cache = pricing_data.PRICING_CACHE_PATH
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    body = {"fetchedAt": _time.time() - 10 * 86400, "pricing": []}
+    cache.write_text(json.dumps({**body, "version": pricing_data.PRICING_CACHE_VERSION}))
+    assert 9.9 < pricing_data.catalog_age_days() < 10.1
+    cache.write_text(json.dumps({**body, "version": -1}))
+    assert pricing_data.catalog_age_days() is None
+
+
+@pytest.mark.asyncio
+async def test_raising_price_refresh_is_recorded_scrubbed_and_siblings_survive():
+    async def boom(*a, **k):
+        raise RuntimeError("boom access_token=abc123def456ghi789")
+
+    diag = await _pricing_diagnostics(30, boom)
+    assert diag["pricing_refresh_error"].startswith("RuntimeError")
+    assert "abc123def456ghi789" not in diag["pricing_refresh_error"]
+    assert "orchestrator_error" not in diag
+
+
+@pytest.mark.parametrize("fetched_at", [
+    "-Infinity", "Infinity", "NaN", "-1e308", '"yesterday"', "null", "true"])
+@pytest.mark.asyncio
+async def test_corrupt_price_cache_timestamp_degrades_to_built_in(fetched_at):
+    import pricing_data
+    pricing_data.invalidate_cache()
+    cache = pricing_data.PRICING_CACHE_PATH
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text('{"version": %d, "fetchedAt": %s, "pricing": [["m", {"input": 1.0}]]}'
+                     % (pricing_data.PRICING_CACHE_VERSION, fetched_at), encoding="utf-8")
+    assert pricing_data.catalog_age_days() is None
+
+    async def failing(*a, **k):
+        return False
+
+    args = MagicMock()
+    args.no_network = True
+    args.timeout = 1.0
+
+    async def ok(*a, **k):
+        return {"status": "ok", "limits": []}
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.collect_browser_sessions", return_value=([], {})), \
+         patch("backend.run_threaded_provider", side_effect=ok), \
+         patch("backend.run_codex_rpc", side_effect=ok), \
+         patch("backend.run_openai_cookie_api", side_effect=ok), \
+         patch("backend.run_claude_api", side_effect=ok), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}):
+        snap = await backend.build_snapshot(args)
+    assert snap["diagnostics"]["pricing_catalog"] == "built-in"
+
+
+def test_catalog_age_prefers_a_fetch_whose_disk_write_failed():
+    import time as _time
+    import pricing_data
+    cache = pricing_data.PRICING_CACHE_PATH
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps({
+        "version": pricing_data.PRICING_CACHE_VERSION,
+        "fetchedAt": _time.time() - 40 * 86400, "pricing": []}))
+    with pricing_data._pricing_lock:
+        pricing_data._install_catalog([("m", {"input": 1.0})], _time.time())
+    assert pricing_data.catalog_age_days() < 0.01
+    pricing_data.PRICING_CACHE_PATH.unlink()
+    assert pricing_data.catalog_age_days() < 0.01
+    pricing_data.invalidate_cache()
+
+
+def _write_price_cache(fetched_at_json):
+    import pricing_data
+    pricing_data.invalidate_cache()
+    cache = pricing_data.PRICING_CACHE_PATH
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text('{"version": %d, "fetchedAt": %s, "pricing": [["m", {"input": 1.0}]]}'
+                     % (pricing_data.PRICING_CACHE_VERSION, fetched_at_json), encoding="utf-8")
+
+
+def test_old_cache_age_survives_the_cost_scan_loading_it():
+    import pricing_data
+    _write_price_cache("1000000000")
+    pricing_data.get_pricing("m")
+    assert pricing_data.catalog_age_days() > 9000
+    pricing_data.invalidate_cache()
+
+
+def test_touched_cache_file_does_not_hide_its_age():
+    import os
+    import time as _time
+    import pricing_data
+    _write_price_cache(repr(_time.time() - 40 * 86400))
+    os.utime(pricing_data.PRICING_CACHE_PATH, None)
+    pricing_data.get_pricing("m")
+    assert 39.9 < pricing_data.catalog_age_days() < 40.1
+    pricing_data.invalidate_cache()
+
+
+@pytest.mark.parametrize("fetched_at", ["-Infinity", "Infinity", "NaN", '"yesterday"', "null"])
+def test_unreadable_cache_timestamp_bills_from_the_built_in_table(fetched_at):
+    import pricing_data
+    _write_price_cache(fetched_at)
+    assert pricing_data._load_cache() is None and pricing_data._load_cache_stale() is None
+    assert pricing_data.get_pricing("m").get("input") != 1.0
+    assert pricing_data.catalog_age_days() is None
+    pricing_data.invalidate_cache()
+
+
+@pytest.mark.asyncio
+async def test_snapshot_reports_old_cache_after_the_cost_scan_loaded_it():
+    import pricing_data
+    _write_price_cache("1000000000")
+    args = MagicMock()
+    args.no_network = True
+    args.timeout = 1.0
+
+    async def ok(*a, **k):
+        return {"status": "ok", "limits": []}
+
+    def scan(deadline=None):
+        pricing_data.get_pricing("m")
+        return {}
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.collect_browser_sessions", return_value=([], {})), \
+         patch("backend.run_threaded_provider", side_effect=ok), \
+         patch("backend.run_codex_rpc", side_effect=ok), \
+         patch("backend.run_openai_cookie_api", side_effect=ok), \
+         patch("backend.run_claude_api", side_effect=ok), \
+         patch("backend.compute_local_cost_summaries", side_effect=scan):
+        snap = await backend.build_snapshot(args)
+    diag = snap["diagnostics"]
+    assert diag["pricing_catalog_old"] is True and diag["pricing_catalog_age_days"] > 9000
+    pricing_data.invalidate_cache()

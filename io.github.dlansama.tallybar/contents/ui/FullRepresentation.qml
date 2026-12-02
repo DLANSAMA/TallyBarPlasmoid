@@ -426,6 +426,10 @@ Item {
             return i18n("Some providers failed to load — data may be partial");
         if (d.pricing_refresh_error)
             return i18n("Price list update failed — costs use cached rates");
+        if (d.pricing_catalog_old)
+            return i18n("Price list is %1 days old — costs use those rates", d.pricing_catalog_age_days);
+        if (d.pricing_catalog === "built-in")
+            return i18n("No downloaded price list — costs use built-in rates");
         // refresh_skipped === "screen-locked" is deliberately NOT a banner: it happens on
         // every unlock, and the banner's +32px chrome (popupChromeHeight) squeezes the
         // metrics body into a scrollbar. The paused state rides the "Updated…" subtitle

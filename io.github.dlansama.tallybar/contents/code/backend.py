@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import cost_worker
+import pricing_data
 from accounting import default_provider, enrich_ui_formatting, now_iso
 from cookies import collect_browser_sessions, host_matches_any, select_session_cookies
 from http_helpers import bounded_provider, run_threaded_provider, scrub_credentials
@@ -1134,7 +1135,9 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                         # out of the TaskGroup (that would cancel every sibling provider task).
                         async def _safe_refresh_pricing(t: float) -> None:
                             try:
-                                await refresh_pricing(t)
+                                if not await refresh_pricing(t):
+                                    reason = pricing_data.last_fetch_error or "price list fetch failed"
+                                    diagnostics["pricing_refresh_error"] = scrub_credentials(reason)[:160]
                             except Exception as exc:
                                 diagnostics["pricing_refresh_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
                         group.create_task(_safe_refresh_pricing(args.timeout))
@@ -1167,6 +1170,16 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     except Exception as exc:
         diagnostics["orchestrator_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
     mark("providers", provider_start)
+
+    # After the refresh task: a successful fetch has just reset the age. Offline runs report
+    # an old catalog too; only a run that tried the network can claim a failed refresh.
+    age = pricing_data.catalog_age_days()
+    if age is None:
+        diagnostics["pricing_catalog"] = "built-in"
+    else:
+        diagnostics["pricing_catalog_age_days"] = int(age)
+        if age >= pricing_data.PRICING_STALE_AFTER_DAYS:
+            diagnostics["pricing_catalog_old"] = True
 
     def get_task_result(task: asyncio.Task | None, fallback: dict[str, Any], label: str) -> dict[str, Any]:
         if task is None:

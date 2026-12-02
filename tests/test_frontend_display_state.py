@@ -312,6 +312,20 @@ def test_running_cost_scan_banner_says_what_the_totals_are(tmp_path):
         "Cost scan timed out — totals may be stale"
 
 
+def test_price_list_problems_ride_the_degraded_strip_below_the_louder_banners(tmp_path):
+    def shown(diag):
+        snap = _snapshot()
+        snap["diagnostics"] = diag
+        return _probe(tmp_path, snap, ["item.degradedText()"], provider="codex")[0]
+
+    old = {"pricing_catalog_old": True, "pricing_catalog_age_days": 30}
+    assert shown(old) == "Price list is 30 days old — costs use those rates"
+    assert shown({"pricing_catalog": "built-in"}) == "No downloaded price list — costs use built-in rates"
+    assert shown({"pricing_refresh_error": "OSError: offline", **old}).startswith("Price list update failed")
+    assert shown({"cost_summary_error": "x", **old}).startswith("Cost summary error")
+    assert shown({"pricing_catalog_age_days": 2}) == ""
+
+
 def test_cold_start_placeholder_status_reads_as_fetching(tmp_path):
     snap = _snapshot(gemini={"status": "loading", "limits": []})
     msg = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="gemini", loading=1)[0]
