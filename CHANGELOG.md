@@ -51,7 +51,7 @@ Notable changes to TallyBar. Format follows
   large log history is read (reading browser sign-ins took up to five times longer while
   the scan ran), and a long first scan, or the first one after an update, keeps going
   between refreshes instead of starting over each time. Until it finishes, the widget says
-  "Counting your usage history" or "Cost scan still running" and shows the last totals.
+  "First cost scan running" or "Cost scan still running" and shows the last totals.
 - `make upgrade` refuses to replace an installed widget that has files, or a build
   commit, the source tree lacks (`FORCE=1` overrides), and `make install` upgrades an
   existing install instead of failing.

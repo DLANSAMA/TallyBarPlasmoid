@@ -307,7 +307,7 @@ def test_running_cost_scan_banner_says_what_the_totals_are(tmp_path):
         entry.pop("costSummary", None)
     blank["diagnostics"] = {"cost_scan_running": True, "cost_summary_timeout": True}
     assert _probe(tmp_path, blank, ["item.degradedText()"], provider="codex")[0] == \
-        "Counting your usage history — cost appears after the first scan"
+        "First cost scan running — totals appear when done"
     # the in-process scan's timeout keeps its own wording
     blank["diagnostics"] = {"cost_summary_timeout": True}
     assert _probe(tmp_path, blank, ["item.degradedText()"], provider="codex")[0] == \

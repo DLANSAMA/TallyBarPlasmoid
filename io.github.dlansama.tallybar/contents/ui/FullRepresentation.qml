@@ -420,7 +420,7 @@ Item {
         // totals are not stale for lack of a scan but waiting on one.
         if (d.cost_scan_running)
             return root.anyCostCarried() ? i18n("Cost scan still running — showing the last totals")
-                                         : i18n("Counting your usage history — cost appears after the first scan");
+                                         : i18n("First cost scan running — totals appear when done");
         if (d.cost_summary_timeout)
             return i18n("Cost scan timed out — totals may be stale");
         const wallet = d.browser && d.browser.kwallet ? d.browser.kwallet.status : "";

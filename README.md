@@ -220,7 +220,7 @@ Each provider fails on its own, and its tab says why:
 | `(paused: screen locked)` | Refreshes stop while the screen is locked | Nothing; it resumes on unlock |
 | `Refresh failed, showing last values: …` | The whole refresh failed | Press refresh; if it persists, run the backend by hand (below) |
 | `Cost scan still running — showing the last totals` | A large log history is still being read by a background helper | Nothing; it finishes on its own and the next refresh picks it up |
-| `Counting your usage history — cost appears after the first scan` | The first scan of a large log history is still running | Nothing; cost appears once it finishes (about a minute) |
+| `First cost scan running — totals appear when done` | The first scan of a large log history is still running | Nothing; cost appears once it finishes (about a minute) |
 | `Cost scan timed out — totals may be stale` | Reading the local logs took too long; the previous totals are kept | Nothing; the next refresh usually finishes |
 | `Price list update failed — costs use cached rates` | The price catalog could not be downloaded | Nothing; the cached prices are used |
 
