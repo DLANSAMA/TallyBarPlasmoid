@@ -14,3 +14,4 @@ __pycache__/
 !.claude/rules/
 *.swp
 *.log
+io.github.dlansama.tallybar/contents/code/build_info.json

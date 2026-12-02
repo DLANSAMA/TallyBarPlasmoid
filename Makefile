@@ -8,7 +8,7 @@ VENV := .venv/bin
 help:
 	@echo "TallyBar make targets:"
 	@echo "  install           install the widget (first time)"
-	@echo "  upgrade           reinstall after changes; restart plasmashell to load them"
+	@echo "  upgrade           reinstall after changes (refuses to drop installed features; FORCE=1 overrides)"
 	@echo "  remove            uninstall the widget"
 	@echo "  build             package $(APPLET).plasmoid"
 	@echo "  test              run the pytest suite"
@@ -24,10 +24,17 @@ help:
 
 install:
 	@find $(APPLET) -type d -name "__pycache__" -prune -exec rm -rf {} +
-	kpackagetool6 -t Plasma/Applet -i $(APPLET)
+	@sh tools/build_info.sh $(APPLET)
+	@kpackagetool6 -t Plasma/Applet -i $(APPLET); rc=$$?; \
+	if [ $$rc -eq 4 ]; then echo "Already installed: upgrading."; $(MAKE) --no-print-directory upgrade; \
+	else exit $$rc; fi
 
+# Refuses when the installed copy has files the source lacks or was built from a commit that
+# is not an ancestor of HEAD; FORCE=1 overrides (tools/deploy_guard.sh).
 upgrade:
+	@sh tools/deploy_guard.sh $(APPLET)
 	@find $(APPLET) -type d -name "__pycache__" -prune -exec rm -rf {} +
+	@sh tools/build_info.sh $(APPLET)
 	kpackagetool6 -t Plasma/Applet -u $(APPLET)
 
 remove:
@@ -36,6 +43,7 @@ remove:
 build:
 	@echo "Building $(APPLET).plasmoid..."
 	@rm -f $(APPLET).plasmoid
+	@sh tools/build_info.sh $(APPLET)
 	@# A .plasmoid must be a ZIP archive: KPackage 6 (kpackagetool6, the Plasma
 	@# "Get New Widgets" installer) opens packages with KZip only and rejects a
 	@# tarball with "Could not open package file". Entries are relative to the

@@ -1476,6 +1476,9 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
 
     mark("total", phase_start)
     diagnostics["timings"] = timings
+    build = read_build_info()
+    if build:
+        diagnostics["build"] = build
 
     return {
         "ok": True,
@@ -1512,7 +1515,19 @@ def _screen_locked() -> bool:
 
 
 def _cached_or_minimal_snapshot() -> dict[str, Any]:
-    return load_snapshot() or {"ok": False, "timestamp": now_iso(), "providers": {}}
+    """The cached snapshot (or a minimal one) with ``diagnostics.build`` re-stamped: a replay
+    after an upgrade must name the installed build, not the one that saved the cache.
+    → tests/test_deploy_guard.py::test_replayed_snapshots_carry_current_build"""
+    snap = load_snapshot() or {"ok": False, "timestamp": now_iso(), "providers": {}}
+    diags = snap.get("diagnostics")
+    if not isinstance(diags, dict):
+        diags = snap["diagnostics"] = {}
+    build = read_build_info()
+    if build:
+        diags["build"] = build
+    else:
+        diags.pop("build", None)
+    return snap
 
 
 def _degraded_snapshot(detail: str, *, notifications: bool = True) -> dict[str, Any]:
@@ -1549,6 +1564,38 @@ def _finite(obj: Any) -> Any:
     return obj
 
 
+BUILD_INFO_PATH = Path(__file__).resolve().parent / "build_info.json"
+METADATA_PATH = Path(__file__).resolve().parents[2] / "metadata.json"
+
+
+def read_build_info(path: Path | None = None) -> dict[str, Any] | None:
+    """The commit this install was built from; None when absent or malformed."""
+    try:
+        data = json.loads((path or BUILD_INFO_PATH).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("commit"), str):
+        return None
+    return {
+        "commit": data["commit"][:40],
+        "dirty": data.get("dirty") is True,
+        "branch": str(data.get("branch", ""))[:80],
+        "builtAt": str(data.get("builtAt", ""))[:40],
+    }
+
+
+def version_line(metadata_path: Path | None = None, build_path: Path | None = None) -> str:
+    try:
+        meta = json.loads((metadata_path or METADATA_PATH).read_text(encoding="utf-8"))
+        version = str(meta["KPlugin"]["Version"])
+    except (OSError, ValueError, KeyError, TypeError):
+        version = "unknown"
+    build = read_build_info(build_path)
+    if not build:
+        return f"TallyBar {version} (build unknown)"
+    return f"TallyBar {version} (commit {build['commit']}{'+dirty' if build['dirty'] else ''})"
+
+
 def _dump_json(obj: Any, pretty: bool) -> str:
     """Strict JSON: the widget's JSON.parse rejects the NaN/Infinity tokens Python emits."""
     return json.dumps(_finite(obj), indent=2 if pretty else None,
@@ -1557,6 +1604,7 @@ def _dump_json(obj: Any, pretty: bool) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="TallyBar Plasma telemetry backend")
+    parser.add_argument("--version", action="store_true", help="print the widget version and build commit, then exit")
     parser.add_argument("--once", action="store_true", help="print one JSON telemetry snapshot")
     parser.add_argument("--timeout", type=float, default=12.0, help="per-provider timeout in seconds")
     parser.add_argument("--no-network", action="store_true", help="skip remote dashboard API calls")
@@ -1567,6 +1615,10 @@ def main() -> int:
     parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON) and exit")
     parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, panelDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, refreshIntervalMinutes) and exit")
     args = parser.parse_args()
+
+    if args.version:
+        print(version_line())
+        return 0
 
     if args.set_config is not None:
         try:

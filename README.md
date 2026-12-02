@@ -339,6 +339,7 @@ make screenshots  # re-render docs/screenshots/ (PNGs + demo GIF) offscreen from
 make render-baselines  # re-render the mock-fixture PNGs the render tests compare against
 make pot          # regenerate the translation template after changing i18n() strings
 make build        # package io.github.dlansama.tallybar.plasmoid
+make upgrade      # reinstall; refuses to drop features the installed copy has (FORCE=1 overrides)
 ```
 
 ### Adding a provider

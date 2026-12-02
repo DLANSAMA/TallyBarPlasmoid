@@ -30,7 +30,8 @@ python3 io.github.dlansama.tallybar/contents/code/backend.py --once --no-network
 # Package, install, upgrade, remove the plasmoid (kpackagetool6)
 make build      # produces io.github.dlansama.tallybar.plasmoid (a ZIP — the only container KPackage 6 opens)
 make install    # first install
-make upgrade    # reinstall after changes — use this during dev
+make upgrade    # reinstall after changes — use this during dev; refuses (FORCE=1 overrides) if the installed copy has files the source lacks or was built from a commit that is not an ancestor of HEAD (tools/deploy_guard.sh)
+                # build/install/upgrade stamp contents/code/build_info.json (gitignored); `backend.py --version` and diagnostics.build report it
 make remove
 
 make pot                    # regenerate the translation template after adding i18n() strings
