@@ -631,14 +631,17 @@ async def test_missing_pygobject_relabels_and_stays_quiet(tmp_path, monkeypatch)
     # Gemini's cookies were not among the undecryptable hosts, so it stays a sign-in problem.
     assert res["providers"]["gemini"]["status"] == "missing-cookies"
 
-    # Control: the same provider before the relabel does raise a sign-in notification.
+    # Control: the same provider before the relabel does raise a sign-in notification once it
+    # has worked before (a never-worked provider is quiet for its own reason).
     monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "control.json")
+    (tmp_path / "control.json").write_text(json.dumps({"fired": [], "everOk": ["claude"]}))
     control = backend.compute_notifications(
         {"claude": {"status": "missing-cookies", "label": "Claude", "limits": []}},
         {"notificationsEnabled": True})
     assert control and "sign-in needed" in str(control)
 
     monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    (tmp_path / "n.json").write_text(json.dumps({"fired": [], "everOk": ["claude"]}))
     out = backend.compute_notifications({"claude": res["providers"]["claude"]},
                                         {"notificationsEnabled": True})
     assert out == []
@@ -1888,6 +1891,21 @@ def test_catalog_age_days_ignores_the_ttl_and_a_foreign_version():
     assert 9.9 < pricing_data.catalog_age_days() < 10.1
     cache.write_text(json.dumps({**body, "version": -1}))
     assert pricing_data.catalog_age_days() is None
+
+
+def test_future_catalog_stamp_is_not_a_fresh_catalog():
+    import time as _time
+    import pricing_data
+    pricing_data.invalidate_cache()
+    cache = pricing_data.PRICING_CACHE_PATH
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    entry = [["claude-test-model", {"input": 1.0, "output": 2.0}]]
+    for ahead_days, usable in ((30, False), (0.5, True)):
+        cache.write_text(json.dumps({"version": pricing_data.PRICING_CACHE_VERSION,
+                                     "fetchedAt": _time.time() + ahead_days * 86400,
+                                     "pricing": entry}))
+        assert (pricing_data._load_cache() is not None) is usable
+        assert (pricing_data.catalog_age_days() is not None) is usable
 
 
 @pytest.mark.asyncio
