@@ -36,6 +36,17 @@ jobs:
               sys.exit(1)
           PY
 
+      - name: Require KPlugin.Version to match the tag
+        run: |
+          # Versions are bumped in a commit before tagging; rewriting the tracked
+          # metadata.json here would make the build stamp read dirty.
+          VERSION="${GITHUB_REF_NAME#v}"
+          FOUND="$(jq -r '.KPlugin.Version' io.github.dlansama.tallybar/metadata.json)"
+          if [ "$FOUND" != "$VERSION" ]; then
+            echo "::error::metadata.json KPlugin.Version is '$FOUND' but the tag is v$VERSION; bump KPlugin.Version before tagging"
+            exit 1
+          fi
+
   test:
     needs: changelog
     runs-on: ubuntu-latest
@@ -105,15 +116,6 @@ jobs:
           # `make check` blocks on this locally too. Uses the Makefile target so CI and
           # local runs can't drift.
           make typecheck
-
-      - name: Sync version from tag into metadata.json
-        run: |
-          # The release is triggered by a v* tag; keep KPlugin.Version in lockstep
-          # so the shipped plasmoid reports the released version (not a stale literal).
-          VERSION="${GITHUB_REF_NAME#v}"
-          jq --arg v "$VERSION" '.KPlugin.Version = $v' io.github.dlansama.tallybar/metadata.json > metadata.json.tmp
-          mv metadata.json.tmp io.github.dlansama.tallybar/metadata.json
-          echo "metadata.json Version set to $VERSION"
 
       - name: Build Plasmoid and checksums
         run: |

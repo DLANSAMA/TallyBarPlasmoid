@@ -16,6 +16,7 @@ Two concerns the rest of the suite (which drives ``main()`` in-process) can't co
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -190,3 +191,9 @@ def test_release_changelog_check_gates_every_other_job():
     assert re.search(r"^  test:\n    needs: changelog$", jobs, re.M)
     assert re.search(r"^  build-and-release:\n    needs: test$", jobs, re.M)
     assert "Require a CHANGELOG section" not in text
+
+
+def test_release_workflow_checks_version_without_rewriting_metadata():
+    text = (WORKFLOWS / "release-plasmoid.yml").read_text()
+    assert "> metadata.json" not in text and not re.search(r"mv\s.*metadata\.json", text)
+    assert "KPlugin.Version" in text and "GITHUB_REF_NAME#v" in text
