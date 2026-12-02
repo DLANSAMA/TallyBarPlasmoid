@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import cost_worker
 from accounting import default_provider, enrich_ui_formatting, now_iso
 from cookies import collect_browser_sessions, host_matches_any, select_session_cookies
 from http_helpers import bounded_provider, run_threaded_provider, scrub_credentials
@@ -112,6 +113,10 @@ __all__ = [
 ]
 
 PROVIDER_ORDER = ("codex", "claude", "gemini", "antigravity", "grok")
+# The cost scan runs in a detached worker process (cost_worker.py); True keeps it in a
+# daemon thread of this process (the fallback when the worker cannot be spawned, and what
+# the suite's patched-scan tests run).
+COST_SCAN_IN_PROCESS = False
 # The provider keys of a config written before `providerCatalog` existed. A saved
 # `providers` list is the ENABLED set, so a key missing from it means "turned off" only
 # if the catalog the list was saved under knew that key (see _enabled_providers).
@@ -149,7 +154,8 @@ def refresh_worst_case_seconds(timeout: float) -> float:
     The phases run in sequence: browser-cookie collection (bounded at ``timeout + 1``), the
     provider TaskGroup (``timeout + 1``), then the lazy OpenAI cookie fallback, which is capped
     to whatever remains of this budget (at most ``timeout``). The cost scan overlaps them and
-    is bounded from the start. The widget's refresh watchdog (main.qml ``refreshWatchdogMs``)
+    is bounded from the start (by the same ``timeout``, whether it runs in a thread or its
+    worker is awaited). The widget's refresh watchdog (main.qml ``refreshWatchdogMs``)
     must exceed this plus interpreter startup — otherwise a slow-but-healthy refresh is
     declared dead and its result dropped. → tests/test_backend.py::test_refresh_watchdog_*"""
     return 3 * timeout + 2
@@ -999,16 +1005,32 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     # ~/.gemini logs + the Antigravity ledger) overlaps the network provider fetches below
     # instead of running serially after them. It never touches `providers` and returns a
     # separate {provider: summary} map, so a timeout can't tear a write (the merge happens
-    # only after a clean await). Double-bounded: the outer asyncio.wait_for(timeout) here,
-    # plus a cooperative wall-clock `deadline` threaded into the Antigravity ledger's per-DB loop.
+    # only after the await). The scan normally runs in a detached worker process (a thread
+    # here would hold the GIL against the cookie decryption every fetch waits on): this
+    # refresh spawns or joins it and waits at most `timeout`; the worker outlives a timed-out
+    # wait and the next refresh uses its result. In-process it is double-bounded: the outer
+    # asyncio.wait_for(timeout) plus a cooperative wall-clock `deadline`.
+    # → tests/test_cost_worker.py::test_wait_is_bounded_by_the_refresh_timeout
     cost_deadline = time.time() + args.timeout
     cost_scan_start = time.monotonic()
-    cost_scan = asyncio.ensure_future(
-        asyncio.wait_for(
-            to_daemon_thread(compute_local_cost_summaries, cost_deadline),
-            timeout=args.timeout,
+    scan_handle: cost_worker.ScanHandle | None = None
+    cost_scan: Any = None
+    if not COST_SCAN_IN_PROCESS:
+        try:
+            scan_handle = cost_worker.start_scan()
+            cost_scan = asyncio.ensure_future(
+                cost_worker.await_scan(scan_handle, cost_scan_start + args.timeout))
+        except Exception as exc:
+            scan_handle = None
+            diagnostics["cost_scan_worker_error"] = scrub_credentials(
+                f"{exc.__class__.__name__}: {exc}")[:160]
+    if scan_handle is None:
+        cost_scan = asyncio.ensure_future(
+            asyncio.wait_for(
+                to_daemon_thread(compute_local_cost_summaries, cost_deadline),
+                timeout=args.timeout,
+            )
         )
-    )
 
     cookie_task = asyncio.create_task(collect_browser_sessions(args.timeout, args.background))
 
@@ -1317,11 +1339,39 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     providers["claude"] = apply_claude_statusline_fallback(providers["claude"], load_claude_statusline())
 
     # Merge the cost summaries computed CONCURRENTLY since the top of build_snapshot
-    # (the scan overlapped the network fetches above). It runs ONLY after this clean await,
-    # so a scan timeout (caught -> diagnostic) leaves the snapshot exactly as the providers
-    # produced it, with no half-written cost summary.
+    # (the scan overlapped the network fetches above). It runs ONLY after this await,
+    # so an in-process scan timeout (caught -> diagnostic) leaves the snapshot exactly as
+    # the providers produced it, with no half-written cost summary. A worker scan still
+    # running contributes the providers it has finished; the rest carry forward.
     try:
-        raw_summaries = await cost_scan or {}
+        pending: set[str] = set()
+        if scan_handle is not None:
+            outcome = cost_worker.settle_scan(scan_handle, await cost_scan)
+            if outcome.cannot_lock:
+                # A filesystem that cannot flock still scans in-process, as it did before the worker.
+                diagnostics["cost_scan_worker_error"] = outcome.worker_error
+                remaining = max(0.1, cost_scan_start + args.timeout - time.monotonic())
+                raw_summaries = await asyncio.wait_for(
+                    to_daemon_thread(compute_local_cost_summaries, time.time() + remaining),
+                    timeout=remaining) or {}
+            else:
+                doc = outcome.result or {}
+                raw_summaries = dict(doc.get("summaries") or {})
+                if doc.get("errors"):
+                    raw_summaries["_errors"] = doc["errors"]
+                if outcome.worker_error:
+                    raise RuntimeError(outcome.worker_error)
+                if outcome.finished:
+                    pending = {str(n) for n in doc.get("pending") or []}
+                else:
+                    pending = set(cost_worker.COST_SCAN_ORDER) - set(raw_summaries)
+                # A worker that crashed (recorded under "worker") will not resume: that is an
+                # error, not a scan still running.
+                if not outcome.complete and "worker" not in (doc.get("errors") or {}):
+                    diagnostics["cost_scan_running"] = True
+                    diagnostics["cost_summary_timeout"] = True
+        else:
+            raw_summaries = await cost_scan or {}
         # Underscore keys are scan metadata (e.g. "_errors"), not providers.
         summaries = {k: v for k, v in raw_summaries.items() if not str(k).startswith("_")}
         apply_cost_summaries(providers, summaries)
@@ -1330,10 +1380,13 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         if unpriced:
             diagnostics["unpriced_models"] = unpriced
         scan_errors = raw_summaries.get("_errors")
+        carry = set(pending)
         if isinstance(scan_errors, dict) and scan_errors:
             diagnostics["cost_summary_error"] = scrub_credentials(
                 "; ".join(f"{k}: {v}" for k, v in scan_errors.items()))[:160]
-            carry_forward_cost_summaries(providers, cached_snapshot, {str(k) for k in scan_errors})
+            carry |= {str(k) for k in scan_errors}
+        if carry:
+            carry_forward_cost_summaries(providers, cached_snapshot, carry)
     except (TimeoutError, asyncio.TimeoutError):
         diagnostics["cost_summary_timeout"] = True
         carry_forward_cost_summaries(providers, cached_snapshot)

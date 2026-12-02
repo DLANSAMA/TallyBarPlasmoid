@@ -204,6 +204,8 @@ Each provider fails on its own, and its tab says why:
 | `Updated 3h ago (cached)` | The last good reading is shown because a newer one could not be fetched | Usually clears on its own; for Grok, running `grok` renews its sign-in |
 | `(paused: screen locked)` | Refreshes stop while the screen is locked | Nothing; it resumes on unlock |
 | `Refresh failed, showing last values: …` | The whole refresh failed | Press refresh; if it persists, run the backend by hand (below) |
+| `Cost scan still running — showing the last totals` | A large log history is still being read by a background helper | Nothing; it finishes on its own and the next refresh picks it up |
+| `Counting your usage history — cost appears after the first scan` | The first scan of a large log history is still running | Nothing; cost appears once it finishes (about a minute) |
 | `Cost scan timed out — totals may be stale` | Reading the local logs took too long; the previous totals are kept | Nothing; the next refresh usually finishes |
 | `Price list update failed — costs use cached rates` | The price catalog could not be downloaded | Nothing; the cached prices are used |
 
@@ -232,6 +234,9 @@ io.github.dlansama.tallybar/contents/ui/      io.github.dlansama.tallybar/conten
 
 There is no daemon and no socket. Every refresh runs `backend.py` once; it
 gathers everything concurrently, prints a single JSON document, and exits. The
+one exception is the local cost scan, which reads gigabytes of logs on a cold
+start: it runs in a short-lived helper process (`cost_worker.py`) that may
+finish after the refresh that started it and hands its result to the next. The
 frontend `JSON.parse`s stdout and re-renders. That shape is deliberate — a
 widget that can't hang is worth more than one that saves a process spawn, and it
 makes the backend trivially testable and debuggable by hand:

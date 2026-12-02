@@ -293,6 +293,25 @@ def test_failed_refresh_is_visible_while_limits_exist(tmp_path):
     assert _probe(tmp_path, snap, ["item.degradedText()"], provider="codex")[0] == ""
 
 
+def test_running_cost_scan_banner_says_what_the_totals_are(tmp_path):
+    codex_cost = json.loads(MOCK.read_text())["providers"]["codex"]["costSummary"]
+    carried = _snapshot(codex={"costSummary": {**codex_cost, "stale": True,
+                                               "staleAsOf": _iso(-dt.timedelta(hours=1))}})
+    carried["diagnostics"] = {"cost_scan_running": True, "cost_summary_timeout": True}
+    assert _probe(tmp_path, carried, ["item.degradedText()"], provider="codex")[0] == \
+        "Cost scan still running — showing the last totals"
+    blank = _snapshot()
+    for entry in blank["providers"].values():
+        entry.pop("costSummary", None)
+    blank["diagnostics"] = {"cost_scan_running": True, "cost_summary_timeout": True}
+    assert _probe(tmp_path, blank, ["item.degradedText()"], provider="codex")[0] == \
+        "Counting your usage history — cost appears after the first scan"
+    # the in-process scan's timeout keeps its own wording
+    blank["diagnostics"] = {"cost_summary_timeout": True}
+    assert _probe(tmp_path, blank, ["item.degradedText()"], provider="codex")[0] == \
+        "Cost scan timed out — totals may be stale"
+
+
 def test_cold_start_placeholder_status_reads_as_fetching(tmp_path):
     snap = _snapshot(gemini={"status": "loading", "limits": []})
     msg = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="gemini", loading=1)[0]

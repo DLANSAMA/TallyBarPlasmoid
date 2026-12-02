@@ -408,6 +408,11 @@ Item {
         const failed = root.refreshFailedText();
         if (failed.length > 0)
             return failed;
+        // A worker scan still running outranks the plain timeout (both flags are set): the
+        // totals are not stale for lack of a scan but waiting on one.
+        if (d.cost_scan_running)
+            return root.anyCostCarried() ? i18n("Cost scan still running — showing the last totals")
+                                         : i18n("Counting your usage history — cost appears after the first scan");
         if (d.cost_summary_timeout)
             return i18n("Cost scan timed out — totals may be stale");
         const wallet = d.browser && d.browser.kwallet ? d.browser.kwallet.status : "";
@@ -426,6 +431,17 @@ Item {
         // metrics body into a scrollbar. The paused state rides the "Updated…" subtitle
         // suffix instead — same footprint, no layout shift (updatedText()/refreshPaused()).
         return "";
+    }
+
+    // True when any provider's cost on screen is a previous scan's, carried forward.
+    function anyCostCarried() {
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        for (const key in providers) {
+            const cost = providers[key] && providers[key].costSummary;
+            if (cost && cost.stale)
+                return true;
+        }
+        return false;
     }
 
     // A refresh that failed while readings are on screen: the values below are the last good

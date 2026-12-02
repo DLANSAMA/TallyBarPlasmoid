@@ -16,6 +16,9 @@ thread a test left running (a cost scan cut by its timeout is orphaned by design
 the test's monkeypatch, and whatever it then saves goes wherever the constant points.
 → tests/test_test_isolation.py
 
+The cost scan runs in-process under test (see ``_cost_scan_in_process``), so the many tests
+that patch ``backend.compute_local_cost_summaries`` need no worker process.
+
 The Claude Code statusLine capture is read by EVERY build_snapshot call as a fallback, so
 an unpatched run would pick up whatever the developer's live hook last wrote — and a test
 asserting a failing Claude status would pass or fail depending on whether Claude Code ran
@@ -120,3 +123,11 @@ def _isolate_home(tmp_path, monkeypatch):
 def _isolate_claude_statusline(tmp_path, monkeypatch):
     import providers.claude as claude_mod
     monkeypatch.setattr(claude_mod, "CLAUDE_STATUSLINE_PATH", tmp_path / "claude_statusline.json")
+
+
+@pytest.fixture(autouse=True)
+def _cost_scan_in_process(monkeypatch):
+    """Tests that patch ``backend.compute_local_cost_summaries`` need the scan in this
+    process; tests/test_cost_worker.py switches the worker back on."""
+    import backend
+    monkeypatch.setattr(backend, "COST_SCAN_IN_PROCESS", True)
