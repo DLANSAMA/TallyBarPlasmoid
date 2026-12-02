@@ -1076,13 +1076,25 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     # → tests/test_cost_worker.py::test_wait_is_bounded_by_the_refresh_timeout
     cost_deadline = time.time() + args.timeout
     cost_scan_start = time.monotonic()
+
+    async def _worker_scan(handle: cost_worker.ScanHandle) -> tuple[Any, Any]:
+        outcome = await cost_worker.await_scan(handle, cost_scan_start + args.timeout)
+        if not outcome.cannot_lock:
+            return outcome, None
+        # A filesystem that cannot flock scans in-process, as it did before the worker, and
+        # starts as soon as the worker gives up so it still overlaps the provider fetches.
+        # → tests/test_cost_worker.py::test_a_filesystem_that_cannot_lock_scans_in_process
+        diagnostics["cost_scan_worker_error"] = outcome.worker_error
+        remaining = max(0.1, cost_scan_start + args.timeout - time.monotonic())
+        return outcome, await asyncio.wait_for(
+            to_daemon_thread(compute_local_cost_summaries, time.time() + remaining),
+            timeout=remaining)
     scan_handle: cost_worker.ScanHandle | None = None
     cost_scan: Any = None
     if not COST_SCAN_IN_PROCESS:
         try:
             scan_handle = cost_worker.start_scan()
-            cost_scan = asyncio.ensure_future(
-                cost_worker.await_scan(scan_handle, cost_scan_start + args.timeout))
+            cost_scan = asyncio.ensure_future(_worker_scan(scan_handle))
         except Exception as exc:
             scan_handle = None
             diagnostics["cost_scan_worker_error"] = scrub_credentials(
@@ -1429,14 +1441,10 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     try:
         pending: set[str] = set()
         if scan_handle is not None:
-            outcome = cost_worker.settle_scan(scan_handle, await cost_scan)
+            outcome, fallback = await cost_scan
+            outcome = cost_worker.settle_scan(scan_handle, outcome)
             if outcome.cannot_lock:
-                # A filesystem that cannot flock still scans in-process, as it did before the worker.
-                diagnostics["cost_scan_worker_error"] = outcome.worker_error
-                remaining = max(0.1, cost_scan_start + args.timeout - time.monotonic())
-                raw_summaries = await asyncio.wait_for(
-                    to_daemon_thread(compute_local_cost_summaries, time.time() + remaining),
-                    timeout=remaining) or {}
+                raw_summaries = fallback or {}
             else:
                 doc = outcome.result or {}
                 raw_summaries = dict(doc.get("summaries") or {})
