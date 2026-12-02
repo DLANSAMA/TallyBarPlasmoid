@@ -61,6 +61,23 @@ def test_snapshot_diagnostics_build_present_absent_malformed(monkeypatch, capsys
     info = tmp_path / "build_info.json"
     monkeypatch.setattr(backend, "BUILD_INFO_PATH", info)
     monkeypatch.setattr(backend, "_screen_locked", lambda: False)
+    monkeypatch.setattr(backend, "load_snapshot", lambda: None)
+    monkeypatch.setattr(backend, "save_snapshot", lambda s: None)
+
+    # The real build_snapshot runs; only the provider layer is stubbed, so no real CLI starts.
+    async def provider(func, *a, **k):
+        return dict(k.get("fallback", {"label": "x"}), status="ok", limits=[])
+
+    async def absent(*a, **k):
+        return {"label": "x", "status": "not-running", "limits": []}
+
+    async def no_cookies(*a, **k):
+        return [], {}
+    monkeypatch.setattr(backend, "load_config", lambda: {})
+    monkeypatch.setattr(backend, "collect_browser_sessions", no_cookies)
+    monkeypatch.setattr(backend, "run_threaded_provider", provider)
+    monkeypatch.setattr(backend, "run_claude_api", absent)
+    monkeypatch.setattr(backend, "run_codex_rpc", absent)
     info.write_text('{"commit":"abc1234","dirty":false,"branch":"main","builtAt":"t"}')
     out = _run_main(monkeypatch, capsys, "--once", "--no-network")
     assert out["diagnostics"]["build"]["commit"] == "abc1234"

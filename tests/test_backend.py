@@ -1831,10 +1831,14 @@ async def test_failed_price_refresh_without_a_reason_still_reports(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_successful_price_refresh_reports_nothing_wrong():
+    ran = []
+
     async def fine(*a, **k):
+        ran.append(True)
         return True
 
-    diag = await _pricing_diagnostics(0.5, fine)
+    diag = await _pricing_diagnostics(2, fine)
+    assert ran
     assert "pricing_refresh_error" not in diag and "pricing_catalog_old" not in diag
 
 
