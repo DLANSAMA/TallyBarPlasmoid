@@ -983,6 +983,18 @@ def choose_antigravity_result(
     if remote_result.get("status") == "ok":
         return remote_result
 
+    # No credential files and no language server: the remote message already says what to do.
+    # Credential files present but unusable: the running Antigravity is what renews them.
+    no_credentials = bool(remote_result.get("noCredentials"))
+    remote_result = {k: v for k, v in remote_result.items() if k != "noCredentials"}
+    if local_result.get("status") == "not-running" and remote_result.get("status") in _ANTIGRAVITY_CREDENTIAL_FAILURES:
+        chosen = remote_result if no_credentials else local_result
+        result = dict(chosen)
+        result["label"] = "Antigravity"
+        result["source"] = "antigravity-only"
+        result["limits"] = []
+        return result
+
     messages: list[str] = []
     for result in (local_result, remote_result):
         message = str(result.get("message") or "").strip()
@@ -1330,12 +1342,18 @@ def antigravity_project_id(data: Any) -> str | None:
     return None
 
 
+_ANTIGRAVITY_CREDENTIAL_FAILURES = frozenset({"missing-oauth", "oauth-unavailable", "oauth-expired", "unauthorized"})
+
+ANTIGRAVITY_NOT_SIGNED_IN = "Antigravity isn't installed or isn't signed in — install it and sign in."
+
+
 def run_antigravity_remote(timeout: float) -> dict[str, Any]:
     result: dict[str, Any] = {
         "label": "Antigravity",
         "status": "missing-oauth",
         "source": "antigravity-oauth",
-        "message": "Antigravity OAuth credentials not found",
+        "message": ANTIGRAVITY_NOT_SIGNED_IN,
+        "noCredentials": True,
         "limits": [],
     }
     credential_sources = load_antigravity_oauth_credentials()
@@ -1343,6 +1361,7 @@ def run_antigravity_remote(timeout: float) -> dict[str, Any]:
         return result
 
     failures: list[str] = []
+    credential_only = True  # every failure is a missing/expired/rejected sign-in, not an outage
     partial_result: dict[str, Any] | None = None  # degraded-but-authenticated; returned only if no source is full-ok
     for credentials, path, raw_data, source_name in credential_sources:
         # Guard each source: antigravity_bearer_json only catches HTTPError, so a
@@ -1351,6 +1370,7 @@ def run_antigravity_remote(timeout: float) -> dict[str, Any]:
         try:
             attempt = run_antigravity_remote_with_credentials(credentials, path, raw_data, source_name, timeout)
         except Exception as exc:
+            credential_only = False
             msg = f"{source_name}: {scrub_credentials(str(exc))[:120]}"
             if msg not in failures:
                 failures.append(msg)
@@ -1360,13 +1380,19 @@ def run_antigravity_remote(timeout: float) -> dict[str, Any]:
         if attempt.get("status") == "partial" and partial_result is None:
             # Remember it, but keep trying the other credential sources for a full reading first.
             partial_result = attempt
+        if attempt.get("status") not in _ANTIGRAVITY_CREDENTIAL_FAILURES:
+            credential_only = False
         message = str(attempt.get("message") or attempt.get("status") or "").strip()
         if message and message not in failures:
             failures.append(message)
 
     if partial_result is not None:
         return partial_result
-    result.update(status="oauth-unavailable", message="; ".join(failures) if failures else "Antigravity OAuth unavailable")
+    result.pop("noCredentials", None)
+    result.update(
+        status="oauth-unavailable" if credential_only else "api-error",
+        message="; ".join(failures) if failures else "Antigravity OAuth unavailable",
+    )
     return result
 
 
@@ -1597,7 +1623,7 @@ def run_antigravity_local(timeout: float) -> dict[str, Any]:
         "label": "Antigravity",
         "status": "not-running",
         "source": "local-antigravity",
-        "message": "Antigravity language server not found",
+        "message": "Antigravity isn't running — open it to read live usage.",
         "limits": [],
     }
     proc = find_antigravity_process()

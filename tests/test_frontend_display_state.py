@@ -394,6 +394,27 @@ def test_status_message_and_action_show_beside_cost_data(tmp_path):
     assert _probe(tmp_path, ok_empty, ["item.emptyStateMode()"], provider="claude") == ["none"]
 
 
+def test_signed_out_and_missing_tool_say_what_to_do(tmp_path):
+    snap = _snapshot(codex={"status": "missing-cli", "limits": [],
+                            "message": "Codex CLI not installed — install it, then run codex login."},
+                     antigravity={"status": "missing-oauth", "limits": [],
+                                  "message": "Antigravity isn't installed or isn't signed in — install it and sign in."})
+    codex = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="codex")[0]
+    assert codex == "Codex CLI not installed — install it, then run codex login."
+    snap["providers"]["codex"].update(status="unauthorized", signInHint="terminal",
+                                      message="Not signed in to Codex — run codex login in a terminal.")
+    msg, button = _probe(tmp_path, snap, ["item.emptyStateMessage()", "item.emptyStateShowsSignIn()"], provider="codex")
+    assert "codex login" in msg and button is False
+    snap["providers"]["codex"].update(message="OpenAI session rejected", signInHint=None)
+    assert _probe(tmp_path, snap, ["item.emptyStateShowsSignIn()"], provider="codex") == [True]
+    compact = (UI / "CompactRepresentation.qml").read_text()
+    assert re.search(r'case "missing-cli":\s*return i18n\("not installed"\)', compact)
+    agy = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="antigravity")[0]
+    assert "install it and sign in" in agy
+    snap["providers"]["antigravity"].update(status="not-running", message="x")
+    assert "open it" in _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="antigravity")[0]
+
+
 _SCROLLER = ("(function f(o){for(let i=0;i<o.children.length;++i){const c=o.children[i];"
              "if(c.flickableDirection!==undefined)return [c.interactive,c.contentHeight,c.height];"
              "const r=f(c);if(r)return r;}return null;})(item)")

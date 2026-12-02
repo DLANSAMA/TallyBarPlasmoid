@@ -272,6 +272,7 @@ _CODEX_RPC_UNAUTH_HINTS = (
     "not authenticated",
     "log in",
     "sign in",
+    "authentication required",
     "401",
 )
 
@@ -280,6 +281,9 @@ def _codex_rpc_looks_unauthenticated(text: str) -> bool:
     lowered = text.lower()
     return any(hint in lowered for hint in _CODEX_RPC_UNAUTH_HINTS)
 
+
+CODEX_NOT_INSTALLED = "Codex CLI not installed — install it, then run codex login."
+CODEX_SIGNED_OUT = "Not signed in to Codex — run codex login in a terminal."
 
 CODEX_APP_SERVER_ARGS = ["-s", "read-only", "-a", "never", "app-server"]
 
@@ -290,7 +294,7 @@ async def run_codex_rpc(timeout: float) -> dict[str, Any]:
         "label": "Codex",
         "status": "missing-cli",
         "source": "json-rpc",
-        "message": "codex CLI not found",
+        "message": CODEX_NOT_INSTALLED,
         "limits": [],
     }
     if not codex:
@@ -317,9 +321,11 @@ async def run_codex_rpc(timeout: float) -> dict[str, Any]:
         rpc_error = message.get("error") if isinstance(message, dict) else None
         if rpc_error is not None:
             error_text = _codex_rpc_error_message(rpc_error)
-            status = "unauthorized" if _codex_rpc_looks_unauthenticated(error_text) else "api-error"
+            if _codex_rpc_looks_unauthenticated(error_text):
+                result.update(status="unauthorized", message=CODEX_SIGNED_OUT, signInHint="terminal")
+                return result
             result.update(
-                status=status,
+                status="api-error",
                 message=scrub_credentials(f"Codex app-server error: {error_text}")[:160],
             )
             return result

@@ -151,7 +151,7 @@ Each provider connects itself:
   for the Grok bar.
 
 On a machine with none of these installed, the widget still starts and each tab says
-what it is missing (`Antigravity isn't running — open it to read live session usage.`)
+what it is missing (`Codex CLI not installed — install it, then run codex login.`)
 rather than failing. [Troubleshooting](#troubleshooting) lists the messages.
 
 ## Using it
@@ -198,8 +198,10 @@ Each provider fails on its own, and its tab says why:
 | `KWallet is locked. Unlock it to read this provider's session cookies.` | The cookie key is in a locked wallet; a background refresh never prompts for it | Press **Unlock KWallet** in the tab or the right-click menu |
 | `API rejected session cookies (401)`, `Google session signed out — …` | The browser session has expired | Sign in again in the browser, then refresh |
 | `Claude Code sign-in expired; open Claude Code to renew it` | The sign-in fallback's token has lapsed | Open Claude Code, or sign in to claude.ai in a browser |
-| `Codex isn't running — start the Codex app to read usage.` | The `codex` CLI was not found | Install the `codex` CLI and sign in |
+| `Codex CLI not installed — install it, then run codex login.` | The `codex` CLI was not found | Install the `codex` CLI and run `codex login` |
+| `Not signed in to Codex — run codex login in a terminal.` | The `codex` CLI is installed but has no account | Run `codex login`, then refresh |
 | `Antigravity isn't running — open it to read live session usage.` | The Antigravity language server is not running | Open Antigravity or run `agy` |
+| `Antigravity isn't installed or isn't signed in — install it and sign in.` | No Antigravity sign-in was found and its language server is not running | Install Antigravity and sign in, then refresh |
 | `No Grok usage found — …` | Neither the `grok` CLI nor the Grok Bot app is set up | Sign in to either one |
 | `Updated 3h ago (cached)` | The last good reading is shown because a newer one could not be fetched | Usually clears on its own; for Grok, running `grok` renews its sign-in |
 | `(paused: screen locked)` | Refreshes stop while the screen is locked | Nothing; it resumes on unlock |

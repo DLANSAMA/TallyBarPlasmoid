@@ -86,6 +86,7 @@ async def test_codex_rpc_missing_cli():
     assert res["status"] == "missing-cli"
     assert res["label"] == "Codex"
     assert res["limits"] == []
+    assert "install" in res["message"].lower() and "codex login" in res["message"]
 
 
 class _FakeRpcChild:
@@ -109,6 +110,29 @@ class _FakeRpcChild:
 
     async def terminate(self):
         self.terminated = True
+
+
+class _SignedOutRpcChild(_FakeRpcChild):
+    async def request(self, method, params=None, timeout=0.0):
+        if method == "account/rateLimits/read":
+            return {"error": {"message": "codex account authentication required to read rate limits"}}
+        return {"result": {}}
+
+
+@pytest.mark.asyncio
+async def test_codex_rpc_signed_out_is_unauthorized_with_login_advice():
+    child = _SignedOutRpcChild({})
+
+    async def _fake_start(codex, argv):
+        return child
+
+    with patch("providers.codex.shutil.which", return_value="/usr/bin/codex"), \
+         patch("providers.codex.JsonRpcChild.start", side_effect=_fake_start):
+        res = await providers.codex.run_codex_rpc(timeout=2.0)
+    assert res["status"] == "unauthorized"
+    assert res["message"] == providers.codex.CODEX_SIGNED_OUT and "codex login" in res["message"]
+    assert res["signInHint"] == "terminal"
+    assert child.terminated is True
 
 
 @pytest.mark.parametrize("plan_type, name", [
@@ -796,7 +820,7 @@ def test_antigravity_remote_no_credentials():
 
 def test_antigravity_remote_oauth_unavailable():
     # A credential source exists but the per-credential fetch fails for every
-    # source -> the loop collects failures and returns "oauth-unavailable".
+    # source -> the loop collects failures and returns "api-error" (an outage, not a sign-in problem).
     creds = ({"access_token": "tok"}, Path("/dev/null"), {}, "test-source")
     with patch("providers.antigravity.load_antigravity_oauth_credentials", return_value=[creds]), \
          patch(
@@ -804,7 +828,7 @@ def test_antigravity_remote_oauth_unavailable():
              side_effect=RuntimeError("boom"),
          ):
         res = providers.antigravity.run_antigravity_remote(timeout=1.0)
-    assert res["status"] == "oauth-unavailable"
+    assert res["status"] == "api-error"
     assert "boom" in res["message"]
     assert res["limits"] == []
 
@@ -2578,3 +2602,51 @@ def test_codex_rpc_launch_flags_are_accepted_by_the_installed_codex():
     done = subprocess.run([codex, *providers.codex.CODEX_APP_SERVER_ARGS], stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr[:300]
+
+
+def test_antigravity_remote_without_credentials_says_install_and_sign_in(monkeypatch):
+    monkeypatch.setattr(providers.antigravity, "load_antigravity_oauth_credentials", lambda: [])
+    res = providers.antigravity.run_antigravity_remote(timeout=1.0)
+    assert res["status"] == "missing-oauth"
+    assert res["message"] == providers.antigravity.ANTIGRAVITY_NOT_SIGNED_IN
+
+
+def test_choose_antigravity_result_nothing_installed_gives_one_clear_message():
+    local = {"status": "not-running", "message": "Antigravity isn't running — open it to read live usage.", "limits": []}
+    remote = providers.antigravity.run_antigravity_remote(timeout=1.0)
+    out = providers.antigravity.choose_antigravity_result(local, remote)
+    assert out["status"] == "missing-oauth"
+    assert out["message"] == providers.antigravity.ANTIGRAVITY_NOT_SIGNED_IN
+    assert "noCredentials" not in out
+
+
+@pytest.mark.parametrize("creds", [
+    {"token": {"foo": "bar"}},
+    {"access_token": "tok", "expiry_date": 1},
+])
+def test_choose_antigravity_result_credentials_present_but_server_down_says_open_it(creds, monkeypatch):
+    path = providers.antigravity.antigravity_cli_oauth_credentials_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(creds))
+    monkeypatch.setattr(providers.antigravity, "refresh_antigravity_credentials", lambda *a, **k: None)
+    remote = providers.antigravity.run_antigravity_remote(timeout=1.0)
+    assert remote["status"] in ("oauth-unavailable", "oauth-expired", "missing-oauth")
+    assert not remote.get("noCredentials")
+    local = {"status": "not-running", "message": "Antigravity isn't running — open it to read live usage.", "limits": []}
+    out = providers.antigravity.choose_antigravity_result(local, remote)
+    assert out["status"] == "not-running"
+    assert "open it" in out["message"] and ";" not in out["message"]
+
+
+def test_choose_antigravity_result_keeps_remote_outage_text_when_server_down(monkeypatch):
+    path = providers.antigravity.antigravity_cli_oauth_credentials_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"access_token": "tok", "expiry_date": 4102444800000}))
+    monkeypatch.setattr(
+        providers.antigravity, "run_antigravity_remote_with_credentials",
+        lambda *a, **k: {"status": "api-error", "message": "Antigravity remote usage returned HTTP 503", "limits": []})
+    remote = providers.antigravity.run_antigravity_remote(timeout=1.0)
+    assert remote["status"] == "api-error" and "noCredentials" not in remote
+    local = {"status": "not-running", "message": "Antigravity isn't running — open it to read live usage.", "limits": []}
+    out = providers.antigravity.choose_antigravity_result(local, remote)
+    assert "HTTP 503" in out["message"] and "noCredentials" not in out

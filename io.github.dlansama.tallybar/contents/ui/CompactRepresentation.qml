@@ -110,8 +110,9 @@ Item {
         case "wallet-state-unknown":
             return i18n("KWallet locked");
         case "not-running":
-        case "missing-cli":
             return i18n("not running");
+        case "missing-cli":
+            return i18n("not installed");
         case "timeout":
             return i18n("timed out");
         default:

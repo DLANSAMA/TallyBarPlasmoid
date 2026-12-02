@@ -493,7 +493,11 @@ Item {
     // True when the selected provider's empty state should offer a browser sign-in button:
     // its cookies are missing or its saved session was rejected, AND a login URL exists.
     function emptyStateShowsSignIn() {
-        const s = String(root.providerData().status || "");
+        const p = root.providerData();
+        const s = String(p.status || "");
+        // A terminal sign-in is the fix; a browser button would contradict it.
+        if (p.signInHint === "terminal")
+            return false;
         return (s === "missing-cookies" || s === "unauthorized")
             && root.providerLoginUrl(root.selectedProvider).length > 0;
     }
@@ -609,9 +613,10 @@ Item {
             return i18n("KWallet state couldn't be checked. Unlock it and refresh to read this provider's session cookies.");
         if (status === "missing-cookies")
             return root.cookieHint();
-        // codex.py never emits "not-running" — it uses "missing-cli" for the CLI-absent
-        // case, so both must route through the same actionable hint.
-        if (status === "not-running" || status === "missing-cli")
+        // "missing-cli" carries its own install advice; "not-running" is the generic per-provider hint.
+        if (status === "missing-cli")
+            return String(p.message || "") || root.notRunningHint(root.selectedProvider);
+        if (status === "not-running")
             return root.notRunningHint(root.selectedProvider);
         if (status === "api-error" || status === "error" || status === "timeout" || status === "unauthorized")
             return String(p.message || "") || i18n("Couldn't reach %1.", root.tabLabel(root.selectedProvider));
