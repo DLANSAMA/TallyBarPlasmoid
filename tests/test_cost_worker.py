@@ -15,9 +15,11 @@ import sys
 import textwrap
 import time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from unittest.mock import MagicMock, patch
 
 import pytest
+import time_machine
 
 CODE_DIR = Path(__file__).parent.parent / "io.github.dlansama.tallybar" / "contents" / "code"
 sys.path.insert(0, str(CODE_DIR))
@@ -524,3 +526,18 @@ async def test_a_worker_killed_mid_scan_still_applies_its_finished_providers(mon
     assert res["providers"]["claude"]["costSummary"]["stale"] is True
     assert "cost_scan_running" not in res["diagnostics"]
     assert "cost_summary_timeout" not in res["diagnostics"]
+
+
+@pytest.mark.parametrize("started,filled", [((2026, 6, 9, 23, 30), False), ((2026, 6, 10, 0, 30), True)])
+def test_a_finished_run_from_another_local_day_is_not_used(started, filled):
+    zone = ZoneInfo("America/New_York")
+    with time_machine.travel(dt.datetime(2026, 6, 10, 1, 0, tzinfo=zone), tick=False):
+        doc = {"startedAt": dt.datetime(*started, tzinfo=zone).timestamp(),
+               "summaries": {"claude": {"cost30d": 1.0}, "codex": {"cost30d": 2.0}, "gemini": {"cost30d": 3.0}},
+               "errors": {"gemini": "OSError: boom"}}
+        providers = {"claude": {"label": "Claude"}, "gemini": {"label": "Gemini"},
+                     "codex": {"label": "Codex", "costSummary": {"cost30d": 9.0}}}
+        filled_names = backend.fill_cost_from_finished_run(providers, doc, {"claude", "codex", "gemini"}, None)
+    assert filled_names == ({"claude"} if filled else set())
+    assert providers["codex"]["costSummary"] == {"cost30d": 9.0}
+    assert "costSummary" not in providers["gemini"]

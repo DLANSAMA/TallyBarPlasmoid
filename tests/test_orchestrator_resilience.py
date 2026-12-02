@@ -276,3 +276,17 @@ async def test_antigravity_cloud_blip_is_carried_within_the_grace(age_seconds, c
     alerts = backend.compute_notifications(res["providers"], {}, prior_providers=cached["providers"])
     mine = [n for n in alerts if n.get("provider") == "antigravity"]
     assert bool(mine) is (not carried)
+
+
+@pytest.mark.asyncio
+async def test_antigravity_freeze_keeps_this_refresh_credit_balance():
+    fresh_balance = {"source": "google-one", "remaining": 900, "fetchedAt": _iso(1)}
+    cached = {"timestamp": _iso(300), "providers": {"antigravity": {
+        "label": "Antigravity", "status": "ok", "source": "antigravity-oauth",
+        "limits": [{"label": "Gemini", "percent": 10}],
+        "creditBalance": {"source": "google-one", "remaining": 1000, "fetchedAt": _iso(300)}}}}
+    with patch("backend.google_one_credit_fresh", return_value=fresh_balance):
+        res = await _build_antigravity_blip(cached)
+    ag = res["providers"]["antigravity"]
+    assert ag["stale"] is True and [(r["label"], r["percent"]) for r in ag["limits"]] == [("Gemini", 10)]
+    assert ag["creditBalance"] == fresh_balance

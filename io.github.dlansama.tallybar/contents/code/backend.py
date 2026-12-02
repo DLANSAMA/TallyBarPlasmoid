@@ -1451,8 +1451,15 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     # would otherwise overwrite the cache with an error card. Freeze the last good reading for
     # a short grace window off the cached snapshot loaded up top; beyond it the real error
     # resurfaces.
+    fresh_antigravity = providers["antigravity"]
     for _name in ("claude", "gemini", "codex", "antigravity"):
         providers[_name] = carry_forward_provider_last_good(providers[_name], cached_snapshot, _name)
+    # The Google One balance is fetched apart from the Antigravity cloud read, so one this
+    # refresh got stays on a frozen Antigravity reading.
+    # → tests/test_orchestrator_resilience.py::test_antigravity_freeze_keeps_this_refresh_credit_balance
+    fresh_balance = fresh_antigravity.get("creditBalance")
+    if providers["antigravity"] is not fresh_antigravity and isinstance(fresh_balance, dict):
+        providers["antigravity"]["creditBalance"] = fresh_balance
 
     # Grok Bot is carried the same way, off the reading the previous snapshot kept on the Grok
     # provider, then folded into it: all Grok usage shares one limit, so there is one Grok tab.
