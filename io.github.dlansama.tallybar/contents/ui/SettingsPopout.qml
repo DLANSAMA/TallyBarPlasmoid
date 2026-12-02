@@ -5,6 +5,7 @@
 import QtQuick
 import QtQuick.Layouts
 import org.kde.plasma.core as PlasmaCore
+import "components"
 import "lib/ui_helpers.js" as UIHelpers
 
 PlasmaCore.PopupPlasmaWindow {
@@ -31,9 +32,58 @@ PlasmaCore.PopupPlasmaWindow {
     height: settingsCard.implicitHeight + topPadding + bottomPadding
     visible: root.settingsDrawerOpen
 
+    // False until a key is used in this window: ActivateArea hides its focus ring until then,
+    // so the control focused on open doesn't look like a selected chip to a mouse user.
+    property bool keyNavigating: false
+
     onActiveChanged: {
         if (!active)
             root.settingsDrawerOpen = false;
+    }
+
+    onVisibleChanged: {
+        if (visible) {
+            settingsPopout.keyNavigating = false;
+            Qt.callLater(settingsPopout.focusFirstControl);
+        } else {
+            // Hand focus back to the control that opened Settings (the footer button when
+            // opened from the keyboard) so the next Tab continues from there.
+            const opener = root.settingsOpener;
+            root.settingsOpener = null;
+            if (opener)
+                opener.forceActiveFocus(Qt.OtherFocusReason);
+        }
+    }
+
+    function focusFirstControl() {
+        const first = closeSettingsMouse.nextItemInFocusChain(true);
+        if (settingsPopout.visible && first && first !== closeSettingsMouse)
+            first.forceActiveFocus(Qt.TabFocusReason);
+    }
+
+    function inColumn(item) {
+        for (let it = item; it; it = it.parent) {
+            if (it === settingsColumn)
+                return true;
+        }
+        return false;
+    }
+
+    // Scroll the card so the focused control is on screen (the card is height-capped).
+    function reveal(item) {
+        const view = settingsScroller;
+        const top = item.mapToItem(view.contentItem, 0, 0).y;
+        if (top < view.contentY)
+            view.contentY = Math.max(0, top - 8);
+        else if (top + item.height > view.contentY + view.height)
+            view.contentY = Math.min(Math.max(0, view.contentHeight - view.height), top + item.height - view.height + 8);
+    }
+
+    onActiveFocusItemChanged: {
+        const item = settingsPopout.activeFocusItem;
+        if (item && settingsPopout.inColumn(item)) {
+            settingsPopout.reveal(item);
+        }
     }
 
     mainItem: Item {
@@ -117,12 +167,13 @@ PlasmaCore.PopupPlasmaWindow {
                     verticalAlignment: Text.AlignVCenter
                     text: "×"
 
-                    MouseArea {
+                    ActivateArea {
                         id: closeSettingsMouse
+                        ringRadius: 5
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         hoverEnabled: true
-                        onClicked: root.settingsDrawerOpen = false
+                        onActivated: root.settingsDrawerOpen = false
                         Accessible.role: Accessible.Button
                         Accessible.name: i18n("Close settings")
                     }
@@ -174,12 +225,12 @@ PlasmaCore.PopupPlasmaWindow {
                             text: modelData.l
                         }
 
-                        MouseArea {
+                        ActivateArea {
                             id: pmMouse
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             hoverEnabled: true
-                            onClicked: root.configChangeRequested({
+                            onActivated: root.configChangeRequested({
                                 "panelDisplayMode": modelData.m
                             })
                             Accessible.role: Accessible.RadioButton
@@ -227,12 +278,12 @@ PlasmaCore.PopupPlasmaWindow {
                             text: modelData + "m"
                         }
 
-                        MouseArea {
+                        ActivateArea {
                             id: riMouse
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             hoverEnabled: true
-                            onClicked: root.selectRefreshInterval(Number(modelData))
+                            onActivated: root.selectRefreshInterval(Number(modelData))
                             Accessible.role: Accessible.RadioButton
                             Accessible.name: i18n("Refresh every %1 minutes", modelData)
                             Accessible.checked: parent.sel
@@ -280,13 +331,13 @@ PlasmaCore.PopupPlasmaWindow {
                             text: root.providerShortLabel(modelData)
                         }
 
-                        MouseArea {
+                        ActivateArea {
                             id: provMouse
                             anchors.fill: parent
                             hoverEnabled: true
                             // The protected last-on provider reads as non-deselectable.
                             cursorShape: (parent.act && root.providersValue().length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
-                            onClicked: root.toggleProvider(modelData)
+                            onActivated: root.toggleProvider(modelData)
                             Accessible.role: Accessible.CheckBox
                             Accessible.name: i18n("Show %1", root.providerShortLabel(modelData))
                             Accessible.checked: parent.act
@@ -332,13 +383,13 @@ PlasmaCore.PopupPlasmaWindow {
                             text: root.providerShortLabel(modelData)
                         }
 
-                        MouseArea {
+                        ActivateArea {
                             id: openMouse
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             // Clicking the chosen one again clears it.
-                            onClicked: root.configChangeRequested({
+                            onActivated: root.configChangeRequested({
                                 "defaultProvider": parent.act ? "" : modelData
                             })
                             Accessible.role: Accessible.RadioButton
@@ -389,12 +440,12 @@ PlasmaCore.PopupPlasmaWindow {
                             text: root.providerShortLabel(modelData)
                         }
 
-                        MouseArea {
+                        ActivateArea {
                             id: muteMouse
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.toggleMuted(modelData)
+                            onActivated: root.toggleMuted(modelData)
                             Accessible.role: Accessible.CheckBox
                             Accessible.name: i18n("Mute %1 alerts", root.providerShortLabel(modelData))
                             Accessible.checked: parent.act
@@ -441,13 +492,13 @@ PlasmaCore.PopupPlasmaWindow {
                         text: i18n("Test")
                     }
 
-                    MouseArea {
+                    ActivateArea {
                         id: testMouse
                         anchors.fill: parent
                         enabled: root.notificationsEnabledValue()
                         cursorShape: Qt.PointingHandCursor
                         hoverEnabled: true
-                        onClicked: root.testNotificationRequested()
+                        onActivated: root.testNotificationRequested()
                         Accessible.role: Accessible.Button
                         Accessible.name: i18n("Send a test notification")
                     }
@@ -485,10 +536,11 @@ PlasmaCore.PopupPlasmaWindow {
                         }
                     }
 
-                    MouseArea {
+                    ActivateArea {
                         anchors.fill: parent
+                        ringRadius: 11
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.configChangeRequested({
+                        onActivated: root.configChangeRequested({
                             "notificationsEnabled": !notifToggle.on
                         })
                         Accessible.role: Accessible.CheckBox
@@ -537,14 +589,14 @@ PlasmaCore.PopupPlasmaWindow {
                             text: modelData + "%"
                         }
 
-                        MouseArea {
+                        ActivateArea {
                             id: thMouse
                             anchors.fill: parent
                             hoverEnabled: true
                             enabled: root.notificationsEnabledValue()
                             // The protected last-on threshold reads as non-deselectable.
                             cursorShape: (parent.act && root.thresholdsValue().length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
-                            onClicked: root.toggleThreshold(modelData)
+                            onActivated: root.toggleThreshold(modelData)
                             Accessible.role: Accessible.CheckBox
                             Accessible.name: i18n("Alert at %1 percent usage", modelData)
                             Accessible.checked: parent.act
@@ -592,12 +644,12 @@ PlasmaCore.PopupPlasmaWindow {
                             text: modelData.l
                         }
 
-                        MouseArea {
+                        ActivateArea {
                             id: budgetMouse
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             hoverEnabled: true
-                            onClicked: {
+                            onActivated: {
                                 settingsPopout.budgetEditing = false;
                                 root.configChangeRequested({ "monthlyBudget": modelData.v });
                             }
@@ -636,12 +688,12 @@ PlasmaCore.PopupPlasmaWindow {
                         text: settingsPopout.budgetIsCustom ? ("$" + root.monthlyBudgetValue()) : i18n("Custom…")
                     }
 
-                    MouseArea {
+                    ActivateArea {
                         id: customChipMouse
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         hoverEnabled: true
-                        onClicked: {
+                        onActivated: {
                             settingsPopout.budgetEditing = true;
                             budgetField.text = settingsPopout.budgetIsCustom ? String(root.monthlyBudgetValue()) : "";
                             budgetField.forceActiveFocus();
@@ -756,10 +808,11 @@ PlasmaCore.PopupPlasmaWindow {
                         }
                     }
 
-                    MouseArea {
+                    ActivateArea {
                         anchors.fill: parent
+                        ringRadius: 11
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.configChangeRequested({
+                        onActivated: root.configChangeRequested({
                             "claudeSignInFallback": !signInToggle.on
                         })
                         Accessible.role: Accessible.CheckBox

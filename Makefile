@@ -182,6 +182,14 @@ render-baselines:
 	@$(MAKE) --no-print-directory _render OUTDIR=tests/render-baselines SOURCE="today=$(SHOT_DAY)"
 	@# Grok is a baseline only: `make screenshots` renders live usage and publishes it.
 	@$(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) provider=grok out=tests/render-baselines/widget-grok.png
+	@# Settings flyout, the same card after Tab + Right (the focus ring), and the panel icon
+	@# in each text mode.
+	@$(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) component=SettingsPopout out=tests/render-baselines/settings.png
+	@$(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) component=SettingsPopout keys=Tab,Right out=tests/render-baselines/settings-focus.png
+	@for mode in reset cost pace; do \
+	    $(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) component=CompactRepresentation panelMode=$$mode \
+	        out=tests/render-baselines/panel-$$mode.png || exit 1; \
+	done
 	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && python3 $(DEMO) cursors "$$tmp" $(CURSOR_PX) && \
 	$(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) component=CostPopout graphMode=day walk=hover \
 	    cursors="$$tmp" out=tests/render-baselines/cost-day-hover.png

@@ -38,6 +38,11 @@ Item {
     property bool hostExpanded: true
     property bool costDrawerOpen: false
     property bool settingsDrawerOpen: false
+    // The item that had keyboard focus when Settings opened; SettingsPopout refocuses it on close.
+    property Item settingsOpener: null
+    // Set by the host (the panel's right-click "Settings" action) to ask for the Settings view;
+    // answered with settingsRequestHandled once the popup is showing.
+    property bool settingsRequested: false
     property string costGraphMode: "week"
     readonly property real settingsWidth: 300
     // QML font.family takes a single family name (not a CSS fallback stack), so
@@ -92,6 +97,7 @@ Item {
 
     signal providerRequested(string provider)
     signal refreshRequested()
+    signal settingsRequestHandled()
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
     signal configChangeRequested(var changes)
@@ -938,8 +944,27 @@ Item {
 
     function toggleSettingsPopout() {
         root.costDrawerOpen = false;  // mutually exclusive with the cost flyout
+        if (!root.settingsDrawerOpen) {
+            const win = root.Window.window;
+            root.settingsOpener = win ? win.activeFocusItem : null;
+        }
         root.settingsDrawerOpen = !root.settingsDrawerOpen;
     }
+
+    function openRequestedSettings() {
+        if (!root.settingsRequested || !root.hostExpanded)
+            return;
+        root.settingsRequestHandled();
+        // Deferred: opening in the same turn as the expand anchors the flyout to a window
+        // that isn't mapped yet.
+        Qt.callLater(() => {
+            root.costDrawerOpen = false;
+            root.settingsDrawerOpen = true;
+        });
+    }
+
+    onSettingsRequestedChanged: root.openRequestedSettings()
+    Component.onCompleted: root.openRequestedSettings()
 
     // --- Settings config reads (with defaults matching backend.public_config) ---
     function configValue(key, fallback) {
@@ -1219,6 +1244,7 @@ Item {
 
     }
     onHostExpandedChanged: {
+        root.openRequestedSettings();
         if (!root.hostExpanded) {
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;

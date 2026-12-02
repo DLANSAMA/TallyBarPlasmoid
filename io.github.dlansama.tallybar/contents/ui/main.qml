@@ -15,6 +15,14 @@ PlasmoidItem {
             onTriggered: root.refresh()
         },
         PlasmaCore.Action {
+            text: i18n("Settings")
+            icon.name: "configure"
+            onTriggered: {
+                root.settingsRequested = true;
+                root.expanded = true;
+            }
+        },
+        PlasmaCore.Action {
             text: i18n("Unlock KWallet")
             icon.name: "kwalletmanager"
             visible: root.anyWalletBlocked()
@@ -26,6 +34,9 @@ PlasmoidItem {
     property string selectedProvider: "claude"
     property bool defaultProviderApplied: false
     property bool loading: false
+    // The panel menu's "Settings" asked for the Settings view; FullRepresentation clears it
+    // (settingsRequestHandled) once it has opened.
+    property bool settingsRequested: false
     property bool liveLoaded: false
     // Wall-clock (Date.now() ms) of the last SUCCESSFUL live refresh. Used to debounce the
     // refresh fired on every popup expand: actively opening/closing the widget must not burst
@@ -621,6 +632,10 @@ PlasmoidItem {
         loading: root.loading
         liveLoaded: root.liveLoaded
         lastError: root.lastError
+        settingsRequested: root.settingsRequested
+        onSettingsRequestHandled: () => {
+            root.settingsRequested = false;
+        }
         configSaving: root.configSaving
         configError: root.configError
         onProviderRequested: (provider) => {

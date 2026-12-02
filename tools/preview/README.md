@@ -55,6 +55,8 @@ Arguments (positional `key=value`, after `--`):
 | `out=`       | `shot.png`           | PNG destination                      |
 | `component=` | `FullRepresentation` | also accepts `CompactRepresentation` |
 | `provider=`  | `claude`             | which provider tab is selected       |
+| `panelMode=` | `percent`            | `CompactRepresentation`: `reset`, `cost` or `pace` shows the text value |
+| `keys=`      | none                 | `SettingsPopout`: keys pressed in the open flyout before the grab |
 | `scale=`     | `2`                  | pixel ratio the grab renders at      |
 | `today=`     | the real today       | day the fixture's week/month buckets are rebased onto (`make render-baselines` pins `SHOT_DAY`) |
 | `snapshot=`  | none (the fixture)   | absolute path of a backend snapshot to render as-is instead; `today=` is ignored |
@@ -135,8 +137,12 @@ non-obvious steps, both now handled in `screenshot.qml`:
   Plasma's translucent surface normally supplies one and does not exist offscreen —
   so a backdrop `Rectangle` is injected *into* the `mainItem` at a low `z`.
 
-**`SettingsPopout.qml` is not wired up for screenshots.** The same approach should
-work (it is the same `PopupPlasmaWindow` shape), but nothing publishes it today.
+**`SettingsPopout.qml` is screenshotted the same way** (`component=SettingsPopout`): the
+harness hosts it on `FullRepresentation` and opens it through `settingsDrawerOpen`.
+`keys=Tab,Right,...` presses keys in the open window first (Tab, Backtab, Left, Right,
+Space, Return, Escape), which is how the focus-ring baseline `settings-focus.png` is made;
+each `configChangeRequested` a key press triggers is printed. `CompactRepresentation` takes
+`panelMode=reset|cost|pace` for the panel's text modes (`panel-*.png`).
 
 **Window PLACEMENT still can't be verified offscreen.** KWin positions each flyout
 beside the widget; that needs a live session and a real grab (`spectacle -a`). The
@@ -146,9 +152,9 @@ screenshots capture card *contents* only.
 only registered inside Plasma, so it can't be loaded standalone either.
 
 **`i18n()` is undefined outside a Plasma applet.** It's a global the applet host
-injects; standalone, any code path that calls it logs a `ReferenceError` and
-returns undefined. `FullRepresentation` is unaffected in practice, but
-`CompactRepresentation` loses its text-mode label.
+injects, and a Plasma window brings it up. `screenshot.qml` creates a hidden one first so
+`CompactRepresentation` (which has no window of its own) can load; `harness.qml` does not,
+so `make preview COMPONENT=CompactRepresentation` still logs a `ReferenceError`.
 
 **Stubs that fail gracefully:** `org.kde.plasma.plasmoid` (all `Plasmoid.*`
 reads are undefined) and `org.kde.plasma.plasma5support` (`DataSource` fails to
