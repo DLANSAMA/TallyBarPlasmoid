@@ -332,6 +332,40 @@ def test_cold_start_placeholder_status_reads_as_fetching(tmp_path):
     assert msg == "Fetching usage data…"
 
 
+def test_first_run_hint_names_the_settings_control_for_never_worked_providers(tmp_path):
+    snap = _snapshot(gemini={"status": "missing-cookies", "limits": []},
+                     codex={"status": "ok"})
+    snap["diagnostics"] = {"neverWorked": ["gemini", "codex"]}
+    label = re.search(r'text: i18n\("(SHOW PROVIDERS)"\)',
+                      (REPO / "io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml").read_text()).group(1)
+    hint = f"Hide its tab in Settings under {label}."
+    gemini = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="gemini")[0]
+    assert gemini.endswith(hint) and gemini.index(hint) > 0
+    # healthy tab, and a provider that has worked before: no hint
+    assert hint not in _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="codex")[0]
+    snap["diagnostics"] = {"neverWorked": []}
+    assert hint not in _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="gemini")[0]
+
+
+def test_first_run_hint_also_shows_in_the_compact_strip_and_fits(tmp_path):
+    snap = _snapshot(claude={"status": "missing-cookies", "limits": []})
+    snap["diagnostics"] = {"neverWorked": ["claude"]}
+    msg, mode, mirror, scroller = _probe(
+        tmp_path, snap, ["item.emptyStateMessage()", "item.emptyStateMode()", "item.metricsBodyHeight()", _SCROLLER],
+        provider="claude")
+    assert mode == "compact" and msg.endswith("Hide its tab in Settings under SHOW PROVIDERS.")
+    assert scroller[0] is False, scroller
+    assert mirror == 50 + 32 + 40 + 8 + 127
+
+
+def test_first_run_hint_fits_the_full_empty_state(tmp_path):
+    snap = _snapshot(gemini={"status": "missing-cookies", "limits": []})
+    snap["diagnostics"] = {"neverWorked": ["gemini"]}
+    mirror, scroller = _probe(tmp_path, snap, ["item.metricsBodyHeight()", _SCROLLER], provider="gemini")
+    assert mirror == 174 + 52
+    assert scroller[0] is False and scroller[1] <= scroller[2], scroller
+
+
 def test_tabs_mark_every_bad_status_but_honour_mute(tmp_path):
     snap = _snapshot(gemini={"status": "api-empty"}, antigravity={"status": "missing-cookies"},
                      codex={"status": "partial"}, grok={"status": "not-running"})

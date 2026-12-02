@@ -303,10 +303,14 @@ def test_compute_notifications_skips_redundant_state_write(tmp_path, monkeypatch
 def _status_providers(claude_status="ok", codex_status="ok"):
     """Providers carrying only a status (no limit crossings) so the returned notifications
     are purely status-transition alerts."""
-    return {
-        "claude": {"label": "Claude", "status": claude_status, "limits": []},
-        "codex": {"label": "Codex", "status": codex_status, "limits": []},
-    }
+    def row(status):
+        return {"label": status, "status": status,
+                "limits": [{"label": "Session", "percent": 10}] if status == "ok" else []}
+    return {"claude": {**row(claude_status), "label": "Claude"}, "codex": {**row(codex_status), "label": "Codex"}}
+
+
+def _seed_ever_ok(path, *keys):
+    path.write_text(json.dumps({"fired": [], "everOk": list(keys)}))
 
 
 def test_status_notification_fires_once_on_ok_to_bad(tmp_path, monkeypatch):
@@ -325,6 +329,7 @@ def test_status_notification_fires_once_on_ok_to_bad(tmp_path, monkeypatch):
 
 def test_status_notification_no_refire_while_bad(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    _seed_ever_ok(tmp_path / "n.json", "claude")
     cfg = {"notificationsEnabled": True}
 
     assert len(backend.compute_notifications(_status_providers(claude_status="unauthorized"), cfg)) == 1
@@ -335,6 +340,7 @@ def test_status_notification_no_refire_while_bad(tmp_path, monkeypatch):
 
 def test_status_notification_refires_after_recovery(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    _seed_ever_ok(tmp_path / "n.json", "claude")
     cfg = {"notificationsEnabled": True}
 
     assert len(backend.compute_notifications(_status_providers(claude_status="wallet-locked"), cfg)) == 1
@@ -348,6 +354,7 @@ def test_status_notification_ambiguous_status_holds_armed_state(tmp_path, monkey
     # A status that is neither actionable-bad nor healthy (e.g. not-running) HOLDS the armed
     # state: neither fires nor re-arms, so a later return to a bad status does NOT refire.
     monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    _seed_ever_ok(tmp_path / "n.json", "claude")
     cfg = {"notificationsEnabled": True}
 
     assert len(backend.compute_notifications(_status_providers(claude_status="api-error"), cfg)) == 1
@@ -358,6 +365,7 @@ def test_status_notification_ambiguous_status_holds_armed_state(tmp_path, monkey
 def test_status_notification_fires_on_generic_error(tmp_path, monkeypatch):
     """Defensive backstop: status='error' also triggers status notifications."""
     monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    _seed_ever_ok(tmp_path / "n.json", "claude")
     cfg = {"notificationsEnabled": True}
     notifs = backend.compute_notifications(_status_providers(claude_status="error"), cfg)
     assert len(notifs) == 1
@@ -369,6 +377,7 @@ def test_status_notification_disabled_tracks_but_emits_nothing(tmp_path, monkeyp
     # Notifications off: no emit, but the armed-set still tracks the transition so a later
     # enable doesn't replay it (mirrors the usage/budget behaviour).
     monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    _seed_ever_ok(tmp_path / "n.json", "claude")
     assert backend.compute_notifications(_status_providers(claude_status="timeout"),
                                          {"notificationsEnabled": False}) == []
     assert backend.compute_notifications(_status_providers(claude_status="timeout"),
@@ -379,6 +388,7 @@ def test_status_keys_disjoint_from_usage_keys(tmp_path, monkeypatch):
     # A usage crossing AND a status transition in the same run must both fire without
     # colliding in the shared armed-set (namespaces "status|<prov>" vs "<prov>|<label>|t").
     monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    _seed_ever_ok(tmp_path / "n.json", "codex")
     cfg = {"notificationsEnabled": True, "notificationThresholds": [90]}
     providers = {
         "claude": {"label": "Claude", "status": "ok",
@@ -390,6 +400,53 @@ def test_status_keys_disjoint_from_usage_keys(tmp_path, monkeypatch):
     status = [n for n in out if n.get("status") == "unauthorized"]
     assert len(usage) == 1 and usage[0]["provider"] == "claude"
     assert len(status) == 1 and status[0]["provider"] == "codex"
+
+
+def test_status_alert_waits_for_a_first_good_reading(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", tmp_path / "snap.json")
+    cfg = {"notificationsEnabled": True}
+    # Never worked: broken from the start raises nothing, however often it is seen.
+    assert backend.compute_notifications(_status_providers(claude_status="missing-cookies"), cfg) == []
+    assert backend.compute_notifications(_status_providers(claude_status="api-error"), cfg) == []
+    assert backend.never_worked_providers(_status_providers(claude_status="api-error")) == ["claude"]
+    # One good reading, then a failure: alerts, and the provider leaves the never-worked list.
+    assert backend.compute_notifications(_status_providers(claude_status="ok"), cfg) == []
+    assert backend.never_worked_providers(_status_providers(claude_status="api-error")) == []
+    out = backend.compute_notifications(_status_providers(claude_status="unauthorized"), cfg)
+    assert [n["provider"] for n in out] == ["claude"]
+    # Usage-threshold alerts never depended on the set.
+    fresh = {"claude": {"label": "Claude", "status": "api-error",
+                        "limits": [{"label": "Session", "percent": 95}]}}
+    (tmp_path / "n.json").unlink()
+    assert any(n.get("threshold") == 90 for n in backend.compute_notifications(fresh, cfg))
+
+
+def test_stale_or_empty_ok_is_not_a_live_reading(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", tmp_path / "snap.json")
+    cfg = {"notificationsEnabled": True}
+    carried = {"claude": {"label": "Claude", "status": "ok",
+                          "limits": [{"label": "Session", "percent": 10, "stale": True}]}}
+    backend.compute_notifications(carried, cfg)
+    assert backend.never_worked_providers(carried) == ["claude"]
+
+
+def test_legacy_notify_state_seeds_ever_ok_from_snapshot_and_alerts(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", tmp_path / "snap.json")
+    cfg = {"notificationsEnabled": True}
+    (tmp_path / "n.json").write_text(json.dumps({"fired": ["status|gemini"]}))
+    (tmp_path / "snap.json").write_text(json.dumps(
+        {"providers": {"claude": _status_providers()["claude"]}}))
+    providers = {**_status_providers(claude_status="unauthorized"),
+                 "gemini": {"label": "Gemini", "status": "ok", "limits": []},
+                 "codex": {"label": "Codex", "status": "api-error", "limits": []}}
+    out = backend.compute_notifications(providers, cfg)
+    # claude worked per the snapshot -> alerts; codex never did -> silent.
+    assert [n["provider"] for n in out] == ["claude"]
+    state = json.loads((tmp_path / "n.json").read_text())
+    assert state["everOk"] == ["claude", "gemini"] and "status|gemini" not in state["fired"]
 
 
 # --- Monthly cost-budget alerts ---------------------------------------------
@@ -688,7 +745,7 @@ def test_main_passes_cost_timeout_to_notifications(tmp_path, monkeypatch, capsys
         return {"ok": True, "timestamp": "2026-09-22T12:00:00+00:00", "providers": {},
                 "diagnostics": {"cost_summary_timeout": True}, "config": {}}
 
-    def fake_notify(providers, config, cost_available=True):
+    def fake_notify(providers, config, cost_available=True, prior_providers=None):
         seen["cost_available"] = cost_available
         return []
 
@@ -708,3 +765,39 @@ def test_default_provider_is_a_validated_provider_key():
     assert backend.update_config_values({"defaultProvider": "nonsense"})["defaultProvider"] == "grok"  # ignored
     assert backend.update_config_values({"defaultProvider": ""})["defaultProvider"] == ""             # clears
     assert backend.public_config({"defaultProvider": "bogus"})["defaultProvider"] == ""
+
+
+def test_main_seeds_legacy_state_from_the_snapshot_cached_before_this_run(tmp_path, monkeypatch, capsys):
+    """main() overwrites the cache before the notification pass; the seed must still come from
+    the previous one, and the never-worked list must reach the output."""
+    import sys as _sys
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", tmp_path / "snap.json")
+    (tmp_path / "n.json").write_text(json.dumps({"fired": []}))
+    backend.save_snapshot({"providers": _status_providers(), "ok": True})
+    # codex stays ok so the fresh snapshot has live data and replaces the cache.
+    fresh = _status_providers(claude_status="unauthorized", codex_status="ok")
+
+    async def fake_build(args):
+        return {"ok": True, "timestamp": "2026-09-22T12:00:00+00:00", "providers": fresh,
+                "diagnostics": {}, "config": {"notificationsEnabled": True}}
+
+    monkeypatch.setattr(backend, "build_snapshot", fake_build)
+    monkeypatch.setattr(_sys, "argv", ["backend.py", "--once"])
+    assert backend.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "post_snapshot_error" not in out["diagnostics"]
+    assert [n["provider"] for n in out["notifications"]] == ["claude"]
+    assert out["diagnostics"]["neverWorked"] == []
+    assert json.loads((tmp_path / "snap.json").read_text())["providers"]["claude"]["status"] == "unauthorized"
+
+
+def test_ever_worked_set_is_kept_with_every_threshold_removed(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", tmp_path / "snap.json")
+    cfg = {"notificationsEnabled": True, "notificationThresholds": [200]}
+    assert backend.compute_notifications(_status_providers(), cfg) == []
+    assert backend.never_worked_providers(_status_providers(claude_status="api-error")) == []
+    # a never-worked provider with no stored set is still reported, not silently dropped
+    (tmp_path / "n.json").unlink()
+    assert backend.never_worked_providers(_status_providers(claude_status="api-error")) == ["claude"]

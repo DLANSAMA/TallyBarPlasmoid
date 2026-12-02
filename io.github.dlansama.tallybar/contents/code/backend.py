@@ -80,6 +80,7 @@ __all__ = [
     "collect_browser_sessions",
     "compute_local_cost_summaries",
     "compute_notifications",
+    "never_worked_providers",
     "cost_export",
     "default_provider",
     "enrich_ui_formatting",
@@ -296,23 +297,55 @@ def _is_weekly_limit(limit: dict[str, Any]) -> bool:
     return isinstance(wm, (int, float)) and int(wm) == 10080
 
 
-def _load_notify_state() -> set[str]:
-    """The set of (provider|label|threshold) crossings already notified. A crossing
-    stays 'fired' until usage drops back below the threshold (which removes it and
-    re-arms it) — so the user is alerted once per crossing, not every refresh."""
+def _load_notify_state() -> tuple[set[str], set[str] | None]:
+    """The notification state: the set of (provider|label|threshold) crossings already
+    notified, and the providers that have ever returned a live reading (None when the file
+    predates that set). A crossing stays 'fired' until usage drops back below the threshold
+    (which removes it and re-arms it) — so the user is alerted once per crossing, not every
+    refresh."""
     try:
         data = json.loads(NOTIFY_STATE_PATH.read_text(encoding="utf-8"))
-        fired = data.get("fired") if isinstance(data, dict) else None
-        return set(str(k) for k in fired) if isinstance(fired, list) else set()
     except Exception:
-        return set()
+        return set(), None
+    if not isinstance(data, dict):
+        return set(), None
+    fired = data.get("fired")
+    ever = data.get("everOk")
+    return (set(str(k) for k in fired) if isinstance(fired, list) else set(),
+            set(str(k) for k in ever) if isinstance(ever, list) else None)
 
 
-def _save_notify_state(fired: set[str]) -> None:
+def _save_notify_state(fired: set[str], ever_ok: set[str]) -> None:
     try:
-        _atomic_write_text(NOTIFY_STATE_PATH, json.dumps({"fired": sorted(fired)}))
+        _atomic_write_text(NOTIFY_STATE_PATH, json.dumps({"fired": sorted(fired), "everOk": sorted(ever_ok)}))
     except Exception:
         pass
+
+
+def _has_live_reading(provider: Any) -> bool:
+    """A healthy status carrying at least one fresh (not carried-forward) limit row."""
+    if not isinstance(provider, dict) or provider.get("status") != "ok" or provider.get("stale"):
+        return False
+    return any(isinstance(lim, dict) and not lim.get("stale") for lim in provider.get("limits") or [])
+
+
+def _ever_ok_seed(fired: set[str], prior_providers: Any = None) -> set[str]:
+    """Providers known to have worked before the notification state tracked it: those with
+    live data in the previous snapshot (``prior_providers``, else the cached one), plus those already alerted as broken (their armed
+    status key proves they once worked or were alerted on). Keeps an existing user's
+    currently-broken provider alerting after upgrade."""
+    cached = prior_providers if prior_providers is not None else load_snapshot().get("providers")
+    seeded = {k for k, p in cached.items() if _has_live_reading(p)} if isinstance(cached, dict) else set()
+    return seeded | {k.split("|", 1)[1] for k in fired if k.startswith("status|")}
+
+
+def never_worked_providers(providers: dict[str, Any], prior_providers: Any = None) -> list[str]:
+    """Providers in the snapshot that have never produced a live reading on this machine,
+    for the widget's first-run hint."""
+    fired, ever = _load_notify_state()
+    if ever is None:
+        ever = _ever_ok_seed(fired, prior_providers)
+    return sorted(k for k in providers if k not in ever and not _has_live_reading(providers[k]))
 
 
 def _status_notification(pkey: str, plabel: str, status: str, provider: dict[str, Any]) -> dict[str, Any]:
@@ -352,7 +385,8 @@ def _status_notification(pkey: str, plabel: str, status: str, provider: dict[str
 
 def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                           cost_available: bool = True,
-                          now: time.struct_time | None = None) -> list[dict[str, Any]]:
+                          now: time.struct_time | None = None,
+                          prior_providers: Any = None) -> list[dict[str, Any]]:
     """Detect usage-limit threshold crossings and return only the NEWLY-crossed ones
     (de-duped via NOTIFY_STATE_PATH so each crossing alerts once). The QML side fires
     these via notify-send. Returns [] when notifications are disabled — but still keeps
@@ -362,7 +396,10 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
     ``cost_available=False`` (the cost scan timed out or errored this run) HOLDS the
     budget armed-state untouched, exactly like a transiently-failed provider holds its
     usage keys: a missing costSummary reads as $0 month-to-date, and evaluating the budget
-    against that would re-arm every crossing and replay the alert on the next good run."""
+    against that would re-arm every crossing and replay the alert on the next good run.
+
+    ``prior_providers`` is the providers map of the snapshot cached BEFORE this run; a state
+    file without the ever-worked set is seeded from it (main() overwrites the cache first)."""
     enabled = config.get("notificationsEnabled", True) is not False
     raw_thresholds = config.get("notificationThresholds") or list(DEFAULT_NOTIFY_THRESHOLDS)
     if not isinstance(raw_thresholds, (list, tuple)):
@@ -370,9 +407,6 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
         # (before the main() tail guard) kill the whole refresh's stdout.
         raw_thresholds = list(DEFAULT_NOTIFY_THRESHOLDS)
     thresholds = sorted({int(t) for t in raw_thresholds if isinstance(t, (int, float)) and 0 < t <= 100})
-    if not thresholds:
-        return []
-
     import fcntl
     NOTIFY_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
     lock_path = NOTIFY_STATE_PATH.parent / ".notify.lock"
@@ -382,7 +416,15 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
         if not flock_with_timeout(lock_fd, 5.0):
             raise TimeoutError("could not acquire notify-state lock (another write in progress)")
         try:
-            previously_fired = _load_notify_state()
+            previously_fired, ever_ok_saved = _load_notify_state()
+            ever_ok: set[str] = (_ever_ok_seed(previously_fired, prior_providers) if ever_ok_saved is None
+                                 else set(ever_ok_saved))
+            if not thresholds:
+                # No alerts to raise, but the ever-worked set still has to be kept for the hint.
+                ever_ok |= {k for k, p in providers.items() if _has_live_reading(p)}
+                if ever_ok != ever_ok_saved:
+                    _save_notify_state(previously_fired, ever_ok)
+                return []
             # Seed from the persisted armed-set: a timed-out provider returns limits:[] and must
             # not re-arm its crossings.
             # → tests/test_features.py::test_compute_notifications_no_rearm_on_transient_provider_failure
@@ -406,6 +448,8 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
             for pkey, provider in providers.items():
                 if not isinstance(provider, dict):
                     continue
+                if _has_live_reading(provider):
+                    ever_ok.add(pkey)
                 if pkey in muted:
                     continue
                 plabel = str(provider.get("label") or pkey.title())
@@ -418,7 +462,10 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                 # not re-arm, or a provider that flaps error→not-running→error would refire.
                 status = str(provider.get("status") or "")
                 skey = f"status|{pkey}"
-                if status in _ACTIONABLE_BAD_STATUSES:
+                # A provider that has never worked here is not alerted about: a fresh install
+                # would otherwise open with a sign-in notification for every provider.
+                # → tests/test_features.py::test_status_alert_waits_for_a_first_good_reading
+                if status in _ACTIONABLE_BAD_STATUSES and pkey in ever_ok:
                     if skey not in previously_fired and enabled:
                         notifications.append(_status_notification(pkey, plabel, status, provider))
                     now_fired.add(skey)
@@ -575,8 +622,8 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                 elif projected < budget * _PROJECTED_REARM_RATIO:
                     now_fired.discard(proj_key)
                 # else (between the re-arm ratio and 100% of budget, or mtd >= budget): hold the current armed state.
-            if now_fired != previously_fired:
-                _save_notify_state(now_fired)
+            if now_fired != previously_fired or ever_ok != ever_ok_saved:
+                _save_notify_state(now_fired, ever_ok)
         finally:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
     return notifications
@@ -1609,7 +1656,9 @@ def main() -> int:
     # notification pass are enrichment: a failure in either must degrade to printing the
     # snapshot without them — never to empty stdout.
     try:
-        if _snapshot_has_live_data(snapshot) or not _snapshot_has_live_data(load_snapshot()):
+        prior_snapshot = load_snapshot()
+        prior_providers = prior_snapshot.get("providers")
+        if _snapshot_has_live_data(snapshot) or not _snapshot_has_live_data(prior_snapshot):
             save_snapshot(snapshot)
         # After the cache write, or the cold-start cacheLoader re-fires stale alerts.
         # → tests/test_features.py::test_main_saves_snapshot_before_attaching_notifications
@@ -1617,7 +1666,9 @@ def main() -> int:
         diags = diags_raw if isinstance(diags_raw, dict) else {}
         cost_ok = not (diags.get("cost_summary_timeout") or diags.get("cost_summary_error"))
         snapshot["notifications"] = compute_notifications(snapshot.get("providers") or {}, snapshot.get("config") or {},
-                                                          cost_available=cost_ok)
+                                                          cost_available=cost_ok, prior_providers=prior_providers)
+        diags["neverWorked"] = never_worked_providers(snapshot.get("providers") or {}, prior_providers)
+        snapshot["diagnostics"] = diags
     except (KeyboardInterrupt, SystemExit):
         raise
     except BaseException as exc:

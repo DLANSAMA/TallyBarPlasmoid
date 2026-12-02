@@ -543,14 +543,49 @@ Item {
     // (32 px and one 8 px gap) when the status has one.
     readonly property int emptyStateCompactMessageHeight: 50
     readonly property int emptyStateCompactButtonHeight: 40
+    readonly property int emptyStateCompactHintHeight: 32
+    // The first-run hint adds up to two more 12 px lines to the strip, and a blank line plus
+    // up to two 13 px lines to the full body.
+    readonly property int emptyStateFullHintHeight: 52
     function emptyStateCompactHeight() {
-        return root.emptyStateCompactMessageHeight
+        return root.emptyStateCompactMessageHeight + (root.emptyStateHint().length > 0 ? root.emptyStateCompactHintHeight : 0)
             + ((root.emptyStateShowsUnlock() || root.emptyStateShowsSignIn()) ? root.emptyStateCompactButtonHeight : 0);
     }
 
     // The empty-state message, enriched with a remediation hint per status. Falls
     // back to the provider message / generic "No usage data".
     function emptyStateMessage() {
+        const base = root.emptyStateBaseMessage();
+        const hint = root.emptyStateHint();
+        if (hint.length === 0)
+            return base;
+        return base + (root.emptyStateMode() === "compact" ? "\n" : "\n\n") + hint;
+    }
+
+    // First-run line under the message of a tab that has never worked. It names the Settings
+    // control through the same msgid SettingsPopout renders, so a translation keeps them equal.
+    function emptyStateHint() {
+        if (root.emptyStateMode() === "none" || !root.providerNeverWorked(root.selectedProvider)
+                || !root.statusIsBad(String(root.providerData().status || "")))
+            return "";
+        return i18n("Not using %1? Hide its tab in Settings under %2.", root.tabLabel(root.selectedProvider),
+                    i18n("SHOW PROVIDERS"));
+    }
+
+    // True while the provider has never returned a live reading on this machine (the backend
+    // keeps that list; a snapshot without it, e.g. the cold-start cache, claims nothing).
+    function providerNeverWorked(providerKey) {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const list = d && d.neverWorked;
+        if (!list)
+            return false;
+        for (let i = 0; i < list.length; ++i)
+            if (list[i] === providerKey)
+                return true;
+        return false;
+    }
+
+    function emptyStateBaseMessage() {
         // In the compact strip the degraded strip prints lastError, so the strip keeps the
         // provider's own status hint instead of repeating it.
         if (root.lastError.length > 0 && root.emptyStateMode() !== "compact")
@@ -1366,7 +1401,8 @@ Item {
             // Empty state. The "Unlock KWallet" / "Sign in" button needs ~44px more
             // than the bare message — keep this mirror in lockstep with the empty-state
             // ColumnLayout. (The two buttons are mutually exclusive by status, so one 44px add.)
-            return (root.emptyStateShowsUnlock() || root.emptyStateShowsSignIn()) ? 174 : 130;
+            return ((root.emptyStateShowsUnlock() || root.emptyStateShowsSignIn()) ? 174 : 130)
+                + (root.emptyStateHint().length > 0 ? root.emptyStateFullHintHeight : 0);
 
         let total = 0;
         for (let i = 0; i < parts.length; ++i)
