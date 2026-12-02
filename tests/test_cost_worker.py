@@ -452,3 +452,75 @@ async def test_a_run_finishing_as_the_refresh_starts_is_scanned_again(worker_stu
     outcome = await cost_worker.await_scan(handle, time.monotonic() + 20)
     spawned.append(handle.proc)
     assert outcome.finished and outcome.result["runId"] != "old"
+
+
+# --- a finished run the refresh's own scan did not replace; a worker killed mid-scan ---------
+
+def _finished_run(started_ago, claude=None):
+    claude = {"cost30d": 3.25} if claude is None else claude
+    started = time.time() - started_ago
+    cost_worker.COST_SCAN_RESULT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    cost_worker.COST_SCAN_RESULT_PATH.write_text(json.dumps({
+        "runId": "finished-run", "startedAt": started, "finishedAt": started + 5,
+        "summaries": {"claude": claude}, "pending": [], "errors": {}, "incomplete": False}))
+    return started
+
+
+@pytest.mark.real_clock("the worker process stamps its result with the real clock")
+@pytest.mark.asyncio
+async def test_a_finished_run_is_used_when_the_new_scan_outlasts_the_refresh(
+        worker_stub, transcript, spawned):
+    started = _finished_run(60)
+    res = await _build(timeout=0.8)
+    claude = res["providers"]["claude"]["costSummary"]
+    assert claude["cost30d"] == 3.25 and claude["stale"] is True
+    assert backend._parse_iso_utc(claude["staleAsOf"]).timestamp() == pytest.approx(started, abs=1)
+    assert res["diagnostics"]["cost_scan_running"] is True
+    worker_stub.touch()
+    assert spawned[0].wait(timeout=10) == 0
+
+
+@pytest.mark.real_clock("the worker process stamps its result with the real clock")
+@pytest.mark.asyncio
+async def test_a_newer_cached_cost_beats_the_finished_run(worker_stub, transcript, spawned):
+    _finished_run(60)
+    res = await _build(timeout=0.8, cached=_cached_with_cost())
+    assert res["providers"]["claude"]["costSummary"]["cost30d"] == 12.5
+    worker_stub.touch()
+    assert spawned[0].wait(timeout=10) == 0
+
+
+@pytest.mark.real_clock("the worker process stamps its result with the real clock")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age", ["yesterday", "seven-hours"])
+async def test_an_old_finished_run_is_not_used(worker_stub, transcript, spawned, age):
+    midnight = dt.datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    ago = (time.time() - midnight.timestamp() + 60) if age == "yesterday" else 7 * 3600
+    _finished_run(ago)
+    res = await _build(timeout=0.8)
+    assert "costSummary" not in res["providers"]["claude"]
+    worker_stub.touch()
+    assert spawned[0].wait(timeout=10) == 0
+
+
+@pytest.mark.real_clock("the worker process stamps its result with the real clock")
+@pytest.mark.asyncio
+async def test_a_worker_killed_mid_scan_still_applies_its_finished_providers(monkeypatch, spawned):
+    code = textwrap.dedent('''
+        import json, pathlib, time
+        path = pathlib.Path.home() / ".tallybar" / "cost_scan_result.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "runId": "partial", "startedAt": time.time(), "finishedAt": None,
+            "summaries": {"codex": {"cost30d": 7.0}},
+            "pending": ["gemini", "grok", "antigravity", "claude"],
+            "errors": {}, "incomplete": False}))
+        raise SystemExit(2)
+    ''')
+    monkeypatch.setattr(cost_worker, "worker_command", lambda: [sys.executable, "-c", code])
+    res = await _build(timeout=8.0, cached=_cached_with_cost())
+    assert res["providers"]["codex"]["costSummary"] == {"cost30d": 7.0}
+    assert "status 2" in res["diagnostics"]["cost_summary_error"]
+    assert res["providers"]["claude"]["costSummary"]["stale"] is True
+    assert "cost_scan_running" not in res["diagnostics"]
+    assert "cost_summary_timeout" not in res["diagnostics"]

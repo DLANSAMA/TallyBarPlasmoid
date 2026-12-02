@@ -31,9 +31,9 @@ from io_helpers import atomic_write_text
 COST_SCAN_HARD_SECONDS = 240
 # Past the cooperative deadline a scan stuck in a syscall is ended by SIGALRM.
 _ALARM_GRACE_SECONDS = 30
-# Small histories first, so a cold scan publishes most providers before the large Claude walk.
 # Exit status of a worker whose filesystem cannot flock: the backend scans in-process instead.
 EXIT_CANNOT_LOCK = 3
+# Small histories first, so a cold scan publishes most providers before the large Claude walk.
 COST_SCAN_ORDER = ("codex", "gemini", "grok", "antigravity", "claude")
 COST_SCAN_LOCK_PATH = Path.home() / ".tallybar" / "cost_scan.lock"
 COST_SCAN_RESULT_PATH = Path.home() / ".tallybar" / "cost_scan_result.json"
@@ -169,11 +169,15 @@ def read_result() -> dict[str, Any] | None:
 
 class ScanHandle:
     """One refresh's claim on a scan: the worker it spawned and the finished run it started
-    from. A run counts as this refresh's only when it is finished and not that one."""
+    from (``baseline`` its id, ``baseline_doc`` the whole document, kept because the new
+    worker overwrites the file). A run counts as this refresh's only when it is finished and
+    not that one; the backend falls back to ``baseline_doc`` when the new scan outlasts it."""
 
-    def __init__(self, proc: subprocess.Popen[bytes], baseline: str | None) -> None:
+    def __init__(self, proc: subprocess.Popen[bytes], baseline: str | None,
+                 baseline_doc: dict[str, Any] | None = None) -> None:
         self.proc = proc
         self.baseline = baseline
+        self.baseline_doc = baseline_doc
 
 
 class ScanOutcome:
@@ -201,14 +205,15 @@ def start_scan() -> ScanHandle:
     and a worker holding the pipe would keep it open. HOME is passed explicitly because the
     test harness redirects ``Path.home()`` in-process only."""
     current = read_result()
-    baseline = current["runId"] if current and current.get("finishedAt") is not None else None
+    finished = current if current and current.get("finishedAt") is not None else None
+    baseline = finished["runId"] if finished else None
     proc = subprocess.Popen(
         worker_command(),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True, close_fds=True,
         env={**os.environ, "HOME": str(Path.home())},
     )
-    return ScanHandle(proc, baseline)
+    return ScanHandle(proc, baseline, finished)
 
 
 def _usable(handle: ScanHandle) -> ScanOutcome | None:

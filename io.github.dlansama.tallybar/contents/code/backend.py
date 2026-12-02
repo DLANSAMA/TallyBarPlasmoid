@@ -748,6 +748,53 @@ def carry_forward_cost_summaries(providers: dict[str, Any], cached: Any,
         target["costSummary"] = summary
 
 
+def fill_cost_from_finished_run(providers: dict[str, Any], doc: Any, names: Any,
+                                cached: Any) -> set[str]:
+    """Fill ``names`` that have no ``costSummary`` from ``doc``, a finished scan run that the
+    current refresh's own scan did not replace (it timed out first), flagged ``stale`` with
+    the run's start as ``staleAsOf``. Same limits as the carry (under six hours old, same local
+    calendar day), and a cached summary whose origin is newer than the run wins. Returns the
+    names filled."""
+    filled: set[str] = set()
+    if not isinstance(doc, dict) or not isinstance(doc.get("summaries"), dict):
+        return filled
+    started = doc.get("startedAt")
+    if isinstance(started, bool) or not isinstance(started, (int, float)) or not math.isfinite(started):
+        return filled
+    if not 0 <= time.time() - started <= _COST_CARRY_MAX_SECONDS:
+        return filled
+    started_dt = dt.datetime.fromtimestamp(started, dt.timezone.utc)
+    if started_dt.astimezone().date() != dt.datetime.now().astimezone().date():
+        return filled
+    stamp = started_dt.astimezone().isoformat(timespec="seconds")
+    errors: dict[str, Any] = doc["errors"] if isinstance(doc.get("errors"), dict) else {}
+    cached_providers = cached.get("providers") if isinstance(cached, dict) else None
+    for name in names:
+        summary = doc["summaries"].get(name)
+        if not isinstance(summary, dict) or name in errors:
+            continue
+        target = providers.get(name)
+        if isinstance(target, dict) and isinstance(target.get("costSummary"), dict):
+            continue
+        entry = cached_providers.get(name) if isinstance(cached_providers, dict) else None
+        if isinstance(entry, dict) and isinstance(entry.get("costSummary"), dict):
+            origin = _stale_origin(cached, entry["costSummary"])
+            origin_dt = _parse_iso_utc(origin[0]) if origin else None
+            if origin_dt is not None and origin_dt > started_dt:
+                continue
+        if not isinstance(target, dict):
+            label = entry.get("label") if isinstance(entry, dict) else None
+            source = entry.get("source") if isinstance(entry, dict) else None
+            target = providers[name] = default_provider(
+                str(label or name.title()), str(source or name))
+        filled_summary = copy.deepcopy(summary)
+        filled_summary["stale"] = True
+        filled_summary["staleAsOf"] = stamp
+        target["costSummary"] = filled_summary
+        filled.add(name)
+    return filled
+
+
 def carry_forward_partial_antigravity_lanes(provider: dict[str, Any],
                                             cached: Any,
                                             *, max_stale_seconds: int = 900) -> dict[str, Any]:
@@ -1081,8 +1128,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         outcome = await cost_worker.await_scan(handle, cost_scan_start + args.timeout)
         if not outcome.cannot_lock:
             return outcome, None
-        # A filesystem that cannot flock scans in-process, as it did before the worker, and
-        # starts as soon as the worker gives up so it still overlaps the provider fetches.
+        # A filesystem that cannot flock scans in-process, started as soon as the worker gives
+        # up so it still overlaps the provider fetches.
         # → tests/test_cost_worker.py::test_a_filesystem_that_cannot_lock_scans_in_process
         diagnostics["cost_scan_worker_error"] = outcome.worker_error
         remaining = max(0.1, cost_scan_start + args.timeout - time.monotonic())
@@ -1451,14 +1498,15 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 if doc.get("errors"):
                     raw_summaries["_errors"] = doc["errors"]
                 if outcome.worker_error:
-                    raise RuntimeError(outcome.worker_error)
+                    raw_summaries["_errors"] = {
+                        "worker": outcome.worker_error, **(raw_summaries.get("_errors") or {})}
                 if outcome.finished:
                     pending = {str(n) for n in doc.get("pending") or []}
                 else:
                     pending = set(cost_worker.COST_SCAN_ORDER) - set(raw_summaries)
                 # A worker that crashed (recorded under "worker") will not resume: that is an
                 # error, not a scan still running.
-                if not outcome.complete and "worker" not in (doc.get("errors") or {}):
+                if not outcome.complete and "worker" not in (raw_summaries.get("_errors") or {}):
                     diagnostics["cost_scan_running"] = True
                     diagnostics["cost_summary_timeout"] = True
         else:
@@ -1477,6 +1525,9 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 "; ".join(f"{k}: {v}" for k, v in scan_errors.items()))[:160]
             carry |= {str(k) for k in scan_errors}
         if carry:
+            if scan_handle is not None and not outcome.cannot_lock:
+                carry -= fill_cost_from_finished_run(
+                    providers, scan_handle.baseline_doc, carry, cached_snapshot)
             carry_forward_cost_summaries(providers, cached_snapshot, carry)
     except (TimeoutError, asyncio.TimeoutError):
         diagnostics["cost_summary_timeout"] = True
