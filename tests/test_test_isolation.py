@@ -31,7 +31,8 @@ def test_state_paths_point_into_the_test_home(tmp_path):
 
 class TestBetweenTests:
     @pytest.fixture(scope="class")
-    def resting(self):
+    @classmethod
+    def resting(cls):
         # Class scope is set up before the per-test isolation fixture, so this sees what
         # the previous test's teardown left behind.
         import backend  # noqa: F401

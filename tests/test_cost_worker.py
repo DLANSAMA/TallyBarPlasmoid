@@ -298,6 +298,7 @@ async def test_timeout_carries_the_stale_cost_and_leaves_the_worker_running(work
     assert "cost_summary_timeout" not in nxt["diagnostics"]
 
 
+@pytest.mark.real_clock("the worker process stamps its result with the real clock")
 @pytest.mark.asyncio
 async def test_finished_providers_apply_while_another_is_pending(worker_stub, transcript, spawned, monkeypatch):
     monkeypatch.setenv("STUB_CANNED_CODEX", json.dumps({"cost30d": 7.0}))
