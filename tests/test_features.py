@@ -801,3 +801,13 @@ def test_ever_worked_set_is_kept_with_every_threshold_removed(tmp_path, monkeypa
     # a never-worked provider with no stored set is still reported, not silently dropped
     (tmp_path / "n.json").unlink()
     assert backend.never_worked_providers(_status_providers(claude_status="api-error")) == ["claude"]
+
+
+def test_default_provider_hidden_tab_falls_back_to_first_enabled_and_keeps_stored_value():
+    backend.update_config_values({"providers": ["codex", "claude"], "defaultProvider": "gemini"})
+    assert backend.public_config(backend.load_config())["defaultProvider"] == "codex"
+    assert backend.load_config()["defaultProvider"] == "gemini"
+    backend.update_config_values({"providers": ["codex", "claude", "gemini"]})
+    assert backend.public_config(backend.load_config())["defaultProvider"] == "gemini"
+    assert backend.public_config({"providers": ["claude"], "defaultProvider": "codex"})["defaultProvider"] == "claude"
+    assert backend.public_config({"providers": ["claude"]})["defaultProvider"] == ""

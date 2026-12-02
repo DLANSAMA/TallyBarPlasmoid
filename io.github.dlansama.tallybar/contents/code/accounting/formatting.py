@@ -113,5 +113,5 @@ def _currency_symbol(unit: str) -> str:
 def _money_text(value: float, unit: str) -> str:
     symbol = _currency_symbol(unit)
     if symbol == "$":
-        return f"$ {value:.2f}"
+        return f"${value:.2f}"
     return f"{symbol} {value:.2f}"

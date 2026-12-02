@@ -42,6 +42,9 @@ Notable changes to TallyBar. Format follows
   show.
 
 ### Changed
+- Dollar amounts are written the same way everywhere, with no space after the sign
+  (`$1,776.91`, `$559`, `$9.5K`).
+- The cost flyout notes that its figures are estimates at list prices, not a bill.
 - Grok and Grok Bot are one tab. All Grok products share a single weekly limit, so
   two tabs could show two different numbers for it. The Grok tab shows xAI's weekly
   bar with the week's split by product under it (for example "Grok Bot 53% · Grok
@@ -78,6 +81,9 @@ Notable changes to TallyBar. Format follows
   and kept aside as `.corrupt`.
 
 ### Fixed
+- **Opens on** names a hidden tab no more: when the saved choice is not an enabled
+  provider, the widget opens on the first enabled one, and Settings shows that tab. The
+  saved choice is kept, so enabling the provider again restores it.
 - Claude cost left out the advisor model's tokens. A turn that consults an advisor reports
   that usage apart from its own, and TallyBar now counts it under the advisor's model at
   that model's rates, cache reads and writes included. The first refreshes after the

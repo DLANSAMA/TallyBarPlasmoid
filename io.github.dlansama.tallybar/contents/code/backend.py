@@ -262,16 +262,26 @@ def _enabled_providers(config: dict[str, Any]) -> list[str]:
     return enabled or list(PROVIDER_ORDER)
 
 
+def _effective_default_provider(config: dict[str, Any], enabled: list[str]) -> str:
+    """The tab the widget opens on: the saved choice, or the first enabled tab when the saved
+    one is hidden. The stored value is untouched, so re-enabling its provider restores it."""
+    saved = config.get("defaultProvider")
+    if saved not in PROVIDER_ORDER:
+        return ""
+    return saved if saved in enabled else enabled[0]
+
+
 def public_config(config: dict[str, Any]) -> dict[str, Any]:
+    enabled = _enabled_providers(config)
     return {
         "path": str(CONFIG_PATH),
-        "providers": _enabled_providers(config),
+        "providers": enabled,
         "refreshIntervalMinutes": config.get("refreshIntervalMinutes"),
         "notificationsEnabled": config.get("notificationsEnabled", True),
         "notificationThresholds": config.get("notificationThresholds", list(DEFAULT_NOTIFY_THRESHOLDS)),
         "panelDisplayMode": config.get("panelDisplayMode", "percent"),
         "monthlyBudget": config.get("monthlyBudget", 0),
-        "defaultProvider": config.get("defaultProvider") if config.get("defaultProvider") in PROVIDER_ORDER else "",
+        "defaultProvider": _effective_default_provider(config, enabled),
         "claudeSignInFallback": config.get("claudeSignInFallback") is True,
         # Per-provider mute. A muted provider is dropped from the panel's
         # attention/badge logic and from desktop notifications, but stays visible in the popup.

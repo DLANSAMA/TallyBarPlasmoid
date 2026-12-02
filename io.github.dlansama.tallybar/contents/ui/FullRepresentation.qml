@@ -67,6 +67,8 @@ Item {
     readonly property int costTypeRowHeight: 16
     // Header + tabs + chart + the three Today/7d/30d rows.
     readonly property int costDrawerBaseHeight: 360
+    // The estimate note under the footer: its height plus the column spacing (10) above it.
+    readonly property int costEstimateNoteHeight: 14
     // "BY TYPE": separator (3 top margin + 1 + 5 spacing) plus the header.
     readonly property int costTypeSeparatorHeight: 9
     readonly property int costTypeHeaderHeight: 19
@@ -81,7 +83,7 @@ Item {
 
     function drawerHeightFor() {
         const cost = root.costSummary() || ({});
-        let h = root.costDrawerBaseHeight;
+        let h = root.costDrawerBaseHeight + root.costEstimateNoteHeight + 10;
         if (Number(cost.burnRatePerDay || 0) > 0)
             h += root.costBurnRowHeight + root.costFooterSpacing;
         const types = root.costTypeRows(root.costTypePeriod()).length;
@@ -695,11 +697,6 @@ Item {
             return false;
 
         return String(cost.today || cost.sessionLine || cost.last30Days || cost.monthLine || "").trim().length > 0;
-    }
-
-    // Render "$188" as "$ 188".
-    function menuMoneySpacing(text) {
-        return UIHelpers.menuMoneySpacing(text);
     }
 
     function normalizedCostLine(value, label) {

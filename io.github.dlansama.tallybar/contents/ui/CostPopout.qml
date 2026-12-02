@@ -935,6 +935,17 @@ epsilon: 0.01
 
             }
 
+            Text {
+                Layout.fillWidth: true
+                Layout.preferredHeight: root.costEstimateNoteHeight  // mirrored in drawerHeightFor()
+                color: root.mutedTextColor(0.5)
+                elide: Text.ElideRight
+                font.family: root.uiFont
+                font.pixelSize: 10
+                textFormat: Text.PlainText
+                text: i18n("Estimates at list prices, not a bill")
+            }
+
         }
 
     }

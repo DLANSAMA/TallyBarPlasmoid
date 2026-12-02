@@ -2191,7 +2191,7 @@ def test_grok_bot_on_demand_row(tmp_path):
     snap = {"grokbot": res}
     enrich_ui_formatting(snap)
     assert od["isExtraUsage"] is True and res["limits"][0]["isExtraUsage"] is False
-    assert snap["grokbot"]["formattedExtraUsageDetail"] == "This month: $ 2.50 / $ 50.00"
+    assert snap["grokbot"]["formattedExtraUsageDetail"] == "This month: $2.50 / $50.00"
     assert [c["url"] for c in http.calls] == [grok_bot.GROK_BOT_USAGE_URL, grok_bot.GROK_BOT_PERIOD_URL]
 
 

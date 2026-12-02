@@ -76,15 +76,10 @@ def test_status_is_bad():
     assert _run_js_fn("statusIsBad", "") is False
 
 
-def test_menu_money_spacing():
-    assert _run_js_fn("menuMoneySpacing", "$188") == "$ 188"
-    assert _run_js_fn("menuMoneySpacing", "No dollar") == "No dollar"
-
-
 def test_normalized_cost_line():
-    assert _run_js_fn("normalizedCostLine", "$10 today", "Today") == "Today: $ 10"
-    assert _run_js_fn("normalizedCostLine", "$50 last 30 days", "Last 30 days") == "Last 30 days: $ 50"
-    assert _run_js_fn("normalizedCostLine", "Today: $5", "Today") == "Today: $ 5"
+    assert _run_js_fn("normalizedCostLine", "$10 today", "Today") == "Today: $10"
+    assert _run_js_fn("normalizedCostLine", "$50 last 30 days", "Last 30 days") == "Last 30 days: $50"
+    assert _run_js_fn("normalizedCostLine", "Today: $5", "Today") == "Today: $5"
 
 
 def test_compact_usd():
