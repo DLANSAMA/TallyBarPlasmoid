@@ -715,16 +715,22 @@ def cache_is_current() -> bool:
 
 
 _MAX_CATALOG_AGE_DAYS = 36500.0
+_FUTURE_STAMP_TOLERANCE_DAYS = 1.0
 
 
 def _age_days(fetched_at: Any) -> float | None:
-    """Days since a fetch timestamp; None for anything that is not a plausible past time."""
+    """Days since a fetch timestamp; None for anything that is not a plausible past time. A
+    stamp more than a day ahead of the clock is corrupt or from a skewed clock: read as fresh it
+    would never expire, so it counts as no cache and is fetched again.
+    → tests/test_backend.py::test_future_catalog_stamp_is_not_a_fresh_catalog"""
     if isinstance(fetched_at, bool) or not isinstance(fetched_at, (int, float)):
         return None
     if not math.isfinite(fetched_at):
         return None
     age = (time.time() - fetched_at) / 86400.0
-    return max(0.0, age) if age <= _MAX_CATALOG_AGE_DAYS else None
+    if age < -_FUTURE_STAMP_TOLERANCE_DAYS or age > _MAX_CATALOG_AGE_DAYS:
+        return None
+    return max(0.0, age)
 
 
 def catalog_age_days() -> float | None:
