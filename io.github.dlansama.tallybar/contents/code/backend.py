@@ -1447,10 +1447,11 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 )
 
     # Bounded last-known-good carry-forward for the network providers. A transient blip
-    # (Cloudflare challenge / one-off timeout) on Claude/Gemini/Codex/Grok Bot would otherwise
-    # overwrite the cache with an error card. Freeze the last good reading for a short grace
-    # window off the cached snapshot loaded up top; beyond it the real error resurfaces.
-    for _name in ("claude", "gemini", "codex"):
+    # (Cloudflare challenge / one-off timeout) on Claude/Gemini/Codex/Antigravity/Grok Bot
+    # would otherwise overwrite the cache with an error card. Freeze the last good reading for
+    # a short grace window off the cached snapshot loaded up top; beyond it the real error
+    # resurfaces.
+    for _name in ("claude", "gemini", "codex", "antigravity"):
         providers[_name] = carry_forward_provider_last_good(providers[_name], cached_snapshot, _name)
 
     # Grok Bot is carried the same way, off the reading the previous snapshot kept on the Grok

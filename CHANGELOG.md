@@ -99,6 +99,8 @@ Notable changes to TallyBar. Format follows
 - Codex and Antigravity say what to do when the tool is missing or signed out: install the
   Codex CLI, run `codex login`, or open Antigravity and sign in, instead of "Codex isn't
   running" or a raw error.
+- Antigravity keeps its last reading through a brief cloud outage (a 15-minute grace, like
+  Claude, Gemini and Codex) instead of switching to an error card on one failed refresh.
 - Without PyGObject, Chrome sign-ins cannot be decrypted. The Claude and Gemini tabs now
   say to install it (python-gobject, python3-gi or python3-gobject) instead of asking you
   to sign in again, and no sign-in notification fires.
