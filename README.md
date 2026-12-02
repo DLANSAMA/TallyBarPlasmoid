@@ -74,12 +74,24 @@ providers together.
 - **KDE Plasma 6.0** or newer
 - **Python 3.11** or newer — the backend uses `asyncio.TaskGroup` and
   `asyncio.timeout`, both new in 3.11
-- Nothing else. The backend is standard-library only: no pip install, no
-  virtualenv, no daemon.
+- **PyGObject** (`python-gobject` on Arch, `python3-gi` on Debian/Ubuntu,
+  `python3-gobject` on Fedora), for the KWallet D-Bus call that fetches the
+  Chromium cookie key. The backend itself is standard-library only: no pip
+  install, no virtualenv, no daemon.
 
 Optional, per provider: KWallet for decrypting Chromium-family cookies, and
 whichever CLIs and desktop apps you actually use. Every provider is independent — a
 missing one shows a one-line message in its tab, never an error dialog.
+
+System tools the backend calls, and what breaks without each:
+
+| Tool | Used for | Without it |
+|---|---|---|
+| PyGObject | Reading the cookie key from KWallet | Claude and Gemini show "PyGObject isn't installed"; Chromium-family cookies stay encrypted (Firefox cookies still work) |
+| OpenSSL (`libcrypto`) | Decrypting Chromium-family cookies | Those cookies are unreadable and the tab reads "sign in" (not the PyGObject message); Firefox cookies still work |
+| `notify-send` (libnotify) | Desktop alerts for limits and sign-in problems | No alerts; the widget itself is unaffected |
+| `busctl` (systemd) | Detecting a locked screen | Background refreshes keep running while the screen is locked |
+| `lsof` | Finding Antigravity's listening port when `psutil` is absent | Falls back to reading `/proc`; only matters if that also finds nothing ("no listening API port") |
 
 ## Install
 
@@ -195,6 +207,7 @@ Each provider fails on its own, and its tab says why:
 |---|---|---|
 | `Sign in to claude.ai in Chrome (Default), then refresh.` | No session cookie for that site in the named browser profile | Press the sign-in button, sign in, then refresh |
 | `No supported browser profiles found — …` | No Chrome, Chromium, Brave, Edge or Firefox profile on this machine | Sign in to the site in one of those browsers |
+| `PyGObject isn't installed, so TallyBar can't decrypt your browser's cookies. …` | You are signed in, but Python lacks the `gi` module needed to fetch the cookie key | Install `python-gobject` (Arch), `python3-gi` (Debian/Ubuntu) or `python3-gobject` (Fedora), then refresh |
 | `KWallet is locked. Unlock it to read this provider's session cookies.` | The cookie key is in a locked wallet; a background refresh never prompts for it | Press **Unlock KWallet** in the tab or the right-click menu |
 | `API rejected session cookies (401)`, `Google session signed out — …` | The browser session has expired | Sign in again in the browser, then refresh |
 | `Claude Code sign-in expired; open Claude Code to renew it` | The sign-in fallback's token has lapsed | Open Claude Code, or sign in to claude.ai in a browser |

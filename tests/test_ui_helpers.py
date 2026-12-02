@@ -134,6 +134,7 @@ def test_usage_limits_drops_extra_usage_rows():
     ({"status": "ok", "limits": [{"percent": 89.9}]}, False, False),
     ({"status": "unauthorized", "limits": []}, False, True),                             # actionable status
     ({"status": "wallet-state-unknown", "limits": []}, False, True),
+    ({"status": "missing-dependency", "limits": []}, False, True),
     ({"status": "timeout", "limits": []}, False, False),                                 # transient: no flap
     ({"status": "unauthorized", "limits": [{"percent": 99}]}, True, False),              # muted never
     (None, False, False),

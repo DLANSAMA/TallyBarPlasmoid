@@ -611,6 +611,8 @@ Item {
             return i18n("KWallet is locked. Unlock it to read this provider's session cookies.");
         if (status === "wallet-state-unknown")
             return i18n("KWallet state couldn't be checked. Unlock it and refresh to read this provider's session cookies.");
+        if (status === "missing-dependency")
+            return i18n("PyGObject isn't installed, so TallyBar can't decrypt your browser's cookies. Install python-gobject (Arch), python3-gi (Debian/Ubuntu) or python3-gobject (Fedora), then refresh.");
         if (status === "missing-cookies")
             return root.cookieHint();
         // "missing-cli" carries its own install advice; "not-running" is the generic per-provider hint.

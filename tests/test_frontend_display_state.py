@@ -79,7 +79,7 @@ def test_compact_usd_applies_thresholds_after_rounding(value, expected):
 
 # ---- one bad-status set ----------------------------------------------------------------
 
-BAD = ["missing-cookies", "missing-cli", "unauthorized", "api-error", "api-empty", "partial", "error",
+BAD = ["missing-cookies", "missing-dependency", "missing-cli", "unauthorized", "api-error", "api-empty", "partial", "error",
        "timeout", "wallet-locked", "wallet-state-unknown", "not-running", "no-port", "missing-oauth",
        "oauth-expired", "oauth-unavailable"]
 
@@ -375,6 +375,16 @@ def test_tabs_mark_every_bad_status_but_honour_mute(tmp_path):
     assert flags == [True, True, True, False, False]
     snap = _snapshot(claude={"status": "missing-cli"})
     assert _probe(tmp_path, snap, ["item.tabStatusBad('claude')"]) == [True]
+
+
+def test_missing_dependency_names_the_package_and_offers_no_sign_in(tmp_path):
+    snap = _snapshot(claude={"status": "missing-dependency", "limits": []})
+    msg, sign_in, unlock, bad = _probe(
+        tmp_path, snap,
+        ["item.emptyStateMessage()", "item.emptyStateShowsSignIn()", "item.emptyStateShowsUnlock()",
+         "item.tabStatusBad('claude')"], provider="claude")
+    assert "python-gobject" in msg and "python3-gi" in msg and "python3-gobject" in msg
+    assert (sign_in, unlock, bad) == (False, False, True)
 
 
 def test_status_message_and_action_show_beside_cost_data(tmp_path):

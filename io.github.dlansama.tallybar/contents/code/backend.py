@@ -26,7 +26,7 @@ from typing import Any
 import cost_worker
 import pricing_data
 from accounting import default_provider, enrich_ui_formatting, now_iso
-from cookies import collect_browser_sessions, host_matches_any, select_session_cookies
+from cookies import collect_browser_sessions, host_matches_any, pygobject_blocks_cookies, select_session_cookies
 from http_helpers import bounded_provider, run_threaded_provider, scrub_credentials
 from io_helpers import (
     atomic_write_text as _atomic_write_text,
@@ -137,6 +137,11 @@ _WEEKLY_REARM_GAP = 5
 _PROJECTED_REARM_RATIO = 0.95
 # Monthly-budget alert levels, as a percent of total spend (not per-limit usage %).
 _BUDGET_THRESHOLDS = (80, 100)
+
+MISSING_PYGOBJECT_MESSAGE = (
+    "PyGObject is not installed, so TallyBar can't decrypt your browser's cookies. Install "
+    "python-gobject (Arch), python3-gi (Debian/Ubuntu) or python3-gobject (Fedora), then refresh."
+)
 
 # Provider statuses that mean the provider needs user action (sign-in / unlock) or hit a
 # transient outage worth surfacing. compute_notifications fires ONE desktop notification per
@@ -1350,6 +1355,14 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                     status=browser_status,
                     message=relabel_message,
                 )
+
+    # Cookies left encrypted by a missing PyGObject are an install problem, not a sign-out:
+    # missing-dependency is deliberately absent from _ACTIONABLE_BAD_STATUSES (no notification).
+    # → tests/test_backend.py::test_missing_pygobject_relabels_and_stays_quiet
+    for provider, domains in (("gemini", GEMINI_DOMAINS), ("claude", ("claude.ai",))):
+        if (providers[provider]["status"] == "missing-cookies"
+                and pygobject_blocks_cookies(diagnostics.get("browser"), domains)):
+            providers[provider].update(status="missing-dependency", message=MISSING_PYGOBJECT_MESSAGE)
 
     # A cookie collection that timed out or crashed left the jar empty: the cookie-dependent
     # providers read "no cookies", which is a transient failure here, not a signed-out user.

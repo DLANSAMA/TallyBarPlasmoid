@@ -533,15 +533,16 @@ async def test_codex_cookie_called_and_adopted_when_rpc_not_ok():
 
 # --- KWallet-locked propagation to gemini/claude in build_snapshot ---
 
-async def _build_snapshot_walletlocked(gemini_status, claude_status, wallet_status="wallet-locked"):
+async def _build_snapshot_walletlocked(gemini_status, claude_status, wallet_status="wallet-locked",
+                                       browser_stats=None, no_network=False):
     """Drive build_snapshot with a given kwallet status in browser_stats and
     controllable gemini/claude statuses (gemini via run_threaded_provider,
     claude via run_claude_api). Codex paths and the cost scan are stubbed."""
     args = MagicMock()
-    args.no_network = False
+    args.no_network = no_network
     args.timeout = 0.5
 
-    browser_stats = {"kwallet": {"status": wallet_status}}
+    browser_stats = browser_stats or {"kwallet": {"status": wallet_status}}
 
     async def fast_threaded(func, *a, **k):
         if getattr(func, "__name__", "") == "run_gemini_web":
@@ -608,6 +609,66 @@ async def test_wallet_state_unknown_relabels_like_wallet_locked():
                                               wallet_status="wallet-state-unknown")
     assert res2["providers"]["gemini"]["status"] == "ok"
     assert res2["providers"]["claude"]["status"] == "wallet-state-unknown"
+
+
+def _pygobject_missing_browser(host=".claude.ai", missing=True):
+    return {
+        "kwallet": {"status": "unavailable", "missingDependency": "PyGObject" if missing else ""},
+        "stores": [{"browser": "Chrome", "profile": "Default", "matched": 157, "decrypted": 0,
+                    "undecryptedHosts": [host]}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_missing_pygobject_relabels_and_stays_quiet(tmp_path, monkeypatch):
+    """Signed-in Chromium cookies left encrypted by a missing gi module read as an install
+    problem for the provider whose domain was affected, and raise no sign-in notification."""
+    browser = _pygobject_missing_browser()
+    res = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", browser_stats=browser)
+    assert res["providers"]["claude"]["status"] == "missing-dependency"
+    for name in ("python-gobject", "python3-gi", "python3-gobject"):
+        assert name in res["providers"]["claude"]["message"]
+    # Gemini's cookies were not among the undecryptable hosts, so it stays a sign-in problem.
+    assert res["providers"]["gemini"]["status"] == "missing-cookies"
+
+    # Control: the same provider before the relabel does raise a sign-in notification.
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "control.json")
+    control = backend.compute_notifications(
+        {"claude": {"status": "missing-cookies", "label": "Claude", "limits": []}},
+        {"notificationsEnabled": True})
+    assert control and "sign-in needed" in str(control)
+
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    out = backend.compute_notifications({"claude": res["providers"]["claude"]},
+                                        {"notificationsEnabled": True})
+    assert out == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("no_network", [False, True])
+async def test_missing_pygobject_relabels_gemini_only_for_google_hosts(no_network):
+    browser = _pygobject_missing_browser(".google.com")
+    res = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies",
+                                             browser_stats=browser, no_network=no_network)
+    assert res["providers"]["gemini"]["status"] == "missing-dependency"
+    assert "python3-gi" in res["providers"]["gemini"]["message"]
+    assert res["providers"]["claude"]["status"] == "missing-cookies"
+
+
+@pytest.mark.asyncio
+async def test_missing_pygobject_needs_the_dependency_to_be_missing():
+    """Undecryptable hosts with gi present (a locked or wrong key) keep the sign-in status."""
+    browser = _pygobject_missing_browser(missing=False)
+    res = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", browser_stats=browser)
+    assert res["providers"]["claude"]["status"] == "missing-cookies"
+
+
+def test_pygobject_blocks_cookies_is_per_domain():
+    from cookies import pygobject_blocks_cookies
+    browser = _pygobject_missing_browser(".claude.ai")
+    assert pygobject_blocks_cookies(browser, ("claude.ai",))
+    assert not pygobject_blocks_cookies(browser, ("gemini.google.com", "google.com"))
+    assert not pygobject_blocks_cookies(None, ("claude.ai",))
 
 
 # --- D1/D2: carry-forward wired end-to-end through build_snapshot + persistence ---

@@ -79,6 +79,7 @@ def test_kwallet_client_not_available():
         client = KWalletClient()
         assert client.available is False
         assert client.status == "unavailable"
+        assert client.diagnostics()["missingDependency"] == "PyGObject"
 
 def test_kwallet_client_mock_dbus():
     mock_gio = MagicMock()

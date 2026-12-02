@@ -106,6 +106,8 @@ Item {
         case "missing-cookies":
         case "unauthorized":
             return i18n("sign-in needed");
+        case "missing-dependency":
+            return i18n("PyGObject missing");
         case "wallet-locked":
         case "wallet-state-unknown":
             return i18n("KWallet locked");

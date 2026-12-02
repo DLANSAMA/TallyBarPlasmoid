@@ -259,3 +259,29 @@ async def test_collect_browser_sessions_end_to_end(tmp_path, monkeypatch):
     assert diagnostics["kwallet"]["available"] is True
     assert len(diagnostics["stores"]) == 1
     assert diagnostics["stores"][0]["matched"] == 1
+
+
+@pytest.mark.asyncio
+async def test_collect_without_pygobject_reports_the_undecryptable_hosts(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    monkeypatch.setattr(cookies.Path, "home", classmethod(lambda cls: tmp_path))
+    db_path = tmp_path / ".config" / "google-chrome" / "Default" / "Cookies"
+    db_path.parent.mkdir(parents=True)
+    con = sqlite3.connect(str(db_path))
+    con.execute(
+        "create table cookies (host_key text, name text, path text, value text, "
+        "encrypted_value blob, is_secure integer, expires_utc integer)"
+    )
+    con.execute("insert into cookies values ('.claude.ai', 'sid', '/', '', ?, 1, 0)",
+                (b"v10" + b"\x01" * 32,))
+    con.commit()
+    con.close()
+
+    with patch.dict("sys.modules", {"gi": None}):
+        found, diagnostics = await collect_browser_sessions(timeout=5.0, background=True)
+
+    assert found == []
+    assert diagnostics["kwallet"]["missingDependency"] == "PyGObject"
+    assert diagnostics["stores"][0]["undecryptedHosts"] == [".claude.ai"]
+    assert cookies.pygobject_blocks_cookies(diagnostics, ("claude.ai",))

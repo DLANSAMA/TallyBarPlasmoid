@@ -71,6 +71,7 @@ function statusIsBad(status) {
     switch (status) {
     case "missing-cookies":
     case "missing-cli":
+    case "missing-dependency":
     case "unauthorized":
     case "api-error":
     case "api-empty":
@@ -109,7 +110,7 @@ function usageLimits(limits) {
 
 // The statuses that need the user to act (sign in / unlock the wallet). Deliberately NOT
 // transient timeout/api-error, which would flap the tray badge.
-const ATTENTION_STATUSES = ["missing-cookies", "unauthorized", "wallet-locked", "wallet-state-unknown"];
+const ATTENTION_STATUSES = ["missing-cookies", "missing-dependency", "unauthorized", "wallet-locked", "wallet-state-unknown"];
 
 // Whether the panel should raise NeedsAttention for this provider: an actionable status,
 // or a capacity window at >= 90%. Muted providers never do; extra-usage rows never count.
