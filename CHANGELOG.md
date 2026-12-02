@@ -7,6 +7,11 @@ Notable changes to TallyBar. Format follows
 ## [Unreleased]
 
 ### Added
+- Settings works from the keyboard: Tab and Shift+Tab move through every control, Space
+  or Enter activates it, the arrow keys step along a row, and a focus ring shows where you
+  are. The panel's right-click menu has a **Settings** entry that opens it directly.
+- `backend.py --version` prints the widget version and the commit it was built from, and
+  the diagnostics carry the same build stamp.
 - A new **Opens on** row in Settings picks the tab the widget starts on, so the panel icon
   no longer falls back to Claude after every restart. Tap the chosen provider again to clear it.
 - The 5-hour session row now says when it will run out at the current pace ("At this
@@ -42,6 +47,14 @@ Notable changes to TallyBar. Format follows
   show.
 
 ### Changed
+- The cost scan runs in a background helper process. Refreshes no longer slow down while a
+  large log history is read (reading browser sign-ins took up to five times longer while
+  the scan ran), and a long first scan, or the first one after an update, keeps going
+  between refreshes instead of starting over each time. Until it finishes, the widget says
+  "Counting your usage history" or "Cost scan still running" and shows the last totals.
+- `make upgrade` refuses to replace an installed widget that has files, or a build
+  commit, the source tree lacks (`FORCE=1` overrides), and `make install` upgrades an
+  existing install instead of failing.
 - Dollar amounts are written the same way everywhere, with no space after the sign
   (`$1,776.91`, `$559`, `$9.5K`).
 - The cost flyout notes that its figures are estimates at list prices, not a bill.
@@ -81,6 +94,16 @@ Notable changes to TallyBar. Format follows
   and kept aside as `.corrupt`.
 
 ### Fixed
+- A provider you have never set up no longer sends a desktop notification on the first
+  refresh. Its tab says what is missing and that it can be hidden in Settings.
+- Codex and Antigravity say what to do when the tool is missing or signed out: install the
+  Codex CLI, run `codex login`, or open Antigravity and sign in, instead of "Codex isn't
+  running" or a raw error.
+- Without PyGObject, Chrome sign-ins cannot be decrypted. The Claude and Gemini tabs now
+  say to install it (python-gobject, python3-gi or python3-gobject) instead of asking you
+  to sign in again, and no sign-in notification fires.
+- A price list that failed to update, is more than a week old, or was never downloaded is
+  now reported in the status line instead of costing silently at old or built-in rates.
 - **Opens on** names a hidden tab no more: when the saved choice is not an enabled
   provider, the widget opens on the first enabled one, and Settings shows that tab. The
   saved choice is kept, so enabling the provider again restores it.
