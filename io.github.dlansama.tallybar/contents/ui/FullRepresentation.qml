@@ -38,6 +38,11 @@ Item {
     property bool hostExpanded: true
     property bool costDrawerOpen: false
     property bool settingsDrawerOpen: false
+    // The item that had keyboard focus when Settings opened; SettingsPopout refocuses it on close.
+    property Item settingsOpener: null
+    // Set by the host (the panel's right-click "Settings" action) to ask for the Settings view;
+    // answered with settingsRequestHandled once the popup is showing.
+    property bool settingsRequested: false
     property string costGraphMode: "week"
     readonly property real settingsWidth: 300
     // QML font.family takes a single family name (not a CSS fallback stack), so
@@ -62,6 +67,8 @@ Item {
     readonly property int costTypeRowHeight: 16
     // Header + tabs + chart + the three Today/7d/30d rows.
     readonly property int costDrawerBaseHeight: 360
+    // The estimate note under the footer: its height plus the column spacing (10) above it.
+    readonly property int costEstimateNoteHeight: 14
     // "BY TYPE": separator (3 top margin + 1 + 5 spacing) plus the header.
     readonly property int costTypeSeparatorHeight: 9
     readonly property int costTypeHeaderHeight: 19
@@ -76,7 +83,7 @@ Item {
 
     function drawerHeightFor() {
         const cost = root.costSummary() || ({});
-        let h = root.costDrawerBaseHeight;
+        let h = root.costDrawerBaseHeight + root.costEstimateNoteHeight + 10;
         if (Number(cost.burnRatePerDay || 0) > 0)
             h += root.costBurnRowHeight + root.costFooterSpacing;
         const types = root.costTypeRows(root.costTypePeriod()).length;
@@ -92,6 +99,7 @@ Item {
 
     signal providerRequested(string provider)
     signal refreshRequested()
+    signal settingsRequestHandled()
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
     signal configChangeRequested(var changes)
@@ -408,6 +416,11 @@ Item {
         const failed = root.refreshFailedText();
         if (failed.length > 0)
             return failed;
+        // A worker scan still running outranks the plain timeout (both flags are set): the
+        // totals are not stale for lack of a scan but waiting on one.
+        if (d.cost_scan_running)
+            return root.anyCostCarried() ? i18n("Cost scan still running — showing the last totals")
+                                         : i18n("First cost scan running — totals appear when done");
         if (d.cost_summary_timeout)
             return i18n("Cost scan timed out — totals may be stale");
         const wallet = d.browser && d.browser.kwallet ? d.browser.kwallet.status : "";
@@ -421,11 +434,26 @@ Item {
             return i18n("Some providers failed to load — data may be partial");
         if (d.pricing_refresh_error)
             return i18n("Price list update failed — costs use cached rates");
+        if (d.pricing_catalog_old)
+            return i18n("Price list is %1 days old — costs use those rates", d.pricing_catalog_age_days);
+        if (d.pricing_catalog === "built-in")
+            return i18n("No downloaded price list — costs use built-in rates");
         // refresh_skipped === "screen-locked" is deliberately NOT a banner: it happens on
         // every unlock, and the banner's +32px chrome (popupChromeHeight) squeezes the
         // metrics body into a scrollbar. The paused state rides the "Updated…" subtitle
         // suffix instead — same footprint, no layout shift (updatedText()/refreshPaused()).
         return "";
+    }
+
+    // True when any provider's cost on screen is a previous scan's, carried forward.
+    function anyCostCarried() {
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        for (const key in providers) {
+            const cost = providers[key] && providers[key].costSummary;
+            if (cost && cost.stale)
+                return true;
+        }
+        return false;
     }
 
     // A refresh that failed while readings are on screen: the values below are the last good
@@ -473,7 +501,11 @@ Item {
     // True when the selected provider's empty state should offer a browser sign-in button:
     // its cookies are missing or its saved session was rejected, AND a login URL exists.
     function emptyStateShowsSignIn() {
-        const s = String(root.providerData().status || "");
+        const p = root.providerData();
+        const s = String(p.status || "");
+        // A terminal sign-in is the fix; a browser button would contradict it.
+        if (p.signInHint === "terminal")
+            return false;
         return (s === "missing-cookies" || s === "unauthorized")
             && root.providerLoginUrl(root.selectedProvider).length > 0;
     }
@@ -523,14 +555,49 @@ Item {
     // (32 px and one 8 px gap) when the status has one.
     readonly property int emptyStateCompactMessageHeight: 50
     readonly property int emptyStateCompactButtonHeight: 40
+    readonly property int emptyStateCompactHintHeight: 32
+    // The first-run hint adds up to two more 12 px lines to the strip, and a blank line plus
+    // up to two 13 px lines to the full body.
+    readonly property int emptyStateFullHintHeight: 52
     function emptyStateCompactHeight() {
-        return root.emptyStateCompactMessageHeight
+        return root.emptyStateCompactMessageHeight + (root.emptyStateHint().length > 0 ? root.emptyStateCompactHintHeight : 0)
             + ((root.emptyStateShowsUnlock() || root.emptyStateShowsSignIn()) ? root.emptyStateCompactButtonHeight : 0);
     }
 
     // The empty-state message, enriched with a remediation hint per status. Falls
     // back to the provider message / generic "No usage data".
     function emptyStateMessage() {
+        const base = root.emptyStateBaseMessage();
+        const hint = root.emptyStateHint();
+        if (hint.length === 0)
+            return base;
+        return base + (root.emptyStateMode() === "compact" ? "\n" : "\n\n") + hint;
+    }
+
+    // First-run line under the message of a tab that has never worked. It names the Settings
+    // control through the same msgid SettingsPopout renders, so a translation keeps them equal.
+    function emptyStateHint() {
+        if (root.emptyStateMode() === "none" || !root.providerNeverWorked(root.selectedProvider)
+                || !root.statusIsBad(String(root.providerData().status || "")))
+            return "";
+        return i18n("Not using %1? Hide its tab in Settings under %2.", root.tabLabel(root.selectedProvider),
+                    i18n("SHOW PROVIDERS"));
+    }
+
+    // True while the provider has never returned a live reading on this machine (the backend
+    // keeps that list; a snapshot without it, e.g. the cold-start cache, claims nothing).
+    function providerNeverWorked(providerKey) {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const list = d && d.neverWorked;
+        if (!list)
+            return false;
+        for (let i = 0; i < list.length; ++i)
+            if (list[i] === providerKey)
+                return true;
+        return false;
+    }
+
+    function emptyStateBaseMessage() {
         // In the compact strip the degraded strip prints lastError, so the strip keeps the
         // provider's own status hint instead of repeating it.
         if (root.lastError.length > 0 && root.emptyStateMode() !== "compact")
@@ -552,11 +619,14 @@ Item {
             return i18n("KWallet is locked. Unlock it to read this provider's session cookies.");
         if (status === "wallet-state-unknown")
             return i18n("KWallet state couldn't be checked. Unlock it and refresh to read this provider's session cookies.");
+        if (status === "missing-dependency")
+            return i18n("PyGObject isn't installed, so TallyBar can't decrypt your browser's cookies. Install python-gobject (Arch), python3-gi (Debian/Ubuntu) or python3-gobject (Fedora), then refresh.");
         if (status === "missing-cookies")
             return root.cookieHint();
-        // codex.py never emits "not-running" — it uses "missing-cli" for the CLI-absent
-        // case, so both must route through the same actionable hint.
-        if (status === "not-running" || status === "missing-cli")
+        // "missing-cli" carries its own install advice; "not-running" is the generic per-provider hint.
+        if (status === "missing-cli")
+            return String(p.message || "") || root.notRunningHint(root.selectedProvider);
+        if (status === "not-running")
             return root.notRunningHint(root.selectedProvider);
         if (status === "api-error" || status === "error" || status === "timeout" || status === "unauthorized")
             return String(p.message || "") || i18n("Couldn't reach %1.", root.tabLabel(root.selectedProvider));
@@ -627,11 +697,6 @@ Item {
             return false;
 
         return String(cost.today || cost.sessionLine || cost.last30Days || cost.monthLine || "").trim().length > 0;
-    }
-
-    // Render "$188" as "$ 188".
-    function menuMoneySpacing(text) {
-        return UIHelpers.menuMoneySpacing(text);
     }
 
     function normalizedCostLine(value, label) {
@@ -876,8 +941,27 @@ Item {
 
     function toggleSettingsPopout() {
         root.costDrawerOpen = false;  // mutually exclusive with the cost flyout
+        if (!root.settingsDrawerOpen) {
+            const win = root.Window.window;
+            root.settingsOpener = win ? win.activeFocusItem : null;
+        }
         root.settingsDrawerOpen = !root.settingsDrawerOpen;
     }
+
+    function openRequestedSettings() {
+        if (!root.settingsRequested || !root.hostExpanded)
+            return;
+        root.settingsRequestHandled();
+        // Deferred: opening in the same turn as the expand anchors the flyout to a window
+        // that isn't mapped yet.
+        Qt.callLater(() => {
+            root.costDrawerOpen = false;
+            root.settingsDrawerOpen = true;
+        });
+    }
+
+    onSettingsRequestedChanged: root.openRequestedSettings()
+    Component.onCompleted: root.openRequestedSettings()
 
     // --- Settings config reads (with defaults matching backend.public_config) ---
     function configValue(key, fallback) {
@@ -1157,6 +1241,7 @@ Item {
 
     }
     onHostExpandedChanged: {
+        root.openRequestedSettings();
         if (!root.hostExpanded) {
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
@@ -1346,7 +1431,8 @@ Item {
             // Empty state. The "Unlock KWallet" / "Sign in" button needs ~44px more
             // than the bare message — keep this mirror in lockstep with the empty-state
             // ColumnLayout. (The two buttons are mutually exclusive by status, so one 44px add.)
-            return (root.emptyStateShowsUnlock() || root.emptyStateShowsSignIn()) ? 174 : 130;
+            return ((root.emptyStateShowsUnlock() || root.emptyStateShowsSignIn()) ? 174 : 130)
+                + (root.emptyStateHint().length > 0 ? root.emptyStateFullHintHeight : 0);
 
         let total = 0;
         for (let i = 0; i < parts.length; ++i)

@@ -170,3 +170,111 @@ def test_render_env_is_pinned():
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", SHOT_DAY)
     shot_qml = (REPO / "tools" / "preview" / "screenshot.qml").read_text()
     assert 'argValue("today"' in shot_qml
+
+
+def _render(tmp_path, name, *args, strict=False):
+    """Run screenshot.qml with the pinned render env; returns (png path, stderr) or skips.
+
+    strict: a missing PNG is a failure, not a skip, unless the Qt platform or QtTest is absent.
+    """
+    qml6 = shutil.which("qml6")
+    if qml6 is None or os.environ.get("CI"):
+        pytest.skip("qml6/QtQuick not available; offscreen render test skipped")
+    out = tmp_path / f"{name}.png"
+    proc = subprocess.run([qml6, "tools/preview/screenshot.qml", "--", f"today={SHOT_DAY}", *args, f"out={out}"],
+                          cwd=REPO, env=dict(os.environ, **SHOT_ENV), capture_output=True, text=True, timeout=120)
+    if not out.is_file() and strict and not re.search(r"Could not load the Qt platform plugin|module \"QtTest\" is not installed", proc.stderr):
+        pytest.fail(f"render '{name}' wrote no PNG:\n{proc.stderr[-800:]}")
+    if not out.is_file():
+        pytest.skip(f"offscreen render unavailable here: {proc.stderr[-200:]}")
+    assert "TypeError" not in proc.stderr and "ReferenceError" not in proc.stderr, proc.stderr[-600:]
+    return out, proc.stderr
+
+
+@pytest.mark.parametrize("name,args", [
+    ("settings", ["component=SettingsPopout"]),
+    ("settings-focus", ["component=SettingsPopout", "keys=Tab,Right"]),
+    ("panel-reset", ["component=CompactRepresentation", "panelMode=reset"]),
+    ("panel-cost", ["component=CompactRepresentation", "panelMode=cost"]),
+    ("panel-pace", ["component=CompactRepresentation", "panelMode=pace"]),
+])
+def test_settings_and_panel_text_modes_match_committed_render(name, args, tmp_path):
+    # settings-focus is the card after Tab + Right: the focus ring sits on the third chip.
+    out, _ = _render(tmp_path, name, *args)
+    assert out.read_bytes() == (SHOTS / f"{name}.png").read_bytes(), (
+        f"render '{name}' no longer matches tests/render-baselines/{name}.png. "
+        "Open BOTH images and compare before regenerating."
+    )
+
+
+def test_settings_keys_activate_the_focused_control(tmp_path):
+    # Opening focuses the first chip (Bars); Tab, Right lands on Cost; Space and Return both save it.
+    _, err = _render(tmp_path, "keys", "component=SettingsPopout", "keys=Tab,Right,Space,Return", strict=True)
+    assert err.count('configChangeRequested {"panelDisplayMode":"cost"}') == 2, err[-600:]
+
+
+def test_settings_escape_closes_the_flyout(tmp_path):
+    # The flyout hides, so the harness has nothing visible to grab.
+    qml6 = shutil.which("qml6")
+    if qml6 is None or os.environ.get("CI"):
+        pytest.skip("qml6/QtQuick not available; offscreen render test skipped")
+    out = tmp_path / "esc.png"
+    proc = subprocess.run([qml6, "tools/preview/screenshot.qml", "--", f"today={SHOT_DAY}",
+                           "component=SettingsPopout", "keys=Tab,Escape", f"out={out}"],
+                          cwd=REPO, env=dict(os.environ, **SHOT_ENV), capture_output=True, text=True, timeout=120)
+    if re.search(r"Could not load the Qt platform plugin|module \"QtTest\" is not installed", proc.stderr):
+        pytest.skip(f"offscreen render unavailable here: {proc.stderr[-200:]}")
+    assert "settingsDrawerOpen false" in proc.stderr, proc.stderr[-600:]
+    assert not out.exists()
+
+
+def test_every_settings_control_is_keyboard_reachable():
+    # A bare MouseArea takes no Tab focus and has no focus ring; ActivateArea has both.
+    # Static, so it runs in CI.
+    src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", src)
+    assert src.count("ActivateArea {") >= 12
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    assert "activeFocusOnTab: true" in area and "Qt.Key_Space" in area and "border.width: 2" in area
+
+
+def test_panel_menu_has_a_settings_entry_that_opens_the_settings_view():
+    main = (UI / "main.qml").read_text(encoding="utf-8")
+    action = re.search(r"PlasmaCore\.Action \{\s*text: i18n\(\"Settings\"\)(.*?)\n        \}", main, re.S)
+    assert action and 'icon.name: "configure"' in action.group(1)
+    assert "root.settingsRequested = true" in action.group(1) and "root.expanded = true" in action.group(1)
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "settingsRequested: root.settingsRequested" in main
+    assert "root.settingsDrawerOpen = true" in full and "signal settingsRequestHandled()" in full
+
+
+@pytest.mark.parametrize("request_mode", ["1", "early", "deferred"])
+def test_right_click_settings_request_opens_the_flyout(request_mode, tmp_path):
+    # 1: asked after the widget loaded; early: asked before FullRepresentation completes
+    # (Component.onCompleted); deferred: asked while collapsed, opens once expanded.
+    out, err = _render(tmp_path, "request", "component=SettingsPopout", f"request={request_mode}", strict=True)
+    assert "settingsDrawerOpen true" in err, err[-600:]
+    if request_mode != "early":
+        assert "settingsRequestHandled" in err, err[-600:]
+    assert out.stat().st_size > 0
+
+
+def test_settings_focus_returns_to_the_same_control_after_a_config_write(tmp_path):
+    # configSaving disables the column (dropping focus); the control that held focus gets it back.
+    _, err = _render(tmp_path, "restore", "component=SettingsPopout",
+                     "keys=Tab,Right,Report,Saving,Report,Saved,Report", strict=True)
+    focus = [line.rsplit(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: focus ")]
+    assert len(focus) == 3 and focus[0] != "none" and focus[1] == "0,0" and focus[2] == focus[0], err[-600:]
+
+
+def test_a_mouse_click_moves_focus_to_the_clicked_control(tmp_path):
+    # A click must move keyboard focus to the control, so the next key acts on it.
+    _, err = _render(tmp_path, "click", "component=SettingsPopout", "keys=ClickNext,Report", strict=True)
+    clicked = [line.rsplit(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: clicked ")]
+    focus = [line.rsplit(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: focus ")]
+    assert clicked and clicked == focus, err[-600:]
+
+
+def test_activate_area_takes_focus_on_press():
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    assert "area.forceActiveFocus(Qt.MouseFocusReason)" in area

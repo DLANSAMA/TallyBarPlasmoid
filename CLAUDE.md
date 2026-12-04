@@ -10,7 +10,7 @@ TallyBar is a **KDE Plasma 6 widget (Plasmoid)** monitoring AI session usage (Co
 - **QML frontend** (`io.github.dlansama.tallybar/contents/ui/`) — `main.qml` (state), `CompactRepresentation.qml`, `FullRepresentation.qml`, `CostPopout.qml`, `SettingsPopout.qml`, modular sections in `ui/components/` (`UsageLimitCard.qml`, `ProviderTabBar.qml`, `CostSection.qml`, `ActionFooter.qml`, etc.) and helpers in `ui/lib/` (`format.js`, `ui_helpers.js`).
 - **Python backend** (`io.github.dlansama.tallybar/contents/code/`) — one-shot CLI, prints JSON, exits.
 
-Communication is a process boundary: QML's `Plasma5Support.DataSource` runs `python3 backend.py --once ...`, captures stdout, `JSON.parse`s it. No daemon. (`-B` intentionally omitted — `__pycache__` speeds re-runs.)
+Communication is a process boundary: QML's `Plasma5Support.DataSource` runs `python3 backend.py --once ...`, captures stdout, `JSON.parse`s it. No daemon: still one-shot, except that the local cost scan runs in a detached worker process (`cost_worker.py`) that may outlive a refresh by up to `COST_SCAN_HARD_SECONDS`, one at a time under `cost_scan.lock`; the refresh that spawned it (or the next one) uses its result. The worker's stdio is `/dev/null` so the DataSource still gets EOF when the backend exits. → `tests/test_cost_worker.py::test_worker_stdio_is_not_inherited`. (`-B` intentionally omitted — `__pycache__` speeds re-runs.)
 
 ## Commands
 
@@ -30,7 +30,8 @@ python3 io.github.dlansama.tallybar/contents/code/backend.py --once --no-network
 # Package, install, upgrade, remove the plasmoid (kpackagetool6)
 make build      # produces io.github.dlansama.tallybar.plasmoid (a ZIP — the only container KPackage 6 opens)
 make install    # first install
-make upgrade    # reinstall after changes — use this during dev
+make upgrade    # reinstall after changes — use this during dev; refuses (FORCE=1 overrides) if the installed copy has files the source lacks or was built from a commit that is not an ancestor of HEAD (tools/deploy_guard.sh)
+                # build/install/upgrade stamp contents/code/build_info.json (gitignored); `backend.py --version` and diagnostics.build report it
 make remove
 
 make pot                    # regenerate the translation template after adding i18n() strings
@@ -50,6 +51,7 @@ Runtime: stdlib-only (no third-party deps). `.venv` is for pytest only. Release:
 - `providers/claude.py` — Claude browser-API path, the Claude Code sign-in (OAuth) fallback and the statusLine fallback.
 - `providers/grok.py` — the Grok tab: weekly credit bar (the one limit all Grok products share) read live from xAI's billing endpoint with the grok CLI's access token when the network is allowed, else from the local `unified.jsonl` log; token/cost history from the same log, no network; `fold_grok_bot` merges Grok Bot's reading into it.
 - `providers/grok_bot.py` — Grok Bot reading (plan, on-demand, prepaid, and a weekly bar for users without the CLI) from Cursor's dashboard service, signed in through the Grok Bot desktop app; network only.
+- `cost_worker.py` — the cost scan as a detached process (script and module): lock, per-provider result file, and the backend's spawn/join/wait helpers.
 - `providers/cost.py` — cost enrichment + Antigravity token-capture pipeline (`update_antigravity_token_ledger`).
 - `providers/__init__.py` — re-exports public names backend.py imports.
 - `parsers.py` — pure payload → limit-row functions. No I/O.
@@ -108,7 +110,7 @@ deleting the comments that describe it.
 ## Misc
 
 - `--background` skips GUI-prompt credential actions (e.g. KWallet unlock); widget always passes it. `--no-network` skips all remote API calls.
-- Backend state under `~/.tallybar/`: `config.json`, `last_snapshot.json`, `antigravity_token_ledger.json`, `cost_archive.json`, `grok_archive.json`, usage caches, parse caches (`cache/`).
+- Backend state under `~/.tallybar/`: `config.json`, `last_snapshot.json`, `antigravity_token_ledger.json`, `cost_archive.json`, `grok_archive.json`, usage caches, parse caches (`cache/`), `cost_scan.lock` (held by the running cost worker; flock dies with it) and `cost_scan_result.json` (the worker's per-provider results).
 - Tests add `io.github.dlansama.tallybar/contents/code` to `sys.path`; imports within `code/` are flat (`from cookies import ...`), matching how Plasma runs the script.
 - `tests/conftest.py` runs every test against an empty per-test home: it patches `Path.home()` in-process (a test that sets `HOME` itself wins) and rewrites every home-relative `Path` constant in the code and integration modules. Subprocesses keep the real `HOME`, so a test that runs a script against state passes its own. Without it the suite would write the real cost archive and parse caches.
 - `integrations/` wiring requires edits OUTSIDE the repo (e.g. `~/.gemini/antigravity-cli/settings.json`) — tell the user and let them make or approve the change; never do it silently.

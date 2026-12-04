@@ -71,6 +71,7 @@ function statusIsBad(status) {
     switch (status) {
     case "missing-cookies":
     case "missing-cli":
+    case "missing-dependency":
     case "unauthorized":
     case "api-error":
     case "api-empty":
@@ -109,7 +110,7 @@ function usageLimits(limits) {
 
 // The statuses that need the user to act (sign in / unlock the wallet). Deliberately NOT
 // transient timeout/api-error, which would flap the tray badge.
-const ATTENTION_STATUSES = ["missing-cookies", "unauthorized", "wallet-locked", "wallet-state-unknown"];
+const ATTENTION_STATUSES = ["missing-cookies", "missing-dependency", "unauthorized", "wallet-locked", "wallet-state-unknown"];
 
 // Whether the panel should raise NeedsAttention for this provider: an actionable status,
 // or a capacity window at >= 90%. Muted providers never do; extra-usage rows never count.
@@ -137,30 +138,25 @@ function escapeNotificationMarkup(text) {
         .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-function menuMoneySpacing(text) {
-    return String(text || "").replace(/\$(?=\d)/g, "$ ");
-}
-
 function normalizedCostLine(value, label) {
     const text = String(value || "").trim();
     if (text.length === 0)
         return "";
 
-    const spacedText = menuMoneySpacing(text);
     const lower = text.toLowerCase();
     const lowerLabel = String(label || "").toLowerCase();
     if (lower.indexOf(lowerLabel + ":") === 0)
-        return spacedText;
+        return text;
 
     if (label === "Today" && lower.endsWith(" today")) {
         const amount = text.slice(0, text.length - " today".length).trim();
-        return amount.length > 0 ? "Today: " + menuMoneySpacing(amount) : spacedText;
+        return amount.length > 0 ? "Today: " + amount : text;
     }
     if (label === "Last 30 days" && lower.endsWith(" last 30 days")) {
         const amount = text.slice(0, text.length - " last 30 days".length).trim();
-        return amount.length > 0 ? "Last 30 days: " + menuMoneySpacing(amount) : spacedText;
+        return amount.length > 0 ? "Last 30 days: " + amount : text;
     }
-    return spacedText;
+    return text;
 }
 
 function costLineValue(text, label) {
@@ -351,7 +347,6 @@ if (typeof module !== 'undefined') {
         usageLimits: usageLimits,
         needsAttention: needsAttention,
         escapeNotificationMarkup: escapeNotificationMarkup,
-        menuMoneySpacing: menuMoneySpacing,
         normalizedCostLine: normalizedCostLine,
         costLineValue: costLineValue,
         compactUsd: compactUsd,

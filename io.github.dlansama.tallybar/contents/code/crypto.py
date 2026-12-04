@@ -176,6 +176,7 @@ class KWalletClient:
         self.status = "unavailable"
         self.message = "KWallet service unavailable"
         self.locked = False
+        self.missing_dependency = ""
         self._bus = None
         self._gio = None
         self._glib = None
@@ -211,6 +212,7 @@ class KWalletClient:
             "locked": self.locked,
             "background": self.background,
             "message": self.message,
+            "missingDependency": self.missing_dependency,
             "safeStorageKeys": {key: len(value) for key, value in (passwords or {}).items()},
         }
 
@@ -223,6 +225,7 @@ class KWalletClient:
         except Exception:
             self.status = "unavailable"
             self.message = "PyGObject Gio bindings unavailable"
+            self.missing_dependency = "PyGObject"
             return
 
         self._gio = Gio

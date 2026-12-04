@@ -33,7 +33,7 @@ ColumnLayout {
         elide: emptyStateSection.compact ? Text.ElideRight : Text.ElideNone
         font.family: root.uiFont
         font.pixelSize: emptyStateSection.compact ? 12 : 13
-        maximumLineCount: emptyStateSection.compact ? 3 : 100
+        maximumLineCount: emptyStateSection.compact ? (root.emptyStateHint().length > 0 ? 5 : 3) : 100
         font.underline: isLink && emptyStateLinkHover.hovered
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter

@@ -340,8 +340,10 @@ def read_chromium_cookies(
         "decrypted": 0,
         "matched": 0,
         "errors": 0,
+        "undecryptedHosts": [],
     }
     cookies: list[BrowserCookie] = []
+    undecrypted_hosts: set[str] = set()
     with sqlite_copy(store.path) as tmp:
         if not tmp:
             stats["errors"] = 1
@@ -350,6 +352,7 @@ def read_chromium_cookies(
         def _query(con: sqlite3.Connection) -> tuple[list[BrowserCookie], dict[str, int]]:
             counts = {"rows": 0, "matched": 0, "decrypted": 0, "errors": 0}
             found: list[BrowserCookie] = []
+            undecrypted_hosts.clear()
             columns = {row["name"] for row in con.execute("pragma table_info(cookies)")}
             value_col = "value" if "value" in columns else "'' as value"
             secure_col = "is_secure" if "is_secure" in columns else "0 as is_secure"
@@ -374,6 +377,7 @@ def read_chromium_cookies(
                     decrypted = decrypt_chromium_value(crypto, host, encrypted, store.family, passwords)
                     if decrypted is None:
                         counts["errors"] += 1
+                        undecrypted_hosts.add(host)
                         continue
                     value = decrypted
                     counts["decrypted"] += 1
@@ -398,6 +402,7 @@ def read_chromium_cookies(
         try:
             cookies, counts = _query_sqlite_with_wal_retry(tmp, _query)
             stats.update(counts)
+            stats["undecryptedHosts"] = sorted(undecrypted_hosts)
         except Exception:
             stats["errors"] += 1
     return cookies, stats
@@ -491,6 +496,19 @@ def select_session_cookies(cookies: list[BrowserCookie], domains: tuple[str, ...
         return (last, len(items), -order.index(key))
 
     return stores[max(order, key=rank)]
+
+
+def pygobject_blocks_cookies(browser: dict[str, Any] | None, domains: tuple[str, ...]) -> bool:
+    """True when a Chromium store holds cookies for ``domains`` that stayed encrypted because
+    PyGObject is missing, so the user is signed in but the key can't be fetched from KWallet."""
+    browser = browser or {}
+    if (browser.get("kwallet") or {}).get("missingDependency") != "PyGObject":
+        return False
+    return any(
+        host_matches_any(str(host), domains)
+        for store in browser.get("stores") or []
+        for host in store.get("undecryptedHosts") or []
+    )
 
 
 def has_session_cookies(cookies: list[BrowserCookie], domains: tuple[str, ...]) -> bool:

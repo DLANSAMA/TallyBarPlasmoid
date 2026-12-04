@@ -79,7 +79,7 @@ def test_compact_usd_applies_thresholds_after_rounding(value, expected):
 
 # ---- one bad-status set ----------------------------------------------------------------
 
-BAD = ["missing-cookies", "missing-cli", "unauthorized", "api-error", "api-empty", "partial", "error",
+BAD = ["missing-cookies", "missing-dependency", "missing-cli", "unauthorized", "api-error", "api-empty", "partial", "error",
        "timeout", "wallet-locked", "wallet-state-unknown", "not-running", "no-port", "missing-oauth",
        "oauth-expired", "oauth-unavailable"]
 
@@ -258,6 +258,7 @@ def _iso(delta):
     return (dt.datetime.now(dt.timezone.utc) + delta).astimezone().isoformat(timespec="seconds")
 
 
+@pytest.mark.real_clock("the QML child process reads the real clock")
 def test_stale_provider_subtitle_ages_from_its_own_time(tmp_path):
     snap = _snapshot(grok={"stale": True, "fetchedAt": _iso(-dt.timedelta(days=3))},
                      claude={"stale": True, "staleAsOf": _iso(-dt.timedelta(hours=2))})
@@ -268,6 +269,7 @@ def test_stale_provider_subtitle_ages_from_its_own_time(tmp_path):
     assert "just now" in fresh and "(cached)" not in fresh
 
 
+@pytest.mark.real_clock("the QML child process reads the real clock")
 def test_cost_title_marks_stale_totals(tmp_path):
     snap = _snapshot(codex={"costSummary": {**json.loads(MOCK.read_text())["providers"]["codex"]["costSummary"],
                                             "stale": True, "staleAsOf": _iso(-dt.timedelta(hours=5))}})
@@ -293,10 +295,77 @@ def test_failed_refresh_is_visible_while_limits_exist(tmp_path):
     assert _probe(tmp_path, snap, ["item.degradedText()"], provider="codex")[0] == ""
 
 
+def test_running_cost_scan_banner_says_what_the_totals_are(tmp_path):
+    codex_cost = json.loads(MOCK.read_text())["providers"]["codex"]["costSummary"]
+    carried = _snapshot(codex={"costSummary": {**codex_cost, "stale": True,
+                                               "staleAsOf": _iso(-dt.timedelta(hours=1))}})
+    carried["diagnostics"] = {"cost_scan_running": True, "cost_summary_timeout": True}
+    assert _probe(tmp_path, carried, ["item.degradedText()"], provider="codex")[0] == \
+        "Cost scan still running — showing the last totals"
+    blank = _snapshot()
+    for entry in blank["providers"].values():
+        entry.pop("costSummary", None)
+    blank["diagnostics"] = {"cost_scan_running": True, "cost_summary_timeout": True}
+    assert _probe(tmp_path, blank, ["item.degradedText()"], provider="codex")[0] == \
+        "First cost scan running — totals appear when done"
+    # the in-process scan's timeout keeps its own wording
+    blank["diagnostics"] = {"cost_summary_timeout": True}
+    assert _probe(tmp_path, blank, ["item.degradedText()"], provider="codex")[0] == \
+        "Cost scan timed out — totals may be stale"
+
+
+def test_price_list_problems_ride_the_degraded_strip_below_the_louder_banners(tmp_path):
+    def shown(diag):
+        snap = _snapshot()
+        snap["diagnostics"] = diag
+        return _probe(tmp_path, snap, ["item.degradedText()"], provider="codex")[0]
+
+    old = {"pricing_catalog_old": True, "pricing_catalog_age_days": 30}
+    assert shown(old) == "Price list is 30 days old — costs use those rates"
+    assert shown({"pricing_catalog": "built-in"}) == "No downloaded price list — costs use built-in rates"
+    assert shown({"pricing_refresh_error": "OSError: offline", **old}).startswith("Price list update failed")
+    assert shown({"cost_summary_error": "x", **old}).startswith("Cost summary error")
+    assert shown({"pricing_catalog_age_days": 2}) == ""
+
+
 def test_cold_start_placeholder_status_reads_as_fetching(tmp_path):
     snap = _snapshot(gemini={"status": "loading", "limits": []})
     msg = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="gemini", loading=1)[0]
     assert msg == "Fetching usage data…"
+
+
+def test_first_run_hint_names_the_settings_control_for_never_worked_providers(tmp_path):
+    snap = _snapshot(gemini={"status": "missing-cookies", "limits": []},
+                     codex={"status": "ok"})
+    snap["diagnostics"] = {"neverWorked": ["gemini", "codex"]}
+    label = re.search(r'text: i18n\("(SHOW PROVIDERS)"\)',
+                      (REPO / "io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml").read_text()).group(1)
+    hint = f"Hide its tab in Settings under {label}."
+    gemini = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="gemini")[0]
+    assert gemini.endswith(hint) and gemini.index(hint) > 0
+    # healthy tab, and a provider that has worked before: no hint
+    assert hint not in _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="codex")[0]
+    snap["diagnostics"] = {"neverWorked": []}
+    assert hint not in _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="gemini")[0]
+
+
+def test_first_run_hint_also_shows_in_the_compact_strip_and_fits(tmp_path):
+    snap = _snapshot(claude={"status": "missing-cookies", "limits": []})
+    snap["diagnostics"] = {"neverWorked": ["claude"]}
+    msg, mode, mirror, scroller = _probe(
+        tmp_path, snap, ["item.emptyStateMessage()", "item.emptyStateMode()", "item.metricsBodyHeight()", _SCROLLER],
+        provider="claude")
+    assert mode == "compact" and msg.endswith("Hide its tab in Settings under SHOW PROVIDERS.")
+    assert scroller[0] is False, scroller
+    assert mirror == 50 + 32 + 40 + 8 + 127
+
+
+def test_first_run_hint_fits_the_full_empty_state(tmp_path):
+    snap = _snapshot(gemini={"status": "missing-cookies", "limits": []})
+    snap["diagnostics"] = {"neverWorked": ["gemini"]}
+    mirror, scroller = _probe(tmp_path, snap, ["item.metricsBodyHeight()", _SCROLLER], provider="gemini")
+    assert mirror == 174 + 52
+    assert scroller[0] is False and scroller[1] <= scroller[2], scroller
 
 
 def test_tabs_mark_every_bad_status_but_honour_mute(tmp_path):
@@ -308,6 +377,16 @@ def test_tabs_mark_every_bad_status_but_honour_mute(tmp_path):
     assert flags == [True, True, True, False, False]
     snap = _snapshot(claude={"status": "missing-cli"})
     assert _probe(tmp_path, snap, ["item.tabStatusBad('claude')"]) == [True]
+
+
+def test_missing_dependency_names_the_package_and_offers_no_sign_in(tmp_path):
+    snap = _snapshot(claude={"status": "missing-dependency", "limits": []})
+    msg, sign_in, unlock, bad = _probe(
+        tmp_path, snap,
+        ["item.emptyStateMessage()", "item.emptyStateShowsSignIn()", "item.emptyStateShowsUnlock()",
+         "item.tabStatusBad('claude')"], provider="claude")
+    assert "python-gobject" in msg and "python3-gi" in msg and "python3-gobject" in msg
+    assert (sign_in, unlock, bad) == (False, False, True)
 
 
 def test_status_message_and_action_show_beside_cost_data(tmp_path):
@@ -327,6 +406,27 @@ def test_status_message_and_action_show_beside_cost_data(tmp_path):
     assert _probe(tmp_path, ok_empty, ["item.emptyStateMode()"], provider="claude") == ["none"]
 
 
+def test_signed_out_and_missing_tool_say_what_to_do(tmp_path):
+    snap = _snapshot(codex={"status": "missing-cli", "limits": [],
+                            "message": "Codex CLI not installed — install it, then run codex login."},
+                     antigravity={"status": "missing-oauth", "limits": [],
+                                  "message": "Antigravity isn't installed or isn't signed in — install it and sign in."})
+    codex = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="codex")[0]
+    assert codex == "Codex CLI not installed — install it, then run codex login."
+    snap["providers"]["codex"].update(status="unauthorized", signInHint="terminal",
+                                      message="Not signed in to Codex — run codex login in a terminal.")
+    msg, button = _probe(tmp_path, snap, ["item.emptyStateMessage()", "item.emptyStateShowsSignIn()"], provider="codex")
+    assert "codex login" in msg and button is False
+    snap["providers"]["codex"].update(message="OpenAI session rejected", signInHint=None)
+    assert _probe(tmp_path, snap, ["item.emptyStateShowsSignIn()"], provider="codex") == [True]
+    compact = (UI / "CompactRepresentation.qml").read_text()
+    assert re.search(r'case "missing-cli":\s*return i18n\("not installed"\)', compact)
+    agy = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="antigravity")[0]
+    assert "install it and sign in" in agy
+    snap["providers"]["antigravity"].update(status="not-running", message="x")
+    assert "open it" in _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="antigravity")[0]
+
+
 _SCROLLER = ("(function f(o){for(let i=0;i<o.children.length;++i){const c=o.children[i];"
              "if(c.flickableDirection!==undefined)return [c.interactive,c.contentHeight,c.height];"
              "const r=f(c);if(r)return r;}return null;})(item)")
@@ -341,6 +441,7 @@ def test_compact_empty_state_keeps_the_body_free_of_a_scrollbar(tmp_path):
     assert mirror == 50 + 40 + 8 + cost  # message + sign-in button, one gap, the cost section
 
 
+@pytest.mark.real_clock("the QML child process reads the real clock")
 def test_compact_panel_counts_the_reset_down_and_flags_a_stale_reading(tmp_path):
     soon = _iso(dt.timedelta(hours=3, minutes=10))
     snap = _snapshot(grok={"stale": True, "fetchedAt": _iso(-dt.timedelta(days=1)),

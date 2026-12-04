@@ -76,15 +76,10 @@ def test_status_is_bad():
     assert _run_js_fn("statusIsBad", "") is False
 
 
-def test_menu_money_spacing():
-    assert _run_js_fn("menuMoneySpacing", "$188") == "$ 188"
-    assert _run_js_fn("menuMoneySpacing", "No dollar") == "No dollar"
-
-
 def test_normalized_cost_line():
-    assert _run_js_fn("normalizedCostLine", "$10 today", "Today") == "Today: $ 10"
-    assert _run_js_fn("normalizedCostLine", "$50 last 30 days", "Last 30 days") == "Last 30 days: $ 50"
-    assert _run_js_fn("normalizedCostLine", "Today: $5", "Today") == "Today: $ 5"
+    assert _run_js_fn("normalizedCostLine", "$10 today", "Today") == "Today: $10"
+    assert _run_js_fn("normalizedCostLine", "$50 last 30 days", "Last 30 days") == "Last 30 days: $50"
+    assert _run_js_fn("normalizedCostLine", "Today: $5", "Today") == "Today: $5"
 
 
 def test_compact_usd():
@@ -134,6 +129,7 @@ def test_usage_limits_drops_extra_usage_rows():
     ({"status": "ok", "limits": [{"percent": 89.9}]}, False, False),
     ({"status": "unauthorized", "limits": []}, False, True),                             # actionable status
     ({"status": "wallet-state-unknown", "limits": []}, False, True),
+    ({"status": "missing-dependency", "limits": []}, False, True),
     ({"status": "timeout", "limits": []}, False, False),                                 # transient: no flap
     ({"status": "unauthorized", "limits": [{"percent": 99}]}, True, False),              # muted never
     (None, False, False),

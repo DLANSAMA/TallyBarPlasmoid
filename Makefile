@@ -8,7 +8,7 @@ VENV := .venv/bin
 help:
 	@echo "TallyBar make targets:"
 	@echo "  install           install the widget (first time)"
-	@echo "  upgrade           reinstall after changes; restart plasmashell to load them"
+	@echo "  upgrade           reinstall after changes (refuses to drop installed features; FORCE=1 overrides)"
 	@echo "  remove            uninstall the widget"
 	@echo "  build             package $(APPLET).plasmoid"
 	@echo "  test              run the pytest suite"
@@ -24,10 +24,17 @@ help:
 
 install:
 	@find $(APPLET) -type d -name "__pycache__" -prune -exec rm -rf {} +
-	kpackagetool6 -t Plasma/Applet -i $(APPLET)
+	@sh tools/build_info.sh $(APPLET)
+	@kpackagetool6 -t Plasma/Applet -i $(APPLET); rc=$$?; \
+	if [ $$rc -eq 4 ]; then echo "Already installed: upgrading."; $(MAKE) --no-print-directory upgrade; \
+	else exit $$rc; fi
 
+# Refuses when the installed copy has files the source lacks or was built from a commit that
+# is not an ancestor of HEAD; FORCE=1 overrides (tools/deploy_guard.sh).
 upgrade:
+	@sh tools/deploy_guard.sh $(APPLET)
 	@find $(APPLET) -type d -name "__pycache__" -prune -exec rm -rf {} +
+	@sh tools/build_info.sh $(APPLET)
 	kpackagetool6 -t Plasma/Applet -u $(APPLET)
 
 remove:
@@ -36,6 +43,7 @@ remove:
 build:
 	@echo "Building $(APPLET).plasmoid..."
 	@rm -f $(APPLET).plasmoid
+	@sh tools/build_info.sh $(APPLET)
 	@# A .plasmoid must be a ZIP archive: KPackage 6 (kpackagetool6, the Plasma
 	@# "Get New Widgets" installer) opens packages with KZip only and rejects a
 	@# tarball with "Could not open package file". Entries are relative to the
@@ -174,6 +182,14 @@ render-baselines:
 	@$(MAKE) --no-print-directory _render OUTDIR=tests/render-baselines SOURCE="today=$(SHOT_DAY)"
 	@# Grok is a baseline only: `make screenshots` renders live usage and publishes it.
 	@$(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) provider=grok out=tests/render-baselines/widget-grok.png
+	@# Settings flyout, the same card after Tab + Right (the focus ring), and the panel icon
+	@# in each text mode.
+	@$(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) component=SettingsPopout out=tests/render-baselines/settings.png
+	@$(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) component=SettingsPopout keys=Tab,Right out=tests/render-baselines/settings-focus.png
+	@for mode in reset cost pace; do \
+	    $(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) component=CompactRepresentation panelMode=$$mode \
+	        out=tests/render-baselines/panel-$$mode.png || exit 1; \
+	done
 	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && python3 $(DEMO) cursors "$$tmp" $(CURSOR_PX) && \
 	$(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) component=CostPopout graphMode=day walk=hover \
 	    cursors="$$tmp" out=tests/render-baselines/cost-day-hover.png

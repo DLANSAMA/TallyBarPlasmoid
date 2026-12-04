@@ -19,6 +19,7 @@ import sqlite3
 import time
 import urllib.parse
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any
 
 from accounting import (
@@ -1454,12 +1455,20 @@ def update_cost_archive(summaries: dict[str, Any] | None,
         os.close(lock_fd)
 
 
-def compute_local_cost_summaries(deadline: float | None = None) -> dict[str, dict[str, Any] | None]:
+def compute_local_cost_summaries(
+    deadline: float | None = None,
+    on_provider_done: Any = None,
+    order: Sequence[str] | None = None,
+) -> dict[str, dict[str, Any] | None]:
     """Compute every provider's local cost summary from disk — the slow half of the cost
     scan, deliberately split out so ``build_snapshot`` can run it CONCURRENTLY with the
     network provider fetches (it reads only ~/.claude, ~/.codex, ~/.gemini and the
     Antigravity ledger — never the live ``providers`` dict, so it needs no provider results
-    and can start before they exist). Returns a fresh
+    and can start before they exist). ``order`` runs the providers in that sequence
+    (default: codex, claude, gemini, grok, antigravity) and ``on_provider_done(name,
+    summary, error)`` is called after each one completes (``error`` is the recorded
+    ``"<ExcClass>: <message>"`` when its summary raised, else None), so a caller can
+    publish finished providers before the slow ones end. Returns a fresh
     ``{provider: summary|None}`` map for ``apply_cost_summaries`` to merge once the fetches
     finish — keeping the summaries OUT of ``providers`` until then is what makes a scan
     timeout a clean no-op (no torn write to roll back). The ``deadline`` is threaded into
@@ -1490,9 +1499,13 @@ def compute_local_cost_summaries(deadline: float | None = None) -> dict[str, dic
         )),
         ("antigravity", lambda: antigravity_ledger_cost_summary(deadline=deadline)),
     ]
+    if order is not None:
+        by_name = dict(runners)
+        runners = [(name, by_name[name]) for name in order]
     summaries: dict[str, Any] = {}
     errors: dict[str, str] = {}
     for provider, run in runners:
+        error = None
         # One provider's unreadable data must not take every cost section down with it.
         # A deadline cut (TimeoutError, LogScanIncomplete) still aborts the whole scan:
         # partial totals must never be shown or archived.
@@ -1503,7 +1516,10 @@ def compute_local_cost_summaries(deadline: float | None = None) -> dict[str, dic
             raise
         except Exception as err:
             summaries[provider] = None
-            errors[provider] = f"{type(err).__name__}: {err}"
+            error = errors[provider] = f"{type(err).__name__}: {err}"
+        # Outside the try: a failing callback is the caller's fault, not this provider's.
+        if on_provider_done is not None:
+            on_provider_done(provider, summaries[provider], error)
     if errors:
         summaries[COST_SUMMARY_ERRORS_KEY] = errors
     # Best-effort: enrichment must never break the snapshot.

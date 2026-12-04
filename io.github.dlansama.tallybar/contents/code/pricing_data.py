@@ -10,7 +10,7 @@ used throughout the rest of the codebase.
 from __future__ import annotations
 
 import json
-import os
+import math
 import re
 import sys
 import threading
@@ -37,6 +37,10 @@ from io_helpers import atomic_write_text, to_daemon_thread
 
 PRICING_CACHE_PATH = Path.home() / ".tallybar" / "pricing_cache.json"
 PRICING_CACHE_TTL = 86400.0
+# A catalog this many days old is reported. The TTL makes every online run retry the fetch, so
+# one day of age only means an offline day; a week is a long absence or a persistent failure,
+# while rates change on model-release timescales.
+PRICING_STALE_AFTER_DAYS = 7
 # Format of pricing_cache.json: converted entries, not LiteLLM's raw fields, so an older one
 # can't be upgraded in place. Both loaders refuse any other version (even as the stale
 # fallback) and build_snapshot refetches.
@@ -454,9 +458,17 @@ def _litellm_to_tallybar(raw: dict[str, Any]) -> list[tuple[str, dict[str, float
 
 
 
+# Why the last fetch returned None: refresh_pricing's bool cannot carry it to the diagnostics.
+last_fetch_error: str | None = None
+
+
 def _fetch_litellm_pricing(timeout: float = 10.0) -> dict[str, Any] | None:
-    """Download the LiteLLM model catalog JSON. Returns None on any failure."""
+    """Download the LiteLLM model catalog JSON. Returns None on any failure and leaves the
+    reason in ``last_fetch_error``."""
+    global last_fetch_error
+    last_fetch_error = None
     if not SSL_AVAILABLE:
+        last_fetch_error = "TLS unavailable"
         return None
     try:
         request = urllib.request.Request(
@@ -466,9 +478,11 @@ def _fetch_litellm_pricing(timeout: float = 10.0) -> dict[str, Any] | None:
         context = ssl.create_default_context()
         with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
             if response.status != 200:
+                last_fetch_error = f"HTTP {response.status}"
                 return None
             return json.loads(response.read(20_000_000).decode("utf-8", errors="replace"))
-    except Exception:
+    except Exception as exc:
+        last_fetch_error = f"{exc.__class__.__name__}: {exc}"
         return None
 
 
@@ -479,8 +493,8 @@ def _load_cache() -> list[tuple[str, dict[str, float]]] | None:
         data = json.loads(PRICING_CACHE_PATH.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or data.get("version") != PRICING_CACHE_VERSION:
             return None
-        fetched_at = float(data.get("fetchedAt", 0))
-        if time.time() - fetched_at > PRICING_CACHE_TTL:
+        age = _age_days(data.get("fetchedAt"))
+        if age is None or age * 86400.0 > PRICING_CACHE_TTL:
             return None
         entries = data.get("pricing")
         if not isinstance(entries, list):
@@ -497,10 +511,14 @@ def _load_cache() -> list[tuple[str, dict[str, float]]] | None:
 def _load_cache_stale() -> list[tuple[str, dict[str, float]]] | None:
     """Load cached pricing regardless of TTL — better stale than nothing. A cache from
     another converter version is not: it is refused like a corrupt one, and get_pricing
-    falls through to the embedded table (see PRICING_CACHE_VERSION)."""
+    falls through to the embedded table (see PRICING_CACHE_VERSION). So is one whose
+    fetch time is unreadable: its age is unknowable, and catalog_age_days reports the
+    embedded table for it."""
     try:
         data = json.loads(PRICING_CACHE_PATH.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or data.get("version") != PRICING_CACHE_VERSION:
+            return None
+        if _age_days(data.get("fetchedAt")) is None:
             return None
         entries = data.get("pricing")
         if not isinstance(entries, list):
@@ -541,7 +559,8 @@ def _install_catalog(
     entries: list[tuple[str, dict[str, float]]] | None, fetched_at: float
 ) -> None:
     """Swap in a catalog (None = unloaded), dropping memoized resolutions and bumping the
-    generation. The caller holds _pricing_lock."""
+    generation. ``fetched_at`` is the time of a fetch made this run, 0.0 for a catalog read
+    from disk (its age is the cache file's own fetchedAt). The caller holds _pricing_lock."""
     global _active_pricing, _last_fetch_time, _catalog_generation
     _active_pricing = entries
     _last_fetch_time = fetched_at
@@ -559,6 +578,7 @@ async def refresh_pricing(timeout: float = 10.0) -> bool:
 
     converted = _litellm_to_tallybar(raw)
     if not converted:
+        globals()["last_fetch_error"] = "price list held no usable rates"
         return False
 
     with _pricing_lock:
@@ -637,15 +657,11 @@ def _resolve(model: str | None, usage_date: str | None) -> tuple[dict[str, float
             if _active_pricing is None:
                 cached = _load_cache()
                 if cached:
-                    _install_catalog(_with_fallback_supplement(cached), time.time())
+                    _install_catalog(_with_fallback_supplement(cached), 0.0)
                 else:
                     stale = _load_cache_stale()
                     if stale:
-                        try:
-                            fetched_at = os.path.getmtime(PRICING_CACHE_PATH)
-                        except Exception:
-                            fetched_at = 0.0
-                        _install_catalog(_with_fallback_supplement(stale), fetched_at)
+                        _install_catalog(_with_fallback_supplement(stale), 0.0)
                     else:
                         _install_catalog(list(_FALLBACK_PRICING), 0.0)
 
@@ -696,3 +712,41 @@ def cache_is_current() -> bool:
     refuse, instead of billing from the embedded table until the old file ages past the
     TTL."""
     return _load_cache() is not None
+
+
+_MAX_CATALOG_AGE_DAYS = 36500.0
+_FUTURE_STAMP_TOLERANCE_DAYS = 1.0
+
+
+def _age_days(fetched_at: Any) -> float | None:
+    """Days since a fetch timestamp; None for anything that is not a plausible past time. A
+    stamp more than a day ahead of the clock is corrupt or from a skewed clock: read as fresh it
+    would never expire, so it counts as no cache and is fetched again.
+    → tests/test_backend.py::test_future_catalog_stamp_is_not_a_fresh_catalog"""
+    if isinstance(fetched_at, bool) or not isinstance(fetched_at, (int, float)):
+        return None
+    if not math.isfinite(fetched_at):
+        return None
+    age = (time.time() - fetched_at) / 86400.0
+    if age < -_FUTURE_STAMP_TOLERANCE_DAYS or age > _MAX_CATALOG_AGE_DAYS:
+        return None
+    return max(0.0, age)
+
+
+def catalog_age_days() -> float | None:
+    """Days since the price catalog was fetched, whatever its TTL; None when no cache this
+    converter version accepts exists (the embedded table is what bills then). A fetch this
+    run counts even when its disk write failed; an unreadable timestamp reads as no cache."""
+    disk: float | None = None
+    try:
+        data = json.loads(PRICING_CACHE_PATH.read_text(encoding="utf-8"))
+        if (isinstance(data, dict) and data.get("version") == PRICING_CACHE_VERSION
+                and isinstance(data.get("pricing"), list)):
+            disk = _age_days(data.get("fetchedAt"))
+    except Exception:
+        disk = None
+    with _pricing_lock:
+        fetched = _last_fetch_time
+    live = _age_days(fetched) if fetched > 0 else None
+    ages = [a for a in (disk, live) if a is not None]
+    return min(ages) if ages else None

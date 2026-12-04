@@ -16,6 +16,7 @@ Two concerns the rest of the suite (which drives ``main()`` in-process) can't co
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -178,3 +179,23 @@ def test_release_gates_precede_the_build():
     build_at = text.index("make build")
     for gate, needle in sorted(REQUIRED_GATES.items()):
         assert text.index(needle) < build_at, f"{gate} gate runs after `make build`"
+
+
+def test_release_changelog_check_gates_every_other_job():
+    """A tag without written notes must fail before the test matrix or build starts."""
+    import re
+
+    text = (WORKFLOWS / "release-plasmoid.yml").read_text()
+    jobs = text.split("\njobs:\n", 1)[1]
+    assert re.search(r"^  changelog:\n(?:(?!^  \w).*\n)*?.*non-empty CHANGELOG section", jobs, re.M)
+    assert re.search(r"^  test:\n    needs: changelog$", jobs, re.M)
+    assert re.search(r"^  build-and-release:\n    needs: test$", jobs, re.M)
+    assert "Require a CHANGELOG section" not in text
+
+
+def test_release_workflow_checks_version_without_rewriting_metadata():
+    text = (WORKFLOWS / "release-plasmoid.yml").read_text()
+    assert "> metadata.json" not in text and not re.search(r"mv\s.*metadata\.json", text)
+    changelog_job = text[text.index("\n  changelog:"):text.index("\n  test:")]
+    step = changelog_job[changelog_job.index("KPlugin.Version"):]
+    assert "GITHUB_REF_NAME#v" in step and "!=" in step and "exit 1" in step

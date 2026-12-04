@@ -384,14 +384,14 @@ def test_enrich_ui_formatting():
             "creditBalance": {
                 "amount": 25.0,
                 "currency": "USD",
-                "detail": "Credits: $ 25.00 available"
+                "detail": "Credits: $25.00 available"
             }
         }
     }
     accounting.enrich_ui_formatting(providers)
 
     claude = providers["claude"]
-    assert claude["formattedExtraUsageDetail"] == "Credits: $ 25.00 available"
+    assert claude["formattedExtraUsageDetail"] == "Credits: $25.00 available"
 
     limits = claude["limits"]
     assert limits[0]["isExtraUsage"] is False
@@ -1256,7 +1256,7 @@ def test_enrich_ui_formatting_grok_billing_week_detail(tmp_path):
     accounting.enrich_ui_formatting(providers)
     limit = providers["grok"]["limits"][0]
     expected_tokens_str = accounting.compact_token_count(week_tokens)
-    assert limit["formattedDetailText"] == f"This week (Grok Build): {expected_tokens_str} tokens · $ {week_cost:.2f}"
+    assert limit["formattedDetailText"] == f"This week (Grok Build): {expected_tokens_str} tokens · ${week_cost:.2f}"
 
     providers2 = {
         "grok": {

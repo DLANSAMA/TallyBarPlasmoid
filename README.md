@@ -74,12 +74,24 @@ providers together.
 - **KDE Plasma 6.0** or newer
 - **Python 3.11** or newer — the backend uses `asyncio.TaskGroup` and
   `asyncio.timeout`, both new in 3.11
-- Nothing else. The backend is standard-library only: no pip install, no
-  virtualenv, no daemon.
+- **PyGObject** (`python-gobject` on Arch, `python3-gi` on Debian/Ubuntu,
+  `python3-gobject` on Fedora), for the KWallet D-Bus call that fetches the
+  Chromium cookie key. The backend itself is standard-library only: no pip
+  install, no virtualenv, no daemon.
 
 Optional, per provider: KWallet for decrypting Chromium-family cookies, and
 whichever CLIs and desktop apps you actually use. Every provider is independent — a
 missing one shows a one-line message in its tab, never an error dialog.
+
+System tools the backend calls, and what breaks without each:
+
+| Tool | Used for | Without it |
+|---|---|---|
+| PyGObject | Reading the cookie key from KWallet | Claude and Gemini show "PyGObject isn't installed"; Chromium-family cookies stay encrypted (Firefox cookies still work) |
+| OpenSSL (`libcrypto`) | Decrypting Chromium-family cookies | Those cookies are unreadable and the tab reads "sign in" (not the PyGObject message); Firefox cookies still work |
+| `notify-send` (libnotify) | Desktop alerts for limits and sign-in problems | No alerts; the widget itself is unaffected |
+| `busctl` (systemd) | Detecting a locked screen | Background refreshes keep running while the screen is locked |
+| `lsof` | Finding Antigravity's listening port when `psutil` is absent | Falls back to reading `/proc`; only matters if that also finds nothing ("no listening API port") |
 
 ## Install
 
@@ -151,7 +163,7 @@ Each provider connects itself:
   for the Grok bar.
 
 On a machine with none of these installed, the widget still starts and each tab says
-what it is missing (`Antigravity isn't running — open it to read live session usage.`)
+what it is missing (`Codex CLI not installed — install it, then run codex login.`)
 rather than failing. [Troubleshooting](#troubleshooting) lists the messages.
 
 ## Using it
@@ -195,15 +207,20 @@ Each provider fails on its own, and its tab says why:
 |---|---|---|
 | `Sign in to claude.ai in Chrome (Default), then refresh.` | No session cookie for that site in the named browser profile | Press the sign-in button, sign in, then refresh |
 | `No supported browser profiles found — …` | No Chrome, Chromium, Brave, Edge or Firefox profile on this machine | Sign in to the site in one of those browsers |
+| `PyGObject isn't installed, so TallyBar can't decrypt your browser's cookies. …` | You are signed in, but Python lacks the `gi` module needed to fetch the cookie key | Install `python-gobject` (Arch), `python3-gi` (Debian/Ubuntu) or `python3-gobject` (Fedora), then refresh |
 | `KWallet is locked. Unlock it to read this provider's session cookies.` | The cookie key is in a locked wallet; a background refresh never prompts for it | Press **Unlock KWallet** in the tab or the right-click menu |
 | `API rejected session cookies (401)`, `Google session signed out — …` | The browser session has expired | Sign in again in the browser, then refresh |
 | `Claude Code sign-in expired; open Claude Code to renew it` | The sign-in fallback's token has lapsed | Open Claude Code, or sign in to claude.ai in a browser |
-| `Codex isn't running — start the Codex app to read usage.` | The `codex` CLI was not found | Install the `codex` CLI and sign in |
+| `Codex CLI not installed — install it, then run codex login.` | The `codex` CLI was not found | Install the `codex` CLI and run `codex login` |
+| `Not signed in to Codex — run codex login in a terminal.` | The `codex` CLI is installed but has no account | Run `codex login`, then refresh |
 | `Antigravity isn't running — open it to read live session usage.` | The Antigravity language server is not running | Open Antigravity or run `agy` |
+| `Antigravity isn't installed or isn't signed in — install it and sign in.` | No Antigravity sign-in was found and its language server is not running | Install Antigravity and sign in, then refresh |
 | `No Grok usage found — …` | Neither the `grok` CLI nor the Grok Bot app is set up | Sign in to either one |
 | `Updated 3h ago (cached)` | The last good reading is shown because a newer one could not be fetched | Usually clears on its own; for Grok, running `grok` renews its sign-in |
 | `(paused: screen locked)` | Refreshes stop while the screen is locked | Nothing; it resumes on unlock |
 | `Refresh failed, showing last values: …` | The whole refresh failed | Press refresh; if it persists, run the backend by hand (below) |
+| `Cost scan still running — showing the last totals` | A large log history is still being read by a background helper | Nothing; it finishes on its own and the next refresh picks it up |
+| `First cost scan running — totals appear when done` | The first scan of a large log history is still running | Nothing; cost appears once it finishes (about a minute) |
 | `Cost scan timed out — totals may be stale` | Reading the local logs took too long; the previous totals are kept | Nothing; the next refresh usually finishes |
 | `Price list update failed — costs use cached rates` | The price catalog could not be downloaded | Nothing; the cached prices are used |
 
@@ -232,6 +249,9 @@ io.github.dlansama.tallybar/contents/ui/      io.github.dlansama.tallybar/conten
 
 There is no daemon and no socket. Every refresh runs `backend.py` once; it
 gathers everything concurrently, prints a single JSON document, and exits. The
+one exception is the local cost scan, which reads gigabytes of logs on a cold
+start: it runs in a short-lived helper process (`cost_worker.py`) that may
+finish after the refresh that started it and hands its result to the next. The
 frontend `JSON.parse`s stdout and re-renders. That shape is deliberate — a
 widget that can't hang is worth more than one that saves a process spawn, and it
 makes the backend trivially testable and debuggable by hand:
@@ -319,6 +339,7 @@ make screenshots  # re-render docs/screenshots/ (PNGs + demo GIF) offscreen from
 make render-baselines  # re-render the mock-fixture PNGs the render tests compare against
 make pot          # regenerate the translation template after changing i18n() strings
 make build        # package io.github.dlansama.tallybar.plasmoid
+make upgrade      # reinstall; refuses to drop features the installed copy has (FORCE=1 overrides)
 ```
 
 ### Adding a provider
@@ -345,8 +366,8 @@ against local files only. That is what most of the test suite exercises. The UI
 can be run without Plasma — see
 [`tools/preview/README.md`](tools/preview/README.md).
 
-CI runs lint, type-checking, packaging, and tests across Python 3.11–3.13 on every pull
-request and every push to `main`; pushing a `v*` tag builds the `.plasmoid`, stamps the
+CI runs the tests on Python 3.11–3.14, and lint, type-checking and packaging on 3.11 (the
+oldest supported), on every pull request and every push to `main`; pushing a `v*` tag builds the `.plasmoid`, stamps the
 version into `metadata.json`, generates `SHA256SUMS`, and attaches both to a GitHub
 release. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contribution checklist.
 

@@ -11,7 +11,7 @@
 //
 // Arguments (positional key=value after `--`, read from Qt.application.arguments):
 //   out=<path>        PNG destination                  (default ./shot.png)
-//   component=<name>  FullRepresentation | CompactRepresentation | CostPopout
+//   component=<name>  FullRepresentation | CompactRepresentation | CostPopout | SettingsPopout
 //   provider=<key>    provider tab to select           (default claude)
 //   graphMode=<key>   CostPopout only: day | week | month  (default week)
 //   scale=<n>         pixel ratio the grab renders at  (default 2)
@@ -23,6 +23,15 @@
 //   snapshot=<abs path> a backend.py --once JSON snapshot to render as-is, in place of
 //                     the mock fixture. Its dates are real, so it is never rebased and
 //                     today= is ignored.
+//   panelMode=<mode>  CompactRepresentation: the panel display mode (percent | reset | cost |
+//                     pace); the text modes render the value in place of the bars.
+//   keys=<list>       SettingsPopout only: comma-separated keys (Tab, Backtab, Left, Right, Escape,
+//                     Space, Return, plus Saving, Saved, ClickNext, Report) pressed in the open window before the grab, so a focus
+//                     ring can be rendered. The grab waits for the last key. Pressed through Qt's own test events.
+//   request=<mode>    SettingsPopout only: open it through settingsRequested (the right-click
+//                     entry's path) instead of setting settingsDrawerOpen directly. 1 sets it
+//                     after the widget loaded, early sets it before the widget completes, and
+//                     deferred also starts the widget collapsed and expands it after loading.
 //   lastError=<text>  the widget's `lastError` (a failed refresh); default empty.
 //   walk=<name>       CostPopout only: move a pointer through the flyout before grabbing.
 //                     The pointer is driven through Qt's own test events, so the widget's
@@ -53,7 +62,9 @@
 // card's contents only.
 
 import QtQuick
+import QtQuick.Layouts
 import QtQuick.Window
+import org.kde.plasma.core as PlasmaCore
 
 Window {
     id: shot
@@ -82,6 +93,10 @@ Window {
     // and costGraphMode state), so this mode loads the full widget and then opens the
     // flyout against it — the same path the running widget takes.
     readonly property bool popout: componentName === "CostPopout"
+    // The Settings flyout is hosted the same way (it reads root's config state and helpers).
+    readonly property bool settings: componentName === "SettingsPopout"
+    readonly property bool hosted: popout || settings
+    property var popoutWindow: null
     property var popoutItem: null
 
     // Repo root = two levels up from tools/preview/.
@@ -122,6 +137,9 @@ Window {
         try {
             const snap = JSON.parse(req.responseText);
             shot.telemetry = real ? snap : rebaseDates(snap);
+            const mode = argValue("panelMode", "");
+            if (mode.length > 0 && shot.telemetry.config)
+                shot.telemetry.config.panelDisplayMode = mode;
         } catch (e) {
             console.error(source + " is not usable: " + e);
             Qt.exit(2);
@@ -224,13 +242,127 @@ Window {
         shot.popoutItem = win.mainItem;
     }
 
+    // The Settings flyout, opened through the widget's own settingsDrawerOpen state.
+    function openSettingsPopout(host) {
+        shot.keyHost = host;
+        // request=1 opens it the way the panel's right-click entry does; early/deferred already
+        // asked while the widget loaded.
+        const request = shot.argValue("request", "");
+        if (request === "1")
+            host.settingsRequested = true;
+        else if (request === "")
+            host.settingsDrawerOpen = true;
+        // Printed so a keys= run can show which change a key press asked the widget to save.
+        host.configChangeRequested.connect((changes) => console.log("configChangeRequested " + JSON.stringify(changes)));
+        const component = Qt.createComponent(
+            repoRoot + "/io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml");
+        if (component.status === Component.Error) {
+            console.error("failed to load SettingsPopout.qml: " + component.errorString());
+            Qt.exit(3);
+            return;
+        }
+        const win = component.createObject(shot, { root: host, anchorItem: flyoutAnchor });
+        if (!win || !win.mainItem) {
+            console.error("SettingsPopout did not instantiate");
+            Qt.exit(3);
+            return;
+        }
+        Qt.createQmlObject(
+            'import QtQuick; Rectangle { anchors.fill: parent; z: -1000; radius: 18; '
+            + 'color: "#1c1c1e"; border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.08) }',
+            win.mainItem, "settingsPopoutBackdrop");
+        shot.popoutWindow = win;
+        shot.popoutItem = win.mainItem;
+    }
+
+    // Presses the keys= list in the open Settings window, one event per tick so deferred
+    // handlers (Qt.callLater) run between steps. Besides keys it accepts: Saving / Saved
+    // (flip the widget's configSaving), ClickNext (a real mouse click on the next control in
+    // the focus chain), Report (print which control holds focus).
+    property var pendingKeys: []
+    property var keyEvents: null
+    property var keyHost: null
+
+    function pressKeys() {
+        const names = shot.argValue("keys", "").split(",").filter((k) => k.length > 0);
+        if (names.length === 0 || !shot.popoutWindow) {
+            settleTimer.start();
+            return;
+        }
+        shot.pendingKeys = names;
+        shot.keyEvents = Qt.createQmlObject("import QtTest; TestEvent {}", shot, "keyEvents");
+        keyTimer.start();
+    }
+
+    function focusLabel(it) {
+        if (!it)
+            return "none";
+        const pos = it.mapToItem(null, 0, 0);
+        return Math.round(pos.x) + "," + Math.round(pos.y);
+    }
+
+    function pressNext() {
+        if (shot.pendingKeys.length === 0) {
+            keyTimer.stop();
+            settleTimer.start();
+            return;
+        }
+        const name = shot.pendingKeys[0];
+        shot.pendingKeys = shot.pendingKeys.slice(1);
+        const win = shot.popoutWindow;
+        const codes = { Tab: Qt.Key_Tab, Backtab: Qt.Key_Backtab, Left: Qt.Key_Left,
+                        Right: Qt.Key_Right, Space: Qt.Key_Space, Return: Qt.Key_Return,
+                        Escape: Qt.Key_Escape };
+        if (name === "Saving" || name === "Saved") {
+            shot.keyHost.configSaving = name === "Saving";
+        } else if (name === "ClickNext") {
+            const target = win.activeFocusItem.nextItemInFocusChain(true);
+            console.log("clicked " + shot.focusLabel(target));
+            shot.keyEvents.mouseClick(target, target.width / 2, target.height / 2, Qt.LeftButton, Qt.NoModifier, 0);
+        } else if (name === "Report") {
+            console.log("focus " + shot.focusLabel(win.activeFocusItem));
+        } else if (codes[name] === undefined) {
+            console.error("keys: unknown key " + name);
+            Qt.exit(1);
+        } else {
+            shot.keyEvents.keyClick(codes[name], name === "Backtab" ? Qt.ShiftModifier : Qt.NoModifier, 0);
+        }
+    }
+
+    // Lets the last key's deferred handlers run before the grab.
+    Timer {
+        id: settleTimer
+
+        interval: 300
+        onTriggered: shot.grabTarget()
+    }
+
+    Timer {
+        id: keyTimer
+
+        interval: 150
+        repeat: true
+        onTriggered: shot.pressNext()
+    }
+
     // Stand-in for FullRepresentation's invisible 1x1 left-edge anchor.
     Item { id: flyoutAnchor; width: 1; height: 1 }
 
+    // A Plasma window brings up KLocalizedContext, which is what defines `i18n()` for every
+    // component in the engine; the widget host does that in a session, and only the flyouts
+    // do it here. Creating one first lets CompactRepresentation (no flyout of its own) load.
+    PlasmaCore.PopupPlasmaWindow { visible: false }
+
     Component.onCompleted: {
         loadTelemetry();
+        const request = settings ? argValue("request", "") : "";
+        const initial = {};
+        if (request === "early" || request === "deferred")
+            initial.settingsRequested = true;
+        if (request === "deferred")
+            initial.hostExpanded = false;
         loader.setSource(repoRoot + "/io.github.dlansama.tallybar/contents/ui/"
-                         + (popout ? "FullRepresentation" : componentName) + ".qml");
+                         + (hosted ? "FullRepresentation" : componentName) + ".qml", initial);
     }
 
     // ---------------------------------------------------------------------
@@ -263,6 +395,8 @@ Window {
             onLoaded: {
                 if (!item)
                     return;
+                if (shot.settings)
+                    item.settingsRequestHandled.connect(() => console.log("settingsRequestHandled"));
                 item.telemetry = shot.telemetry;
                 item.selectedProvider = shot.provider;
                 if ("tabs" in item)
@@ -279,12 +413,17 @@ Window {
                     item.screenGeometry = Qt.rect(0, 0, 1920, 1080);
                 // Size the surface to the widget's own implicit geometry so the PNG
                 // carries the real proportions instead of an arbitrary crop.
+                // The panel sizes the text-mode icon to its value; do the same here.
+                if (shot.compact && item.textMode)
+                    shot.width = item.Layout.preferredWidth + 12;
                 if (!shot.compact && item.implicitWidth > 0) {
                     shot.width = item.implicitWidth;
                     shot.height = item.implicitHeight;
                 }
                 if (shot.popout)
                     shot.openCostPopout(item);
+                if (shot.settings)
+                    shot.openSettingsPopout(item);
             }
         }
     }
@@ -295,33 +434,45 @@ Window {
     // `make screenshots` reports it instead of leaving a stale PNG in place.
     // ---------------------------------------------------------------------
     Timer {
-        interval: 2500
-        running: shot.walk.length === 0
+        interval: 1500
+        running: shot.settings
         repeat: false
-        onTriggered: {
-            const target = shot.popout ? shot.popoutItem : backdrop;
-            if (!target) {
-                console.error("nothing to grab for component=" + shot.componentName);
-                Qt.exit(6);
+        onTriggered: shot.pressKeys()
+    }
+
+    function grabTarget() {
+        if (shot.keyHost)
+            console.log("settingsDrawerOpen " + shot.keyHost.settingsDrawerOpen);
+        const target = shot.hosted ? shot.popoutItem : backdrop;
+        if (!target) {
+            console.error("nothing to grab for component=" + shot.componentName);
+            Qt.exit(6);
+            return;
+        }
+        const size = Qt.size(target.width * shot.grabScale,
+                             target.height * shot.grabScale);
+        const requested = target.grabToImage(function (result) {
+            if (!result.saveToFile(shot.outFile)) {
+                console.error("saveToFile failed: " + shot.outFile);
+                Qt.exit(4);
                 return;
             }
-            const size = Qt.size(target.width * shot.grabScale,
-                                 target.height * shot.grabScale);
-            const requested = target.grabToImage(function (result) {
-                if (!result.saveToFile(shot.outFile)) {
-                    console.error("saveToFile failed: " + shot.outFile);
-                    Qt.exit(4);
-                    return;
-                }
-                console.log("wrote " + shot.outFile + " ("
-                            + Math.round(size.width) + "x" + Math.round(size.height) + ")");
-                Qt.exit(0);
-            }, size);
-            if (!requested) {
-                console.error("grabToImage refused (no render surface?)");
-                Qt.exit(5);
-            }
+            console.log("wrote " + shot.outFile + " ("
+                        + Math.round(size.width) + "x" + Math.round(size.height) + ")");
+            Qt.exit(0);
+        }, size);
+        if (!requested) {
+            console.error("grabToImage refused (no render surface?)");
+            Qt.exit(5);
         }
+    }
+
+    // A Settings run grabs from settleTimer, after its keys.
+    Timer {
+        interval: 2500
+        running: shot.walk.length === 0 && !shot.settings
+        repeat: false
+        onTriggered: shot.grabTarget()
     }
 
     // ---------------------------------------------------------------------

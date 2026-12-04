@@ -230,3 +230,63 @@ def test_degraded_snapshot_uses_live_config(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "load_snapshot", lambda: {"ok": True, "providers": {},
                                                           "config": {"monthlyBudget": 1}})
     assert backend._degraded_snapshot("boom")["config"]["monthlyBudget"] == 77.0
+
+
+async def _build_antigravity_blip(cached):
+    args = MagicMock()
+    args.no_network = False
+    args.timeout = 0.05
+
+    async def side_effect(func, *a, **k):
+        if func.__name__ == "run_antigravity_local":
+            return {"label": "Antigravity", "status": "not-running", "limits": []}
+        if func.__name__ == "run_antigravity_remote":
+            return {"label": "Antigravity", "status": "api-error", "limits": [],
+                    "source": "antigravity-oauth", "message": "HTTP 503"}
+        return dict(k.get("fallback", {"label": "x"}), status="ok", limits=[])
+
+    async def benign_rpc(*a, **k):
+        return {"label": "Codex", "status": "not-running", "limits": []}
+
+    async def collect(*a, **k):
+        return [], {}
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value=cached), \
+         patch("backend.collect_browser_sessions", side_effect=collect), \
+         patch("backend.run_threaded_provider", side_effect=side_effect), \
+         patch("backend.run_claude_api", side_effect=benign_rpc), \
+         patch("backend.run_codex_rpc", side_effect=benign_rpc), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}):
+        return await backend.build_snapshot(args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age_seconds,carried", [(300, True), (1200, False)])
+async def test_antigravity_cloud_blip_is_carried_within_the_grace(age_seconds, carried):
+    cached = {"timestamp": _iso(age_seconds), "providers": {"antigravity": {
+        "label": "Antigravity", "status": "ok", "source": "antigravity-oauth",
+        "limits": [{"label": "Gemini", "percent": 10}]}}}
+    res = await _build_antigravity_blip(cached)
+    ag = res["providers"]["antigravity"]
+    if carried:
+        assert ag["status"] == "ok" and ag["stale"] is True
+    else:
+        assert ag["status"] == "api-error"
+    alerts = backend.compute_notifications(res["providers"], {}, prior_providers=cached["providers"])
+    mine = [n for n in alerts if n.get("provider") == "antigravity"]
+    assert bool(mine) is (not carried)
+
+
+@pytest.mark.asyncio
+async def test_antigravity_freeze_keeps_this_refresh_credit_balance():
+    fresh_balance = {"source": "google-one", "remaining": 900, "fetchedAt": _iso(1)}
+    cached = {"timestamp": _iso(300), "providers": {"antigravity": {
+        "label": "Antigravity", "status": "ok", "source": "antigravity-oauth",
+        "limits": [{"label": "Gemini", "percent": 10}],
+        "creditBalance": {"source": "google-one", "remaining": 1000, "fetchedAt": _iso(300)}}}}
+    with patch("backend.google_one_credit_fresh", return_value=fresh_balance):
+        res = await _build_antigravity_blip(cached)
+    ag = res["providers"]["antigravity"]
+    assert ag["stale"] is True and [(r["label"], r["percent"]) for r in ag["limits"]] == [("Gemini", 10)]
+    assert ag["creditBalance"] == fresh_balance

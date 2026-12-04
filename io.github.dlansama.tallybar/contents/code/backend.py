@@ -23,8 +23,10 @@ import time
 from pathlib import Path
 from typing import Any
 
+import cost_worker
+import pricing_data
 from accounting import default_provider, enrich_ui_formatting, now_iso
-from cookies import collect_browser_sessions, host_matches_any, select_session_cookies
+from cookies import collect_browser_sessions, host_matches_any, pygobject_blocks_cookies, select_session_cookies
 from http_helpers import bounded_provider, run_threaded_provider, scrub_credentials
 from io_helpers import (
     atomic_write_text as _atomic_write_text,
@@ -78,6 +80,7 @@ __all__ = [
     "collect_browser_sessions",
     "compute_local_cost_summaries",
     "compute_notifications",
+    "never_worked_providers",
     "cost_export",
     "default_provider",
     "enrich_ui_formatting",
@@ -112,6 +115,10 @@ __all__ = [
 ]
 
 PROVIDER_ORDER = ("codex", "claude", "gemini", "antigravity", "grok")
+# The cost scan runs in a detached worker process (cost_worker.py); True keeps it in a
+# daemon thread of this process (the fallback when the worker cannot be spawned, and what
+# the suite's patched-scan tests run).
+COST_SCAN_IN_PROCESS = False
 # The provider keys of a config written before `providerCatalog` existed. A saved
 # `providers` list is the ENABLED set, so a key missing from it means "turned off" only
 # if the catalog the list was saved under knew that key (see _enabled_providers).
@@ -131,6 +138,11 @@ _PROJECTED_REARM_RATIO = 0.95
 # Monthly-budget alert levels, as a percent of total spend (not per-limit usage %).
 _BUDGET_THRESHOLDS = (80, 100)
 
+MISSING_PYGOBJECT_MESSAGE = (
+    "PyGObject is not installed, so TallyBar can't decrypt your browser's cookies. Install "
+    "python-gobject (Arch), python3-gi (Debian/Ubuntu) or python3-gobject (Fedora), then refresh."
+)
+
 # Provider statuses that mean the provider needs user action (sign-in / unlock) or hit a
 # transient outage worth surfacing. compute_notifications fires ONE desktop notification per
 # provider when it first enters one of these, re-armed only when it returns to a healthy
@@ -149,7 +161,8 @@ def refresh_worst_case_seconds(timeout: float) -> float:
     The phases run in sequence: browser-cookie collection (bounded at ``timeout + 1``), the
     provider TaskGroup (``timeout + 1``), then the lazy OpenAI cookie fallback, which is capped
     to whatever remains of this budget (at most ``timeout``). The cost scan overlaps them and
-    is bounded from the start. The widget's refresh watchdog (main.qml ``refreshWatchdogMs``)
+    is bounded from the start (by the same ``timeout``, whether it runs in a thread or its
+    worker is awaited). The widget's refresh watchdog (main.qml ``refreshWatchdogMs``)
     must exceed this plus interpreter startup — otherwise a slow-but-healthy refresh is
     declared dead and its result dropped. → tests/test_backend.py::test_refresh_watchdog_*"""
     return 3 * timeout + 2
@@ -249,16 +262,26 @@ def _enabled_providers(config: dict[str, Any]) -> list[str]:
     return enabled or list(PROVIDER_ORDER)
 
 
+def _effective_default_provider(config: dict[str, Any], enabled: list[str]) -> str:
+    """The tab the widget opens on: the saved choice, or the first enabled tab when the saved
+    one is hidden. The stored value is untouched, so re-enabling its provider restores it."""
+    saved = config.get("defaultProvider")
+    if saved not in PROVIDER_ORDER:
+        return ""
+    return saved if saved in enabled else enabled[0]
+
+
 def public_config(config: dict[str, Any]) -> dict[str, Any]:
+    enabled = _enabled_providers(config)
     return {
         "path": str(CONFIG_PATH),
-        "providers": _enabled_providers(config),
+        "providers": enabled,
         "refreshIntervalMinutes": config.get("refreshIntervalMinutes"),
         "notificationsEnabled": config.get("notificationsEnabled", True),
         "notificationThresholds": config.get("notificationThresholds", list(DEFAULT_NOTIFY_THRESHOLDS)),
         "panelDisplayMode": config.get("panelDisplayMode", "percent"),
         "monthlyBudget": config.get("monthlyBudget", 0),
-        "defaultProvider": config.get("defaultProvider") if config.get("defaultProvider") in PROVIDER_ORDER else "",
+        "defaultProvider": _effective_default_provider(config, enabled),
         "claudeSignInFallback": config.get("claudeSignInFallback") is True,
         # Per-provider mute. A muted provider is dropped from the panel's
         # attention/badge logic and from desktop notifications, but stays visible in the popup.
@@ -289,23 +312,55 @@ def _is_weekly_limit(limit: dict[str, Any]) -> bool:
     return isinstance(wm, (int, float)) and int(wm) == 10080
 
 
-def _load_notify_state() -> set[str]:
-    """The set of (provider|label|threshold) crossings already notified. A crossing
-    stays 'fired' until usage drops back below the threshold (which removes it and
-    re-arms it) — so the user is alerted once per crossing, not every refresh."""
+def _load_notify_state() -> tuple[set[str], set[str] | None]:
+    """The notification state: the set of (provider|label|threshold) crossings already
+    notified, and the providers that have ever returned a live reading (None when the file
+    predates that set). A crossing stays 'fired' until usage drops back below the threshold
+    (which removes it and re-arms it) — so the user is alerted once per crossing, not every
+    refresh."""
     try:
         data = json.loads(NOTIFY_STATE_PATH.read_text(encoding="utf-8"))
-        fired = data.get("fired") if isinstance(data, dict) else None
-        return set(str(k) for k in fired) if isinstance(fired, list) else set()
     except Exception:
-        return set()
+        return set(), None
+    if not isinstance(data, dict):
+        return set(), None
+    fired = data.get("fired")
+    ever = data.get("everOk")
+    return (set(str(k) for k in fired) if isinstance(fired, list) else set(),
+            set(str(k) for k in ever) if isinstance(ever, list) else None)
 
 
-def _save_notify_state(fired: set[str]) -> None:
+def _save_notify_state(fired: set[str], ever_ok: set[str]) -> None:
     try:
-        _atomic_write_text(NOTIFY_STATE_PATH, json.dumps({"fired": sorted(fired)}))
+        _atomic_write_text(NOTIFY_STATE_PATH, json.dumps({"fired": sorted(fired), "everOk": sorted(ever_ok)}))
     except Exception:
         pass
+
+
+def _has_live_reading(provider: Any) -> bool:
+    """A healthy status carrying at least one fresh (not carried-forward) limit row."""
+    if not isinstance(provider, dict) or provider.get("status") != "ok" or provider.get("stale"):
+        return False
+    return any(isinstance(lim, dict) and not lim.get("stale") for lim in provider.get("limits") or [])
+
+
+def _ever_ok_seed(fired: set[str], prior_providers: Any = None) -> set[str]:
+    """Providers known to have worked before the notification state tracked it: those with
+    live data in the previous snapshot (``prior_providers``, else the cached one), plus those already alerted as broken (their armed
+    status key proves they once worked or were alerted on). Keeps an existing user's
+    currently-broken provider alerting after upgrade."""
+    cached = prior_providers if prior_providers is not None else load_snapshot().get("providers")
+    seeded = {k for k, p in cached.items() if _has_live_reading(p)} if isinstance(cached, dict) else set()
+    return seeded | {k.split("|", 1)[1] for k in fired if k.startswith("status|")}
+
+
+def never_worked_providers(providers: dict[str, Any], prior_providers: Any = None) -> list[str]:
+    """Providers in the snapshot that have never produced a live reading on this machine,
+    for the widget's first-run hint."""
+    fired, ever = _load_notify_state()
+    if ever is None:
+        ever = _ever_ok_seed(fired, prior_providers)
+    return sorted(k for k in providers if k not in ever and not _has_live_reading(providers[k]))
 
 
 def _status_notification(pkey: str, plabel: str, status: str, provider: dict[str, Any]) -> dict[str, Any]:
@@ -345,7 +400,8 @@ def _status_notification(pkey: str, plabel: str, status: str, provider: dict[str
 
 def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                           cost_available: bool = True,
-                          now: time.struct_time | None = None) -> list[dict[str, Any]]:
+                          now: time.struct_time | None = None,
+                          prior_providers: Any = None) -> list[dict[str, Any]]:
     """Detect usage-limit threshold crossings and return only the NEWLY-crossed ones
     (de-duped via NOTIFY_STATE_PATH so each crossing alerts once). The QML side fires
     these via notify-send. Returns [] when notifications are disabled — but still keeps
@@ -355,7 +411,10 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
     ``cost_available=False`` (the cost scan timed out or errored this run) HOLDS the
     budget armed-state untouched, exactly like a transiently-failed provider holds its
     usage keys: a missing costSummary reads as $0 month-to-date, and evaluating the budget
-    against that would re-arm every crossing and replay the alert on the next good run."""
+    against that would re-arm every crossing and replay the alert on the next good run.
+
+    ``prior_providers`` is the providers map of the snapshot cached BEFORE this run; a state
+    file without the ever-worked set is seeded from it (main() overwrites the cache first)."""
     enabled = config.get("notificationsEnabled", True) is not False
     raw_thresholds = config.get("notificationThresholds") or list(DEFAULT_NOTIFY_THRESHOLDS)
     if not isinstance(raw_thresholds, (list, tuple)):
@@ -363,9 +422,6 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
         # (before the main() tail guard) kill the whole refresh's stdout.
         raw_thresholds = list(DEFAULT_NOTIFY_THRESHOLDS)
     thresholds = sorted({int(t) for t in raw_thresholds if isinstance(t, (int, float)) and 0 < t <= 100})
-    if not thresholds:
-        return []
-
     import fcntl
     NOTIFY_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
     lock_path = NOTIFY_STATE_PATH.parent / ".notify.lock"
@@ -375,7 +431,15 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
         if not flock_with_timeout(lock_fd, 5.0):
             raise TimeoutError("could not acquire notify-state lock (another write in progress)")
         try:
-            previously_fired = _load_notify_state()
+            previously_fired, ever_ok_saved = _load_notify_state()
+            ever_ok: set[str] = (_ever_ok_seed(previously_fired, prior_providers) if ever_ok_saved is None
+                                 else set(ever_ok_saved))
+            if not thresholds:
+                # No alerts to raise, but the ever-worked set still has to be kept for the hint.
+                ever_ok |= {k for k, p in providers.items() if _has_live_reading(p)}
+                if ever_ok != ever_ok_saved:
+                    _save_notify_state(previously_fired, ever_ok)
+                return []
             # Seed from the persisted armed-set: a timed-out provider returns limits:[] and must
             # not re-arm its crossings.
             # → tests/test_features.py::test_compute_notifications_no_rearm_on_transient_provider_failure
@@ -399,6 +463,8 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
             for pkey, provider in providers.items():
                 if not isinstance(provider, dict):
                     continue
+                if _has_live_reading(provider):
+                    ever_ok.add(pkey)
                 if pkey in muted:
                     continue
                 plabel = str(provider.get("label") or pkey.title())
@@ -411,7 +477,10 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                 # not re-arm, or a provider that flaps error→not-running→error would refire.
                 status = str(provider.get("status") or "")
                 skey = f"status|{pkey}"
-                if status in _ACTIONABLE_BAD_STATUSES:
+                # A provider that has never worked here is not alerted about: a fresh install
+                # would otherwise open with a sign-in notification for every provider.
+                # → tests/test_features.py::test_status_alert_waits_for_a_first_good_reading
+                if status in _ACTIONABLE_BAD_STATUSES and pkey in ever_ok:
                     if skey not in previously_fired and enabled:
                         notifications.append(_status_notification(pkey, plabel, status, provider))
                     now_fired.add(skey)
@@ -568,8 +637,8 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                 elif projected < budget * _PROJECTED_REARM_RATIO:
                     now_fired.discard(proj_key)
                 # else (between the re-arm ratio and 100% of budget, or mtd >= budget): hold the current armed state.
-            if now_fired != previously_fired:
-                _save_notify_state(now_fired)
+            if now_fired != previously_fired or ever_ok != ever_ok_saved:
+                _save_notify_state(now_fired, ever_ok)
         finally:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
     return notifications
@@ -677,6 +746,53 @@ def carry_forward_cost_summaries(providers: dict[str, Any], cached: Any,
         summary["stale"] = True
         summary["staleAsOf"] = origin[0]
         target["costSummary"] = summary
+
+
+def fill_cost_from_finished_run(providers: dict[str, Any], doc: Any, names: Any,
+                                cached: Any) -> set[str]:
+    """Fill ``names`` that have no ``costSummary`` from ``doc``, a finished scan run that the
+    current refresh's own scan did not replace (it timed out first), flagged ``stale`` with
+    the run's start as ``staleAsOf``. Same limits as the carry (under six hours old, same local
+    calendar day), and a cached summary whose origin is newer than the run wins. Returns the
+    names filled."""
+    filled: set[str] = set()
+    if not isinstance(doc, dict) or not isinstance(doc.get("summaries"), dict):
+        return filled
+    started = doc.get("startedAt")
+    if isinstance(started, bool) or not isinstance(started, (int, float)) or not math.isfinite(started):
+        return filled
+    if not 0 <= time.time() - started <= _COST_CARRY_MAX_SECONDS:
+        return filled
+    started_dt = dt.datetime.fromtimestamp(started, dt.timezone.utc)
+    if started_dt.astimezone().date() != dt.datetime.now().astimezone().date():
+        return filled
+    stamp = started_dt.astimezone().isoformat(timespec="seconds")
+    errors: dict[str, Any] = doc["errors"] if isinstance(doc.get("errors"), dict) else {}
+    cached_providers = cached.get("providers") if isinstance(cached, dict) else None
+    for name in names:
+        summary = doc["summaries"].get(name)
+        if not isinstance(summary, dict) or name in errors:
+            continue
+        target = providers.get(name)
+        if isinstance(target, dict) and isinstance(target.get("costSummary"), dict):
+            continue
+        entry = cached_providers.get(name) if isinstance(cached_providers, dict) else None
+        if isinstance(entry, dict) and isinstance(entry.get("costSummary"), dict):
+            origin = _stale_origin(cached, entry["costSummary"])
+            origin_dt = _parse_iso_utc(origin[0]) if origin else None
+            if origin_dt is not None and origin_dt > started_dt:
+                continue
+        if not isinstance(target, dict):
+            label = entry.get("label") if isinstance(entry, dict) else None
+            source = entry.get("source") if isinstance(entry, dict) else None
+            target = providers[name] = default_provider(
+                str(label or name.title()), str(source or name))
+        filled_summary = copy.deepcopy(summary)
+        filled_summary["stale"] = True
+        filled_summary["staleAsOf"] = stamp
+        target["costSummary"] = filled_summary
+        filled.add(name)
+    return filled
 
 
 def carry_forward_partial_antigravity_lanes(provider: dict[str, Any],
@@ -999,16 +1115,44 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     # ~/.gemini logs + the Antigravity ledger) overlaps the network provider fetches below
     # instead of running serially after them. It never touches `providers` and returns a
     # separate {provider: summary} map, so a timeout can't tear a write (the merge happens
-    # only after a clean await). Double-bounded: the outer asyncio.wait_for(timeout) here,
-    # plus a cooperative wall-clock `deadline` threaded into the Antigravity ledger's per-DB loop.
+    # only after the await). The scan normally runs in a detached worker process (a thread
+    # here would hold the GIL against the cookie decryption every fetch waits on): this
+    # refresh spawns or joins it and waits at most `timeout`; the worker outlives a timed-out
+    # wait and the next refresh uses its result. In-process it is double-bounded: the outer
+    # asyncio.wait_for(timeout) plus a cooperative wall-clock `deadline`.
+    # → tests/test_cost_worker.py::test_wait_is_bounded_by_the_refresh_timeout
     cost_deadline = time.time() + args.timeout
     cost_scan_start = time.monotonic()
-    cost_scan = asyncio.ensure_future(
-        asyncio.wait_for(
-            to_daemon_thread(compute_local_cost_summaries, cost_deadline),
-            timeout=args.timeout,
+
+    async def _worker_scan(handle: cost_worker.ScanHandle) -> tuple[Any, Any]:
+        outcome = await cost_worker.await_scan(handle, cost_scan_start + args.timeout)
+        if not outcome.cannot_lock:
+            return outcome, None
+        # A filesystem that cannot flock scans in-process, started as soon as the worker gives
+        # up so it still overlaps the provider fetches.
+        # → tests/test_cost_worker.py::test_a_filesystem_that_cannot_lock_scans_in_process
+        diagnostics["cost_scan_worker_error"] = outcome.worker_error
+        remaining = max(0.1, cost_scan_start + args.timeout - time.monotonic())
+        return outcome, await asyncio.wait_for(
+            to_daemon_thread(compute_local_cost_summaries, time.time() + remaining),
+            timeout=remaining)
+    scan_handle: cost_worker.ScanHandle | None = None
+    cost_scan: Any = None
+    if not COST_SCAN_IN_PROCESS:
+        try:
+            scan_handle = cost_worker.start_scan()
+            cost_scan = asyncio.ensure_future(_worker_scan(scan_handle))
+        except Exception as exc:
+            scan_handle = None
+            diagnostics["cost_scan_worker_error"] = scrub_credentials(
+                f"{exc.__class__.__name__}: {exc}")[:160]
+    if scan_handle is None:
+        cost_scan = asyncio.ensure_future(
+            asyncio.wait_for(
+                to_daemon_thread(compute_local_cost_summaries, cost_deadline),
+                timeout=args.timeout,
+            )
         )
-    )
 
     cookie_task = asyncio.create_task(collect_browser_sessions(args.timeout, args.background))
 
@@ -1112,7 +1256,9 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                         # out of the TaskGroup (that would cancel every sibling provider task).
                         async def _safe_refresh_pricing(t: float) -> None:
                             try:
-                                await refresh_pricing(t)
+                                if not await refresh_pricing(t):
+                                    reason = pricing_data.last_fetch_error or "price list fetch failed"
+                                    diagnostics["pricing_refresh_error"] = scrub_credentials(reason)[:160]
                             except Exception as exc:
                                 diagnostics["pricing_refresh_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
                         group.create_task(_safe_refresh_pricing(args.timeout))
@@ -1145,6 +1291,16 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     except Exception as exc:
         diagnostics["orchestrator_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
     mark("providers", provider_start)
+
+    # After the refresh task: a successful fetch has just reset the age. Offline runs report
+    # an old catalog too; only a run that tried the network can claim a failed refresh.
+    age = pricing_data.catalog_age_days()
+    if age is None:
+        diagnostics["pricing_catalog"] = "built-in"
+    else:
+        diagnostics["pricing_catalog_age_days"] = int(age)
+        if age >= pricing_data.PRICING_STALE_AFTER_DAYS:
+            diagnostics["pricing_catalog_old"] = True
 
     def get_task_result(task: asyncio.Task | None, fallback: dict[str, Any], label: str) -> dict[str, Any]:
         if task is None:
@@ -1269,6 +1425,14 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                     message=relabel_message,
                 )
 
+    # Cookies left encrypted by a missing PyGObject are an install problem, not a sign-out:
+    # missing-dependency is deliberately absent from _ACTIONABLE_BAD_STATUSES (no notification).
+    # → tests/test_backend.py::test_missing_pygobject_relabels_and_stays_quiet
+    for provider, domains in (("gemini", GEMINI_DOMAINS), ("claude", ("claude.ai",))):
+        if (providers[provider]["status"] == "missing-cookies"
+                and pygobject_blocks_cookies(diagnostics.get("browser"), domains)):
+            providers[provider].update(status="missing-dependency", message=MISSING_PYGOBJECT_MESSAGE)
+
     # A cookie collection that timed out or crashed left the jar empty: the cookie-dependent
     # providers read "no cookies", which is a transient failure here, not a signed-out user.
     browser_diag = diagnostics.get("browser") or {}
@@ -1283,11 +1447,19 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 )
 
     # Bounded last-known-good carry-forward for the network providers. A transient blip
-    # (Cloudflare challenge / one-off timeout) on Claude/Gemini/Codex/Grok Bot would otherwise
-    # overwrite the cache with an error card. Freeze the last good reading for a short grace
-    # window off the cached snapshot loaded up top; beyond it the real error resurfaces.
-    for _name in ("claude", "gemini", "codex"):
+    # (Cloudflare challenge / one-off timeout) on Claude/Gemini/Codex/Antigravity/Grok Bot
+    # would otherwise overwrite the cache with an error card. Freeze the last good reading for
+    # a short grace window off the cached snapshot loaded up top; beyond it the real error
+    # resurfaces.
+    fresh_antigravity = providers["antigravity"]
+    for _name in ("claude", "gemini", "codex", "antigravity"):
         providers[_name] = carry_forward_provider_last_good(providers[_name], cached_snapshot, _name)
+    # The Google One balance is fetched apart from the Antigravity cloud read, so one this
+    # refresh got stays on a frozen Antigravity reading.
+    # → tests/test_orchestrator_resilience.py::test_antigravity_freeze_keeps_this_refresh_credit_balance
+    fresh_balance = fresh_antigravity.get("creditBalance")
+    if providers["antigravity"] is not fresh_antigravity and isinstance(fresh_balance, dict):
+        providers["antigravity"]["creditBalance"] = fresh_balance
 
     # Grok Bot is carried the same way, off the reading the previous snapshot kept on the Grok
     # provider, then folded into it: all Grok usage shares one limit, so there is one Grok tab.
@@ -1317,11 +1489,36 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     providers["claude"] = apply_claude_statusline_fallback(providers["claude"], load_claude_statusline())
 
     # Merge the cost summaries computed CONCURRENTLY since the top of build_snapshot
-    # (the scan overlapped the network fetches above). It runs ONLY after this clean await,
-    # so a scan timeout (caught -> diagnostic) leaves the snapshot exactly as the providers
-    # produced it, with no half-written cost summary.
+    # (the scan overlapped the network fetches above). It runs ONLY after this await,
+    # so an in-process scan timeout (caught -> diagnostic) leaves the snapshot exactly as
+    # the providers produced it, with no half-written cost summary. A worker scan still
+    # running contributes the providers it has finished; the rest carry forward.
     try:
-        raw_summaries = await cost_scan or {}
+        pending: set[str] = set()
+        if scan_handle is not None:
+            outcome, fallback = await cost_scan
+            outcome = cost_worker.settle_scan(scan_handle, outcome)
+            if outcome.cannot_lock:
+                raw_summaries = fallback or {}
+            else:
+                doc = outcome.result or {}
+                raw_summaries = dict(doc.get("summaries") or {})
+                if doc.get("errors"):
+                    raw_summaries["_errors"] = doc["errors"]
+                if outcome.worker_error:
+                    raw_summaries["_errors"] = {
+                        "worker": outcome.worker_error, **(raw_summaries.get("_errors") or {})}
+                if outcome.finished:
+                    pending = {str(n) for n in doc.get("pending") or []}
+                else:
+                    pending = set(cost_worker.COST_SCAN_ORDER) - set(raw_summaries)
+                # A worker that crashed (recorded under "worker") will not resume: that is an
+                # error, not a scan still running.
+                if not outcome.complete and "worker" not in (raw_summaries.get("_errors") or {}):
+                    diagnostics["cost_scan_running"] = True
+                    diagnostics["cost_summary_timeout"] = True
+        else:
+            raw_summaries = await cost_scan or {}
         # Underscore keys are scan metadata (e.g. "_errors"), not providers.
         summaries = {k: v for k, v in raw_summaries.items() if not str(k).startswith("_")}
         apply_cost_summaries(providers, summaries)
@@ -1330,10 +1527,16 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         if unpriced:
             diagnostics["unpriced_models"] = unpriced
         scan_errors = raw_summaries.get("_errors")
+        carry = set(pending)
         if isinstance(scan_errors, dict) and scan_errors:
             diagnostics["cost_summary_error"] = scrub_credentials(
                 "; ".join(f"{k}: {v}" for k, v in scan_errors.items()))[:160]
-            carry_forward_cost_summaries(providers, cached_snapshot, {str(k) for k in scan_errors})
+            carry |= {str(k) for k in scan_errors}
+        if carry:
+            if scan_handle is not None and not outcome.cannot_lock:
+                carry -= fill_cost_from_finished_run(
+                    providers, scan_handle.baseline_doc, carry, cached_snapshot)
+            carry_forward_cost_summaries(providers, cached_snapshot, carry)
     except (TimeoutError, asyncio.TimeoutError):
         diagnostics["cost_summary_timeout"] = True
         carry_forward_cost_summaries(providers, cached_snapshot)
@@ -1350,6 +1553,9 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
 
     mark("total", phase_start)
     diagnostics["timings"] = timings
+    build = read_build_info()
+    if build:
+        diagnostics["build"] = build
 
     return {
         "ok": True,
@@ -1386,7 +1592,19 @@ def _screen_locked() -> bool:
 
 
 def _cached_or_minimal_snapshot() -> dict[str, Any]:
-    return load_snapshot() or {"ok": False, "timestamp": now_iso(), "providers": {}}
+    """The cached snapshot (or a minimal one) with ``diagnostics.build`` re-stamped: a replay
+    after an upgrade must name the installed build, not the one that saved the cache.
+    → tests/test_deploy_guard.py::test_replayed_snapshots_carry_current_build"""
+    snap = load_snapshot() or {"ok": False, "timestamp": now_iso(), "providers": {}}
+    diags = snap.get("diagnostics")
+    if not isinstance(diags, dict):
+        diags = snap["diagnostics"] = {}
+    build = read_build_info()
+    if build:
+        diags["build"] = build
+    else:
+        diags.pop("build", None)
+    return snap
 
 
 def _degraded_snapshot(detail: str, *, notifications: bool = True) -> dict[str, Any]:
@@ -1423,6 +1641,38 @@ def _finite(obj: Any) -> Any:
     return obj
 
 
+BUILD_INFO_PATH = Path(__file__).resolve().parent / "build_info.json"
+METADATA_PATH = Path(__file__).resolve().parents[2] / "metadata.json"
+
+
+def read_build_info(path: Path | None = None) -> dict[str, Any] | None:
+    """The commit this install was built from; None when absent or malformed."""
+    try:
+        data = json.loads((path or BUILD_INFO_PATH).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("commit"), str):
+        return None
+    return {
+        "commit": data["commit"][:40],
+        "dirty": data.get("dirty") is True,
+        "branch": str(data.get("branch", ""))[:80],
+        "builtAt": str(data.get("builtAt", ""))[:40],
+    }
+
+
+def version_line(metadata_path: Path | None = None, build_path: Path | None = None) -> str:
+    try:
+        meta = json.loads((metadata_path or METADATA_PATH).read_text(encoding="utf-8"))
+        version = str(meta["KPlugin"]["Version"])
+    except (OSError, ValueError, KeyError, TypeError):
+        version = "unknown"
+    build = read_build_info(build_path)
+    if not build:
+        return f"TallyBar {version} (build unknown)"
+    return f"TallyBar {version} (commit {build['commit']}{'+dirty' if build['dirty'] else ''})"
+
+
 def _dump_json(obj: Any, pretty: bool) -> str:
     """Strict JSON: the widget's JSON.parse rejects the NaN/Infinity tokens Python emits."""
     return json.dumps(_finite(obj), indent=2 if pretty else None,
@@ -1431,6 +1681,7 @@ def _dump_json(obj: Any, pretty: bool) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="TallyBar Plasma telemetry backend")
+    parser.add_argument("--version", action="store_true", help="print the widget version and build commit, then exit")
     parser.add_argument("--once", action="store_true", help="print one JSON telemetry snapshot")
     parser.add_argument("--timeout", type=float, default=12.0, help="per-provider timeout in seconds")
     parser.add_argument("--no-network", action="store_true", help="skip remote dashboard API calls")
@@ -1441,6 +1692,10 @@ def main() -> int:
     parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON) and exit")
     parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, panelDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, refreshIntervalMinutes) and exit")
     args = parser.parse_args()
+
+    if args.version:
+        print(version_line())
+        return 0
 
     if args.set_config is not None:
         try:
@@ -1543,7 +1798,9 @@ def main() -> int:
     # notification pass are enrichment: a failure in either must degrade to printing the
     # snapshot without them — never to empty stdout.
     try:
-        if _snapshot_has_live_data(snapshot) or not _snapshot_has_live_data(load_snapshot()):
+        prior_snapshot = load_snapshot()
+        prior_providers = prior_snapshot.get("providers")
+        if _snapshot_has_live_data(snapshot) or not _snapshot_has_live_data(prior_snapshot):
             save_snapshot(snapshot)
         # After the cache write, or the cold-start cacheLoader re-fires stale alerts.
         # → tests/test_features.py::test_main_saves_snapshot_before_attaching_notifications
@@ -1551,7 +1808,9 @@ def main() -> int:
         diags = diags_raw if isinstance(diags_raw, dict) else {}
         cost_ok = not (diags.get("cost_summary_timeout") or diags.get("cost_summary_error"))
         snapshot["notifications"] = compute_notifications(snapshot.get("providers") or {}, snapshot.get("config") or {},
-                                                          cost_available=cost_ok)
+                                                          cost_available=cost_ok, prior_providers=prior_providers)
+        diags["neverWorked"] = never_worked_providers(snapshot.get("providers") or {}, prior_providers)
+        snapshot["diagnostics"] = diags
     except (KeyboardInterrupt, SystemExit):
         raise
     except BaseException as exc:

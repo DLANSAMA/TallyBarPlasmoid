@@ -11,10 +11,18 @@ specific file still patch the path they exercise. Subprocesses keep the real ``H
 offscreen render tests rely on the user's fonts), so a test that runs a script against
 state must pass its own ``HOME``.
 
+``TALLYBAR_TEST_SHIFT_DAYS=<n>`` runs the whole session ``n`` days in the future (the clock
+keeps ticking), so a test that quietly depends on today's date fails now instead of on the
+day it expires. Tests the shift cannot reach carry ``@pytest.mark.real_clock``.
+→ tests/test_clock_shift.py::test_session_clock_follows_the_shift_setting
+
 Between tests the constants rest on a throwaway session home, never the real one: a worker
 thread a test left running (a cost scan cut by its timeout is orphaned by design) outlives
 the test's monkeypatch, and whatever it then saves goes wherever the constant points.
 → tests/test_test_isolation.py
+
+The cost scan runs in-process under test (see ``_cost_scan_in_process``), so the many tests
+that patch ``backend.compute_local_cost_summaries`` need no worker process.
 
 The Claude Code statusLine capture is read by EVERY build_snapshot call as a fallback, so
 an unpatched run would pick up whatever the developer's live hook last wrote — and a test
@@ -88,6 +96,39 @@ def _rehome(value, home: Path, homes=None):
     return value
 
 
+_SHIFT_DAYS_ENV = "TALLYBAR_TEST_SHIFT_DAYS"
+_clock_shift = None
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "real_clock(reason): needs the real clock (a child process or file mtimes); skipped "
+        f"when {_SHIFT_DAYS_ENV} shifts the session clock")
+    raw = os.environ.get(_SHIFT_DAYS_ENV, "").strip()
+    if raw:
+        global _clock_shift
+        import time
+        import time_machine
+        _clock_shift = time_machine.travel(time.time() + float(raw) * 86400, tick=True)
+        _clock_shift.start()
+
+
+def pytest_unconfigure(config):
+    if _clock_shift is not None:
+        _clock_shift.stop()
+
+
+def pytest_collection_modifyitems(config, items):
+    if _clock_shift is None:
+        return
+    for item in items:
+        marker = item.get_closest_marker("real_clock")
+        if marker:
+            reason = marker.args[0] if marker.args else "needs the real clock"
+            item.add_marker(pytest.mark.skip(reason=f"{_SHIFT_DAYS_ENV} set: {reason}"))
+
+
 def pytest_collection_finish(session):
     _rest_on_session_home()
 
@@ -120,3 +161,11 @@ def _isolate_home(tmp_path, monkeypatch):
 def _isolate_claude_statusline(tmp_path, monkeypatch):
     import providers.claude as claude_mod
     monkeypatch.setattr(claude_mod, "CLAUDE_STATUSLINE_PATH", tmp_path / "claude_statusline.json")
+
+
+@pytest.fixture(autouse=True)
+def _cost_scan_in_process(monkeypatch):
+    """Tests that patch ``backend.compute_local_cost_summaries`` need the scan in this
+    process; tests/test_cost_worker.py switches the worker back on."""
+    import backend
+    monkeypatch.setattr(backend, "COST_SCAN_IN_PROCESS", True)
