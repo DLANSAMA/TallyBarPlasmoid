@@ -55,13 +55,13 @@ _CLAUDE_STATE_VERSION = 1
 # one-shot backend). A checkpoint writes one file: a 45 MB cache saves in ~0.2 s, and
 # 1.5 s leaves room for a larger one and for GIL contention with the provider fetches.
 _CHECKPOINT_MARGIN_SECONDS = 1.5
-# The Claude store (_ClaudeLogStore): a session's transcripts hash to one of this many
-# cold shards, and the hot file is folded into them once it passes _CLAUDE_HOT_LIMIT. Each
-# atomic write costs two fsyncs (~25 ms per 1 MB shard on an NVMe disk), so fewer, larger
-# shards keep a full rewrite (first run, a version bump) near 1.5 s, while the limit keeps
-# the per-refresh write to the hot file small.
+# The Claude store (_ClaudeLogStore): cold entries are partitioned by UTC calendar month
+# of state["hi"] (claude_logs.mYYYY-MM.json, m0000-00 for hi is None) with a compact
+# metadata index (claude_logs.idx.json), and the hot file is folded into them once it
+# passes _CLAUDE_HOT_LIMIT. _CLAUDE_SHARDS is kept for migrating pre-index hash shards.
 _CLAUDE_SHARDS = 64
 _CLAUDE_HOT_LIMIT = 256 * 1024
+_BUCKET_RE = re.compile(r"^m\d{4}-\d{2}$")
 
 
 class LogScanIncomplete(TimeoutError):
@@ -349,36 +349,64 @@ def _valid_claude_entry(entry: Any) -> bool:
             and isinstance(state.get("k"), list) and "lo" in state and "hi" in state)
 
 
-class _ClaudeLogStore:
-    """Where the Claude parse cache lives, laid out so a refresh writes about as much as
-    changed instead of the whole history.
+def _bucket_for_hi(hi: int | None) -> str:
+    if hi is None:
+        return "m0000-00"
+    try:
+        day = dt.datetime.fromtimestamp(hi, tz=dt.timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return "m0000-00"
+    return f"m{day.year:04d}-{day.month:02d}"
 
-    ``claude_logs.sNN.json`` (cold shards): full entries ``{mtime, size, off, fp, s}``,
-    a session's transcripts (the main JSONL and its ``subagents/``) all in one shard.
+
+def _valid_index_row(row: Any) -> bool:
+    return (isinstance(row, list) and len(row) == 4
+            and isinstance(row[0], str) and bool(_BUCKET_RE.match(row[0]))
+            and type(row[1]) is int and type(row[2]) is int
+            and (row[3] is None or type(row[3]) is int))
+
+
+class _ClaudeLogStore:
+    """Where the Claude parse cache lives, laid out so a refresh reads and writes only
+    what is in the active window or changed instead of the whole history.
+
+    ``claude_logs.mYYYY-MM.json`` (cold shards, ``m0000-00`` for ``hi is None``): full
+    entries ``{mtime, size, off, fp, s}``, partitioned by the UTC calendar month of
+    ``s["hi"]``.
+    ``claude_logs.idx.json`` (metadata index): maps each cold file path key to
+    ``[bucket, mtime, size, hi]`` so unchanged out-of-window transcripts are skipped
+    without opening their monthly shard.
     ``claude_logs.hot.json``: the entries that changed since the shards were last
     written — a whole entry for a new or reparsed file, or, for a file that only grew, a
     DELTA: the state of the bytes appended since its cold entry, tagged with that entry's
     ``off`` and ``fp`` (``base``/``bfp``). An active session therefore costs one rewrite
-    of the hot file per refresh, sized by its new lines. Once the hot file passes
-    _CLAUDE_HOT_LIMIT, a complete walk folds it into the shards its entries belong to.
+    of the hot file per refresh, leaving ``idx`` untouched because ``hot`` always
+    overrides ``idx`` on load. Once the hot file passes _CLAUDE_HOT_LIMIT, a complete
+    walk folds it into the target monthly shards.
 
-    Every file goes through atomic_write_text. Shards are written before the hot file,
-    and a delta whose base no longer matches its cold entry is dropped on load (that
-    file's tail is simply parsed again), so a crash between any two writes leaves a cache
-    whose every entry still describes its file. Unreadable or other-version files read as
-    empty. A cache in the single-file format (``claude_logs.json``, records not states) is
-    folded in entry by entry as the walk reaches each file, and deleted once a complete
-    walk has taken it all in."""
+    Every file goes through atomic_write_text. Dirty monthly shards are written before
+    ``claude_logs.hot.json``, and ``claude_logs.idx.json`` is written last; a delta whose
+    base no longer matches its cold entry is dropped on load, and ``idx`` self-heals on
+    mismatch, so a crash between any two writes loses nothing. Unreadable or
+    other-version files read as empty. Existing 64 hash shards (``claude_logs.sNN.json``)
+    are migrated into monthly shards when ``idx`` is absent and unlinked after a complete
+    walk; a single-file cache (``claude_logs.json``, records not states) is folded in
+    entry by entry and deleted once a complete walk has taken it all in."""
 
     def __init__(self, legacy_path: Path | None, root: Path, extra_roots: tuple[Path, ...] = ()):
         self.legacy_path = legacy_path
         self.root = root
         self.roots = (root, *extra_roots)
-        self.cold: list[dict[str, dict[str, Any]]] = [{} for _ in range(_CLAUDE_SHARDS)]
-        self.found_in: dict[str, int] = {}
+        self.cold: dict[str, dict[str, dict[str, Any]]] = {}
+        self.loaded_buckets: set[str] = set()
+        self.bad_buckets: set[str] = set()
+        self.index: dict[str, list[Any]] = {}
+        self.index_dirty = False
+        self.hot_raw: dict[str, dict[str, Any]] = {}
         self.hot_keys: set[str] = set()
         self.hot_dirty = False
-        self.bad_shards: set[int] = set()
+        self.migrated_hash_shards: list[Path] = []
+        self.migrated_buckets: set[str] = set()
         self.legacy: dict[str, dict[str, Any]] = {}
 
     def _path(self, label: str) -> Path:
@@ -414,46 +442,142 @@ class _ClaudeLogStore:
         session = "/".join(parts[:2]).removesuffix(".jsonl")
         return zlib.crc32(session.encode("utf-8", "surrogateescape")) % _CLAUDE_SHARDS
 
-    def load(self) -> dict[str, dict[str, Any]]:
-        """Every stored entry, resolved: ``{mtime, size, off, fp, s, cold, delta, hot}``,
-        where ``s`` is the file's whole state, ``cold`` the shard entry it builds on (if
-        any), ``delta`` the hot state on top of it, and ``hot`` marks a whole entry that
-        lives in the hot file."""
-        if self.legacy_path is None:
-            return {}
+    def _load_bucket(self, bucket: str) -> dict[str, dict[str, Any]]:
+        if bucket in self.loaded_buckets:
+            return self.cold.setdefault(bucket, {})
+        self.loaded_buckets.add(bucket)
+        files, bad = self._read(self._path(bucket))
+        if bad:
+            self.bad_buckets.add(bucket)
+        shard = self.cold.setdefault(bucket, {})
+        for key, entry in files.items():
+            if _valid_claude_entry(entry):
+                shard[key] = entry
+            else:
+                self.bad_buckets.add(bucket)
+        return shard
+
+    def _rebuild_index_from_shards(self) -> None:
+        assert self.legacy_path is not None
+        parent = self.legacy_path.parent
+        prefix = f"{self.legacy_path.stem}."
+        if parent.is_dir():
+            for path in sorted(parent.glob(f"{prefix}m*.json")):
+                bucket = path.name[len(prefix):-len(".json")]
+                if not _BUCKET_RE.match(bucket):
+                    continue
+                shard = self._load_bucket(bucket)
+                self.index_dirty = True
+                for key, entry in shard.items():
+                    self.index[key] = [bucket, entry["mtime"], entry["size"], entry["s"]["hi"]]
         for index in range(_CLAUDE_SHARDS):
-            files, bad = self._read(self._path(f"s{index:02d}"))
-            if bad:
-                self.bad_shards.add(index)
+            old_path = self._path(f"s{index:02d}")
+            if not old_path.exists():
+                continue
+            self.migrated_hash_shards.append(old_path)
+            self.index_dirty = True
+            files, _bad = self._read(old_path)
             for key, entry in files.items():
-                if _valid_claude_entry(entry):
-                    self.cold[index][key] = entry
-                    self.found_in[key] = index
-        resolved: dict[str, dict[str, Any]] = {}
+                if not _valid_claude_entry(entry) or key in self.index:
+                    continue
+                bucket = _bucket_for_hi(entry["s"]["hi"])
+                shard = self._load_bucket(bucket)
+                shard[key] = entry
+                self.migrated_buckets.add(bucket)
+                self.index[key] = [bucket, entry["mtime"], entry["size"], entry["s"]["hi"]]
+
+    def load(self) -> None:
+        """Load only ``claude_logs.hot.json`` and ``claude_logs.idx.json`` upfront.
+        Monthly shards are decoded lazily on demand via ``resolve()``."""
+        if self.legacy_path is None:
+            return
+        idx_path = self._path("idx")
+        idx_exists = idx_path.exists()
+        idx_files, idx_bad = self._read(idx_path)
+        if idx_exists and not idx_bad:
+            for key, row in idx_files.items():
+                if _valid_index_row(row):
+                    self.index[key] = row
+                else:
+                    self.index_dirty = True
+        else:
+            if idx_bad:
+                self.index_dirty = True
+            self._rebuild_index_from_shards()
         hot, self.hot_dirty = self._read(self._path("hot"))
         self.hot_keys = set(hot)
         for key, entry in hot.items():
             if not _valid_claude_entry(entry):
                 self.hot_dirty = True
                 continue
-            meta = {k: entry[k] for k in ("mtime", "size", "off", "fp")}
-            if "base" not in entry:
-                resolved[key] = {**meta, "s": entry["s"], "cold": None, "delta": None, "hot": True}
-                continue
-            cold = self.cold[self.found_in[key]].get(key) if key in self.found_in else None
-            if cold is None or cold["off"] != entry.get("base") or cold["fp"] != entry.get("bfp"):
-                self.hot_dirty = True
-                continue
-            resolved[key] = {**meta, "s": _merge_claude_state(cold["s"], entry["s"]),
-                             "cold": cold, "delta": entry["s"], "hot": False}
-        for shard in self.cold:
-            for key, cold in shard.items():
-                if key not in resolved:
-                    resolved[key] = {**{k: cold[k] for k in ("mtime", "size", "off", "fp")},
-                                     "s": cold["s"], "cold": cold, "delta": None, "hot": False}
+            self.hot_raw[key] = entry
         if self.legacy_path.is_file():
             self.legacy = _load_parse_cache(self.legacy_path, _CLAUDE_PARSE_VERSION)
-        return resolved
+
+    def peek(self, key: str) -> tuple[int, int, int | None] | None:
+        """Lightweight ``(mtime, size, hi)`` for ``key`` without opening any monthly shard."""
+        hot_entry = self.hot_raw.get(key)
+        if hot_entry is not None:
+            if "base" not in hot_entry:
+                return (hot_entry["mtime"], hot_entry["size"], hot_entry["s"]["hi"])
+            idx_row = self.index.get(key)
+            if idx_row is None:
+                return None
+            cold_hi = idx_row[3]
+            delta_hi = hot_entry["s"]["hi"]
+            if cold_hi is None:
+                hi = delta_hi
+            elif delta_hi is None:
+                hi = cold_hi
+            else:
+                hi = max(cold_hi, delta_hi)
+            return (hot_entry["mtime"], hot_entry["size"], hi)
+        idx_row = self.index.get(key)
+        if idx_row is not None:
+            return (idx_row[1], idx_row[2], idx_row[3])
+        return None
+
+    def _cold_entry(self, key: str) -> dict[str, Any] | None:
+        row = self.index.get(key)
+        if row is None:
+            return None
+        bucket = row[0]
+        shard = self._load_bucket(bucket)
+        cold = shard.get(key)
+        if cold is None:
+            del self.index[key]
+            self.index_dirty = True
+            return None
+        expected = [bucket, cold["mtime"], cold["size"], cold["s"]["hi"]]
+        if row != expected:
+            self.index[key] = expected
+            self.index_dirty = True
+        return cold
+
+    def resolve(self, key: str) -> dict[str, Any] | None:
+        """Resolve ``key`` to ``{mtime, size, off, fp, s, cold, delta, hot}``, lazily
+        loading its monthly shard only if needed."""
+        hot_entry = self.hot_raw.get(key)
+        if hot_entry is not None:
+            meta = {k: hot_entry[k] for k in ("mtime", "size", "off", "fp")}
+            if "base" not in hot_entry:
+                return {**meta, "s": hot_entry["s"], "cold": None, "delta": None, "hot": True}
+            cold = self._cold_entry(key)
+            if (cold is not None and cold["off"] == hot_entry.get("base")
+                    and cold["fp"] == hot_entry.get("bfp")):
+                return {**meta, "s": _merge_claude_state(cold["s"], hot_entry["s"]),
+                        "cold": cold, "delta": hot_entry["s"], "hot": False}
+            del self.hot_raw[key]
+            self.hot_dirty = True
+            if cold is None:
+                return None
+            return {**{k: cold[k] for k in ("mtime", "size", "off", "fp")},
+                    "s": cold["s"], "cold": cold, "delta": None, "hot": False}
+        cold = self._cold_entry(key)
+        if cold is None:
+            return None
+        return {**{k: cold[k] for k in ("mtime", "size", "off", "fp")},
+                "s": cold["s"], "cold": cold, "delta": None, "hot": False}
 
     def from_legacy(self, key: str) -> dict[str, Any] | None:
         """The single-file cache's entry for ``key``, folded into a whole hot entry."""
@@ -467,50 +591,95 @@ class _ClaudeLogStore:
         return {"mtime": old.get("mtime"), "size": old.get("size"), "off": off, "fp": fp,
                 "s": _claude_state(records), "cold": None, "delta": None, "hot": True}
 
-    def save(self, entries: dict[str, dict[str, Any]], complete: bool, changed: bool) -> None:
-        """Persist ``entries`` (every live file after a complete walk; visited plus carried
-        ones after a cut walk). Writes only the shards whose entries moved, then the hot
-        file if anything in it changed."""
+    def save(self, live_keys: set[str], updated: dict[str, dict[str, Any]],
+             complete: bool, changed: bool) -> None:
+        """Persist changes. Skips all work on unchanged refreshes; otherwise writes dirty
+        monthly shards first, then ``claude_logs.hot.json``, then ``claude_logs.idx.json``."""
         if self.legacy_path is None:
             return
-        dirty: set[int] = set()
+        dirty: set[str] = set()
         hot_dirty = self.hot_dirty or changed
+        index_dirty = self.index_dirty
         if complete:
-            dirty |= self.bad_shards
-            for key, index in self.found_in.items():
-                if key not in entries:
-                    del self.cold[index][key]
-                    dirty.add(index)
-            hot_dirty = hot_dirty or not self.hot_keys.issubset(entries)
-        hot: dict[str, dict[str, Any]] = {}
-        for key, entry in entries.items():
-            meta = {k: entry[k] for k in ("mtime", "size", "off", "fp")}
-            if entry["hot"]:
-                hot[key] = {**meta, "s": entry["s"]}
-            elif entry["delta"] is not None:
-                hot[key] = {**meta, "s": entry["delta"], "base": entry["cold"]["off"],
-                            "bfp": entry["cold"]["fp"]}
-        body = self._dump(hot) if hot_dirty else None
-        if complete and body is not None and len(body) > _CLAUDE_HOT_LIMIT:
-            for key in hot:
-                entry = entries[key]
-                index = self.found_in.get(key, self._shard_of(key))
-                self.cold[index][key] = {**{k: entry[k] for k in ("mtime", "size", "off", "fp")},
-                                         "s": entry["s"]}
-                dirty.add(index)
-            body = self._dump({})
+            dirty |= self.bad_buckets | self.migrated_buckets
+            removed = [k for k in self.index if k not in live_keys]
+            for key in removed:
+                old_bucket = self.index.pop(key)[0]
+                shard = self._load_bucket(old_bucket)
+                if key in shard:
+                    del shard[key]
+                    dirty.add(old_bucket)
+                index_dirty = True
+            if self.bad_buckets:
+                for key in [k for k, row in self.index.items()
+                            if row[0] in self.bad_buckets
+                            and k not in self.cold.get(row[0], {})]:
+                    del self.index[key]
+                    index_dirty = True
+            if not self.hot_keys.issubset(live_keys):
+                hot_dirty = True
+        if (not hot_dirty and not dirty and not index_dirty
+                and not (complete and (self.migrated_hash_shards or self.legacy_path.exists()))):
+            return
+        body: str | None = None
+        if hot_dirty:
+            hot: dict[str, dict[str, Any]] = {}
+            for key, raw in self.hot_raw.items():
+                if complete and key not in live_keys:
+                    continue
+                if key not in updated:
+                    hot[key] = raw
+            for key, entry in updated.items():
+                meta = {k: entry[k] for k in ("mtime", "size", "off", "fp")}
+                if entry["hot"]:
+                    hot[key] = {**meta, "s": entry["s"]}
+                elif entry["delta"] is not None:
+                    hot[key] = {**meta, "s": entry["delta"], "base": entry["cold"]["off"],
+                                "bfp": entry["cold"]["fp"]}
+            body = self._dump(hot)
+            if complete and len(body) > _CLAUDE_HOT_LIMIT:
+                for key in hot:
+                    folded = updated.get(key)
+                    if folded is None:
+                        folded = self.resolve(key)
+                    if folded is None:
+                        continue
+                    new_bucket = _bucket_for_hi(folded["s"]["hi"])
+                    old_row = self.index.get(key)
+                    if old_row is not None and old_row[0] != new_bucket:
+                        old_bucket = old_row[0]
+                        old_shard = self._load_bucket(old_bucket)
+                        if key in old_shard:
+                            del old_shard[key]
+                            dirty.add(old_bucket)
+                    new_shard = self._load_bucket(new_bucket)
+                    new_shard[key] = {**{k: folded[k] for k in ("mtime", "size", "off", "fp")},
+                                      "s": folded["s"]}
+                    dirty.add(new_bucket)
+                    self.index[key] = [new_bucket, folded["mtime"], folded["size"],
+                                       folded["s"]["hi"]]
+                    index_dirty = True
+                body = self._dump({})
         try:
-            for index in sorted(dirty):
-                atomic_write_text(self._path(f"s{index:02d}"), self._dump(self.cold[index]))
+            for bucket in sorted(dirty):
+                atomic_write_text(self._path(bucket), self._dump(self.cold.get(bucket, {})))
             if body is not None:
                 atomic_write_text(self._path("hot"), body)
-            if complete and self.legacy_path.exists():
-                self.legacy_path.unlink()
+            if complete and index_dirty:
+                atomic_write_text(self._path("idx"), self._dump(self.index))
+            if complete:
+                for old_path in self.migrated_hash_shards:
+                    try:
+                        old_path.unlink()
+                    except FileNotFoundError:
+                        pass
+                if self.legacy_path.exists():
+                    self.legacy_path.unlink()
         except OSError:
             pass
 
     @staticmethod
-    def _dump(files: dict[str, dict[str, Any]]) -> str:
+    def _dump(files: dict[str, Any]) -> str:
         return json.dumps({"schema": _CACHE_SCHEMA_VERSION, "version": _CLAUDE_PARSE_VERSION,
                            "state": _CLAUDE_STATE_VERSION, "files": files},
                           separators=(",", ":"))
@@ -518,13 +687,15 @@ class _ClaudeLogStore:
 
 def _cached_claude_states(root: Path, legacy_path: Path | None,
                           deadline: float | None = None,
-                          extra_roots: tuple[Path, ...] = ()) -> list[tuple[Path, int, dict[str, Any]]]:
-    """``(path, off, state)`` for every Claude transcript under ``root`` and
+                          extra_roots: tuple[Path, ...] = (),
+                          window_start: int | None = None) -> list[tuple[Path, int, dict[str, Any]]]:
+    """``(path, off, state)`` for every in-window Claude transcript under ``root`` and
     ``extra_roots``, in walk order (a file's key is its absolute path, so roots share one
     store without colliding),
     where ``state`` is _claude_state of the parse of bytes ``[0, off)``. Files whose mtime
-    and size match their stored entry are not read; a file that grew is extended from
-    ``off`` (tail-incremental) and anything else is parsed whole.
+    and size match their stored entry are not read; unchanged files whose ``hi`` precedes
+    ``window_start`` are skipped without opening their monthly shard. A file that grew is
+    extended from ``off`` (tail-incremental) and anything else is parsed whole.
 
     The window END is fixed before reading: ``end = _safe_resume_offset(path)`` first, and
     the parse is bounded to it, so a line the agent appends meanwhile is left for the next
@@ -533,8 +704,9 @@ def _cached_claude_states(root: Path, legacy_path: Path | None,
     A walk cut by ``deadline`` checkpoints and raises LogScanIncomplete, as
     _cached_log_records does."""
     store = _ClaudeLogStore(legacy_path, root, extra_roots)
-    stored = store.load()
-    visited: dict[str, dict[str, Any]] = {}
+    store.load()
+    live_keys: set[str] = set()
+    updated: dict[str, dict[str, Any]] = {}
     out: list[tuple[Path, int, dict[str, Any]]] = []
     changed = False
     complete = True
@@ -550,16 +722,28 @@ def _cached_claude_states(root: Path, legacy_path: Path | None,
         if not stat.S_ISREG(st.st_mode):
             continue
         key = str(path)
-        if key in visited:
+        if key in live_keys:
             continue
-        prev = stored.get(key)
+        live_keys.add(key)
+        meta = store.peek(key)
+        if (meta is not None
+                and meta[0] == st.st_mtime_ns
+                and meta[1] == st.st_size
+                and window_start is not None
+                and (meta[2] is None or meta[2] < window_start)):
+            continue
+        prev = store.resolve(key)
+        from_legacy = False
         if prev is None and store.legacy:
             prev = store.from_legacy(key)
             if prev is not None:
+                from_legacy = True
                 changed = True
         if (prev is not None and prev["mtime"] == st.st_mtime_ns
                 and prev["size"] == st.st_size):
             entry = prev
+            if from_legacy:
+                updated[key] = entry
         else:
             # The window end is fixed before any read.
             # → tests/test_accounting.py::test_append_during_the_parse_is_neither_lost_nor_doubled
@@ -580,10 +764,10 @@ def _cached_claude_states(root: Path, legacy_path: Path | None,
                 entry = {"s": _claude_state(records), "cold": None, "delta": None, "hot": True}
             entry.update(mtime=st.st_mtime_ns, size=st.st_size, off=end,
                          fp=_offset_fingerprint(path, end))
+            updated[key] = entry
             changed = True
-        visited[key] = entry
         out.append((path, entry["off"], entry["s"]))
-    store.save(visited if complete else {**stored, **visited}, complete, changed)
+    store.save(live_keys, updated, complete, changed)
     if not complete:
         raise LogScanIncomplete(f"log scan of {root.name or root} ran out of time; progress saved")
     return out
@@ -1085,7 +1269,8 @@ def local_claude_token_summary(
     estimated_output = 0
 
     for path, off, state in _cached_claude_states(root, cache_path, deadline=deadline,
-                                                    extra_roots=extra_roots):
+                                                    extra_roots=extra_roots,
+                                                    window_start=window_start):
         if state["hi"] is None or state["hi"] < window_start:
             continue
         if state["lo"] < window_start:
