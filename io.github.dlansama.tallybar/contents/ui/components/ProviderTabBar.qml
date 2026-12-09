@@ -195,5 +195,77 @@ Item {
                 }
             }
         }
+
+        Item {
+            id: addProviderButton
+
+            visible: root.switcherShowsAddButton()
+            width: root.switcherAddButtonWidth
+            height: parent.height
+
+            PlainToolTip {
+                parent: addProviderButton
+                delay: 350
+                text: i18n("Add provider")
+                visible: addMouse.containsMouse
+            }
+
+            Rectangle {
+                id: addSurface
+
+                anchors.centerIn: parent
+                width: 34
+                height: 34
+                radius: 9
+                color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
+                border.width: 1
+                border.color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
+
+                Behavior on color {
+                    ColorAnimation {
+                        duration: 140
+                        easing.type: Easing.OutCubic
+                    }
+                }
+
+                Kirigami.Icon {
+                    anchors.centerIn: parent
+                    width: 16
+                    height: 16
+                    source: "list-add"
+                    isMask: true
+                    color: addMouse.containsMouse ? root.primaryTextColor(0.96) : root.mutedTextColor(0.76)
+                }
+            }
+
+            MouseArea {
+                id: addMouse
+
+                Accessible.role: Accessible.Button
+                Accessible.name: i18n("Add provider")
+                Accessible.description: i18n("Open Settings to show or hide provider tabs")
+
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                activeFocusOnTab: true
+                onClicked: root.toggleSettingsPopout()
+                Keys.onPressed: (event) => {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                        event.accepted = true;
+                        root.toggleSettingsPopout();
+                    }
+                }
+            }
+
+            Rectangle {
+                anchors.fill: addSurface
+                radius: addSurface.radius
+                color: "transparent"
+                border.width: 2
+                border.color: root.accentColor()
+                visible: addMouse.activeFocus
+            }
+        }
     }
 }

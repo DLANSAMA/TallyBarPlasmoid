@@ -33,7 +33,7 @@ ColumnLayout {
         elide: emptyStateSection.compact ? Text.ElideRight : Text.ElideNone
         font.family: root.uiFont
         font.pixelSize: emptyStateSection.compact ? 12 : 13
-        maximumLineCount: emptyStateSection.compact ? (root.emptyStateHint().length > 0 ? 5 : 3) : 100
+        maximumLineCount: emptyStateSection.compact ? 3 : 100
         font.underline: isLink && emptyStateLinkHover.hovered
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
@@ -61,7 +61,7 @@ ColumnLayout {
         Layout.alignment: Qt.AlignHCenter
         Layout.preferredHeight: 32
         Layout.preferredWidth: unlockLabel.implicitWidth + 32
-        Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
+        Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsHide()) ? 0 : 8
         visible: root.emptyStateShowsUnlock()
         radius: 8
         color: unlockMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
@@ -116,7 +116,7 @@ ColumnLayout {
         Layout.alignment: Qt.AlignHCenter
         Layout.preferredHeight: 32
         Layout.preferredWidth: signInLabel.implicitWidth + 32
-        Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
+        Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsHide()) ? 0 : 8
         visible: root.emptyStateShowsSignIn()
         radius: 8
         color: signInMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
@@ -163,6 +163,62 @@ ColumnLayout {
             border.width: 2
             border.color: root.accentColor()
             visible: signInMouse.activeFocus
+        }
+    }
+
+    // Secondary hide-tab button for never-worked providers when more than one tab is visible.
+    Rectangle {
+        id: hideButton
+        Layout.alignment: Qt.AlignHCenter
+        Layout.preferredHeight: 32
+        Layout.preferredWidth: hideLabel.implicitWidth + 32
+        Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
+        visible: root.emptyStateShowsHide()
+        radius: 8
+        color: hideMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.05)
+        border.width: 1
+        border.color: hideMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.12)
+
+        Behavior on color {
+            ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
+        }
+
+        Text {
+            id: hideLabel
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: i18n("Hide %1", root.tabLabel(root.selectedProvider))
+            color: hideMouse.containsMouse ? root.primaryTextColor(0.92) : root.mutedTextColor(0.84)
+            font.family: root.uiFont
+            font.pixelSize: 12
+            font.weight: Font.Medium
+        }
+
+        MouseArea {
+            id: hideMouse
+            Accessible.role: Accessible.Button
+            Accessible.name: i18n("Hide %1", root.tabLabel(root.selectedProvider))
+            Accessible.description: i18n("Hide the %1 tab from the widget", root.tabLabel(root.selectedProvider))
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            hoverEnabled: true
+            activeFocusOnTab: true
+            onClicked: root.toggleProvider(root.selectedProvider)
+            Keys.onPressed: (event) => {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                    event.accepted = true;
+                    root.toggleProvider(root.selectedProvider);
+                }
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: hideButton.radius
+            color: "transparent"
+            border.width: 2
+            border.color: root.accentColor()
+            visible: hideMouse.activeFocus
         }
     }
 }

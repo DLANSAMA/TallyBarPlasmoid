@@ -336,49 +336,75 @@ def test_cold_start_placeholder_status_reads_as_fetching(tmp_path):
     assert msg == "Fetching usage data…"
 
 
-def test_first_run_hint_names_the_settings_control_for_never_worked_providers(tmp_path):
+def test_first_run_hide_button_replaces_passive_hint_for_never_worked_providers(tmp_path):
     snap = _snapshot(gemini={"status": "missing-cookies", "limits": []},
                      codex={"status": "ok"})
     snap["diagnostics"] = {"neverWorked": ["gemini", "codex"]}
-    label = re.search(r'text: i18n\("(SHOW PROVIDERS)"\)',
-                      (REPO / "io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml").read_text()).group(1)
-    hint = f"Hide its tab in Settings under {label}."
-    gemini = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="gemini")[0]
-    assert gemini.endswith(hint) and gemini.index(hint) > 0
-    # healthy tab, and a provider that has worked before: no hint
-    assert hint not in _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="codex")[0]
+    msg, show_hide, tab_bad = _probe(
+        tmp_path, snap,
+        ["item.emptyStateMessage()", "item.emptyStateShowsHide()", "item.tabStatusBad('gemini')"],
+        provider="gemini",
+    )
+    assert "SHOW PROVIDERS" not in msg
+    assert show_hide is True and tab_bad is False
+    # healthy tab, and a provider that has worked before: no hide button; worked-before bad tab keeps warning
+    assert _probe(tmp_path, snap, ["item.emptyStateShowsHide()"], provider="codex") == [False]
     snap["diagnostics"] = {"neverWorked": []}
-    assert hint not in _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="gemini")[0]
+    assert _probe(tmp_path, snap, ["item.emptyStateShowsHide()", "item.tabStatusBad('gemini')"],
+                  provider="gemini") == [False, True]
+    # single visible tab: never offer hiding the last remaining tab
+    snap["diagnostics"] = {"neverWorked": ["gemini"]}
+    snap["config"]["providers"] = ["gemini"]
+    assert _probe(tmp_path, snap, ["item.emptyStateShowsHide()", "item.switcherShowsAddButton()"],
+                  provider="gemini") == [False, True]
 
 
-def test_first_run_hint_also_shows_in_the_compact_strip_and_fits(tmp_path):
+def test_first_run_hide_button_also_shows_in_the_compact_strip_and_fits(tmp_path):
     snap = _snapshot(claude={"status": "missing-cookies", "limits": []})
     snap["diagnostics"] = {"neverWorked": ["claude"]}
-    msg, mode, mirror, scroller = _probe(
-        tmp_path, snap, ["item.emptyStateMessage()", "item.emptyStateMode()", "item.metricsBodyHeight()", _SCROLLER],
-        provider="claude")
-    assert mode == "compact" and msg.endswith("Hide its tab in Settings under SHOW PROVIDERS.")
+    msg, show_hide, mode, mirror, scroller = _probe(
+        tmp_path, snap,
+        ["item.emptyStateMessage()", "item.emptyStateShowsHide()", "item.emptyStateMode()",
+         "item.metricsBodyHeight()", _SCROLLER],
+        provider="claude",
+    )
+    assert mode == "compact" and show_hide is True and "SHOW PROVIDERS" not in msg
     assert scroller[0] is False, scroller
-    assert mirror == 50 + 32 + 40 + 8 + 127
+    assert mirror == 50 + 40 + 40 + 8 + 127
 
 
-def test_first_run_hint_fits_the_full_empty_state(tmp_path):
+def test_first_run_hide_button_fits_the_full_empty_state(tmp_path):
     snap = _snapshot(gemini={"status": "missing-cookies", "limits": []})
     snap["diagnostics"] = {"neverWorked": ["gemini"]}
-    mirror, scroller = _probe(tmp_path, snap, ["item.metricsBodyHeight()", _SCROLLER], provider="gemini")
-    assert mirror == 174 + 52
+    show_hide, mirror, scroller = _probe(
+        tmp_path, snap, ["item.emptyStateShowsHide()", "item.metricsBodyHeight()", _SCROLLER],
+        provider="gemini",
+    )
+    assert show_hide is True
+    assert mirror == 174 + 44
     assert scroller[0] is False and scroller[1] <= scroller[2], scroller
 
 
-def test_tabs_mark_every_bad_status_but_honour_mute(tmp_path):
+def test_tabs_mark_every_bad_status_but_honour_mute_and_never_worked(tmp_path):
     snap = _snapshot(gemini={"status": "api-empty"}, antigravity={"status": "missing-cookies"},
                      codex={"status": "partial"}, grok={"status": "not-running"})
     snap["config"]["mutedProviders"] = ["grok"]
+    snap["diagnostics"] = {"neverWorked": ["antigravity"]}
     flags = _probe(tmp_path, snap, [f"item.tabStatusBad('{k}')" for k in
                                     ("gemini", "antigravity", "codex", "grok", "claude")])
-    assert flags == [True, True, True, False, False]
+    assert flags == [True, False, True, False, False]
     snap = _snapshot(claude={"status": "missing-cli"})
     assert _probe(tmp_path, snap, ["item.tabStatusBad('claude')"]) == [True]
+
+
+def test_compact_panel_suppresses_bad_status_badge_for_never_worked(tmp_path):
+    snap = _snapshot(claude={"status": "missing-cookies", "limits": []})
+    snap["diagnostics"] = {"neverWorked": ["claude"]}
+    assert _probe(tmp_path, snap, ["item.statusBad"], component="CompactRepresentation",
+                  provider="claude") == [False]
+    snap["diagnostics"] = {"neverWorked": []}
+    assert _probe(tmp_path, snap, ["item.statusBad"], component="CompactRepresentation",
+                  provider="claude") == [True]
 
 
 def test_missing_dependency_names_the_package_and_offers_no_sign_in(tmp_path):

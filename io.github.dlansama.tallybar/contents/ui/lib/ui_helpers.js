@@ -114,10 +114,12 @@ const ATTENTION_STATUSES = ["missing-cookies", "missing-dependency", "unauthoriz
 
 // Whether the panel should raise NeedsAttention for this provider: an actionable status,
 // or a capacity window at >= 90%. Muted providers never do; extra-usage rows never count.
-function needsAttention(provider, muted) {
+// A provider that has never worked on this machine does not raise attention on its
+// unconfigured status (matching backend.compute_notifications).
+function needsAttention(provider, muted, neverWorked) {
     if (muted || !provider)
         return false;
-    if (ATTENTION_STATUSES.indexOf(String(provider.status || "")) >= 0)
+    if (!neverWorked && ATTENTION_STATUSES.indexOf(String(provider.status || "")) >= 0)
         return true;
     const rows = usageLimits(provider.limits);
     for (let i = 0; i < rows.length; ++i) {
