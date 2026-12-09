@@ -7,6 +7,13 @@ Notable changes to TallyBar. Format follows
 ## [Unreleased]
 
 ### Added
+- The All AI footer row is now interactive: hovering shows a per-provider spend tooltip,
+  clicking expands an inline per-provider breakdown sorted by spend (clicking a provider
+  switches to its tab), and setting a monthly budget highlights near-budget (80–99%) and
+  over-budget (≥100%) spend with a 3 px progress track.
+- The Cost popout displays a **Budget pace** row below **Burn rate** when a monthly budget
+  is configured, showing the active provider's projected share alongside the scoped All AI
+  calendar-pace projection versus the monthly budget.
 - Settings works from the keyboard: Tab and Shift+Tab move through every control, Space
   or Enter activates it, the arrow keys step along a row, and a focus ring shows where you
   are. The panel's right-click menu has a **Settings** entry that opens it directly.

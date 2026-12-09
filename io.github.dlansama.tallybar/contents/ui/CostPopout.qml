@@ -820,6 +820,42 @@ epsilon: 0.01
 
                 }
 
+                // Budget pace: active provider's projected share + scoped All-AI calendar pace vs budget.
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root.costBudgetPaceRowHeight  // mirrored in drawerHeightFor()
+                    spacing: 10
+                    visible: root.monthlyBudgetValue() > 0
+
+                    Text {
+                        Layout.preferredWidth: 82
+                        color: root.mutedTextColor(0.68)
+                        elide: Text.ElideRight
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        text: i18n("Budget pace")
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: {
+                            const status = root.budgetPaceStatus();
+                            if (status === "over")
+                                return "#e88358";
+                            if (status === "near")
+                                return "#e0a23c";
+                            return root.primaryTextColor(0.86);
+                        }
+                        elide: Text.ElideRight
+                        font.family: root.uiFont
+                        font.pixelSize: 12
+                        horizontalAlignment: Text.AlignRight
+                        textFormat: Text.PlainText
+                        text: root.budgetPaceText()
+                    }
+
+                }
+
                 // Usage by type (uncached input, output, cache reads, cache writes) for the
                 // window the Day / Week / Month switch shows.
                 Rectangle {

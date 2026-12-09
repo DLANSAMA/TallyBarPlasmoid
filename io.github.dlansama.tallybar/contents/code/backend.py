@@ -68,6 +68,7 @@ __all__ = [
     "SNAPSHOT_PATH",
     "all_ai_month_to_date_cost",
     "all_ai_projected_month_cost",
+    "scoped_providers",
     "apply_claude_oauth_fallback",
     "apply_claude_statusline_fallback",
     "apply_cost_summaries",
@@ -137,6 +138,9 @@ _WEEKLY_REARM_GAP = 5
 _PROJECTED_REARM_RATIO = 0.95
 # Monthly-budget alert levels, as a percent of total spend (not per-limit usage %).
 _BUDGET_THRESHOLDS = (80, 100)
+# Hysteresis gap for re-arming month-to-date budget keys (budget|all|<t>): hold armed in
+# [t - _BUDGET_REARM_GAP, t) so spend hovering near 80% or 100% does not flap alerts.
+_BUDGET_REARM_GAP = 5
 
 MISSING_PYGOBJECT_MESSAGE = (
     "PyGObject is not installed, so TallyBar can't decrypt your browser's cookies. Install "
@@ -183,16 +187,41 @@ def _open_lock_0600(lock_path: Path):
     return os.fdopen(fd, "a")
 
 
-def all_ai_month_to_date_cost(providers: dict[str, Any]) -> float:
-    """Total month-to-date pay-per-use cost across EVERY provider, summed from each
+def _excluded_providers(providers: dict[str, Any], config: dict[str, Any] | None) -> set[str]:
+    """Provider keys excluded from alerts and scoped All-AI budget totals: muted in settings
+    or hidden from the enabled provider list. Mirrors the per-provider alert rule."""
+    if not isinstance(config, dict):
+        return set()
+    raw_muted = config.get("mutedProviders")
+    excluded = {str(m) for m in raw_muted} if isinstance(raw_muted, (list, tuple)) else set()
+    saved_providers = config.get("providers")
+    if isinstance(saved_providers, list):
+        shown = (set(_enabled_providers(config)) if "providerCatalog" in config
+                 else {str(p) for p in saved_providers})
+        excluded |= {p for p in providers if p not in shown}
+    return excluded
+
+
+def scoped_providers(providers: dict[str, Any], config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return only providers in scope for notifications and All-AI budget totals
+    (visible in ``config.providers`` and not listed in ``config.mutedProviders``)."""
+    if not config:
+        return dict(providers)
+    excluded = _excluded_providers(providers, config)
+    return {k: v for k, v in providers.items() if k not in excluded}
+
+
+def all_ai_month_to_date_cost(providers: dict[str, Any], config: dict[str, Any] | None = None) -> float:
+    """Total month-to-date pay-per-use cost across in-scope providers, summed from each
     costSummary's calendar-month buckets (``monthlyTokenUsage[].cost`` where ``inMonth``).
 
-    This is the true MONTH-to-date figure — deliberately NOT ``cost30d``, which is a
-    trailing-30-day window and would mislabel a "monthly" budget near month boundaries.
-    Guarded so a provider with no costSummary (or a degraded scan) contributes 0 rather
-    than raising."""
+    When ``config`` is passed, hidden and muted providers are excluded via
+    ``scoped_providers``. This is the true MONTH-to-date figure — deliberately NOT
+    ``cost30d``, which is a trailing-30-day window and would mislabel a "monthly" budget
+    near month boundaries. Guarded so a provider with no costSummary (or a degraded scan)
+    contributes 0 rather than raising."""
     total = 0.0
-    for provider in providers.values():
+    for provider in scoped_providers(providers, config).values():
         if not isinstance(provider, dict):
             continue
         cost = provider.get("costSummary")
@@ -207,18 +236,22 @@ def all_ai_month_to_date_cost(providers: dict[str, Any]) -> float:
     return total
 
 
-def all_ai_projected_month_cost(providers: dict[str, Any], now: time.struct_time | None = None) -> float:
+def all_ai_projected_month_cost(
+    providers: dict[str, Any],
+    now: time.struct_time | None = None,
+    config: dict[str, Any] | None = None,
+) -> float:
     """Calendar-pace projection of full-month spend: ``mtd / day_of_month * days_in_month``.
 
-    Deliberately uses the SAME calendar-month window as ``all_ai_month_to_date_cost`` (and
-    the budget machinery), NOT each provider's ``projectedMonthlyCost`` — that figure is a
-    trailing-7d burn × 30, a different basis that would clash with a calendar-month budget.
-    Returns mtd unchanged before day 3 of the month (day-1/2 extrapolation is wild — the
-    caller skips the alert then anyway)."""
+    Deliberately uses the SAME calendar-month window and provider scope as
+    ``all_ai_month_to_date_cost`` (and the budget machinery), NOT each provider's
+    ``projectedMonthlyCost`` — that figure is a trailing-7d burn × 30, a different basis
+    that would clash with a calendar-month budget. Returns mtd unchanged before day 3 of
+    the month (day-1/2 extrapolation is wild — the caller skips the alert then anyway)."""
     lt = now or time.localtime()
     day_of_month = lt.tm_mday
     days_in_month = calendar.monthrange(lt.tm_year, lt.tm_mon)[1]
-    mtd = all_ai_month_to_date_cost(providers)
+    mtd = all_ai_month_to_date_cost(providers, config)
     if day_of_month < 3:
         return mtd
     return mtd / day_of_month * days_in_month
@@ -445,18 +478,11 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
             # → tests/test_features.py::test_compute_notifications_no_rearm_on_transient_provider_failure
             now_fired: set[str] = set(previously_fired)
             notifications: list[dict[str, Any]] = []
-            # Muted providers raise no notifications; their armed-set keys are left untouched
-            # (like a transient failure), so unmuting doesn't replay old crossings.
-            raw_muted = config.get("mutedProviders")
-            muted = {str(m) for m in raw_muted} if isinstance(raw_muted, (list, tuple)) else set()
-            # A provider hidden in settings is as quiet as a muted one. The snapshot's public
-            # config carries the already-settled enabled list (no providerCatalog), so it is
-            # read literally; a raw saved config is settled against its catalog first.
-            saved_providers = config.get("providers")
-            if isinstance(saved_providers, list):
-                shown = (set(_enabled_providers(config)) if "providerCatalog" in config
-                         else {str(p) for p in saved_providers})
-                muted |= {p for p in providers if p not in shown}
+            # Muted or hidden providers raise no notifications and are excluded from budget
+            # totals; their armed-set keys are left untouched (like a transient failure), so
+            # unmuting doesn't replay old crossings.
+            muted = _excluded_providers(providers, config)
+            active_providers = {k: v for k, v in providers.items() if k not in muted}
             # Armed keys written before lanes carried their window in the key: a lane that was
             # armed under the old key stays armed under its new one on the first run.
             migrated: set[str] = set()
@@ -579,17 +605,17 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
             except (TypeError, ValueError):
                 budget = 0.0
             # No cost data this run -> hold (don't evaluate against a phantom $0). Also holds
-            # when no provider carries a costSummary at all (nothing to compare against).
+            # when no in-scope provider carries a costSummary at all (nothing to compare against).
             has_cost = cost_available and any(
-                isinstance(p, dict) and isinstance(p.get("costSummary"), dict) for p in providers.values())
+                isinstance(p, dict) and isinstance(p.get("costSummary"), dict) for p in active_providers.values())
             if budget > 0.0 and has_cost:
-                mtd = all_ai_month_to_date_cost(providers)
+                mtd = all_ai_month_to_date_cost(active_providers)
                 pct = (mtd / budget) * 100.0
                 for t in _BUDGET_THRESHOLDS:
                     key = f"budget|all|{t}"
                     if pct >= t:
                         now_fired.add(key)
-                    else:
+                    elif pct < t - _BUDGET_REARM_GAP:
                         now_fired.discard(key)
                 crossed = [t for t in _BUDGET_THRESHOLDS if pct >= t]
                 if crossed:
@@ -617,7 +643,7 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                 # the arm condition (projected >= budget while mtd < budget) can't trip early.
                 proj_key = "budget|all|projected"
                 lt = now or time.localtime()
-                projected = all_ai_projected_month_cost(providers, lt)
+                projected = all_ai_projected_month_cost(active_providers, lt)
                 if mtd < budget and projected >= budget:
                     if proj_key not in previously_fired and enabled:
                         dim = calendar.monthrange(lt.tm_year, lt.tm_mon)[1]

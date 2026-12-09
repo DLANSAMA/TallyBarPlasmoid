@@ -472,3 +472,134 @@ def test_compact_empty_state_prints_a_failed_refresh_once_and_keeps_the_status_h
     msg, strip, mode = _probe(tmp_path, full, ["item.emptyStateMessage()", "item.degradedText()",
                                                "item.emptyStateMode()"], provider="codex", lastError=err)
     assert mode == "full" and msg == err and strip == ""
+
+
+# ---- scoped All-AI totals, budget emphasis & CostPopout budget pace --------------------
+
+def test_provider_in_budget_scope_excludes_hidden_and_muted():
+    assert _js("providerInBudgetScope", "claude", ["claude", "codex"], []) is True
+    assert _js("providerInBudgetScope", "gemini", ["claude", "codex"], []) is False
+    assert _js("providerInBudgetScope", "codex", ["claude", "codex"], ["codex"]) is False
+    assert _js("providerInBudgetScope", "claude", [], []) is True
+
+
+def test_all_ai_totals_scopes_sorts_and_computes_shares():
+    providers = {
+        "codex": {
+            "label": "Codex",
+            "accentColor": "#10a37f",
+            "costSummary": {
+                "cost30d": 120.0,
+                "monthlyTokenUsage": [{"inMonth": True, "cost": 88.0}],
+            },
+        },
+        "claude": {
+            "label": "Claude",
+            "accentColor": "#d97757",
+            "costSummary": {
+                "cost30d": 500.0,
+                "monthlyTokenUsage": [
+                    {"inMonth": True, "cost": 412.0},
+                    {"inMonth": False, "cost": 99.0},
+                ],
+            },
+        },
+        "gemini": {
+            "label": "Gemini",
+            "accentColor": "#4285f4",
+            "costSummary": {
+                "cost30d": 60.0,
+                "monthlyTokenUsage": [{"inMonth": True, "cost": 42.0}],
+            },
+        },
+        "antigravity": {
+            "label": "Antigravity",
+            "accentColor": "#00c2a8",
+            "costSummary": {
+                "cost30d": 300.0,
+                "monthlyTokenUsage": [{"inMonth": True, "cost": 250.0}],
+            },
+        },
+        "grok": {
+            "label": "Grok",
+            "accentColor": "#d4d4d8",
+            "costSummary": {
+                "cost30d": 200.0,
+                "monthlyTokenUsage": [{"inMonth": True, "cost": 180.0}],
+            },
+        },
+    }
+    # Antigravity is hidden and Grok is muted -> excluded from totals and entries.
+    enabled = ["codex", "claude", "gemini", "grok"]
+    muted = ["grok"]
+
+    with_budget = _js("allAiTotals", providers, enabled, muted, 500)
+    assert with_budget["has"] is True
+    assert with_budget["mtd"] == pytest.approx(542.0)
+    assert with_budget["m30"] == pytest.approx(680.0)
+    assert [e["key"] for e in with_budget["entries"]] == ["claude", "codex", "gemini"]
+    assert [e["sharePct"] for e in with_budget["entries"]] == [82, 18, 8]
+    assert with_budget["entries"][0]["accentColor"] == "#d97757"
+
+    no_budget = _js("allAiTotals", providers, enabled, muted, 0)
+    assert [e["key"] for e in no_budget["entries"]] == ["claude", "codex", "gemini"]
+    assert [e["sharePct"] for e in no_budget["entries"]] == [74, 18, 9]
+
+    # When all providers with cost are excluded, has is False.
+    none_in_scope = _js("allAiTotals", providers, ["claude"], ["claude"], 500)
+    assert none_in_scope["has"] is False
+    assert none_in_scope["entries"] == []
+
+
+@pytest.mark.parametrize("amount, budget, expected", [
+    (0, 0, "normal"),
+    (79.9, 100, "normal"),
+    (80.0, 100, "near"),
+    (99.9, 100, "near"),
+    (100.0, 100, "over"),
+    (108.0, 100, "over"),
+])
+def test_all_ai_budget_status_tiers(amount, budget, expected):
+    assert _js("allAiBudgetStatus", amount, budget) == expected
+
+
+def test_all_ai_projected_month_cost_matches_backend_calendar_pace():
+    # Day 9 of June (30 days): $45 mtd -> 45 / 9 * 30 = $150.
+    got_day9 = _node(
+        UI_HELPERS_JS,
+        "console.log(JSON.stringify(m.allAiProjectedMonthCost(45, new Date(2026, 5, 9))))",
+    )
+    assert got_day9 == pytest.approx(150.0)
+    # Before day 3: left at mtd.
+    got_day2 = _node(
+        UI_HELPERS_JS,
+        "console.log(JSON.stringify(m.allAiProjectedMonthCost(45, new Date(2026, 5, 2))))",
+    )
+    assert got_day2 == pytest.approx(45.0)
+
+
+def test_action_footer_and_cost_popout_budget_wiring_and_height_mirrors():
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    popout = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    # ActionFooter: interactive allAiRow, PlainToolTip, keyboard/a11y, 3px track, breakdown tab switch.
+    assert "PlainToolTip" in footer
+    assert "root.allAiExpanded = !root.allAiExpanded" in footer
+    assert "root.allAiSectionHeight()" in footer
+    assert "root.allAiHeaderHeight()" in footer
+    assert "root.allAiBreakdownHeight()" in footer
+    assert "actionFooter.root.providerRequested(entryRow.modelData.key)" in footer
+    assert "height: 3" in footer
+
+    # FullRepresentation: height mirrors single-sourced for both ActionFooter and CostPopout.
+    assert "root.allAiSectionHeight()" in full
+    assert "root.costBudgetPaceRowHeight" in full
+    assert "if (root.monthlyBudgetValue() > 0)" in full
+
+    # CostPopout: conditional Budget pace row mirrored by costBudgetPaceRowHeight.
+    assert 'i18n("Budget pace")' in popout
+    assert "root.costBudgetPaceRowHeight" in popout
+    assert "visible: root.monthlyBudgetValue() > 0" in popout
+    assert "root.budgetPaceText()" in popout
+
