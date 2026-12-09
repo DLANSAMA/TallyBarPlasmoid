@@ -13,6 +13,16 @@ Notable changes to TallyBar. Format follows
   Public status feeds (`status.claude.com`, `status.openai.com`, `status.x.ai`, and Google
   Apps Status for Gemini/Antigravity) are polled concurrently with zero credentials and cached
   for 5 minutes in `~/.tallybar/provider_status_cache.json`.
+- A new **Quota display** setting (**Used** / **Remaining**) switches usage cards, provider
+  tab preview bars, panel bars/pace text, and tooltips between consumed usage (`% used`) and
+  remaining capacity (`% left`), inverting bar fills and pace markers while keeping warning
+  pulses and desktop alerts keyed off consumed usage.
+- Inline recovery actions and plain-language error messages: the degraded banner now shows a
+  right-aligned **Unlock** or **Retry** chip with a full-message hover tooltip, the empty state
+  offers a keyboard-accessible **Retry** button for recoverable errors, expired Claude Code
+  OAuth hides the contradictory browser sign-in button, missing Codex CLI falls back to browser
+  sign-in, Chromium cookie decryption failures report `cookie-decrypt-failed` instead of signed
+  out, and provider errors avoid raw exceptions, `lsof` output, HTTP codes, and RPC jargon.
 - Settings works from the keyboard: Tab and Shift+Tab move through every control, Space
   or Enter activates it, the arrow keys step along a row, and a focus ring shows where you
   are. The panel's right-click menu has a **Settings** entry that opens it directly.

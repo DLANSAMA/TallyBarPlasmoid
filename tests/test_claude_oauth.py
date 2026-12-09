@@ -171,7 +171,8 @@ async def test_the_claude_ai_backoff_does_not_stop_the_oauth_route():
 @pytest.mark.asyncio
 async def test_other_http_errors_and_empty_bodies():
     _write_creds()
-    assert (await _run(_Http(500, {})))["message"] == "Claude usage API returned HTTP 500"
+    err = await _run(_Http(500, {}))
+    assert err["status"] == "api-error" and "500" not in err["message"] and "HTTP" not in err["message"]
     assert (await _run(_Http(302, {})))["status"] == "api-error"
     assert (await _run(_Http(200, {"seven_day": None, "five_hour": None})))["status"] == "api-empty"
     assert (await _run(_Http(200, {"text": "<html>"})))["status"] == "api-empty"
@@ -252,6 +253,7 @@ def test_no_cookies_and_an_expired_sign_in_points_at_claude_code():
     oauth = {"status": "unauthorized", "message": "Claude Code sign-in expired; open Claude Code to renew it"}
     out = claude_mod.apply_claude_oauth_fallback(dict(FAILED), oauth)
     assert out["status"] == "unauthorized" and out["message"] == oauth["message"]
+    assert out.get("signInHint") == "terminal"
 
 
 @pytest.mark.parametrize("status", ["wallet-locked", "wallet-state-unknown", "unauthorized", "api-error", "timeout"])
