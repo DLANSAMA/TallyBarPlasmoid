@@ -1073,6 +1073,7 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
+    cost_only = getattr(args, "cost", False) is True
     config = load_config()
     providers = {
         "antigravity": {**default_provider("Antigravity", "local-antigravity"), "accentColor": "#30b795"},
@@ -1083,10 +1084,11 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # log) + token/cost history from ~/.grok logs. run_grok_local fills limits;
         # apply_cost_summaries adds the card.
         "grok": {**default_provider("Grok", "local-grok-logs"), "accentColor": "#1d9bf0"},
+    }
+    if not cost_only:
         # Grok Bot's own reading (Cursor's dashboard service, through the Grok Bot desktop
         # app's sign-in). Folded into "grok" and dropped before the snapshot is emitted.
-        "grokbot": default_provider("Grok Bot", "grok-bot"),
-    }
+        providers["grokbot"] = default_provider("Grok Bot", "grok-bot")
     diagnostics: dict[str, Any] = {}
 
     # Per-phase wall clock, surfaced as diagnostics.timings. Monotonic, so a clock step can't
@@ -1154,345 +1156,346 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             )
         )
 
-    cookie_task = asyncio.create_task(collect_browser_sessions(args.timeout, args.background))
+    if not cost_only:
+        cookie_task = asyncio.create_task(collect_browser_sessions(args.timeout, args.background))
 
-    cookie_start = time.monotonic()
-    try:
-        cookies, browser_stats = await asyncio.wait_for(cookie_task, timeout=args.timeout + 1.0)
-        diagnostics["browser"] = browser_stats
-    except asyncio.TimeoutError:
-        cookies = []
-        diagnostics["browser"] = {"status": "timeout", "message": "Browser cookie collection timed out"}
-    except Exception as exc:
-        cookies = []
-        diagnostics["browser"] = {"status": "error", "message": scrub_credentials(str(exc))[:160]}
-    mark("cookies", cookie_start)
+        cookie_start = time.monotonic()
+        try:
+            cookies, browser_stats = await asyncio.wait_for(cookie_task, timeout=args.timeout + 1.0)
+            diagnostics["browser"] = browser_stats
+        except asyncio.TimeoutError:
+            cookies = []
+            diagnostics["browser"] = {"status": "timeout", "message": "Browser cookie collection timed out"}
+        except Exception as exc:
+            cookies = []
+            diagnostics["browser"] = {"status": "error", "message": scrub_credentials(str(exc))[:160]}
+        mark("cookies", cookie_start)
 
-    provider_start = time.monotonic()
-    api_tasks = {}
-    local_tasks = {}
-    pricing_task: asyncio.Task | None = None
-    to_expired = False
-    try:
-        async with asyncio.timeout(args.timeout + 1.0) as to:
-            async with asyncio.TaskGroup() as group:
-                local_tasks["antigravity"] = group.create_task(
-                    run_threaded_provider(
-                        run_antigravity_local,
-                        args.timeout,
-                        timeout=args.timeout,
-                        fallback=providers["antigravity"],
-                    )
-                )
-                local_tasks["codex"] = group.create_task(
-                    bounded_provider(run_codex_rpc(args.timeout), args.timeout, providers["codex"])
-                )
-                # Grok always runs: with the network allowed it asks the billing endpoint
-                # live and falls back to the grok CLI's log, which is all it reads under
-                # --no-network.
-                def _run_grok(timeout: float) -> dict[str, Any]:
-                    return run_grok_local(timeout, network=not args.no_network)
-
-                local_tasks["grok"] = group.create_task(
-                    run_threaded_provider(
-                        _run_grok,
-                        args.timeout,
-                        timeout=args.timeout,
-                        fallback=providers["grok"],
-                    )
-                )
-                if not args.no_network:
-                    api_tasks["antigravity_remote"] = group.create_task(
+        provider_start = time.monotonic()
+        api_tasks = {}
+        local_tasks = {}
+        pricing_task: asyncio.Task | None = None
+        to_expired = False
+        try:
+            async with asyncio.timeout(args.timeout + 1.0) as to:
+                async with asyncio.TaskGroup() as group:
+                    local_tasks["antigravity"] = group.create_task(
                         run_threaded_provider(
-                            run_antigravity_remote,
+                            run_antigravity_local,
                             args.timeout,
                             timeout=args.timeout,
                             fallback=providers["antigravity"],
                         )
                     )
-                    api_tasks["gemini"] = group.create_task(
+                    local_tasks["codex"] = group.create_task(
+                        bounded_provider(run_codex_rpc(args.timeout), args.timeout, providers["codex"])
+                    )
+                    # Grok always runs: with the network allowed it asks the billing endpoint
+                    # live and falls back to the grok CLI's log, which is all it reads under
+                    # --no-network.
+                    def _run_grok(timeout: float) -> dict[str, Any]:
+                        return run_grok_local(timeout, network=not args.no_network)
+
+                    local_tasks["grok"] = group.create_task(
                         run_threaded_provider(
-                            run_gemini_web,
-                            cookies,
+                            _run_grok,
                             args.timeout,
                             timeout=args.timeout,
-                            fallback=providers["gemini"],
+                            fallback=providers["grok"],
                         )
                     )
-                    api_tasks["claude"] = group.create_task(
-                        bounded_provider(run_claude_api(cookies, args.timeout, prev_claude), args.timeout, providers["claude"])
-                    )
-
-                    # Grok Bot opens its own KWallet handle, so it needs --background to
-                    # know whether an unlock prompt is allowed.
-                    def _run_grok_bot(timeout: float) -> dict[str, Any]:
-                        return run_grok_bot(timeout, background=bool(args.background))
-
-                    api_tasks["grokbot"] = group.create_task(
-                        run_threaded_provider(
-                            _run_grok_bot,
-                            args.timeout,
-                            timeout=args.timeout,
-                            fallback=providers["grokbot"],
-                        )
-                    )
-                    # Skip the one.google.com credit RPC when the previous snapshot's balance
-                    # is still fresh; it's carried forward at the apply site below.
-                    if carried_g1 is None:
-                        api_tasks["google_one"] = group.create_task(
+                    if not args.no_network:
+                        api_tasks["antigravity_remote"] = group.create_task(
                             run_threaded_provider(
-                                run_google_one_credits,
+                                run_antigravity_remote,
+                                args.timeout,
+                                timeout=args.timeout,
+                                fallback=providers["antigravity"],
+                            )
+                        )
+                        api_tasks["gemini"] = group.create_task(
+                            run_threaded_provider(
+                                run_gemini_web,
                                 cookies,
                                 args.timeout,
                                 timeout=args.timeout,
-                                fallback={"label": "Google One", "status": "error", "creditBalance": None},
+                                fallback=providers["gemini"],
                             )
                         )
-                    # Missing, expired or pre-upgrade pricing cache (one get_pricing refuses,
-                    # see pricing_data.PRICING_CACHE_VERSION): refresh concurrently in the
-                    # TaskGroup.
-                    from pricing_data import cache_is_current, refresh_pricing
-                    if not cache_is_current():
-                        # Its result isn't read this run, and a failure must NEVER propagate
-                        # out of the TaskGroup (that would cancel every sibling provider task).
-                        async def _safe_refresh_pricing(t: float) -> None:
-                            try:
-                                if not await refresh_pricing(t):
-                                    reason = pricing_data.last_fetch_error or "price list fetch failed"
-                                    diagnostics["pricing_refresh_error"] = scrub_credentials(reason)[:160]
-                            except Exception as exc:
-                                diagnostics["pricing_refresh_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
-                        pricing_task = group.create_task(_safe_refresh_pricing(args.timeout))
-    except TimeoutError:
-        to_expired = True
-    except BaseExceptionGroup as eg:
-        # asyncio.TaskGroup bundles child failures into a group. An ExceptionGroup (all-Exception
-        # leaves) subclasses Exception, but a BaseExceptionGroup (any BaseException leaf — e.g.
-        # CancelledError, KeyboardInterrupt) does NOT, so it would slip past a plain `except
-        # Exception` and crash build_snapshot. Catch the group base, record the Exception
-        # leaves as diagnostics, and re-raise any BaseException leaves so cancellation/shutdown
-        # still propagates correctly instead of being silently dropped.
-        if "to" in locals():
-            to_expired = to.expired()
-        exc_part, base_part = eg.split(Exception)
-        if exc_part is not None:
-            leaves: list[str] = []
+                        api_tasks["claude"] = group.create_task(
+                            bounded_provider(run_claude_api(cookies, args.timeout, prev_claude), args.timeout, providers["claude"])
+                        )
 
-            def _collect(group: BaseExceptionGroup) -> None:  # flatten nested groups
-                for e in group.exceptions:
-                    if isinstance(e, BaseExceptionGroup):
-                        _collect(e)
-                    else:
-                        leaves.append(f"{e.__class__.__name__}: {e}")
+                        # Grok Bot opens its own KWallet handle, so it needs --background to
+                        # know whether an unlock prompt is allowed.
+                        def _run_grok_bot(timeout: float) -> dict[str, Any]:
+                            return run_grok_bot(timeout, background=bool(args.background))
 
-            _collect(exc_part)
-            diagnostics["orchestrator_error"] = scrub_credentials("; ".join(leaves))[:300]
-        if base_part is not None:
-            raise base_part
-    except Exception as exc:
-        diagnostics["orchestrator_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
-    mark("providers", provider_start)
-    if pricing_task is not None and pricing_task.cancelled():
-        diagnostics.setdefault("pricing_refresh_error", "price list download timed out" if to_expired
-                               else "price list update was cancelled")
-    if "pricing_refresh_error" in diagnostics:
-        print(f"tallybar: price list update failed: {diagnostics['pricing_refresh_error']}", file=sys.stderr)
+                        api_tasks["grokbot"] = group.create_task(
+                            run_threaded_provider(
+                                _run_grok_bot,
+                                args.timeout,
+                                timeout=args.timeout,
+                                fallback=providers["grokbot"],
+                            )
+                        )
+                        # Skip the one.google.com credit RPC when the previous snapshot's balance
+                        # is still fresh; it's carried forward at the apply site below.
+                        if carried_g1 is None:
+                            api_tasks["google_one"] = group.create_task(
+                                run_threaded_provider(
+                                    run_google_one_credits,
+                                    cookies,
+                                    args.timeout,
+                                    timeout=args.timeout,
+                                    fallback={"label": "Google One", "status": "error", "creditBalance": None},
+                                )
+                            )
+                        # Missing, expired or pre-upgrade pricing cache (one get_pricing refuses,
+                        # see pricing_data.PRICING_CACHE_VERSION): refresh concurrently in the
+                        # TaskGroup.
+                        from pricing_data import cache_is_current, refresh_pricing
+                        if not cache_is_current():
+                            # Its result isn't read this run, and a failure must NEVER propagate
+                            # out of the TaskGroup (that would cancel every sibling provider task).
+                            async def _safe_refresh_pricing(t: float) -> None:
+                                try:
+                                    if not await refresh_pricing(t):
+                                        reason = pricing_data.last_fetch_error or "price list fetch failed"
+                                        diagnostics["pricing_refresh_error"] = scrub_credentials(reason)[:160]
+                                except Exception as exc:
+                                    diagnostics["pricing_refresh_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
+                            pricing_task = group.create_task(_safe_refresh_pricing(args.timeout))
+        except TimeoutError:
+            to_expired = True
+        except BaseExceptionGroup as eg:
+            # asyncio.TaskGroup bundles child failures into a group. An ExceptionGroup (all-Exception
+            # leaves) subclasses Exception, but a BaseExceptionGroup (any BaseException leaf — e.g.
+            # CancelledError, KeyboardInterrupt) does NOT, so it would slip past a plain `except
+            # Exception` and crash build_snapshot. Catch the group base, record the Exception
+            # leaves as diagnostics, and re-raise any BaseException leaves so cancellation/shutdown
+            # still propagates correctly instead of being silently dropped.
+            if "to" in locals():
+                to_expired = to.expired()
+            exc_part, base_part = eg.split(Exception)
+            if exc_part is not None:
+                leaves: list[str] = []
 
-    # After the refresh task: a successful fetch has just reset the age. Offline runs report
-    # an old catalog too; only a run that tried the network can claim a failed refresh.
-    age = pricing_data.catalog_age_days()
-    if age is None:
-        diagnostics["pricing_catalog"] = "built-in"
-    else:
-        diagnostics["pricing_catalog_age_days"] = int(age)
-        if age >= pricing_data.PRICING_STALE_AFTER_DAYS:
-            diagnostics["pricing_catalog_old"] = True
+                def _collect(group: BaseExceptionGroup) -> None:  # flatten nested groups
+                    for e in group.exceptions:
+                        if isinstance(e, BaseExceptionGroup):
+                            _collect(e)
+                        else:
+                            leaves.append(f"{e.__class__.__name__}: {e}")
 
-    def get_task_result(task: asyncio.Task | None, fallback: dict[str, Any], label: str) -> dict[str, Any]:
-        if task is None:
-            return fallback
-        if task.cancelled():
-            status = "timeout" if to_expired else "api-error"
-            msg = f"{label} telemetry timed out" if to_expired else f"{label} telemetry cancelled"
-            return {**fallback, "status": status, "message": msg}
-        exc = task.exception()
-        if exc is not None:
-            return {**fallback, "status": "api-error", "message": scrub_credentials(str(exc))[:160]}
-        return task.result()
+                _collect(exc_part)
+                diagnostics["orchestrator_error"] = scrub_credentials("; ".join(leaves))[:300]
+            if base_part is not None:
+                raise base_part
+        except Exception as exc:
+            diagnostics["orchestrator_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
+        mark("providers", provider_start)
+        if pricing_task is not None and pricing_task.cancelled():
+            diagnostics.setdefault("pricing_refresh_error", "price list download timed out" if to_expired
+                                   else "price list update was cancelled")
+        if "pricing_refresh_error" in diagnostics:
+            print(f"tallybar: price list update failed: {diagnostics['pricing_refresh_error']}", file=sys.stderr)
 
-    providers["antigravity"] = get_task_result(
-        local_tasks.get("antigravity"),
-        providers["antigravity"],
-        "Antigravity"
-    )
-    providers["codex"] = get_task_result(
-        local_tasks.get("codex"),
-        providers["codex"],
-        "Codex"
-    )
-    providers["grok"] = get_task_result(
-        local_tasks.get("grok"),
-        providers["grok"],
-        "Grok"
-    )
+        # After the refresh task: a successful fetch has just reset the age. Offline runs report
+        # an old catalog too; only a run that tried the network can claim a failed refresh.
+        age = pricing_data.catalog_age_days()
+        if age is None:
+            diagnostics["pricing_catalog"] = "built-in"
+        else:
+            diagnostics["pricing_catalog_age_days"] = int(age)
+            if age >= pricing_data.PRICING_STALE_AFTER_DAYS:
+                diagnostics["pricing_catalog_old"] = True
 
-    antigravity_remote = None
-    if "antigravity_remote" in api_tasks:
-        antigravity_remote = get_task_result(
-            api_tasks["antigravity_remote"],
-            {**providers["antigravity"], "source": "remote-oauth"},
+        def get_task_result(task: asyncio.Task | None, fallback: dict[str, Any], label: str) -> dict[str, Any]:
+            if task is None:
+                return fallback
+            if task.cancelled():
+                status = "timeout" if to_expired else "api-error"
+                msg = f"{label} telemetry timed out" if to_expired else f"{label} telemetry cancelled"
+                return {**fallback, "status": status, "message": msg}
+            exc = task.exception()
+            if exc is not None:
+                return {**fallback, "status": "api-error", "message": scrub_credentials(str(exc))[:160]}
+            return task.result()
+
+        providers["antigravity"] = get_task_result(
+            local_tasks.get("antigravity"),
+            providers["antigravity"],
             "Antigravity"
         )
-
-    providers["antigravity"] = choose_antigravity_result(providers["antigravity"], antigravity_remote)
-    providers["antigravity"] = carry_forward_partial_antigravity_lanes(
-        providers["antigravity"], cached_snapshot)
-
-    if not args.no_network:
-        providers["gemini"] = get_task_result(
-            api_tasks.get("gemini"),
-            providers["gemini"],
-            "Gemini"
+        providers["codex"] = get_task_result(
+            local_tasks.get("codex"),
+            providers["codex"],
+            "Codex"
         )
-        providers["claude"] = get_task_result(
-            api_tasks.get("claude"),
-            providers["claude"],
-            "Claude"
-        )
-        providers["grokbot"] = get_task_result(
-            api_tasks.get("grokbot"),
-            providers["grokbot"],
-            "Grok Bot"
+        providers["grok"] = get_task_result(
+            local_tasks.get("grok"),
+            providers["grok"],
+            "Grok"
         )
 
-        # Lazy OpenAI cookie fallback: only fire the authenticated chatgpt.com GET when the
-        # local codex CLI RPC did NOT succeed (saves a Cloudflare-flaggable call per refresh).
-        # bounded_provider applies its own timeout outside the TaskGroup's asyncio.timeout.
-        if providers["codex"].get("status") != "ok":
-            # Capped to what's left of the refresh budget so refresh_worst_case_seconds is a
-            # guarantee the widget's watchdog can rely on, not just the usual case.
-            fallback_budget = min(args.timeout, max(0.1, snapshot_deadline - time.monotonic()))
-            codex_cookie = await bounded_provider(
-                run_openai_cookie_api(cookies, fallback_budget),
-                fallback_budget,
-                default_provider("Codex", "browser-api"),
+        antigravity_remote = None
+        if "antigravity_remote" in api_tasks:
+            antigravity_remote = get_task_result(
+                api_tasks["antigravity_remote"],
+                {**providers["antigravity"], "source": "remote-oauth"},
+                "Antigravity"
             )
-            if codex_cookie["status"] == "ok":
-                providers["codex"] = codex_cookie
 
-        if carried_g1 is not None:
-            # Throttled: the RPC was skipped above. Re-apply the carried balance so the
-            # credit bar keeps rendering (fetchedAt is NOT re-stamped, so the carry is age-bounded).
-            apply_google_one_credits(providers["antigravity"], {"status": "ok", "creditBalance": carried_g1})
+        providers["antigravity"] = choose_antigravity_result(providers["antigravity"], antigravity_remote)
+        providers["antigravity"] = carry_forward_partial_antigravity_lanes(
+            providers["antigravity"], cached_snapshot)
+
+        if not args.no_network:
+            providers["gemini"] = get_task_result(
+                api_tasks.get("gemini"),
+                providers["gemini"],
+                "Gemini"
+            )
+            providers["claude"] = get_task_result(
+                api_tasks.get("claude"),
+                providers["claude"],
+                "Claude"
+            )
+            providers["grokbot"] = get_task_result(
+                api_tasks.get("grokbot"),
+                providers["grokbot"],
+                "Grok Bot"
+            )
+
+            # Lazy OpenAI cookie fallback: only fire the authenticated chatgpt.com GET when the
+            # local codex CLI RPC did NOT succeed (saves a Cloudflare-flaggable call per refresh).
+            # bounded_provider applies its own timeout outside the TaskGroup's asyncio.timeout.
+            if providers["codex"].get("status") != "ok":
+                # Capped to what's left of the refresh budget so refresh_worst_case_seconds is a
+                # guarantee the widget's watchdog can rely on, not just the usual case.
+                fallback_budget = min(args.timeout, max(0.1, snapshot_deadline - time.monotonic()))
+                codex_cookie = await bounded_provider(
+                    run_openai_cookie_api(cookies, fallback_budget),
+                    fallback_budget,
+                    default_provider("Codex", "browser-api"),
+                )
+                if codex_cookie["status"] == "ok":
+                    providers["codex"] = codex_cookie
+
+            if carried_g1 is not None:
+                # Throttled: the RPC was skipped above. Re-apply the carried balance so the
+                # credit bar keeps rendering (fetchedAt is NOT re-stamped, so the carry is age-bounded).
+                apply_google_one_credits(providers["antigravity"], {"status": "ok", "creditBalance": carried_g1})
+            else:
+                # Read the result only when the task finished cleanly: a done-with-exception task
+                # would re-raise here and abort the snapshot instead of just dropping the credit bar.
+                google_one_task = api_tasks.get("google_one")
+                google_one_result = None
+                if (google_one_task is not None and google_one_task.done()
+                        and not google_one_task.cancelled() and google_one_task.exception() is None):
+                    google_one_result = google_one_task.result()
+                apply_google_one_credits(providers["antigravity"], google_one_result)
+
         else:
-            # Read the result only when the task finished cleanly: a done-with-exception task
-            # would re-raise here and abort the snapshot instead of just dropping the credit bar.
-            google_one_task = api_tasks.get("google_one")
-            google_one_result = None
-            if (google_one_task is not None and google_one_task.done()
-                    and not google_one_task.cancelled() and google_one_task.exception() is None):
-                google_one_result = google_one_task.result()
-            apply_google_one_credits(providers["antigravity"], google_one_result)
+            for provider, domains in {
+                "gemini": GEMINI_DOMAINS,
+                "claude": ("claude.ai",),
+            }.items():
+                count = len(select_session_cookies(cookies, domains))
+                providers[provider].update(
+                    status="cookies-ready" if count else "missing-cookies",
+                    source="browser-cookies",
+                    message=f"{count} matching cookies decrypted" if count else "No matching browser cookies",
+                )
+            # Google One credits need the network; drop the misleading plan-status
+            # credit figures so they aren't shown with stale/wrong numbers offline.
+            apply_google_one_credits(providers["antigravity"], None)
+            # Grok Bot has no local data at all; it was never scheduled.
+            providers["grokbot"].update(status="idle", message="Network skipped (--no-network)")
 
-    else:
-        for provider, domains in {
-            "gemini": GEMINI_DOMAINS,
-            "claude": ("claude.ai",),
-        }.items():
-            count = len(select_session_cookies(cookies, domains))
-            providers[provider].update(
-                status="cookies-ready" if count else "missing-cookies",
-                source="browser-cookies",
-                message=f"{count} matching cookies decrypted" if count else "No matching browser cookies",
+        browser_status = (diagnostics.get("browser") or {}).get("kwallet", {}).get("status")
+        # wallet-locked (isOpen said "closed") and wallet-state-unknown (isOpen couldn't be
+        # checked during a background refresh — crypto.py) both mean the browser cookies were
+        # unreadable this run, NOT that the user is signed out. Relabel the resulting
+        # missing-cookies so the UI offers the KWallet remediation (unlock button / degraded
+        # banner) instead of a misleading "sign in again". Keep the distinct status so the
+        # message stays honest about which case it is.
+        if browser_status in ("wallet-locked", "wallet-state-unknown"):
+            relabel_message = (
+                "KWallet is locked; background refresh skipped credential access"
+                if browser_status == "wallet-locked"
+                else "KWallet lock state could not be checked during background refresh"
             )
-        # Google One credits need the network; drop the misleading plan-status
-        # credit figures so they aren't shown with stale/wrong numbers offline.
-        apply_google_one_credits(providers["antigravity"], None)
-        # Grok Bot has no local data at all; it was never scheduled.
-        providers["grokbot"].update(status="idle", message="Network skipped (--no-network)")
+            for provider in ("gemini", "claude"):
+                if providers[provider]["status"] == "missing-cookies":
+                    providers[provider].update(
+                        status=browser_status,
+                        message=relabel_message,
+                    )
 
-    browser_status = (diagnostics.get("browser") or {}).get("kwallet", {}).get("status")
-    # wallet-locked (isOpen said "closed") and wallet-state-unknown (isOpen couldn't be
-    # checked during a background refresh — crypto.py) both mean the browser cookies were
-    # unreadable this run, NOT that the user is signed out. Relabel the resulting
-    # missing-cookies so the UI offers the KWallet remediation (unlock button / degraded
-    # banner) instead of a misleading "sign in again". Keep the distinct status so the
-    # message stays honest about which case it is.
-    if browser_status in ("wallet-locked", "wallet-state-unknown"):
-        relabel_message = (
-            "KWallet is locked; background refresh skipped credential access"
-            if browser_status == "wallet-locked"
-            else "KWallet lock state could not be checked during background refresh"
-        )
-        for provider in ("gemini", "claude"):
-            if providers[provider]["status"] == "missing-cookies":
-                providers[provider].update(
-                    status=browser_status,
-                    message=relabel_message,
-                )
+        # Cookies left encrypted by a missing PyGObject are an install problem, not a sign-out:
+        # missing-dependency is deliberately absent from _ACTIONABLE_BAD_STATUSES (no notification).
+        # → tests/test_backend.py::test_missing_pygobject_relabels_and_stays_quiet
+        for provider, domains in (("gemini", GEMINI_DOMAINS), ("claude", ("claude.ai",))):
+            if (providers[provider]["status"] == "missing-cookies"
+                    and pygobject_blocks_cookies(diagnostics.get("browser"), domains)):
+                providers[provider].update(status="missing-dependency", message=MISSING_PYGOBJECT_MESSAGE)
 
-    # Cookies left encrypted by a missing PyGObject are an install problem, not a sign-out:
-    # missing-dependency is deliberately absent from _ACTIONABLE_BAD_STATUSES (no notification).
-    # → tests/test_backend.py::test_missing_pygobject_relabels_and_stays_quiet
-    for provider, domains in (("gemini", GEMINI_DOMAINS), ("claude", ("claude.ai",))):
-        if (providers[provider]["status"] == "missing-cookies"
-                and pygobject_blocks_cookies(diagnostics.get("browser"), domains)):
-            providers[provider].update(status="missing-dependency", message=MISSING_PYGOBJECT_MESSAGE)
+        # A cookie collection that timed out or crashed left the jar empty: the cookie-dependent
+        # providers read "no cookies", which is a transient failure here, not a signed-out user.
+        browser_diag = diagnostics.get("browser") or {}
+        if browser_diag.get("status") in ("timeout", "error"):
+            for provider in ("gemini", "claude"):
+                if providers[provider]["status"] == "missing-cookies":
+                    providers[provider].update(
+                        status="timeout",
+                        message=("Browser cookie collection timed out; keeping the last reading"
+                                 if browser_diag.get("status") == "timeout"
+                                 else "Browser cookies could not be read this refresh"),
+                    )
 
-    # A cookie collection that timed out or crashed left the jar empty: the cookie-dependent
-    # providers read "no cookies", which is a transient failure here, not a signed-out user.
-    browser_diag = diagnostics.get("browser") or {}
-    if browser_diag.get("status") in ("timeout", "error"):
-        for provider in ("gemini", "claude"):
-            if providers[provider]["status"] == "missing-cookies":
-                providers[provider].update(
-                    status="timeout",
-                    message=("Browser cookie collection timed out; keeping the last reading"
-                             if browser_diag.get("status") == "timeout"
-                             else "Browser cookies could not be read this refresh"),
-                )
+        # Bounded last-known-good carry-forward for the network providers. A transient blip
+        # (Cloudflare challenge / one-off timeout) on Claude/Gemini/Codex/Antigravity/Grok Bot
+        # would otherwise overwrite the cache with an error card. Freeze the last good reading for
+        # a short grace window off the cached snapshot loaded up top; beyond it the real error
+        # resurfaces.
+        fresh_antigravity = providers["antigravity"]
+        for _name in ("claude", "gemini", "codex", "antigravity"):
+            providers[_name] = carry_forward_provider_last_good(providers[_name], cached_snapshot, _name)
+        # The Google One balance is fetched apart from the Antigravity cloud read, so one this
+        # refresh got stays on a frozen Antigravity reading.
+        # → tests/test_orchestrator_resilience.py::test_antigravity_freeze_keeps_this_refresh_credit_balance
+        fresh_balance = fresh_antigravity.get("creditBalance")
+        if providers["antigravity"] is not fresh_antigravity and isinstance(fresh_balance, dict):
+            providers["antigravity"]["creditBalance"] = fresh_balance
 
-    # Bounded last-known-good carry-forward for the network providers. A transient blip
-    # (Cloudflare challenge / one-off timeout) on Claude/Gemini/Codex/Antigravity/Grok Bot
-    # would otherwise overwrite the cache with an error card. Freeze the last good reading for
-    # a short grace window off the cached snapshot loaded up top; beyond it the real error
-    # resurfaces.
-    fresh_antigravity = providers["antigravity"]
-    for _name in ("claude", "gemini", "codex", "antigravity"):
-        providers[_name] = carry_forward_provider_last_good(providers[_name], cached_snapshot, _name)
-    # The Google One balance is fetched apart from the Antigravity cloud read, so one this
-    # refresh got stays on a frozen Antigravity reading.
-    # → tests/test_orchestrator_resilience.py::test_antigravity_freeze_keeps_this_refresh_credit_balance
-    fresh_balance = fresh_antigravity.get("creditBalance")
-    if providers["antigravity"] is not fresh_antigravity and isinstance(fresh_balance, dict):
-        providers["antigravity"]["creditBalance"] = fresh_balance
+        # Grok Bot is carried the same way, off the reading the previous snapshot kept on the Grok
+        # provider, then folded into it: all Grok usage shares one limit, so there is one Grok tab.
+        grok_bot = carry_forward_provider_last_good(
+            providers.pop("grokbot"), _cached_grok_bot_view(cached_snapshot), "grokbot")
+        providers["grok"] = {**fold_grok_bot(providers["grok"], grok_bot), "grokBotReading": grok_bot}
 
-    # Grok Bot is carried the same way, off the reading the previous snapshot kept on the Grok
-    # provider, then folded into it: all Grok usage shares one limit, so there is one Grok tab.
-    grok_bot = carry_forward_provider_last_good(
-        providers.pop("grokbot"), _cached_grok_bot_view(cached_snapshot), "grokbot")
-    providers["grok"] = {**fold_grok_bot(providers["grok"], grok_bot), "grokBotReading": grok_bot}
+        # Claude Code sign-in (OAuth) fallback: when the cookie path produced no live limits (no
+        # cookies, locked wallet, rejected session, rate limit), ask Anthropic's usage endpoint with
+        # the token Claude Code keeps. It runs before the statusLine capture, which stays the last
+        # resort, and never touches a live cookie reading. Off until the user turns it on:
+        # Anthropic's terms restrict using plan sign-in outside its own apps.
+        # → tests/test_claude_oauth.py::test_sign_in_fallback_is_off_until_enabled
+        if (config.get("claudeSignInFallback") is True and not args.no_network
+                and claude_needs_oauth(providers["claude"])):
+            providers["claude"] = apply_claude_oauth_fallback(
+                providers["claude"],
+                await bounded_provider(run_claude_oauth(args.timeout, prev_claude), args.timeout,
+                                       {"label": "Claude", "source": "claude-oauth", "limits": []}),
+            )
 
-    # Claude Code sign-in (OAuth) fallback: when the cookie path produced no live limits (no
-    # cookies, locked wallet, rejected session, rate limit), ask Anthropic's usage endpoint with
-    # the token Claude Code keeps. It runs before the statusLine capture, which stays the last
-    # resort, and never touches a live cookie reading. Off until the user turns it on:
-    # Anthropic's terms restrict using plan sign-in outside its own apps.
-    # → tests/test_claude_oauth.py::test_sign_in_fallback_is_off_until_enabled
-    if (config.get("claudeSignInFallback") is True and not args.no_network
-            and claude_needs_oauth(providers["claude"])):
-        providers["claude"] = apply_claude_oauth_fallback(
-            providers["claude"],
-            await bounded_provider(run_claude_oauth(args.timeout, prev_claude), args.timeout,
-                                   {"label": "Claude", "source": "claude-oauth", "limits": []}),
-        )
-
-    # Claude Code statusLine fallback (integrations/claude_code/statusline_capture.py): when
-    # the claude.ai cookie path produced no live limits — Cloudflare 403/429, signed out,
-    # wallet locked, or --no-network — use the quota Claude Code itself handed the hook.
-    # Runs AFTER the carry-forward so a carried reading is replaced only by a newer capture; a
-    # live cookie reading is never touched. → tests/test_claude_statusline_fallback.py
-    providers["claude"] = apply_claude_statusline_fallback(providers["claude"], load_claude_statusline())
+        # Claude Code statusLine fallback (integrations/claude_code/statusline_capture.py): when
+        # the claude.ai cookie path produced no live limits — Cloudflare 403/429, signed out,
+        # wallet locked, or --no-network — use the quota Claude Code itself handed the hook.
+        # Runs AFTER the carry-forward so a carried reading is replaced only by a newer capture; a
+        # live cookie reading is never touched. → tests/test_claude_statusline_fallback.py
+        providers["claude"] = apply_claude_statusline_fallback(providers["claude"], load_claude_statusline())
 
     # Merge the cost summaries computed CONCURRENTLY since the top of build_snapshot
     # (the scan overlapped the network fetches above). It runs ONLY after this await,
@@ -1555,7 +1558,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         diagnostics["cost_summary_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
         carry_forward_cost_summaries(providers, cached_snapshot)
     mark("cost_scan", cost_scan_start)
-    enrich_ui_formatting(providers)
+    if not cost_only:
+        enrich_ui_formatting(providers)
 
     mark("total", phase_start)
     diagnostics["timings"] = timings
