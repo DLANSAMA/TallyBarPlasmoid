@@ -79,6 +79,45 @@ def test_atomic_write_text_perms_and_no_leftovers(tmp_path):
     assert [p.name for p in target.parent.iterdir()] == ["file.json"]
 
 
+def test_atomic_write_text_fsync_flag(tmp_path, monkeypatch):
+    import os
+
+    fsync_calls = []
+    dir_sync_calls = []
+    real_fsync = os.fsync
+    real_fsync_dir = io_helpers.fsync_dir
+
+    def tracked_fsync(fd):
+        fsync_calls.append(fd)
+        return real_fsync(fd)
+
+    def tracked_fsync_dir(p):
+        dir_sync_calls.append(Path(p))
+        return real_fsync_dir(p)
+
+    monkeypatch.setattr(os, "fsync", tracked_fsync)
+    monkeypatch.setattr(io_helpers, "fsync_dir", tracked_fsync_dir)
+
+    # Default fsync=True syncs both the temp file and parent dir.
+    durable = tmp_path / "durable" / "a.json"
+    io_helpers.atomic_write_text(durable, '{"durable":true}')
+    assert len(dir_sync_calls) == 1
+    assert len(fsync_calls) == 2  # temp file + dir_fd inside fsync_dir
+
+    fsync_calls.clear()
+    dir_sync_calls.clear()
+
+    # fsync=False skips both syncs while keeping atomic 0600/0700 semantics and no leftovers.
+    transient = tmp_path / "transient" / "b.json"
+    io_helpers.atomic_write_text(transient, '{"durable":false}', fsync=False)
+    assert fsync_calls == []
+    assert dir_sync_calls == []
+    assert transient.read_text() == '{"durable":false}'
+    assert stat.S_IMODE(transient.stat().st_mode) == 0o600
+    assert stat.S_IMODE(transient.parent.stat().st_mode) == 0o700
+    assert [p.name for p in transient.parent.iterdir()] == ["b.json"]
+
+
 @pytest.mark.asyncio
 async def test_to_daemon_thread_burst_runs_concurrently():
     # A burst of 8 x 0.5s tasks must run concurrently (not serialize onto one worker), or
