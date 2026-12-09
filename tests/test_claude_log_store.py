@@ -267,24 +267,25 @@ def test_an_unchanged_refresh_writes_nothing(tmp_path, monkeypatch):
 
 def test_a_full_hot_file_folds_into_only_the_touched_shard(tmp_path, monkeypatch):
     root = _project(tmp_path)
+    # Add an older-month session so we verify untouched monthly shards are not rewritten.
+    rng = random.Random(99)
+    old_ts = dt.datetime(2026, 1, 15, 12, 0, 0, tzinfo=dt.timezone.utc)
+    (root / "proj" / "old_jan.jsonl").write_text(
+        _line(rng, old_ts, key="jan-1") + "\n", encoding="utf-8")
     cache = tmp_path / "cache"
     monkeypatch.setattr(lp, "_CLAUDE_HOT_LIMIT", 1)
     with patch("accounting.pricing.model_pricing", return_value=_PRICES):
         _summary(root, cache)
         before = _stamps(cache)
+        assert "claude_logs.m2026-01.json" in before
+        assert "claude_logs.m2026-05.json" in before
         _append(root / "proj" / "sess5" / "subagents" / "agent-a.jsonl", random.Random(2))
         _append(root / "proj" / "sess5.jsonl", random.Random(3))
         assert _summary(root, cache) == _reference_summary(root, _NOW)
     after = _stamps(cache)
     changed = {name for name in after if after[name] != before.get(name)}
-    shard = f"claude_logs.s{zlib_shard('proj/sess5'):02d}.json"
-    assert changed == {shard, "claude_logs.hot.json"}       # a session shares one shard
+    assert changed == {"claude_logs.m2026-05.json", "claude_logs.hot.json", "claude_logs.idx.json"}
     assert json.loads((cache / "claude_logs.hot.json").read_text())["files"] == {}
-
-
-def zlib_shard(session):
-    import zlib
-    return zlib.crc32(session.encode()) % lp._CLAUDE_SHARDS
 
 
 def test_a_crash_between_the_shard_and_hot_writes_loses_nothing(tmp_path, monkeypatch):
@@ -315,7 +316,7 @@ def test_an_unreadable_shard_is_rebuilt(tmp_path, monkeypatch):
     monkeypatch.setattr(lp, "_CLAUDE_HOT_LIMIT", 1)
     with patch("accounting.pricing.model_pricing", return_value=_PRICES):
         truth = _summary(root, cache)
-        shard = next(p for p in cache.glob("claude_logs.s*.json"))
+        shard = next(p for p in cache.glob("claude_logs.m*.json"))
         shard.write_text("}{")
         assert _summary(root, cache) == truth
     json.loads(shard.read_text())
@@ -477,3 +478,216 @@ def test_a_stale_hot_delta_of_keyless_lines_is_not_applied_twice(tmp_path, monke
         (cache / "claude_logs.hot.json").write_text(stale_hot)  # as if the hot write was lost
         monkeypatch.setattr(lp, "_CLAUDE_HOT_LIMIT", 256 * 1024)
         assert _summary(root, cache) == _reference_summary(root, _NOW)
+
+
+def test_warm_refresh_skips_older_monthly_shards_and_writes_nothing(tmp_path, monkeypatch):
+    root = tmp_path / "projects"
+    rng = random.Random(11)
+    for month in (1, 2, 3):
+        ts = dt.datetime(2026, month, 10, 12, 0, 0, tzinfo=dt.timezone.utc)
+        for i in range(4):
+            p = root / f"old_{month}" / f"s{i}.jsonl"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(_line(rng, ts, key=f"old-{month}-{i}") + "\n", encoding="utf-8")
+    # Entry with hi=None (no valid assistant timestamp) -> m0000-00
+    empty_p = root / "empty" / "no_ts.jsonl"
+    empty_p.parent.mkdir(parents=True, exist_ok=True)
+    empty_p.write_text('{"type":"user"}\n', encoding="utf-8")
+    # Recent entry in May 2026
+    rec = root / "recent" / "cur.jsonl"
+    rec.parent.mkdir(parents=True, exist_ok=True)
+    rec.write_text(_line(rng, _NOW, key="rec-1") + "\n", encoding="utf-8")
+
+    cache = tmp_path / "cache"
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        monkeypatch.setattr(lp, "_CLAUDE_HOT_LIMIT", 1)
+        truth = _reference_summary(root, _NOW)
+        assert _summary(root, cache) == truth
+        monkeypatch.setattr(lp, "_CLAUDE_HOT_LIMIT", 256 * 1024)
+        assert (cache / "claude_logs.m0000-00.json").exists()
+        assert (cache / "claude_logs.m2026-01.json").exists()
+        assert (cache / "claude_logs.m2026-05.json").exists()
+        assert (cache / "claude_logs.idx.json").exists()
+
+        opened = []
+        real_read = lp._ClaudeLogStore._read
+        monkeypatch.setattr(lp._ClaudeLogStore, "_read",
+                            staticmethod(lambda path: (opened.append(Path(path).name), real_read(path))[1]))
+        writes = []
+        monkeypatch.setattr(lp, "atomic_write_text",
+                            lambda path, text: writes.append(Path(path).name))
+        dumps = []
+        real_dump = lp._ClaudeLogStore._dump
+        monkeypatch.setattr(lp._ClaudeLogStore, "_dump",
+                            staticmethod(lambda files: (dumps.append(len(files)), real_dump(files))[1]))
+
+        assert _summary(root, cache) == truth
+
+    assert set(opened) == {"claude_logs.idx.json", "claude_logs.hot.json", "claude_logs.m2026-05.json"}
+    assert writes == []
+    assert dumps == []
+
+
+def test_appending_old_session_into_current_month_moves_shard_without_duplication(tmp_path, monkeypatch):
+    root = tmp_path / "projects"
+    rng = random.Random(12)
+    old_file = root / "proj" / "old_sess.jsonl"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    old_ts = dt.datetime(2026, 1, 10, 12, 0, 0, tzinfo=dt.timezone.utc)
+    old_file.write_text(_line(rng, old_ts, key="old-k1") + "\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        monkeypatch.setattr(lp, "_CLAUDE_HOT_LIMIT", 1)
+        assert _summary(root, cache) == _reference_summary(root, _NOW)
+        assert str(old_file) in json.loads((cache / "claude_logs.m2026-01.json").read_text())["files"]
+
+        _append(old_file, rng, 1)
+        assert _summary(root, cache) == _reference_summary(root, _NOW)
+
+    jan = json.loads((cache / "claude_logs.m2026-01.json").read_text())["files"]
+    may = json.loads((cache / "claude_logs.m2026-05.json").read_text())["files"]
+    idx = json.loads((cache / "claude_logs.idx.json").read_text())["files"]
+    assert str(old_file) not in jan
+    assert str(old_file) in may
+    assert idx[str(old_file)][0] == "m2026-05"
+
+
+def test_crash_before_idx_write_recovers_and_heals_index(tmp_path, monkeypatch):
+    root = tmp_path / "projects"
+    rng = random.Random(13)
+    old_file = root / "proj" / "mover.jsonl"
+    same_file = root / "proj" / "stayer.jsonl"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    old_file.write_text(_line(rng, dt.datetime(2026, 1, 5, 12, 0, 0, tzinfo=dt.timezone.utc),
+                              key="m1") + "\n", encoding="utf-8")
+    same_file.write_text(_line(rng, _NOW - dt.timedelta(days=1), key="s1") + "\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        monkeypatch.setattr(lp, "_CLAUDE_HOT_LIMIT", 1)
+        _summary(root, cache)
+        stale_idx = (cache / "claude_logs.idx.json").read_text()
+
+        _append(old_file, rng, 1)
+        _append(same_file, rng, 1)
+        _summary(root, cache)
+
+        # Simulate crash after shards and hot were written, before idx was updated.
+        (cache / "claude_logs.idx.json").write_text(stale_idx)
+        assert _summary(root, cache) == _reference_summary(root, _NOW)
+        # Re-fold to ensure idx reflects final buckets.
+        assert _summary(root, cache) == _reference_summary(root, _NOW)
+    idx = json.loads((cache / "claude_logs.idx.json").read_text())["files"]
+    assert idx[str(old_file)][0] == "m2026-05"
+    assert idx[str(same_file)][0] == "m2026-05"
+
+
+@pytest.mark.parametrize("mode", ["delete", "corrupt"])
+def test_missing_or_corrupt_idx_rebuilds_from_monthly_shards_without_reparsing(tmp_path, monkeypatch, mode):
+    root = _project(tmp_path, sessions=2)
+    cache = tmp_path / "cache"
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        monkeypatch.setattr(lp, "_CLAUDE_HOT_LIMIT", 1)
+        truth = _summary(root, cache)
+        idx_path = cache / "claude_logs.idx.json"
+        if mode == "delete":
+            idx_path.unlink()
+        else:
+            idx_path.write_text("{corrupt")
+
+        parsed = []
+        real_parse = lp._parse_claude_file
+        monkeypatch.setattr(lp, "_parse_claude_file", lambda *a: parsed.append(a) or real_parse(*a))
+        assert _summary(root, cache) == truth
+    assert parsed == []
+    rebuilt = json.loads(idx_path.read_text())["files"]
+    assert len(rebuilt) == 4
+
+
+def _write_hash_shards(cache: Path, root: Path, tamper=None):
+    """Write pre-migration 64-shard cold files (claude_logs.sNN.json) with no idx."""
+    cache.mkdir(parents=True, exist_ok=True)
+    shards: dict[int, dict] = {}
+    store = lp._ClaudeLogStore(cache / "claude_logs.json", root)
+    for path in root.rglob("*.jsonl"):
+        st = path.stat()
+        end = lp._safe_resume_offset(path)
+        records = lp._parse_claude_file(path, 0, end)
+        if tamper:
+            records = [tamper(r) for r in records]
+        idx = store._shard_of(str(path))
+        shards.setdefault(idx, {})[str(path)] = {
+            "mtime": st.st_mtime_ns, "size": st.st_size,
+            "off": end, "fp": lp._offset_fingerprint(path, end),
+            "s": lp._claude_state(records),
+        }
+    for idx, files in shards.items():
+        (cache / f"claude_logs.s{idx:02d}.json").write_text(
+            lp._ClaudeLogStore._dump(files), encoding="utf-8")
+
+
+def test_hash_shards_migrate_to_monthly_shards_without_reparsing(tmp_path, monkeypatch):
+    root = _project(tmp_path, sessions=3)
+    cache = tmp_path / "cache"
+    _write_hash_shards(cache, root, tamper=_double_output)
+    assert list(cache.glob("claude_logs.s*.json"))
+    parsed = []
+    real_parse = lp._parse_claude_file
+    monkeypatch.setattr(lp, "_parse_claude_file", lambda *a: parsed.append(a) or real_parse(*a))
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        migrated = _summary(root, cache)
+        monkeypatch.setattr(lp, "_parse_claude_file", real_parse)
+        honest = _summary(root)
+    assert parsed == []
+    assert migrated["typeBreakdown"]["30d"]["output"]["tokens"] == \
+        2 * honest["typeBreakdown"]["30d"]["output"]["tokens"]
+    assert list(cache.glob("claude_logs.s*.json")) == []
+    assert (cache / "claude_logs.m2026-05.json").exists()
+    assert (cache / "claude_logs.idx.json").exists()
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        assert _summary(root, cache) == migrated
+
+
+def test_cut_hash_shard_migration_keeps_old_shards_until_complete(tmp_path, monkeypatch):
+    root = _project(tmp_path, sessions=2)
+    cache = tmp_path / "cache"
+    _write_hash_shards(cache, root)
+    before_s = sorted(p.name for p in cache.glob("claude_logs.s*.json"))
+    assert before_s
+    clock = [1000.0]
+
+    class _Clock:
+        @staticmethod
+        def time():
+            clock[0] += 1.0
+            return clock[0]
+
+    monkeypatch.setattr(lp, "time", _Clock)
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        with pytest.raises(lp.LogScanIncomplete):
+            accounting.local_claude_token_summary(
+                projects_dir=root, now=_NOW, cache_dir=cache,
+                deadline=clock[0] + 2 + lp._CHECKPOINT_MARGIN_SECONDS)
+        assert sorted(p.name for p in cache.glob("claude_logs.s*.json")) == before_s
+        assert not (cache / "claude_logs.idx.json").exists()
+        assert _summary(root, cache) == _reference_summary(root, _NOW)
+    assert list(cache.glob("claude_logs.s*.json")) == []
+    assert (cache / "claude_logs.idx.json").exists()
+
+
+def test_cached_claude_states_without_window_start_returns_all_entries(tmp_path, monkeypatch):
+    root = tmp_path / "projects"
+    rng = random.Random(14)
+    old_p = root / "p" / "old.jsonl"
+    new_p = root / "p" / "new.jsonl"
+    old_p.parent.mkdir(parents=True, exist_ok=True)
+    old_p.write_text(_line(rng, dt.datetime(2025, 6, 1, 12, 0, 0, tzinfo=dt.timezone.utc),
+                           key="k-old") + "\n", encoding="utf-8")
+    new_p.write_text(_line(rng, _NOW, key="k-new") + "\n", encoding="utf-8")
+    cache = tmp_path / "cache" / "claude_logs.json"
+    monkeypatch.setattr(lp, "_CLAUDE_HOT_LIMIT", 1)
+    lp._cached_claude_states(root, cache)
+    all_states = lp._cached_claude_states(root, cache, window_start=None)
+    assert {p.name for p, _off, _s in all_states} == {"old.jsonl", "new.jsonl"}
+    window_states = lp._cached_claude_states(
+        root, cache, window_start=int((_NOW - dt.timedelta(days=30)).timestamp()))
+    assert {p.name for p, _off, _s in window_states} == {"new.jsonl"}
