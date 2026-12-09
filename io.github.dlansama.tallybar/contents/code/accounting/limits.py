@@ -6,20 +6,6 @@ from parsers import as_dict, epoch_to_utc, relative_reset
 from .formatting import compact_token_count, now_iso, numeric_value, _money_text
 
 
-def merge_usage_limits(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    merged: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for group in groups:
-        for limit in group:
-            label = str(limit.get("label") or "").strip()
-            key = label.lower()
-            if not label or key in seen:
-                continue
-            seen.add(key)
-            merged.append(limit)
-    return merged
-
-
 def _codex_window_label(default_label: str, window: Any) -> str:
     if not isinstance(window, dict):
         return default_label
