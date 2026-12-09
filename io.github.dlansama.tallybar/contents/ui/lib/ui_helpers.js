@@ -70,6 +70,7 @@ function statusUrl(providerKey) {
 function statusIsBad(status) {
     switch (status) {
     case "missing-cookies":
+    case "cookie-decrypt-failed":
     case "missing-cli":
     case "missing-dependency":
     case "unauthorized":
@@ -138,6 +139,7 @@ function recoveryActionsFor(status, providerKey, signInHint) {
         return ["copy-install", "retry"];
     case "missing-cli":
         return installCommandFor(s, p).length > 0 ? ["copy-install", "retry"] : ["retry", "settings"];
+    case "cookie-decrypt-failed":
     case "not-running":
     case "no-port":
     case "missing-oauth":
@@ -210,9 +212,20 @@ function usageLimits(limits) {
 // transient timeout/api-error, which would flap the tray badge.
 const ATTENTION_STATUSES = ["missing-cookies", "missing-dependency", "unauthorized", "wallet-locked", "wallet-state-unknown"];
 
-// Whether the panel should raise NeedsAttention for this provider: an actionable status,
-// or a capacity window at >= 90%. Muted providers never do; extra-usage rows never count.
-function needsAttention(provider, muted) {
+// True when a monthly budget is configured (> 0) and month-to-date spend has reached
+// or exceeded it (100%+), matching backend._BUDGET_THRESHOLDS's overrun tier.
+function budgetOverrun(mtd, budget) {
+    const cap = Number(budget);
+    const spent = Number(mtd);
+    return isFinite(cap) && cap > 0 && isFinite(spent) && spent >= cap;
+}
+
+// Whether the panel should raise NeedsAttention: a cross-provider monthly budget overrun
+// (even when the selected provider tab is muted), or for an unmuted provider an actionable
+// status or a capacity window at >= 90%. Extra-usage rows never count.
+function needsAttention(provider, muted, isBudgetOverrun) {
+    if (isBudgetOverrun)
+        return true;
     if (muted || !provider)
         return false;
     if (ATTENTION_STATUSES.indexOf(String(provider.status || "")) >= 0)
@@ -287,6 +300,24 @@ function displayPercent(value) {
         return 0;
     const rounded = Math.round(n);
     return (n < 100 && rounded >= 100) ? 99 : rounded;
+}
+
+// Same half-up rounding as displayPercent, optionally inverted to remaining capacity.
+// In remaining mode, a non-exhausted window (< 100% used) never reads 0% left and a
+// started window (> 0% used) never reads 100% left.
+function displayQuotaPercent(usedValue, showRemaining) {
+    if (!showRemaining)
+        return displayPercent(usedValue);
+    const n = Number(usedValue);
+    if (!isFinite(n))
+        return 0;
+    const used = Math.max(0, Math.min(100, n));
+    const rounded = Math.round(100 - used);
+    if (used < 100 && rounded <= 0)
+        return 1;
+    if (used > 0 && rounded >= 100)
+        return 99;
+    return rounded;
 }
 
 // Epoch ms of an ISO-8601 timestamp, NaN when unparseable. A string without an offset is UTC,
@@ -446,12 +477,14 @@ if (typeof module !== 'undefined') {
         recoveryActionsFor: recoveryActionsFor,
         buildDiagnosticsPayload: buildDiagnosticsPayload,
         usageLimits: usageLimits,
+        budgetOverrun: budgetOverrun,
         needsAttention: needsAttention,
         escapeNotificationMarkup: escapeNotificationMarkup,
         normalizedCostLine: normalizedCostLine,
         costLineValue: costLineValue,
         compactUsd: compactUsd,
         displayPercent: displayPercent,
+        displayQuotaPercent: displayQuotaPercent,
         parseIsoMs: parseIsoMs,
         relativeReset: relativeReset,
         resetText: resetText,
