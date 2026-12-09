@@ -730,3 +730,24 @@ def test_intro_rate_moves_to_list_rate_on_its_date():
     # A fetched catalog that already moved to a different rate is left alone.
     moved = [("gemini-4-argon", {"input": 3.00, "output": 15.00, "cache_read": 0.30})]
     assert pricing_data._apply_list_rates(moved, today="2027-02-01") == moved
+
+
+def test_usage_day_validates_iso_dates_and_falls_back_to_today(monkeypatch):
+    monkeypatch.setattr(pricing_data, "_today", lambda: "2026-12-09")
+    assert pricing_data._usage_day("2026-11-30") == "2026-11-30"
+    assert pricing_data._usage_day("2026-12-01T14:30:00Z") == "2026-12-01"
+    assert pricing_data._usage_day("2027-01-05 extra") == "2027-01-05"
+    for invalid in (
+        None,
+        "",
+        "2026-1-01",
+        "2026/12/01",
+        "abcd-12-01",
+        "2026-ab-01",
+        "2026-12-xy",
+        "20261201--",
+        "\u0662\u0660\u0662\u0666-12-01",
+        12345,
+    ):
+        assert pricing_data._usage_day(invalid) == "2026-12-09", f"expected fallback for {invalid!r}"
+
