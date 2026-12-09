@@ -1230,9 +1230,9 @@ def test_disk_scan_rescans_changed_db_skips_unchanged(monkeypatch, tmp_path):
     real_pb = cm._pb_generations
     calls = {"n": 0}
 
-    def spy(buf):
+    def spy(buf, *a, **k):
         calls["n"] += 1
-        return real_pb(buf)
+        return real_pb(buf, *a, **k)
     monkeypatch.setattr(cm, "_pb_generations", spy)
 
     res1 = costmod.update_antigravity_token_ledger()
