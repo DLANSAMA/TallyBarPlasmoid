@@ -192,14 +192,24 @@ def test_update_config_values_whitelist_and_validate(tmp_path, monkeypatch):
 
     out = backend.update_config_values({
         "notificationsEnabled": False,
+        "warningPulseEnabled": False,
         "panelDisplayMode": "cost",
         "notificationThresholds": [95, 80, 80],
         "bogusKey": "ignored",
     })
     assert out["notificationsEnabled"] is False
+    assert out["warningPulseEnabled"] is False
     assert out["panelDisplayMode"] == "cost"
     assert out["notificationThresholds"] == [80, 95]
     assert "bogusKey" not in out
+
+    # warningPulseEnabled coerces truthy/falsy values to bool and persists across loads.
+    out_pulse_on = backend.update_config_values({"warningPulseEnabled": 1})
+    assert out_pulse_on["warningPulseEnabled"] is True
+    assert backend.load_config()["warningPulseEnabled"] is True
+    out_pulse_off = backend.update_config_values({"warningPulseEnabled": 0})
+    assert out_pulse_off["warningPulseEnabled"] is False
+    assert backend.load_config()["warningPulseEnabled"] is False
 
     # Invalid panel mode is ignored (prior value retained).
     out2 = backend.update_config_values({"panelDisplayMode": "nonsense"})
@@ -214,8 +224,10 @@ def test_update_config_values_whitelist_and_validate(tmp_path, monkeypatch):
     # public_config surfaces the new keys with defaults when absent.
     pub = backend.public_config({})
     assert pub["notificationsEnabled"] is True
+    assert pub["warningPulseEnabled"] is True
     assert pub["panelDisplayMode"] == "percent"
     assert pub["notificationThresholds"] == list(backend.DEFAULT_NOTIFY_THRESHOLDS)
+    assert backend.public_config({"warningPulseEnabled": False})["warningPulseEnabled"] is False
 
 
 def test_main_saves_snapshot_before_attaching_notifications(tmp_path, monkeypatch, capsys):

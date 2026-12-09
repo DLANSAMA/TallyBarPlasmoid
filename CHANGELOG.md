@@ -7,6 +7,9 @@ Notable changes to TallyBar. Format follows
 ## [Unreleased]
 
 ### Added
+- Warning pulse animations on the panel icon and usage bars now stop automatically when
+  KDE Plasma disables animations (`Kirigami.Units.longDuration === 0`), and a new
+  **Warning pulse animation** toggle in Settings lets you pause or resume pulsing at any time.
 - Settings works from the keyboard: Tab and Shift+Tab move through every control, Space
   or Enter activates it, the arrow keys step along a row, and a focus ring shows where you
   are. The panel's right-click menu has a **Settings** entry that opens it directly.

@@ -278,3 +278,44 @@ def test_a_mouse_click_moves_focus_to_the_clicked_control(tmp_path):
 def test_activate_area_takes_focus_on_press():
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "area.forceActiveFocus(Qt.MouseFocusReason)" in area
+
+
+def test_warning_pulses_respect_reduced_motion_and_settings_toggle():
+    # Static checks (run in CI as well as locally): both infinite pulse animations must gate
+    # on Plasma's animation speed (Kirigami.Units.longDuration > 0) and warningPulseEnabled,
+    # and reset opacity to 1.0 immediately when pulseActive turns false.
+    card = (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
+    assert "import org.kde.kirigami as Kirigami" in card
+    assert re.search(
+        r"readonly property bool pulseActive:.*row\.warning.*Kirigami\.Units\.longDuration\s*>\s*0.*warningPulseEnabledValue",
+        card,
+        re.S,
+    )
+    assert re.search(r"id:\s*rowPulseAnim\b.*?running:\s*\(root && root\.visible\) \? row\.pulseActive : false", card, re.S)
+    assert re.search(r"onPulseActiveChanged:\s*\{\s*if \(!pulseActive\)\s*\{\s*rowPulseAnim\.stop\(\);\s*pulse = 1\.0;", card, re.S)
+
+    compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert "import org.kde.kirigami as Kirigami" in compact
+    assert re.search(r"function warningPulseEnabled\(\)\s*\{.*?warningPulseEnabled\s*!==\s*false", compact, re.S)
+    assert re.search(
+        r"readonly property bool pulseActive:\s*root\.warning\s*&&\s*Kirigami\.Units\.longDuration\s*>\s*0\s*&&\s*root\.warningPulseEnabled\(\)",
+        compact,
+    )
+    assert re.search(r"id:\s*pulseAnim\b.*?running:\s*root\.visible\s*&&\s*root\.pulseActive", compact, re.S)
+    assert re.search(r"onPulseActiveChanged:\s*\{\s*if \(!pulseActive\)\s*\{\s*pulseAnim\.stop\(\);\s*warningPulse = 1\.0;", compact, re.S)
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert re.search(
+        r'function warningPulseEnabledValue\(\)\s*\{\s*return root\.configValue\("warningPulseEnabled",\s*true\)\s*!==\s*false;',
+        full,
+        re.S,
+    )
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert re.search(r'id:\s*pulseToggle\b.*?property bool on:\s*root\.warningPulseEnabledValue\(\)', settings, re.S)
+    assert re.search(
+        r'id:\s*pulseToggle\b.*?ActivateArea\s*\{.*?"warningPulseEnabled":\s*!pulseToggle\.on.*?Accessible\.role:\s*Accessible\.CheckBox.*?Accessible\.name:\s*i18n\("Warning pulse animation"\).*?Accessible\.checked:\s*pulseToggle\.on',
+        settings,
+        re.S,
+    )
+

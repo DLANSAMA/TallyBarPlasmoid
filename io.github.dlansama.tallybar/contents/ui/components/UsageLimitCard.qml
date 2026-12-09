@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
 
 Item {
     id: row
@@ -15,12 +16,15 @@ Item {
     property string severity: String(modelData && modelData.severity ? modelData.severity : "")
     property bool warning: pct >= 72 || severity === "warning" || severity === "critical"
     property bool critical: pct >= 90 || severity === "critical"
+    readonly property bool pulseActive: row.warning
+        && Kirigami.Units.longDuration > 0
+        && (!root || !root.warningPulseEnabledValue || root.warningPulseEnabledValue())
     property real pulse: 1.0
 
     SequentialAnimation {
         id: rowPulseAnim
 
-        running: (root && root.visible) ? row.warning : false
+        running: (root && root.visible) ? row.pulseActive : false
         loops: Animation.Infinite
 
         NumberAnimation {
@@ -40,8 +44,8 @@ Item {
         }
     }
 
-    onWarningChanged: {
-        if (!warning) {
+    onPulseActiveChanged: {
+        if (!pulseActive) {
             rowPulseAnim.stop();
             pulse = 1.0;
         }

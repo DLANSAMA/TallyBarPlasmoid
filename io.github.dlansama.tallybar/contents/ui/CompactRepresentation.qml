@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
 import "lib/format.js" as Fmt
 import "lib/ui_helpers.js" as UIHelpers
 
@@ -21,6 +22,7 @@ Item {
     readonly property real worstPercent: worstUsagePercent()
     readonly property bool warning: worstPercent >= 72 && !root.isMuted()
     readonly property bool critical: worstPercent >= 90 && !root.isMuted()
+    readonly property bool pulseActive: root.warning && Kirigami.Units.longDuration > 0 && root.warningPulseEnabled()
     property real warningPulse: 1.0
     property bool vertical: false
     readonly property real indicatorWidth: root.vertical ? 16 : Math.max(24, Math.min(root.width > 0 ? root.width - 8 : 30, 30))
@@ -92,6 +94,10 @@ Item {
         const cfg = root.telemetry && root.telemetry.config;
         const muted = cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
         return muted.indexOf(root.selectedProvider) >= 0;
+    }
+    function warningPulseEnabled() {
+        const cfg = root.telemetry && root.telemetry.config;
+        return !cfg || cfg.warningPulseEnabled !== false;
     }
     readonly property bool statusBad: root.statusIsBad(root.providerStatus()) && !root.isMuted()
     // The shown reading is a carried-forward / logged one, not a fresh fetch: a hollow amber
@@ -226,13 +232,13 @@ Item {
 
     SequentialAnimation {
         id: pulseAnim
-        running: root.visible && root.warning
+        running: root.visible && root.pulseActive
         loops: Animation.Infinite
         NumberAnimation { target: root; property: "warningPulse"; to: 0.62; duration: root.critical ? 450 : 1250; easing.type: Easing.InOutSine }
         NumberAnimation { target: root; property: "warningPulse"; to: 1.0; duration: root.critical ? 450 : 1250; easing.type: Easing.InOutSine }
     }
-    onWarningChanged: {
-        if (!warning) {
+    onPulseActiveChanged: {
+        if (!pulseActive) {
             pulseAnim.stop();
             warningPulse = 1.0;
         }
