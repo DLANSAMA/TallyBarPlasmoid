@@ -472,3 +472,26 @@ def test_compact_empty_state_prints_a_failed_refresh_once_and_keeps_the_status_h
     msg, strip, mode = _probe(tmp_path, full, ["item.emptyStateMessage()", "item.degradedText()",
                                                "item.emptyStateMode()"], provider="codex", lastError=err)
     assert mode == "full" and msg == err and strip == ""
+
+
+_WARNING_PULSE_STATE = (
+    "(function f(o){"
+    "if(o.warning!==undefined&&o.pulse!==undefined&&o.resources){"
+    "for(let j=0;j<o.resources.length;++j){"
+    "const r=o.resources[j];"
+    "if(r.running!==undefined&&r.loops!==undefined)"
+    "return [Boolean(o.warning),Boolean(r.running),Number(o.pulse)];"
+    "}}"
+    "for(let i=0;i<(o.children?o.children.length:0);++i){"
+    "const hit=f(o.children[i]);if(hit)return hit;"
+    "}return null;})(item)"
+)
+
+
+def test_warning_pulse_stops_when_host_collapsed_and_runs_when_expanded(tmp_path):
+    snap = _snapshot(codex={"limits": [{"label": "Session", "percent": 82.0, "reset": "Resets in 1h"}]})
+    collapsed = _probe(tmp_path, snap, [_WARNING_PULSE_STATE], provider="codex", hostExpanded=0)[0]
+    expanded = _probe(tmp_path, snap, [_WARNING_PULSE_STATE], provider="codex", hostExpanded=1)[0]
+    assert collapsed == [True, False, 1.0], collapsed
+    assert expanded is not None and expanded[0] is True and expanded[1] is True, expanded
+

@@ -20,8 +20,13 @@ Item {
     SequentialAnimation {
         id: rowPulseAnim
 
-        running: (root && root.visible) ? row.warning : false
+        running: !!(root && root.visible && root.hostExpanded && row.warning)
         loops: Animation.Infinite
+
+        onRunningChanged: {
+            if (!running)
+                row.pulse = 1.0;
+        }
 
         NumberAnimation {
             target: row
@@ -37,13 +42,6 @@ Item {
             to: 1.0
             duration: row.critical ? 450 : 1250
             easing.type: Easing.InOutSine
-        }
-    }
-
-    onWarningChanged: {
-        if (!warning) {
-            rowPulseAnim.stop();
-            pulse = 1.0;
         }
     }
 
