@@ -278,3 +278,58 @@ def test_a_mouse_click_moves_focus_to_the_clicked_control(tmp_path):
 def test_activate_area_takes_focus_on_press():
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "area.forceActiveFocus(Qt.MouseFocusReason)" in area
+
+
+def _qml_block(src: str, marker: str) -> str:
+    m = re.search(marker, src)
+    assert m, f"block not found for {marker}"
+    brace = src.index("{", m.start())
+    depth, i = 1, brace + 1
+    while i < len(src) and depth:
+        depth += {"{": 1, "}": -1}.get(src[i], 0)
+        i += 1
+    return src[brace:i]
+
+
+def test_custom_budget_editor_morphs_in_place_and_validates():
+    src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    chip = _qml_block(src, r"Rectangle\s*\{\s*id:\s*customBudgetChip\b")
+    editor = _qml_block(src, r"RowLayout\s*\{\s*id:\s*budgetEditorRow\b")
+    field = _qml_block(src, r"TextInput\s*\{\s*id:\s*budgetField\b")
+    err_text = _qml_block(src, r"Text\s*\{\s*id:\s*budgetErrorText\b")
+
+    assert "visible: !settingsPopout.budgetEditing" in chip
+    assert "visible: settingsPopout.budgetEditing" in editor
+    assert "budgetEditing || settingsPopout.budgetIsCustom" not in src
+
+    assert not re.search(r"^\s*text\s*:", field, re.M), "budgetField must not bind text declaratively"
+    assert "onActiveFocusChanged" not in field, "focus loss must not auto-commit partial input"
+    assert "Keys.onEscapePressed" in field and "cancelBudgetEdit()" in field and "event.accepted = true" in field
+    assert "onTextEdited: settingsPopout.budgetError = \"\"" in field
+    assert "UIHelpers.parseLocaleAmount" in field
+    assert "settingsPopout.budgetError = i18n(" in field
+
+    assert "function startBudgetEdit()" in src
+    assert "function cancelBudgetEdit()" in src
+    assert "customChipMouse.forceActiveFocus" in _qml_block(src, r"function\s+cancelBudgetEdit\s*\(\)")
+    assert "settingsPopout.budgetError = \"\"" in _qml_block(src, r"onVisibleChanged\s*:")
+    assert "textFormat: Text.PlainText" in err_text and '"#ff665d"' in err_text
+
+
+def test_custom_budget_editor_controls_have_accessibility_metadata():
+    src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    field = _qml_block(src, r"TextInput\s*\{\s*id:\s*budgetField\b")
+    apply_area = _qml_block(src, r"ActivateArea\s*\{\s*id:\s*budgetApplyMouse\b")
+    cancel_area = _qml_block(src, r"ActivateArea\s*\{\s*id:\s*budgetCancelMouse\b")
+    placeholder = _qml_block(src, r"Text\s*\{\s*id:\s*budgetPlaceholder\b")
+
+    assert "Accessible.role: Accessible.EditableText" in field
+    assert "Accessible.name: i18n(" in field
+    assert "Accessible.description: i18n(" in field
+    assert "visible: budgetField.text.length === 0" in placeholder and "text: i18n(" in placeholder
+
+    for block in (apply_area, cancel_area):
+        assert "Accessible.role: Accessible.Button" in block
+        assert "Accessible.name: i18n(" in block
+        assert "Accessible.description: i18n(" in block
+

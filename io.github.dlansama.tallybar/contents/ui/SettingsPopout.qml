@@ -16,12 +16,13 @@ PlasmaCore.PopupPlasmaWindow {
     property var root
     property Item anchorItem
 
-    // Free-entry monthly budget. The presets row stays; a "Custom…" chip reveals a
-    // numeric field. budgetIsCustom is true when the saved value isn't one of the presets.
+    // Free-entry monthly budget. The presets row stays; a "Custom…" chip morphs into a
+    // full-width inline editor. budgetIsCustom is true when the saved value isn't a preset.
     readonly property var budgetPresets: [0, 50, 100, 250, 500]
     readonly property bool budgetIsCustom: root.monthlyBudgetValue() > 0
                                            && budgetPresets.indexOf(root.monthlyBudgetValue()) < 0
     property bool budgetEditing: false
+    property string budgetError: ""
 
     visualParent: anchorItem
     popupDirection: Qt.LeftEdge
@@ -46,6 +47,8 @@ PlasmaCore.PopupPlasmaWindow {
             settingsPopout.keyNavigating = false;
             Qt.callLater(settingsPopout.focusFirstControl);
         } else {
+            settingsPopout.budgetEditing = false;
+            settingsPopout.budgetError = "";
             // Hand focus back to the control that opened Settings (the footer button when
             // opened from the keyboard) so the next Tab continues from there.
             const opener = root.settingsOpener;
@@ -53,6 +56,21 @@ PlasmaCore.PopupPlasmaWindow {
             if (opener)
                 opener.forceActiveFocus(Qt.OtherFocusReason);
         }
+    }
+
+    function startBudgetEdit() {
+        settingsPopout.budgetError = "";
+        settingsPopout.budgetEditing = true;
+        budgetField.text = settingsPopout.budgetIsCustom ? String(root.monthlyBudgetValue()) : "";
+        budgetField.forceActiveFocus();
+        budgetField.selectAll();
+    }
+
+    function cancelBudgetEdit() {
+        settingsPopout.budgetEditing = false;
+        settingsPopout.budgetError = "";
+        if (settingsPopout.visible)
+            customChipMouse.forceActiveFocus(Qt.OtherFocusReason);
     }
 
     function focusFirstControl() {
@@ -651,6 +669,7 @@ PlasmaCore.PopupPlasmaWindow {
                             hoverEnabled: true
                             onActivated: {
                                 settingsPopout.budgetEditing = false;
+                                settingsPopout.budgetError = "";
                                 root.configChangeRequested({ "monthlyBudget": modelData.v });
                             }
                             Accessible.role: Accessible.RadioButton
@@ -661,22 +680,23 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            // Custom… chip + inline numeric field. The chip reads selected when a
-            // non-preset value is saved (and shows it).
-            Row {
+            // Custom… chip that morphs in place into a full-width inline editor with
+            // explicit Apply/Cancel controls and inline validation feedback.
+            ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 8
+                spacing: 4
 
                 Rectangle {
                     id: customBudgetChip
 
                     property bool sel: settingsPopout.budgetIsCustom
 
-                    width: 84
-                    height: 30
+                    visible: !settingsPopout.budgetEditing
+                    Layout.preferredWidth: 84
+                    Layout.preferredHeight: 30
                     radius: 7
                     color: sel ? root.accentTintColor(0.22) : (customChipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
-                    border.width: (sel || settingsPopout.budgetEditing) ? 1 : 0
+                    border.width: sel ? 1 : 0
                     border.color: root.accentTintColor(0.4)
 
                     Text {
@@ -693,69 +713,179 @@ PlasmaCore.PopupPlasmaWindow {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         hoverEnabled: true
-                        onActivated: {
-                            settingsPopout.budgetEditing = true;
-                            budgetField.text = settingsPopout.budgetIsCustom ? String(root.monthlyBudgetValue()) : "";
-                            budgetField.forceActiveFocus();
-                        }
+                        onActivated: settingsPopout.startBudgetEdit()
                         Accessible.role: Accessible.Button
                         Accessible.name: i18n("Set a custom monthly budget")
                     }
                 }
 
-                Rectangle {
-                    // The editor: visible while editing or when a custom value is already set.
-                    width: root.settingsWidth - 28 - 84 - 8
-                    height: 30
-                    radius: 7
-                    visible: settingsPopout.budgetEditing || settingsPopout.budgetIsCustom
-                    color: Qt.rgba(1, 1, 1, 0.06)
-                    border.width: budgetField.activeFocus ? 1 : 0
-                    border.color: root.accentTintColor(0.4)
+                RowLayout {
+                    id: budgetEditorRow
 
-                    Text {
-                        id: dollarSign
-                        anchors.left: parent.left
-                        anchors.leftMargin: 9
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: "$"
-                        color: root.primaryTextColor(0.6)
-                        font.family: root.uiFont
-                        font.pixelSize: 12
+                    visible: settingsPopout.budgetEditing
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Keys.onEscapePressed: (event) => {
+                        if (settingsPopout.budgetEditing) {
+                            settingsPopout.cancelBudgetEdit();
+                            event.accepted = true;
+                        }
                     }
 
-                    TextInput {
-                        id: budgetField
-                        anchors.left: dollarSign.right
-                        anchors.leftMargin: 3
-                        anchors.right: parent.right
-                        anchors.rightMargin: 9
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: root.primaryTextColor()
-                        font.family: root.uiFont
-                        font.pixelSize: 12
-                        selectByMouse: true
-                        clip: true
-                        inputMethodHints: Qt.ImhFormattedNumbersOnly
-                        validator: DoubleValidator { bottom: 0; top: 1000000; decimals: 2; notation: DoubleValidator.StandardNotation }
-                        text: settingsPopout.budgetIsCustom ? String(root.monthlyBudgetValue()) : ""
+                    Rectangle {
+                        id: budgetInputBox
 
-                        function commit() {
-                            // Parse with the RUNTIME locale's separators — the same locale the
-                            // DoubleValidator accepted the text under.
-                            const loc = Qt.locale();
-                            const v = UIHelpers.parseLocaleAmount(budgetField.text, loc.decimalPoint, loc.groupSeparator);
-                            if (!isNaN(v) && v >= 0 && v <= 1000000)
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 30
+                        radius: 7
+                        color: Qt.rgba(1, 1, 1, 0.06)
+                        border.width: 1
+                        border.color: settingsPopout.budgetError.length > 0
+                                      ? "#ff665d"
+                                      : (budgetField.activeFocus ? root.accentTintColor(0.55) : Qt.rgba(1, 1, 1, 0.14))
+
+                        Text {
+                            id: dollarSign
+                            anchors.left: parent.left
+                            anchors.leftMargin: 9
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "$"
+                            color: root.primaryTextColor(0.6)
+                            font.family: root.uiFont
+                            font.pixelSize: 12
+                        }
+
+                        Text {
+                            id: budgetPlaceholder
+                            anchors.left: dollarSign.right
+                            anchors.leftMargin: 3
+                            anchors.right: parent.right
+                            anchors.rightMargin: 9
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: budgetField.text.length === 0
+                            color: root.mutedTextColor(0.45)
+                            font.family: root.uiFont
+                            font.pixelSize: 12
+                            elide: Text.ElideRight
+                            text: i18n("0–1,000,000")
+                        }
+
+                        TextInput {
+                            id: budgetField
+                            anchors.left: dollarSign.right
+                            anchors.leftMargin: 3
+                            anchors.right: parent.right
+                            anchors.rightMargin: 9
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            verticalAlignment: TextInput.AlignVCenter
+                            activeFocusOnTab: true
+                            color: root.primaryTextColor()
+                            font.family: root.uiFont
+                            font.pixelSize: 12
+                            selectByMouse: true
+                            clip: true
+                            inputMethodHints: Qt.ImhFormattedNumbersOnly
+                            Accessible.role: Accessible.EditableText
+                            Accessible.name: i18n("Custom monthly budget")
+                            Accessible.description: i18n("Enter a monthly budget in US dollars between 0 and 1,000,000")
+
+                            function commit() {
+                                const loc = Qt.locale();
+                                const v = UIHelpers.parseLocaleAmount(budgetField.text, loc.decimalPoint, loc.groupSeparator);
+                                if (isNaN(v) || v < 0 || v > 1000000) {
+                                    settingsPopout.budgetError = i18n("Enter a number between 0 and 1,000,000");
+                                    return;
+                                }
+                                settingsPopout.budgetError = "";
+                                settingsPopout.budgetEditing = false;
                                 root.configChangeRequested({ "monthlyBudget": v });
-                            settingsPopout.budgetEditing = false;
-                        }
+                                if (settingsPopout.visible)
+                                    customChipMouse.forceActiveFocus(Qt.OtherFocusReason);
+                            }
 
-                        onAccepted: budgetField.commit()
-                        onActiveFocusChanged: {
-                            if (!activeFocus && settingsPopout.budgetEditing)
-                                budgetField.commit();
+                            onTextEdited: settingsPopout.budgetError = ""
+                            onAccepted: budgetField.commit()
+                            Keys.onEscapePressed: (event) => {
+                                settingsPopout.cancelBudgetEdit();
+                                event.accepted = true;
+                            }
                         }
                     }
+
+                    Rectangle {
+                        id: budgetApplyButton
+
+                        Layout.preferredWidth: 30
+                        Layout.preferredHeight: 30
+                        radius: 7
+                        color: budgetApplyMouse.containsMouse ? root.accentTintColor(0.45) : root.accentTintColor(0.32)
+                        border.width: 1
+                        border.color: root.accentTintColor(0.5)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor()
+                            font.family: root.uiFont
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            text: "✓"
+                        }
+
+                        ActivateArea {
+                            id: budgetApplyMouse
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            hoverEnabled: true
+                            onActivated: budgetField.commit()
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Apply custom monthly budget")
+                            Accessible.description: i18n("Save the entered monthly budget")
+                        }
+                    }
+
+                    Rectangle {
+                        id: budgetCancelButton
+
+                        Layout.preferredWidth: 30
+                        Layout.preferredHeight: 30
+                        radius: 7
+                        color: budgetCancelMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.06)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.1)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: budgetCancelMouse.containsMouse ? root.primaryTextColor() : root.mutedTextColor(0.78)
+                            font.family: root.uiFont
+                            font.pixelSize: 16
+                            text: "×"
+                        }
+
+                        ActivateArea {
+                            id: budgetCancelMouse
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            hoverEnabled: true
+                            onActivated: settingsPopout.cancelBudgetEdit()
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Cancel custom monthly budget")
+                            Accessible.description: i18n("Discard changes and keep the current monthly budget")
+                        }
+                    }
+                }
+
+                Text {
+                    id: budgetErrorText
+                    visible: settingsPopout.budgetEditing && settingsPopout.budgetError.length > 0
+                    Layout.fillWidth: true
+                    color: "#ff665d"
+                    font.family: root.uiFont
+                    font.pixelSize: 10
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: settingsPopout.budgetError
                 }
             }
 
