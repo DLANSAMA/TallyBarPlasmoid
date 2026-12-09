@@ -52,6 +52,8 @@ from providers import (
     run_claude_api,
     run_claude_oauth,
     run_codex_rpc,
+    run_copilot_api,
+    run_cursor_api,
     run_gemini_web,
     run_google_one_credits,
     run_grok_bot,
@@ -100,6 +102,8 @@ __all__ = [
     "run_claude_api",
     "run_claude_oauth",
     "run_codex_rpc",
+    "run_copilot_api",
+    "run_cursor_api",
     "run_gemini_web",
     "run_google_one_credits",
     "run_grok_bot",
@@ -114,7 +118,7 @@ __all__ = [
     "update_refresh_interval",
 ]
 
-PROVIDER_ORDER = ("codex", "claude", "gemini", "antigravity", "grok")
+PROVIDER_ORDER = ("codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor")
 # The cost scan runs in a detached worker process (cost_worker.py); True keeps it in a
 # daemon thread of this process (the fallback when the worker cannot be spawned, and what
 # the suite's patched-scan tests run).
@@ -1086,6 +1090,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # Grok Bot's own reading (Cursor's dashboard service, through the Grok Bot desktop
         # app's sign-in). Folded into "grok" and dropped before the snapshot is emitted.
         "grokbot": default_provider("Grok Bot", "grok-bot"),
+        "copilot": {**default_provider("Copilot", "copilot-api"), "accentColor": "#a78bfa"},
+        "cursor": {**default_provider("Cursor", "cursor-api"), "accentColor": "#38bdf8"},
     }
     diagnostics: dict[str, Any] = {}
 
@@ -1236,6 +1242,22 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                             fallback=providers["grokbot"],
                         )
                     )
+                    api_tasks["copilot"] = group.create_task(
+                        run_threaded_provider(
+                            run_copilot_api,
+                            args.timeout,
+                            timeout=args.timeout,
+                            fallback=providers["copilot"],
+                        )
+                    )
+                    api_tasks["cursor"] = group.create_task(
+                        run_threaded_provider(
+                            run_cursor_api,
+                            args.timeout,
+                            timeout=args.timeout,
+                            fallback=providers["cursor"],
+                        )
+                    )
                     # Skip the one.google.com credit RPC when the previous snapshot's balance
                     # is still fresh; it's carried forward at the apply site below.
                     if carried_g1 is None:
@@ -1364,6 +1386,16 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             providers["grokbot"],
             "Grok Bot"
         )
+        providers["copilot"] = get_task_result(
+            api_tasks.get("copilot"),
+            providers["copilot"],
+            "Copilot"
+        )
+        providers["cursor"] = get_task_result(
+            api_tasks.get("cursor"),
+            providers["cursor"],
+            "Cursor"
+        )
 
         # Lazy OpenAI cookie fallback: only fire the authenticated chatgpt.com GET when the
         # local codex CLI RPC did NOT succeed (saves a Cloudflare-flaggable call per refresh).
@@ -1408,8 +1440,10 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # Google One credits need the network; drop the misleading plan-status
         # credit figures so they aren't shown with stale/wrong numbers offline.
         apply_google_one_credits(providers["antigravity"], None)
-        # Grok Bot has no local data at all; it was never scheduled.
+        # Grok Bot, Copilot and Cursor have no local quota data; they were never scheduled.
         providers["grokbot"].update(status="idle", message="Network skipped (--no-network)")
+        providers["copilot"].update(status="idle", message="Network skipped (--no-network)")
+        providers["cursor"].update(status="idle", message="Network skipped (--no-network)")
 
     browser_status = (diagnostics.get("browser") or {}).get("kwallet", {}).get("status")
     # wallet-locked (isOpen said "closed") and wallet-state-unknown (isOpen couldn't be
@@ -1458,7 +1492,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     # a short grace window off the cached snapshot loaded up top; beyond it the real error
     # resurfaces.
     fresh_antigravity = providers["antigravity"]
-    for _name in ("claude", "gemini", "codex", "antigravity"):
+    for _name in ("claude", "gemini", "codex", "antigravity", "copilot", "cursor"):
         providers[_name] = carry_forward_provider_last_good(providers[_name], cached_snapshot, _name)
     # The Google One balance is fetched apart from the Antigravity cloud read, so one this
     # refresh got stays on a frozen Antigravity reading.

@@ -8,6 +8,8 @@ function tabLabel(provider) {
     if (provider === "codex") return "Codex";
     if (provider === "claude") return "Claude";
     if (provider === "grok") return "Grok";
+    if (provider === "copilot") return "Copilot";
+    if (provider === "cursor") return "Cursor";
     return "Codex";
 }
 
@@ -17,6 +19,8 @@ function providerShortLabel(key) {
     if (key === "gemini") return "Gemini";
     if (key === "antigravity") return "Antigr.";
     if (key === "grok") return "Grok";
+    if (key === "copilot") return "Copilot";
+    if (key === "cursor") return "Cursor";
     return key;
 }
 
@@ -26,6 +30,8 @@ function providerLoginSite(providerKey) {
     case "codex": return "chatgpt.com";
     case "gemini": return "gemini.google.com";
     case "antigravity": return "antigravity";
+    case "copilot": return "github.com";
+    case "cursor": return "cursor.com";
     default: return providerKey;
     }
 }
@@ -50,6 +56,10 @@ function dashboardUrl(providerKey) {
         return "https://claude.ai/settings/usage";
     if (providerKey === "grok")
         return "https://grok.com/?_s=usage";
+    if (providerKey === "copilot")
+        return "https://github.com/settings/copilot";
+    if (providerKey === "cursor")
+        return "https://www.cursor.com/settings";
     return "https://chatgpt.com/codex/settings/usage";
 }
 
@@ -62,6 +72,10 @@ function statusUrl(providerKey) {
         return "https://status.claude.com/";
     if (providerKey === "grok")
         return "https://status.x.ai/";
+    if (providerKey === "copilot")
+        return "https://www.githubstatus.com/";
+    if (providerKey === "cursor")
+        return "https://status.cursor.com/";
     return "https://status.openai.com/";
 }
 

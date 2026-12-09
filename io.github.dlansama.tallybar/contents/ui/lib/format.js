@@ -88,6 +88,8 @@ function providerAccent(providerKey) {
     if (providerKey === "gemini") return "#2f74f5";
     if (providerKey === "antigravity") return "#30b795";
     if (providerKey === "grok") return "#1d9bf0";
+    if (providerKey === "copilot") return "#a78bfa";
+    if (providerKey === "cursor") return "#38bdf8";
     return "#218df4";
 }
 

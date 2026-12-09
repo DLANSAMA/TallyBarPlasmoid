@@ -1219,3 +1219,270 @@ def fresh_credit_balance(
     if age < 0 or age >= max_age_seconds:
         return None
     return cb
+
+
+_CURSOR_UNLIMITED_CENTS = 2_147_483_647
+_MONTH_MINUTES = 30 * 24 * 60
+
+
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def connect_timestamp_iso(value: Any) -> str:
+    """A Connect JSON timestamp — RFC 3339 string, ``{seconds, nanos}`` object, or a number /
+    numeric string (milliseconds above 1e12, else seconds) — as a UTC ISO string; "" when unusable."""
+    stamp: dt.datetime | None = None
+    try:
+        if isinstance(value, str) and value.strip():
+            raw = value.strip()
+            if raw.isdigit():
+                number = float(raw)
+                if number > 0:
+                    stamp = dt.datetime.fromtimestamp(
+                        number / 1000.0 if number > 1e12 else number, dt.timezone.utc
+                    )
+            else:
+                stamp = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=dt.timezone.utc)
+        elif isinstance(value, dict):
+            seconds = float(value.get("seconds") or 0)
+            nanos = float(value.get("nanos") or 0)
+            if seconds > 0:
+                stamp = dt.datetime.fromtimestamp(seconds + nanos / 1e9, dt.timezone.utc)
+        else:
+            num = _finite_number(value)
+            if num is not None and num > 0:
+                stamp = dt.datetime.fromtimestamp(
+                    num / 1000.0 if num > 1e12 else num, dt.timezone.utc
+                )
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+    return stamp.astimezone(dt.timezone.utc).isoformat() if stamp is not None else ""
+
+
+def parse_cursor_spend_limit_usage(period: Any) -> dict[str, Any] | None:
+    """The On-demand row from ``GetCurrentPeriodUsage.spendLimitUsage``: only when both cent
+    fields are numbers and the individual limit is a real one (above 0, below the int32
+    "unlimited" sentinel). Amounts are converted from cents to dollars."""
+    if not isinstance(period, dict):
+        return None
+    spend = period.get("spendLimitUsage")
+    if not isinstance(spend, dict):
+        return None
+    limit_cents = _finite_number(spend.get("individualLimit"))
+    used_cents = _finite_number(spend.get("individualUsed"))
+    if limit_cents is None or used_cents is None or not (0 < limit_cents < _CURSOR_UNLIMITED_CENTS):
+        return None
+    return {
+        "label": "On-demand",
+        "percent": max(0.0, min(100.0, used_cents / limit_cents * 100.0)),
+        "used": used_cents / 100.0,
+        "limit": limit_cents / 100.0,
+        "unit": "usd",
+    }
+
+
+_COPILOT_PLAN_NAMES = {
+    "free": "Free",
+    "limited_user": "Free",
+    "individual": "Pro",
+    "individual_pro": "Pro",
+    "pro": "Pro",
+    "pro_plus": "Pro+",
+    "individual_pro_plus": "Pro+",
+    "business": "Business",
+    "enterprise": "Enterprise",
+    "student": "Student",
+}
+
+
+def copilot_plan_name(value: Any) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    key = value.strip().lower().replace("-", "_").replace(" ", "_")
+    if key in _COPILOT_PLAN_NAMES:
+        return _COPILOT_PLAN_NAMES[key]
+    tier = normalize_tier(value)
+    if tier:
+        return tier
+    return value.strip().replace("_", " ").replace("-", " ").title()
+
+
+def _iso_date_or_datetime(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    raw = value.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        raw = f"{raw}T00:00:00+00:00"
+    return connect_timestamp_iso(raw)
+
+
+def parse_copilot_usage(payload: Any) -> dict[str, Any]:
+    """Parse ``GET https://api.github.com/copilot_internal/user`` into standard limit rows."""
+    if not isinstance(payload, dict):
+        return {"limits": [], "tier": None, "unlimitedOnly": False}
+
+    tier = copilot_plan_name(payload.get("copilot_plan") or payload.get("access_type_sku"))
+    reset_iso = ""
+    for key in ("quota_reset_date_utc", "quota_reset_date", "limited_user_reset_date"):
+        reset_iso = _iso_date_or_datetime(payload.get(key))
+        if reset_iso:
+            break
+
+    limits: list[dict[str, Any]] = []
+    saw_unlimited = False
+
+    def _make_row(label: str, percent: float) -> dict[str, Any]:
+        row: dict[str, Any] = {
+            "label": label,
+            "percent": max(0.0, min(100.0, percent)),
+            "reset": relative_reset(reset_iso) if reset_iso else "",
+            "unit": "percent",
+            "windowMinutes": _MONTH_MINUTES,
+        }
+        if reset_iso:
+            row["resetAt"] = reset_iso
+            add_pace_detail(row, reset_iso, _MONTH_MINUTES)
+        return row
+
+    snapshots = payload.get("quota_snapshots")
+    if isinstance(snapshots, dict):
+        for key, label in (
+            ("premium_interactions", "Premium requests"),
+            ("chat", "Chat"),
+            ("completions", "Completions"),
+        ):
+            snap = snapshots.get(key)
+            if not isinstance(snap, dict):
+                continue
+            if snap.get("unlimited") is True:
+                saw_unlimited = True
+                continue
+            pct_remaining = _finite_number(snap.get("percent_remaining"))
+            if pct_remaining is not None:
+                used_pct = 100.0 - pct_remaining
+            else:
+                entitlement = _finite_number(snap.get("entitlement"))
+                remaining = _finite_number(snap.get("remaining"))
+                if remaining is None:
+                    remaining = _finite_number(snap.get("quota_remaining"))
+                if entitlement is None or entitlement <= 0 or remaining is None:
+                    continue
+                used_pct = (entitlement - remaining) / entitlement * 100.0
+            limits.append(_make_row(label, used_pct))
+
+    if not limits:
+        monthly = payload.get("monthly_quotas")
+        remaining_map = payload.get("limited_user_quotas")
+        if isinstance(monthly, dict) and isinstance(remaining_map, dict):
+            for key, label in (
+                ("premium_interactions", "Premium requests"),
+                ("chat", "Chat"),
+                ("completions", "Completions"),
+            ):
+                cap = _finite_number(monthly.get(key))
+                rem = _finite_number(remaining_map.get(key))
+                if cap is None or cap <= 0 or rem is None:
+                    continue
+                used_pct = (cap - rem) / cap * 100.0
+                limits.append(_make_row(label, used_pct))
+
+    return {
+        "limits": limits,
+        "tier": tier,
+        "unlimitedOnly": bool(saw_unlimited and not limits),
+    }
+
+
+_CURSOR_PLAN_NAMES = {
+    "free": "Hobby",
+    "hobby": "Hobby",
+    "pro": "Pro",
+    "pro_plus": "Pro+",
+    "ultra": "Ultra",
+    "business": "Business",
+    "team": "Team",
+    "enterprise": "Enterprise",
+}
+
+
+def cursor_plan_name(value: Any) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    key = value.strip().lower().replace("-", "_").replace(" ", "_")
+    if key in _CURSOR_PLAN_NAMES:
+        return _CURSOR_PLAN_NAMES[key]
+    tier = normalize_tier(value)
+    if tier:
+        return tier
+    return value.strip().replace("_", " ").replace("-", " ").title()
+
+
+def _format_cents_usd(cents: float) -> str:
+    dollars = cents / 100.0
+    if abs(dollars - round(dollars)) < 0.005:
+        return f"${dollars:,.0f}"
+    return f"${dollars:,.2f}"
+
+
+def parse_cursor_period_usage(payload: Any) -> dict[str, Any]:
+    """Parse ``POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage``
+    into standard limit rows: ``Plan`` from ``planUsage`` and ``On-demand`` from
+    ``spendLimitUsage``."""
+    if not isinstance(payload, dict):
+        return {"limits": [], "tier": None}
+
+    tier = None
+    for key in ("membershipType", "planName", "cursorPlanName", "subscriptionTier"):
+        tier = cursor_plan_name(payload.get(key))
+        if tier:
+            break
+
+    start_iso = connect_timestamp_iso(payload.get("billingCycleStart"))
+    end_iso = connect_timestamp_iso(payload.get("billingCycleEnd"))
+    window_minutes = _MONTH_MINUTES
+    if start_iso and end_iso:
+        try:
+            start_dt = dt.datetime.fromisoformat(start_iso)
+            end_dt = dt.datetime.fromisoformat(end_iso)
+            span = int((end_dt - start_dt).total_seconds() // 60)
+            if span > 0:
+                window_minutes = span
+        except ValueError:
+            pass
+
+    limits: list[dict[str, Any]] = []
+    plan = payload.get("planUsage")
+    if isinstance(plan, dict):
+        percent = _finite_number(plan.get("totalPercentUsed"))
+        included_cents = _finite_number(plan.get("includedSpend"))
+        limit_cents = _finite_number(plan.get("limit"))
+        if percent is None and included_cents is not None and limit_cents is not None and limit_cents > 0:
+            percent = included_cents / limit_cents * 100.0
+        if percent is not None:
+            row: dict[str, Any] = {
+                "label": "Plan",
+                "percent": max(0.0, min(100.0, percent)),
+                "reset": relative_reset(end_iso) if end_iso else "",
+                "unit": "percent",
+                "windowMinutes": window_minutes,
+            }
+            if end_iso:
+                row["resetAt"] = end_iso
+                add_pace_detail(row, end_iso, window_minutes)
+            if included_cents is not None and limit_cents is not None and limit_cents > 0:
+                row["detailText"] = (
+                    f"{_format_cents_usd(included_cents)} / {_format_cents_usd(limit_cents)} included"
+                )
+            limits.append(row)
+
+    on_demand = parse_cursor_spend_limit_usage(payload)
+    if on_demand is not None:
+        limits.append(on_demand)
+
+    return {"limits": limits, "tier": tier}

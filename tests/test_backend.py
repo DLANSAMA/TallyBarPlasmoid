@@ -1637,7 +1637,9 @@ def test_public_config_pre_catalog_list_gains_a_provider_added_since_but_keeps_r
     monkeypatch.setattr(backend, "PROVIDER_ORDER", (*backend.PROVIDER_ORDER, "newprov"))
     # Saved before the catalog existed, with Grok switched off by the user.
     old = {"providers": ["codex", "claude", "gemini", "antigravity"]}
-    assert backend.public_config(old)["providers"] == ["codex", "claude", "gemini", "antigravity", "newprov"]
+    assert backend.public_config(old)["providers"] == [
+        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "newprov",
+    ]
 
 
 def test_public_config_respects_a_provider_turned_off_after_the_catalog_knew_it():
@@ -1663,7 +1665,9 @@ def test_update_config_values_settles_the_old_list_before_stamping_the_catalog(t
     # An unrelated save must not turn a provider added since (absent from the old list) into "off".
     out = backend.update_config_values({"notificationsEnabled": False})
     assert out["providerCatalog"] == list(backend.PROVIDER_ORDER)
-    assert out["providers"] == ["codex", "claude", "gemini", "antigravity", "newprov"]
+    assert out["providers"] == [
+        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "newprov",
+    ]
     # Now the user turns it off: it stays off.
     out = backend.update_config_values({"providers": ["codex", "claude", "gemini", "antigravity"]})
     assert backend.public_config(out)["providers"] == ["codex", "claude", "gemini", "antigravity"]

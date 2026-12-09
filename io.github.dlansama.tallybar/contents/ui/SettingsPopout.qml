@@ -301,7 +301,7 @@ PlasmaCore.PopupPlasmaWindow {
                 text: i18n("SHOW PROVIDERS")
             }
 
-            Row {
+            Flow {
                 Layout.fillWidth: true
                 spacing: 6
 
@@ -313,9 +313,8 @@ PlasmaCore.PopupPlasmaWindow {
 
                         property bool act: root.providerEnabled(modelData)
 
-                        // Share the row with the Row's real gaps (spacing 6 × n-1), so an
-                        // added provider doesn't push the last chip past the card edge.
-                        width: (root.settingsWidth - 28 - 6 * (root.allProviderKeys.length - 1)) / root.allProviderKeys.length
+                        // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
+                        width: (root.settingsWidth - 28 - 6 * 3) / 4
                         height: 28
                         radius: 7
                         color: act ? root.tabAccentTintColor(modelData, 0.24) : (provMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
@@ -355,7 +354,7 @@ PlasmaCore.PopupPlasmaWindow {
                 text: i18n("OPENS ON")
             }
 
-            Row {
+            Flow {
                 Layout.fillWidth: true
                 spacing: 6
 
@@ -367,7 +366,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         property bool act: root.defaultProviderValue() === modelData
 
-                        width: (root.settingsWidth - 28 - 6 * (root.allProviderKeys.length - 1)) / root.allProviderKeys.length
+                        width: (root.settingsWidth - 28 - 6 * 3) / 4
                         height: 28
                         radius: 7
                         color: act ? root.accentTintColor(0.22) : (openMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
@@ -409,7 +408,7 @@ PlasmaCore.PopupPlasmaWindow {
                 text: i18n("MUTE ALERTS")
             }
 
-            Row {
+            Flow {
                 Layout.fillWidth: true
                 spacing: 6
 
@@ -422,9 +421,7 @@ PlasmaCore.PopupPlasmaWindow {
                         // Muted reads as the "active" (highlighted) chip here.
                         property bool act: root.providerMuted(modelData)
 
-                        // Share the row with the Row's real gaps (spacing 6 × n-1), so an
-                        // added provider doesn't push the last chip past the card edge.
-                        width: (root.settingsWidth - 28 - 6 * (root.allProviderKeys.length - 1)) / root.allProviderKeys.length
+                        width: (root.settingsWidth - 28 - 6 * 3) / 4
                         height: 28
                         radius: 7
                         color: act ? root.accentTintColor(0.24) : (muteMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
