@@ -430,6 +430,9 @@ PlasmoidItem {
             const stderr = data["stderr"] || "";
             const exitCode = Number(data["exit code"] || 0);
             console.info("io.github.dlansama.tallybar backend completed exitCode=" + exitCode + " stdoutBytes=" + stdout.length + " stderrBytes=" + stderr.length);
+            // The executable engine drops stderr; on a clean exit it carries the backend's warnings.
+            if (exitCode === 0 && stderr.trim().length > 0)
+                console.warn("io.github.dlansama.tallybar backend: " + stderr.trim());
             refreshWatchdog.stop();
             root.loading = false;
             executable.disconnectSource(sourceName);

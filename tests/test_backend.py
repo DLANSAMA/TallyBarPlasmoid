@@ -1773,13 +1773,13 @@ async def test_build_snapshot_starts_the_cost_scan_before_the_provider_fetches()
     assert seen.get("started_before_provider_done") is True
 
 
-async def _pricing_diagnostics(fetched_ago_days, refresh, no_network=False):
+async def _pricing_diagnostics(fetched_ago_days, refresh, no_network=False, timeout=1.0):
     """build_snapshot's pricing diagnostics for a price cache fetched N days ago (None = no cache)."""
     import time as _time
     import pricing_data
     args = MagicMock()
     args.no_network = no_network
-    args.timeout = 1.0
+    args.timeout = timeout
     cache = pricing_data.PRICING_CACHE_PATH
     cache.parent.mkdir(parents=True, exist_ok=True)
     if fetched_ago_days is not None:
@@ -1816,6 +1816,40 @@ async def test_failed_price_refresh_is_recorded_with_its_reason(monkeypatch):
     assert "URLError" in diag["pricing_refresh_error"]
     assert "abc123def456ghi789" not in diag["pricing_refresh_error"]
     assert diag["pricing_catalog_age_days"] == 3 and "pricing_catalog_old" not in diag
+
+
+@pytest.mark.asyncio
+async def test_timed_out_price_refresh_is_reported():
+    async def hangs(*a, **k):
+        await asyncio.sleep(30)
+        return True
+
+    diag = await _pricing_diagnostics(3, hangs, timeout=0.1)
+    assert "timed out" in diag["pricing_refresh_error"]
+
+
+@pytest.mark.asyncio
+async def test_failed_price_refresh_writes_one_scrubbed_log_line(monkeypatch, capsys):
+    import pricing_data
+
+    async def failing(*a, **k):
+        monkeypatch.setattr(pricing_data, "last_fetch_error",
+                            "URLError: offline access_token=abc123def456ghi789")
+        return False
+
+    await _pricing_diagnostics(3, failing)
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if "price list" in ln]
+    assert len(lines) == 1 and "URLError" in lines[0]
+    assert "abc123def456ghi789" not in lines[0]
+
+
+@pytest.mark.asyncio
+async def test_successful_price_refresh_logs_nothing(capsys):
+    async def fine(*a, **k):
+        return True
+
+    await _pricing_diagnostics(2, fine)
+    assert "price list" not in capsys.readouterr().err
 
 
 @pytest.mark.asyncio

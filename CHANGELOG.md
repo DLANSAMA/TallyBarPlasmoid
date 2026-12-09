@@ -106,6 +106,9 @@ Notable changes to TallyBar. Format follows
   to sign in again, and no sign-in notification fires.
 - A price list that failed to update, is more than a week old, or was never downloaded is
   now reported in the status line instead of costing silently at old or built-in rates.
+  A price download that runs out of time is reported the same way, the status line says
+  "built-in rates" when there is no saved price list to fall back on, and each failure is
+  written to the system journal.
 - **Opens on** names a hidden tab no more: when the saved choice is not an enabled
   provider, the widget opens on the first enabled one, and Settings shows that tab. The
   saved choice is kept, so enabling the provider again restores it.
