@@ -411,8 +411,8 @@ def test_status_message_and_action_show_beside_cost_data(tmp_path):
 def test_signed_out_and_missing_tool_say_what_to_do(tmp_path):
     snap = _snapshot(codex={"status": "missing-cli", "limits": [],
                             "message": "Codex CLI not installed — install it, then run codex login."},
-                     antigravity={"status": "missing-oauth", "limits": [],
-                                  "message": "Antigravity isn't installed or isn't signed in — install it and sign in."})
+                     antigravity={"status": "missing-cli", "limits": [],
+                                  "message": "Antigravity isn't installed — install the app or the agy CLI from antigravity.google."})
     codex = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="codex")[0]
     assert codex == "Codex CLI not installed — install it, then run codex login."
     snap["providers"]["codex"].update(status="unauthorized", signInHint="terminal",
@@ -424,7 +424,7 @@ def test_signed_out_and_missing_tool_say_what_to_do(tmp_path):
     compact = (UI / "CompactRepresentation.qml").read_text()
     assert re.search(r'case "missing-cli":\s*return i18n\("not installed"\)', compact)
     agy = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="antigravity")[0]
-    assert "install it and sign in" in agy
+    assert "isn't installed" in agy and "sign in" not in agy
     snap["providers"]["antigravity"].update(status="not-running", message="x")
     assert "open it" in _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="antigravity")[0]
 

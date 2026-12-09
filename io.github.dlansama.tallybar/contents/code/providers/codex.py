@@ -300,6 +300,11 @@ def _codex_rpc_looks_unauthenticated(text: str) -> bool:
 
 CODEX_NOT_INSTALLED = "Codex CLI not installed — install it, then run codex login."
 CODEX_SIGNED_OUT = "Not signed in to Codex — run codex login in a terminal."
+CODEX_API_KEY_SIGN_IN = ("Codex is signed in with an API key, which has no plan limits"
+                         " — run codex login in a terminal to sign in with ChatGPT.")
+# app-server's answer to account/rateLimits/read under API-key sign-in; signed out it says
+# "codex account authentication required …" instead. → tests/test_providers.py::test_codex_rpc_api_key_sign_in_says_use_chatgpt
+_CODEX_RPC_NEEDS_CHATGPT = "chatgpt authentication required"
 
 CODEX_APP_SERVER_ARGS = ["-s", "read-only", "-a", "never", "app-server"]
 
@@ -337,6 +342,9 @@ async def run_codex_rpc(timeout: float) -> dict[str, Any]:
         rpc_error = message.get("error") if isinstance(message, dict) else None
         if rpc_error is not None:
             error_text = _codex_rpc_error_message(rpc_error)
+            if _CODEX_RPC_NEEDS_CHATGPT in error_text.lower():
+                result.update(status="unauthorized", message=CODEX_API_KEY_SIGN_IN, signInHint="terminal")
+                return result
             if _codex_rpc_looks_unauthenticated(error_text):
                 result.update(status="unauthorized", message=CODEX_SIGNED_OUT, signInHint="terminal")
                 return result

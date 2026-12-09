@@ -98,7 +98,10 @@ Notable changes to TallyBar. Format follows
   refresh. Its tab says what is missing and that it can be hidden in Settings.
 - Codex and Antigravity say what to do when the tool is missing or signed out: install the
   Codex CLI, run `codex login`, or open Antigravity and sign in, instead of "Codex isn't
-  running" or a raw error.
+  running" or a raw error. A Codex signed in with an API key is told that plan limits need
+  a ChatGPT sign-in rather than that it is signed out. Antigravity tells "not installed"
+  apart from "not running": the agy CLI keeps its sign-in in the system keyring, so an
+  installed, signed-in Antigravity is no longer told to install it and sign in.
 - Antigravity keeps its last reading through a brief cloud outage (a 15-minute grace, like
   Claude, Gemini and Codex) instead of switching to an error card on one failed refresh.
 - Without PyGObject, Chrome sign-ins cannot be decrypted. The Claude and Gemini tabs now
