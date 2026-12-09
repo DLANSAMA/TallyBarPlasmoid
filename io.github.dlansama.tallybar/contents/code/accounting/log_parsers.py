@@ -1143,9 +1143,13 @@ def local_claude_token_summary(
                 month_tokens += tokens
                 month_cost += cost
                 type_split_add(split_month, split)
-                model_slot = model_costs.setdefault(str(part_model), {"cost": 0.0, "tokens": 0})
-                model_slot["cost"] += cost
-                model_slot["tokens"] += tokens
+                model_key = part_model if type(part_model) is str else str(part_model)
+                model_slot = model_costs.get(model_key)
+                if model_slot is None:
+                    model_costs[model_key] = {"cost": 0.0 + cost, "tokens": tokens}
+                else:
+                    model_slot["cost"] += cost
+                    model_slot["tokens"] += tokens
             if day_key in daily:
                 bucket_add(daily[day_key], tokens, cost, part_model)
                 type_split_add(split_week, split)
@@ -1216,9 +1220,13 @@ def local_codex_token_summary(
             month_tokens += tokens
             month_cost += cost
             type_split_add(split_month, split)
-            slot = model_costs.setdefault(str(model), {"cost": 0.0, "tokens": 0})
-            slot["cost"] += cost
-            slot["tokens"] += tokens
+            model_key = model if type(model) is str else str(model)
+            slot = model_costs.get(model_key)
+            if slot is None:
+                model_costs[model_key] = {"cost": 0.0 + cost, "tokens": tokens}
+            else:
+                slot["cost"] += cost
+                slot["tokens"] += tokens
         if day_key in daily:
             bucket_add(daily[day_key], tokens, cost, model)
             type_split_add(split_week, split)
@@ -1344,24 +1352,34 @@ def local_grok_token_summary(
             continue
         tokens, cost = split.tokens, split.cost
         rows.append((timestamp, day_key, split, display_model, pricing_model))
-        lrec = live_days.setdefault(day_key, {"tokens": 0, "cost": 0.0, "in": 0, "out": 0,
-                                              "cached": 0, "types": empty_type_split(),
-                                              "models": {}})
+        lrec = live_days.get(day_key)
+        if lrec is None:
+            lrec = {"tokens": 0, "cost": 0.0, "in": 0, "out": 0,
+                    "cached": 0, "types": empty_type_split(), "models": {}}
+            live_days[day_key] = lrec
         lrec["tokens"] += tokens
         lrec["cost"] += cost
         lrec["in"] += split.type_tokens[0]
         lrec["out"] += split.type_tokens[1]
         lrec["cached"] += split.type_tokens[2] + split.type_tokens[3]
         type_split_add(lrec["types"], split)
-        lslot = lrec["models"].setdefault(str(display_model), {"cost": 0.0, "tokens": 0})
-        lslot["cost"] += cost
-        lslot["tokens"] += tokens
+        lmodels = lrec["models"]
+        dm_key = display_model if type(display_model) is str else str(display_model)
+        lslot = lmodels.get(dm_key)
+        if lslot is None:
+            lmodels[dm_key] = {"cost": 0.0 + cost, "tokens": tokens}
+        else:
+            lslot["cost"] += cost
+            lslot["tokens"] += tokens
         if week_start is not None and timestamp >= week_start and (week_end is None or timestamp < week_end):
             week_tokens_billing += tokens
             week_cost_billing += cost
-            wk = live_week.setdefault(day_key, [0, 0.0])
-            wk[0] += tokens
-            wk[1] += cost
+            wk = live_week.get(day_key)
+            if wk is None:
+                live_week[day_key] = [tokens, 0.0 + cost]
+            else:
+                wk[0] += tokens
+                wk[1] += cost
 
     # unified.jsonl rotates, so a day can sit in both the log and the archive with the
     # log holding only its tail. Per day the larger figure wins, tokens and cost together
@@ -1391,9 +1409,13 @@ def local_grok_token_summary(
             month_tokens += tokens
             month_cost += cost
             type_split_add(split_month, split)
-            slot = model_costs.setdefault(str(display_model), {"cost": 0.0, "tokens": 0})
-            slot["cost"] += cost
-            slot["tokens"] += tokens
+            dm_key = display_model if type(display_model) is str else str(display_model)
+            slot = model_costs.get(dm_key)
+            if slot is None:
+                model_costs[dm_key] = {"cost": 0.0 + cost, "tokens": tokens}
+            else:
+                slot["cost"] += cost
+                slot["tokens"] += tokens
         if day_key in daily:
             bucket_add(daily[day_key], tokens, cost, display_model)
             type_split_add(split_week, split)
@@ -1421,9 +1443,15 @@ def local_grok_token_summary(
                 month_cost += d_cost
                 type_split_merge(split_month, day_split)
                 for mname, mrec in models.items():
-                    slot = model_costs.setdefault(str(mname), {"cost": 0.0, "tokens": 0})
-                    slot["cost"] += float(mrec.get("cost") or 0.0)
-                    slot["tokens"] += int(mrec.get("tokens") or 0)
+                    mkey = mname if type(mname) is str else str(mname)
+                    m_cost = float(mrec.get("cost") or 0.0)
+                    m_tokens = int(mrec.get("tokens") or 0)
+                    slot = model_costs.get(mkey)
+                    if slot is None:
+                        model_costs[mkey] = {"cost": m_cost, "tokens": m_tokens}
+                    else:
+                        slot["cost"] += m_cost
+                        slot["tokens"] += m_tokens
             if day in daily:
                 type_split_merge(split_week, day_split)
             if dday == today:
@@ -1676,9 +1704,13 @@ def local_gemini_token_summary(
             month_tokens += tokens
             month_cost += cost
             type_split_add(split_month, split)
-            slot = model_costs.setdefault(str(model), {"cost": 0.0, "tokens": 0})
-            slot["cost"] += cost
-            slot["tokens"] += tokens
+            model_key = model if type(model) is str else str(model)
+            slot = model_costs.get(model_key)
+            if slot is None:
+                model_costs[model_key] = {"cost": 0.0 + cost, "tokens": tokens}
+            else:
+                slot["cost"] += cost
+                slot["tokens"] += tokens
         if day_key in daily:
             bucket_add(daily[day_key], tokens, cost, model)
             type_split_add(split_week, split)
