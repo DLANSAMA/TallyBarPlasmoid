@@ -581,3 +581,176 @@ def test_rpc_takeover_purges_dated_at_keys(monkeypatch, tmp_path):
     e = costmod.update_antigravity_token_ledger(now=_FIXED_NOW)["entries"]
     assert "cas@0.0" not in e and "cas@12.3" not in e
     assert "cas#0" in e and "casx@0.0" in e   # another stem is untouched
+
+
+def test_rpc_purge_precision_and_separator_stems(monkeypatch, tmp_path):
+    """RPC takeover purges only <id>:<int>, <id>@<int>, and <id>@<int>.<int>, leaving
+    non-matching suffixes untouched and handling stems containing ':' or '@'."""
+    conv = tmp_path / "convs"
+    conv.mkdir()
+    _wire(monkeypatch, tmp_path, conv)
+    entry = {"d": "2026-06-08", "u": 5, "c": 0, "o": 5, "me": 1026}
+    (tmp_path / "ledger.json").write_text(json.dumps({
+        "trackingStarted": "2026-06-08",
+        "entries": {
+            # Purgeable keys for "cas"
+            "cas:0": dict(entry),
+            "cas:42": dict(entry),
+            "cas@7": dict(entry),
+            "cas@12.3": dict(entry),
+            # Non-matching suffixes for "cas" must be preserved
+            "cas:abc": dict(entry),
+            "cas:1.2": dict(entry),
+            "cas@abc": dict(entry),
+            "cas@1.2.3": dict(entry),
+            # Stems containing separator characters
+            "a:b@0": dict(entry),
+            "a:b@1.2": dict(entry),
+            "a:b:9": dict(entry),
+            "a@b:3": dict(entry),
+            "a@b@4.5": dict(entry),
+            # Unrelated stem prefix collision must stay untouched
+            "cas2:0": dict(entry),
+        },
+    }))
+    rec = {"stepKey": "0", "date": "2026-06-09", "hour": 10,
+           "u": 1, "c": 0, "o": 1, "model_placeholder": "MODEL_PLACEHOLDER_M26",
+           "api_provider": "ANTHROPIC_VERTEX"}
+    rpc = {"cas": [rec], "a:b": [rec], "a@b": [rec]}
+    marks = {"cas": "t1", "a:b": "t1", "a@b": "t1"}
+    monkeypatch.setattr(agmod, "collect_antigravity_rpc_usage", lambda *a, **k: agmod.RpcHarvest(rpc, marks))
+    e = costmod.update_antigravity_token_ledger(now=_FIXED_NOW)["entries"]
+    for purged in ("cas:0", "cas:42", "cas@7", "cas@12.3", "a:b@0", "a:b@1.2", "a:b:9", "a@b:3", "a@b@4.5"):
+        assert purged not in e
+    for kept in ("cas:abc", "cas:1.2", "cas@abc", "cas@1.2.3", "cas2:0", "cas#0", "a:b#0", "a@b#0"):
+        assert kept in e
+
+
+def test_cli_flip_purges_all_hash_keys_for_flipped_stem_only(monkeypatch, tmp_path):
+    """When a CLI stem flips from RPC to disk, every '#' key for that stem is purged while
+    other stems' '#' keys remain intact, and '#' and ':' never coexist for the flipped stem."""
+    conv = tmp_path / "antigravity-cli" / "conversations"
+    conv.mkdir(parents=True)
+    _make_db(conv / "sess.db",
+             steps=[(0, _usage_blob(24, model=1132, u=100, o=40, c=20)),
+                    (1, _usage_blob(24, model=1132, u=50, o=20, c=10))])
+    _set_mtime(conv / "sess.db", "2026-06-08")
+    _wire(monkeypatch, tmp_path, conv)
+    base = {"d": "2026-06-08", "u": 10, "c": 0, "o": 5, "h": 10,
+            "model": "Gemini 3.5 Flash (High)", "me": 1132}
+    (tmp_path / "ledger.json").write_text(json.dumps({
+        "trackingStarted": "2026-06-08",
+        "entries": {
+            "sess#0": dict(base),
+            "sess#1": dict(base),
+            "sess#g2": dict(base),
+            "other#0": dict(base),
+            "sess2#0": dict(base),
+        },
+        "rpcWatermarks": {"sess": "2026-06-08T10:00:00Z", "other": "2026-06-08T10:00:00Z"},
+    }))
+    res = costmod.update_antigravity_token_ledger(now=_FIXED_NOW)
+    e = res["entries"]
+    assert not any(k.startswith("sess#") for k in e)
+    assert {"sess:0", "sess:1"} <= set(e)
+    assert "other#0" in e and "sess2#0" in e
+
+
+def test_genmetadata_seen_idx_dedup_across_duplicate_stems(monkeypatch, tmp_path):
+    """seen_gen_idx_by_stem skips pre-existing '@' indices and updates on insertion so a
+    duplicate stem in a second conversation dir does not re-parse already-ingested rows."""
+    dir1 = tmp_path / "antigravity" / "conversations"
+    dir2 = tmp_path / "antigravity-ide" / "conversations"
+    dir1.mkdir(parents=True)
+    dir2.mkdir(parents=True)
+    blob0 = _usage_blob(26, model=1026, u=100, o=40, c=10)
+    blob1 = _usage_blob(26, model=1026, u=200, o=80, c=20)
+    _make_db(dir1 / "dup.db", gen=[(0, blob0), (1, blob1)])
+    _make_db(dir2 / "dup.db", gen=[(0, blob0), (1, blob1)])
+    _set_mtime(dir1 / "dup.db", "2026-06-08")
+    _set_mtime(dir2 / "dup.db", "2026-06-08")
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_CONVERSATION_DIRS", (dir1, dir2))
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_LEDGER_PATH", tmp_path / "ledger.json")
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_CLI_USAGE_PATH", tmp_path / "cli.json")
+    monkeypatch.setattr(agmod, "collect_antigravity_rpc_usage", lambda *a, **k: agmod.RpcHarvest())
+    # Pre-seed idx 0 so only idx 1 should be parsed (once, from dir1; dir2 skips both).
+    (tmp_path / "ledger.json").write_text(json.dumps({
+        "trackingStarted": "2026-06-08",
+        "atMarkersChecked": True,
+        "entries": {"dup@0.0": {"d": "2026-06-08", "u": 100, "c": 10, "o": 40, "me": 1026}},
+    }))
+    calls = _counting_pb(monkeypatch)
+    e = costmod.update_antigravity_token_ledger(now=_FIXED_NOW)["entries"]
+    assert "dup@0.0" in e and "dup@1.0" in e
+    assert calls["n"] == 1
+
+
+def test_update_antigravity_ledger_avoids_quadratic_entry_scans(monkeypatch, tmp_path):
+    """Regression guard: update_antigravity_token_ledger must iterate over entries O(1)
+    times regardless of cascade count C and DB count D (fails if nested scans return)."""
+    class _CountingEntries(dict):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.full_scans = 0
+
+        def __iter__(self):
+            self.full_scans += 1
+            return super().__iter__()
+
+        def keys(self):
+            self.full_scans += 1
+            return super().keys()
+
+        def items(self):
+            self.full_scans += 1
+            return super().items()
+
+        def values(self):
+            self.full_scans += 1
+            return super().values()
+
+    conv = tmp_path / "antigravity" / "conversations"
+    cli_conv = tmp_path / "antigravity-cli" / "conversations"
+    conv.mkdir(parents=True)
+    cli_conv.mkdir(parents=True)
+
+    raw_entries: dict[str, dict] = {}
+    rpc_usage: dict[str, list[dict]] = {}
+    live_marks: dict[str, str] = {}
+    for c in range(40):
+        cid = f"rpc_{c:03d}"
+        raw_entries[f"{cid}:0"] = {"d": "2026-06-08", "u": 10, "c": 0, "o": 5, "me": 1026}
+        raw_entries[f"{cid}@0.0"] = {"d": "2026-06-08", "u": 10, "c": 0, "o": 5, "me": 1026}
+        rpc_usage[cid] = [{"stepKey": "1", "date": "2026-06-09", "hour": 10,
+                           "u": 1, "c": 0, "o": 1, "model_placeholder": "MODEL_PLACEHOLDER_M26",
+                           "api_provider": "ANTHROPIC_VERTEX"}]
+        live_marks[cid] = "2026-06-09T10:00:00Z"
+    for d in range(40):
+        stem = f"db_{d:03d}"
+        _make_db(conv / f"{stem}.db")
+        raw_entries[f"{stem}@0.0"] = {"d": "2026-06-08", "u": 10, "c": 0, "o": 5, "me": 1026}
+    for d in range(15):
+        stem = f"cli_{d:03d}"
+        _make_db(cli_conv / f"{stem}.db")
+        raw_entries[f"{stem}#0"] = {"d": "2026-06-08", "u": 10, "c": 0, "o": 5, "h": 10, "me": 1132}
+
+    counting = _CountingEntries(raw_entries)
+    ledger_obj = {
+        "trackingStarted": "2026-06-08",
+        "diskDatingVersion": costmod.ANTIGRAVITY_DISK_DATING_VERSION,
+        "atMarkersChecked": True,
+        "entries": counting,
+    }
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_CONVERSATION_DIRS", (conv, cli_conv))
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_LEDGER_PATH", tmp_path / "ledger.json")
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_CLI_USAGE_PATH", tmp_path / "cli.json")
+    monkeypatch.setattr(costmod, "_load_antigravity_ledger", lambda: ledger_obj)
+    monkeypatch.setattr(costmod, "_save_antigravity_ledger", lambda _l: None)
+    monkeypatch.setattr(agmod, "collect_antigravity_rpc_usage",
+                        lambda *a, **k: agmod.RpcHarvest(rpc_usage, live_marks))
+
+    costmod.update_antigravity_token_ledger(now=_FIXED_NOW)
+    # Single-pass indexing uses a small constant number of scans (~8); any nested loop over
+    # 40 RPC cascades, 40 non-CLI DBs, or 15 CLI flips would push this well past 25.
+    assert counting.full_scans <= 15
+

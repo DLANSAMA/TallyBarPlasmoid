@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple
 
+from pricing_data import get_long_tier_prices as _get_long_tier_prices
 from pricing_data import get_pricing as _get_pricing
 from pricing_data import resolve_pricing as _resolve_pricing
 from .formatting import compact_token_count
@@ -84,6 +85,9 @@ def prompt_tier_prices(prices: dict[str, float], prompt_tokens: float) -> dict[s
     threshold = prices.get("long_context_threshold")
     if not threshold or prompt_tokens <= threshold:
         return prices
+    cached = _get_long_tier_prices(prices)
+    if cached is not None:
+        return cached
     return {key: prices.get("long_" + key, rate) for key, rate in prices.items()
             if not key.startswith("long_")}
 
@@ -109,65 +113,163 @@ class UsageSplit(NamedTuple):
     type_costs: tuple[float, float, float, float]
 
 
-def _usage_int(usage: dict[str, Any], *keys: str) -> int:
-    for k in keys:
-        v = usage.get(k)
-        if isinstance(v, (int, float)) and v > 0:
-            return int(v)
-    return 0
+class _UsageCounts(NamedTuple):
+    input: int
+    uncached_input: int
+    output: int
+    tool: int
+    cache_create: int
+    cache_create_tokens: int
+    cache_create_1h: int
+    cache_read_separate: int
+    cached_within_input: int
+    fast: bool
+    explicit_total: int | None
 
 
-def _usage_counts(usage: dict[str, Any]) -> dict[str, int]:
+# Single-pass alias map: key -> (slot, priority), lower priority wins when multiple
+# aliases for the same field appear in one usage dict.
+# Slots: 0=input, 1=output, 2=tool, 3=cache_create, 4=cache_read_separate,
+#        5=cached_within_input, 6=thoughts_separate, 7=explicit_total,
+#        8=cache_creation (nested dict), 9=speed.
+_USAGE_KEY_SPEC: dict[str, tuple[int, int]] = {
+    "input_tokens": (0, 0),
+    "inputTokens": (0, 1),
+    "promptTokenCount": (0, 2),
+    "input": (0, 3),
+    "output_tokens": (1, 0),
+    "outputTokens": (1, 1),
+    "candidatesTokenCount": (1, 2),
+    "output": (1, 3),
+    "tool": (2, 0),
+    "tools": (2, 1),
+    "toolTokens": (2, 2),
+    "toolUsePromptTokenCount": (2, 3),
+    "tool_use_prompt_token_count": (2, 4),
+    "cache_creation_input_tokens": (3, 0),
+    "cacheCreationInputTokens": (3, 1),
+    "cache_read_input_tokens": (4, 0),
+    "cacheReadInputTokens": (4, 1),
+    "cached_input_tokens": (5, 0),
+    "cachedInputTokens": (5, 1),
+    "cachedContentTokenCount": (5, 2),
+    "cached": (5, 3),
+    "thoughtsTokenCount": (6, 0),
+    "thoughts": (6, 1),
+    "total_tokens": (7, 0),
+    "totalTokens": (7, 1),
+    "totalTokenCount": (7, 2),
+    "total": (7, 3),
+    "cache_creation": (8, 0),
+    "speed": (9, 0),
+}
+
+
+def _usage_counts(usage: dict[str, Any]) -> _UsageCounts:
     """Every count the token and cost readers use, read ONCE from one usage dict."""
-    input_tokens   = _usage_int(usage, "input_tokens", "inputTokens", "promptTokenCount", "input")
-    output_tokens  = _usage_int(usage, "output_tokens", "outputTokens", "candidatesTokenCount", "output")
-    tool           = _usage_int(usage, "tool", "tools", "toolTokens", "toolUsePromptTokenCount",
-                                "tool_use_prompt_token_count")
-    cache_create   = _usage_int(usage, "cache_creation_input_tokens", "cacheCreationInputTokens")
-    cache_read_separate = _usage_int(usage, "cache_read_input_tokens", "cacheReadInputTokens")
-    cached_within_input = _usage_int(usage, "cached_input_tokens", "cachedInputTokens",
-                                     "cachedContentTokenCount", "cached")
-    thoughts_separate = _usage_int(usage, "thoughtsTokenCount", "thoughts")
+    input_tokens = 0
+    output_tokens = 0
+    tool = 0
+    cache_create = 0
+    cache_read_separate = 0
+    cached_within_input = 0
+    thoughts_separate = 0
+    explicit_total: int | None = None
+    in_p = out_p = tool_p = cc_p = cr_p = ci_p = th_p = tot_p = 99
+    cc_detail: dict[str, Any] | None = None
+    fast = False
+
+    key_spec_get = _USAGE_KEY_SPEC.get
+    for k, v in usage.items():
+        spec = key_spec_get(k)
+        if spec is None:
+            continue
+        slot, prio = spec
+        if slot == 8:
+            if isinstance(v, dict):
+                cc_detail = v
+        elif slot == 9:
+            fast = v == "fast"
+        elif isinstance(v, (int, float)) and v > 0:
+            if slot == 0:
+                if prio < in_p:
+                    input_tokens = int(v)
+                    in_p = prio
+            elif slot == 1:
+                if prio < out_p:
+                    output_tokens = int(v)
+                    out_p = prio
+            elif slot == 2:
+                if prio < tool_p:
+                    tool = int(v)
+                    tool_p = prio
+            elif slot == 3:
+                if prio < cc_p:
+                    cache_create = int(v)
+                    cc_p = prio
+            elif slot == 4:
+                if prio < cr_p:
+                    cache_read_separate = int(v)
+                    cr_p = prio
+            elif slot == 5:
+                if prio < ci_p:
+                    cached_within_input = int(v)
+                    ci_p = prio
+            elif slot == 6:
+                if prio < th_p:
+                    thoughts_separate = int(v)
+                    th_p = prio
+            elif prio < tot_p:
+                explicit_total = int(v)
+                tot_p = prio
 
     # Counted from the top-level field only: the nested fallback below is billed, not counted
     # (the parse caches' usage_token_total > 0 filter depends on it).
     # → tests/test_type_breakdown.py::test_nested_cache_writes_bill_but_do_not_count_as_tokens
     cache_create_tokens = cache_create
     cache_create_1h = 0
-    cc_detail = usage.get("cache_creation")
-    if isinstance(cc_detail, dict):
-        eph_1h = _usage_int(cc_detail, "ephemeral_1h_input_tokens")
+    if cc_detail is not None:
+        v_1h = cc_detail.get("ephemeral_1h_input_tokens")
+        eph_1h = int(v_1h) if isinstance(v_1h, (int, float)) and v_1h > 0 else 0
         if cache_create == 0:
-            cache_create = eph_1h + _usage_int(cc_detail, "ephemeral_5m_input_tokens")
-        cache_create_1h = min(eph_1h, cache_create)
+            v_5m = cc_detail.get("ephemeral_5m_input_tokens")
+            eph_5m = int(v_5m) if isinstance(v_5m, (int, float)) and v_5m > 0 else 0
+            cache_create = eph_1h + eph_5m
+        cache_create_1h = eph_1h if eph_1h < cache_create else cache_create
 
-    return {
-        "input": input_tokens,
-        "uncached_input": max(0, input_tokens - cached_within_input),
-        "output": output_tokens + thoughts_separate,
-        "tool": tool,
-        "cache_create": cache_create,
-        "cache_create_tokens": cache_create_tokens,
-        "cache_create_1h": cache_create_1h,
-        "cache_read_separate": cache_read_separate,
-        "cached_within_input": cached_within_input,
-        "fast": int(usage.get("speed") == "fast"),
-    }
+    uncached_input = input_tokens - cached_within_input
+    if uncached_input < 0:
+        uncached_input = 0
+
+    return _UsageCounts(
+        input_tokens,
+        uncached_input,
+        output_tokens + thoughts_separate,
+        tool,
+        cache_create,
+        cache_create_tokens,
+        cache_create_1h,
+        cache_read_separate,
+        cached_within_input,
+        fast,
+        explicit_total,
+    )
 
 
 FAST_MODE_MULTIPLIER = 2.0
 
 
-def _cost_terms(n: dict[str, int], model: str | None,
-                usage_date: str | None = None) -> list[tuple[int, float]]:
-    """``(USAGE_TYPES index, cost x 1e6)`` per billed lane of one request, in the order
-    usage_cost_usd has always summed them (so its total stays bit-identical). Empty when
-    the model has no price. ``usage_date`` is the request's ISO local day (None = today)."""
+def _compute_costs(n: _UsageCounts, model: str | None,
+                   usage_date: str | None = None) -> tuple[float, float, float, float, float]:
+    """Compute ``(total_cost, input_cost, output_cost, cache_read_cost, cache_write_cost)``
+    in USD for one request. The seven billed lanes are added left-to-right in their exact
+    historical order (never ``sum()``, which Python 3.12+ compensates by an ulp) so
+    ``usage_cost_usd`` and ``usage_split.cost`` stay bit-identical."""
     prices = _dated_pricing(model, usage_date)
     if not prices and model:
         prices = _family_default_pricing(model, usage_date)
     if not prices:
-        return []
+        return (0.0, 0.0, 0.0, 0.0, 0.0)
 
     # Prompt-length pricing (prompt_tier_prices): this ONE request's prompt is everything
     # it sent the model — fresh input + tool-use prompt + cache writes (breakdown-derived
@@ -179,43 +281,48 @@ def _cost_terms(n: dict[str, int], model: str | None,
     #   Gemini: `input` includes `cached`; the tool-use prompt adds on top.
     # Cached tokens count toward the prompt for every provider, Gemini and xAI included
     # (their pricing pages don't say): they are part of the prompt size each API reports.
-    prices = prompt_tier_prices(prices, n["input"] + n["tool"] + n["cache_create"]
-                                + n["cache_read_separate"])
+    prices = prompt_tier_prices(prices, n.input + n.tool + n.cache_create + n.cache_read_separate)
 
     input_rate = prices.get("input", 0.0)
+    output_rate = prices.get("output", 0.0)
     cache_read_rate = prices.get("cache_read", input_rate)
     cache_write_rate = prices.get("cache_write", input_rate)
     cache_write_1h_rate = prices.get("cache_write_1h", cache_write_rate)
-    terms = [
-        (0, n["uncached_input"] * input_rate),
-        (1, n["output"] * prices.get("output", 0.0)),
-        (0, n["tool"] * input_rate),
-        (3, n["cache_create_1h"] * cache_write_1h_rate),
-        (3, (n["cache_create"] - n["cache_create_1h"]) * cache_write_rate),
-        (2, n["cache_read_separate"] * cache_read_rate),
-        (2, n["cached_within_input"] * cache_read_rate),
-    ]
+
+    c0 = n.uncached_input * input_rate
+    c1 = n.output * output_rate
+    c2 = n.tool * input_rate
+    c3 = n.cache_create_1h * cache_write_1h_rate
+    c4 = (n.cache_create - n.cache_create_1h) * cache_write_rate
+    c5 = n.cache_read_separate * cache_read_rate
+    c6 = n.cached_within_input * cache_read_rate
+
     # Anthropic fast mode (usage "speed": "fast") bills every lane at FAST_MODE_MULTIPLIER x
     # the standard rate, cache multipliers stacking on top (platform.claude.com pricing).
     # → tests/test_accounting.py::test_usage_cost_usd_claude_fast_mode_doubles_every_lane
-    if n["fast"] and _provider_family_for_model(model) == "claude":
-        terms = [(idx, c * FAST_MODE_MULTIPLIER) for idx, c in terms]
-    return terms
+    if n.fast and _provider_family_for_model(model) == "claude":
+        c0 *= FAST_MODE_MULTIPLIER
+        c1 *= FAST_MODE_MULTIPLIER
+        c2 *= FAST_MODE_MULTIPLIER
+        c3 *= FAST_MODE_MULTIPLIER
+        c4 *= FAST_MODE_MULTIPLIER
+        c5 *= FAST_MODE_MULTIPLIER
+        c6 *= FAST_MODE_MULTIPLIER
+
+    # Left-to-right addition in exact lane order — never sum() (Python 3.12+ compensates).
+    total_scaled = c0 + c1 + c2 + c3 + c4 + c5 + c6
+    return (
+        total_scaled / 1_000_000.0,
+        (c0 + c2) / 1_000_000.0,
+        c1 / 1_000_000.0,
+        (c5 + c6) / 1_000_000.0,
+        (c3 + c4) / 1_000_000.0,
+    )
 
 
-def _terms_cost(terms: list[tuple[int, float]]) -> float:
-    """The terms' total (x 1e6), added one by one in their order. Not sum(): from Python
-    3.12 it compensates float rounding, which moves some totals by an ulp off what
-    usage_cost_usd has always returned."""
-    total = 0.0
-    for _, c in terms:
-        total += c
-    return total
-
-
-def _type_tokens(n: dict[str, int]) -> tuple[int, int, int, int]:
-    return (n["uncached_input"] + n["tool"], n["output"],
-            n["cache_read_separate"] + n["cached_within_input"], n["cache_create_tokens"])
+def _type_tokens(n: _UsageCounts) -> tuple[int, int, int, int]:
+    return (n.uncached_input + n.tool, n.output,
+            n.cache_read_separate + n.cached_within_input, n.cache_create_tokens)
 
 
 def usage_cost_usd(usage: Any, model: str | None, usage_date: str | None = None) -> float:
@@ -230,7 +337,7 @@ def usage_cost_usd(usage: Any, model: str | None, usage_date: str | None = None)
     """
     if not isinstance(usage, dict):
         return 0.0
-    return _terms_cost(_cost_terms(_usage_counts(usage), model, usage_date)) / 1_000_000.0
+    return _compute_costs(_usage_counts(usage), model, usage_date)[0]
 
 
 def usage_split(usage: Any, model: str | None, usage_date: str | None = None) -> UsageSplit:
@@ -244,20 +351,19 @@ def usage_split(usage: Any, model: str | None, usage_date: str | None = None) ->
     if not isinstance(usage, dict):
         return UsageSplit(0, 0.0, (0, 0, 0, 0), (0.0, 0.0, 0.0, 0.0))
     n = _usage_counts(usage)
-    terms = _cost_terms(n, model, usage_date)
-    type_costs = [0.0, 0.0, 0.0, 0.0]
-    for idx, c in terms:
-        type_costs[idx] += c
-    type_tokens = _type_tokens(n)
-    total = _explicit_total(usage)
+    total_cost, in_cost, out_cost, cr_cost, cw_cost = _compute_costs(n, model, usage_date)
+    in_tok = n.uncached_input + n.tool
+    out_tok = n.output
+    cr_tok = n.cache_read_separate + n.cached_within_input
+    cw_tok = n.cache_create_tokens
+    total = n.explicit_total
     if total is None:
-        total = sum(type_tokens)
+        total = in_tok + out_tok + cr_tok + cw_tok
     return UsageSplit(
         total,
-        _terms_cost(terms) / 1_000_000.0,
-        type_tokens,
-        (type_costs[0] / 1_000_000.0, type_costs[1] / 1_000_000.0,
-         type_costs[2] / 1_000_000.0, type_costs[3] / 1_000_000.0),
+        total_cost,
+        (in_tok, out_tok, cr_tok, cw_tok),
+        (in_cost, out_cost, cr_cost, cw_cost),
     )
 
 

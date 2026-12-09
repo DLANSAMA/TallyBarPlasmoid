@@ -2280,3 +2280,56 @@ def test_session_row_shows_its_forecast_in_plain_words():
     assert idle["formattedDetailText"] == ""
     assert own["formattedDetailText"] == "Own detail"
     assert weekly["formattedDetailText"].startswith("Pace: ")
+
+
+def test_prompt_tier_prices_reuses_cached_catalog_tier_without_mutating_base():
+    """Catalog entries reuse a precomputed long-context tier dict across hits while
+    leaving the base catalog entry untouched; ad-hoc dicts still build a fresh dict."""
+    prices = accounting.model_pricing("claude-haiku-5-5")
+    before = dict(prices)
+    t1 = accounting.prompt_tier_prices(prices, 100_001)
+    t2 = accounting.prompt_tier_prices(prices, 250_000)
+    assert t1 is t2
+    assert t1 is not prices
+    assert prices == before
+    assert all(not k.startswith("long_") for k in t1)
+    assert t1["input"] == before["long_input"]
+    assert t1["output"] == before["long_output"]
+
+    adhoc = dict(before)
+    t_adhoc = accounting.prompt_tier_prices(adhoc, 100_001)
+    assert t_adhoc == t1
+    assert t_adhoc is not t1
+    assert adhoc == before
+
+
+def test_bucket_add_preserves_totals_and_reuses_model_slots():
+    """bucket_add lazily initializes missing 'models' without adding stray keys, reuses
+    existing model slot dicts across hits, and preserves exact token and float cost totals."""
+    bucket = {"tokens": 0, "cost": 0.0}
+    accounting.bucket_add(bucket, 100, 0, "claude-opus-4-6")
+    assert set(bucket.keys()) == {"tokens", "cost", "models"}
+    slot = bucket["models"]["claude-opus-4-6"]
+    assert isinstance(slot["cost"], float)
+    assert slot == {"cost": 0.0, "tokens": 100}
+
+    accounting.bucket_add(bucket, 250, 0.25, "claude-opus-4-6")
+    assert bucket["models"]["claude-opus-4-6"] is slot
+    assert bucket["tokens"] == 350
+    assert bucket["cost"] == pytest.approx(0.25)
+    assert slot == {"cost": pytest.approx(0.25), "tokens": 350}
+
+
+def test_usage_counts_preserves_alias_precedence_in_single_pass():
+    """Single-pass extraction preserves exact alias precedence regardless of key order
+    and ignores zero/negative higher-priority aliases."""
+    from accounting import pricing
+    # Higher-precedence input_tokens wins even when inserted after lower-precedence input.
+    c1 = pricing._usage_counts({"input": 999, "input_tokens": 123, "output": 50, "output_tokens": 77})
+    assert c1.input == 123
+    assert c1.output == 77
+    # Non-positive higher-precedence alias falls through to lower-precedence positive alias.
+    c2 = pricing._usage_counts({"input_tokens": 0, "input": 456, "output_tokens": -5, "output": 89})
+    assert c2.input == 456
+    assert c2.output == 89
+
