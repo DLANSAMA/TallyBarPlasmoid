@@ -651,18 +651,24 @@ def select_session_cookies(cookies: list[BrowserCookie], domains: tuple[str, ...
     return stores[max(order, key=rank)]
 
 
-def pygobject_blocks_cookies(browser: dict[str, Any] | None, domains: tuple[str, ...]) -> bool:
-    """True when a Chromium store holds cookies for ``domains`` that stayed encrypted because
-    PyGObject is missing, so the user is signed in but the key can't be fetched from KWallet."""
+def has_undecrypted_cookies(browser: dict[str, Any] | None, domains: tuple[str, ...]) -> bool:
+    """True when any Chromium store holds cookies for ``domains`` that failed decryption."""
     browser = browser or {}
-    if (browser.get("kwallet") or {}).get("missingDependency") != "PyGObject":
-        return False
     normalized_domains = _normalize_domains(domains)
     return any(
         _host_matches_normalized(str(host), normalized_domains)
         for store in browser.get("stores") or []
         for host in store.get("undecryptedHosts") or []
     )
+
+
+def pygobject_blocks_cookies(browser: dict[str, Any] | None, domains: tuple[str, ...]) -> bool:
+    """True when a Chromium store holds cookies for ``domains`` that stayed encrypted because
+    PyGObject is missing, so the user is signed in but the key can't be fetched from KWallet."""
+    browser = browser or {}
+    if (browser.get("kwallet") or {}).get("missingDependency") != "PyGObject":
+        return False
+    return has_undecrypted_cookies(browser, domains)
 
 
 def has_session_cookies(cookies: list[BrowserCookie], domains: tuple[str, ...]) -> bool:

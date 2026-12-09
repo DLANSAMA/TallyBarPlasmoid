@@ -26,7 +26,13 @@ from typing import Any
 import cost_worker
 import pricing_data
 from accounting import default_provider, enrich_ui_formatting, now_iso
-from cookies import collect_browser_sessions, host_matches_any, pygobject_blocks_cookies, select_session_cookies
+from cookies import (
+    collect_browser_sessions,
+    has_undecrypted_cookies,
+    host_matches_any,
+    pygobject_blocks_cookies,
+    select_session_cookies,
+)
 from http_helpers import bounded_provider, run_threaded_provider, scrub_credentials
 from io_helpers import (
     atomic_write_text as _atomic_write_text,
@@ -37,6 +43,7 @@ from io_helpers import (
 )
 from providers import (
     GEMINI_DOMAINS,
+    OPENAI_COOKIE_DOMAINS,
     apply_claude_oauth_fallback,
     apply_claude_statusline_fallback,
     apply_cost_summaries,
@@ -141,6 +148,9 @@ _BUDGET_THRESHOLDS = (80, 100)
 MISSING_PYGOBJECT_MESSAGE = (
     "PyGObject is not installed, so TallyBar can't decrypt your browser's cookies. Install "
     "python-gobject (Arch), python3-gi (Debian/Ubuntu) or python3-gobject (Fedora), then refresh."
+)
+COOKIE_DECRYPT_FAILED_MESSAGE = (
+    "Browser cookies could not be decrypted. Check your desktop keyring and browser profile, then retry."
 )
 
 # Provider statuses that mean the provider needs user action (sign-in / unlock) or hit a
@@ -1352,11 +1362,11 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             return fallback
         if task.cancelled():
             status = "timeout" if expired else "api-error"
-            msg = f"{label} telemetry timed out" if expired else f"{label} telemetry cancelled"
+            msg = f"{label} request timed out" if expired else f"{label} refresh was interrupted"
             return {**fallback, "status": status, "message": msg}
         exc = task.exception()
         if exc is not None:
-            return {**fallback, "status": "api-error", "message": scrub_credentials(str(exc))[:160]}
+            return {**fallback, "status": "api-error", "message": f"Couldn't load {label} usage"}
         return task.result()
 
     providers["antigravity"] = get_task_result(
@@ -1425,6 +1435,9 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             )
             if codex_cookie["status"] == "ok":
                 providers["codex"] = codex_cookie
+            elif (providers["codex"].get("status") == "missing-cli"
+                  and codex_cookie.get("status") in ("missing-cookies", "unauthorized")):
+                providers["codex"] = codex_cookie
 
         if carried_g1 is not None:
             # Throttled: the RPC was skipped above. Re-apply the carried balance so the
@@ -1464,13 +1477,19 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     # missing-cookies so the UI offers the KWallet remediation (unlock button / degraded
     # banner) instead of a misleading "sign in again". Keep the distinct status so the
     # message stays honest about which case it is.
+    cookie_provider_domains = (
+        ("gemini", GEMINI_DOMAINS),
+        ("claude", ("claude.ai",)),
+        ("codex", OPENAI_COOKIE_DOMAINS),
+    )
+
     if browser_status in ("wallet-locked", "wallet-state-unknown"):
         relabel_message = (
             "KWallet is locked; background refresh skipped credential access"
             if browser_status == "wallet-locked"
             else "KWallet lock state could not be checked during background refresh"
         )
-        for provider in ("gemini", "claude"):
+        for provider, _domains in cookie_provider_domains:
             if providers[provider]["status"] == "missing-cookies":
                 providers[provider].update(
                     status=browser_status,
@@ -1480,16 +1499,23 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     # Cookies left encrypted by a missing PyGObject are an install problem, not a sign-out:
     # missing-dependency is deliberately absent from _ACTIONABLE_BAD_STATUSES (no notification).
     # → tests/test_backend.py::test_missing_pygobject_relabels_and_stays_quiet
-    for provider, domains in (("gemini", GEMINI_DOMAINS), ("claude", ("claude.ai",))):
+    for provider, domains in cookie_provider_domains:
         if (providers[provider]["status"] == "missing-cookies"
                 and pygobject_blocks_cookies(diagnostics.get("browser"), domains)):
             providers[provider].update(status="missing-dependency", message=MISSING_PYGOBJECT_MESSAGE)
+
+    # Cookies left encrypted for another keyring/profile reason are a decryption failure, not a
+    # sign-out: cookie-decrypt-failed stays out of _ACTIONABLE_BAD_STATUSES like missing-dependency.
+    for provider, domains in cookie_provider_domains:
+        if (providers[provider]["status"] == "missing-cookies"
+                and has_undecrypted_cookies(diagnostics.get("browser"), domains)):
+            providers[provider].update(status="cookie-decrypt-failed", message=COOKIE_DECRYPT_FAILED_MESSAGE)
 
     # A cookie collection that timed out or crashed left the jar empty: the cookie-dependent
     # providers read "no cookies", which is a transient failure here, not a signed-out user.
     browser_diag = diagnostics.get("browser") or {}
     if browser_diag.get("status") in ("timeout", "error"):
-        for provider in ("gemini", "claude"):
+        for provider, _domains in cookie_provider_domains:
             if providers[provider]["status"] == "missing-cookies":
                 providers[provider].update(
                     status="timeout",

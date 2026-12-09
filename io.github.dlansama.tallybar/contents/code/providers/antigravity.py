@@ -517,10 +517,10 @@ def antigravity_ports(pid: int) -> tuple[list[int], str]:
                 port = int(match.group(1))
                 if port not in ports:
                     ports.append(port)
-        except subprocess.TimeoutExpired as e:
-            lsof_error = f"lsof timeout: {e}"
-        except Exception as e:
-            lsof_error = f"lsof failed: {e}"
+        except subprocess.TimeoutExpired:
+            lsof_error = "timeout"
+        except Exception:
+            lsof_error = "failed"
             
     if not ports:
         ports = antigravity_ports_from_proc(pid)
@@ -1673,12 +1673,12 @@ def run_antigravity_local(timeout: float) -> dict[str, Any]:
         provider = _probe_local_status(f"{s}://127.0.0.1:{port}", port, token, timeout)
         if provider is not None:
             return provider
-    ports, lsof_error = antigravity_ports(pid)
+    ports, _lsof_error = antigravity_ports(pid)
     if not ports and not daemon_targets:
-        msg = "Antigravity process found, no listening API port"
-        if lsof_error:
-            msg += f" ({lsof_error})"
-        result.update(status="no-port", message=msg)
+        result.update(
+            status="no-port",
+            message="Antigravity is running, but TallyBar couldn't connect to it yet. Wait a moment and retry.",
+        )
         return result
     schemes = (scheme, "http" if scheme == "https" else "https")
     for port in ports:
@@ -1688,7 +1688,7 @@ def run_antigravity_local(timeout: float) -> dict[str, Any]:
             provider = _probe_local_status(f"{s}://127.0.0.1:{port}", port, token, timeout)
             if provider is not None:
                 return provider
-    result.update(status="api-error", message="Antigravity local API did not return status")
+    result.update(status="api-error", message="Antigravity didn't respond with usage data. Try again in a moment.")
     return result
 
 

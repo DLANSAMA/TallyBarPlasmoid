@@ -121,6 +121,8 @@ Item {
         case "missing-cookies":
         case "unauthorized":
             return i18n("sign-in needed");
+        case "cookie-decrypt-failed":
+            return i18n("cookie error");
         case "missing-dependency":
             return i18n("PyGObject missing");
         case "wallet-locked":
