@@ -983,20 +983,21 @@ def choose_antigravity_result(
     if remote_result.get("status") == "ok":
         return remote_result
 
-    # No credential files and no language server: the remote message already says what to do.
-    # Credential files present but unusable: the running Antigravity is what renews them.
+    # No language server and no usable saved sign-in: the local result says whether Antigravity is
+    # installed at all; if it is, opening it (or agy) signs in or renews the saved token.
     no_credentials = bool(remote_result.get("noCredentials"))
     remote_result = {k: v for k, v in remote_result.items() if k != "noCredentials"}
-    if local_result.get("status") == "not-running" and remote_result.get("status") in _ANTIGRAVITY_CREDENTIAL_FAILURES:
-        chosen = remote_result if no_credentials else local_result
-        result = dict(chosen)
+    if (local_result.get("status") in ("not-running", "missing-cli")
+            and remote_result.get("status") in _ANTIGRAVITY_CREDENTIAL_FAILURES):
+        result = dict(local_result)
         result["label"] = "Antigravity"
         result["source"] = "antigravity-only"
         result["limits"] = []
         return result
 
     messages: list[str] = []
-    for result in (local_result, remote_result):
+    # With no saved sign-in the remote result only says so; the local one carries the advice.
+    for result in ((local_result,) if no_credentials else (local_result, remote_result)):
         message = str(result.get("message") or "").strip()
         if message and message not in messages:
             messages.append(message)
@@ -1344,7 +1345,28 @@ def antigravity_project_id(data: Any) -> str | None:
 
 _ANTIGRAVITY_CREDENTIAL_FAILURES = frozenset({"missing-oauth", "oauth-unavailable", "oauth-expired", "unauthorized"})
 
-ANTIGRAVITY_NOT_SIGNED_IN = "Antigravity isn't installed or isn't signed in — install it and sign in."
+ANTIGRAVITY_NOT_INSTALLED = "Antigravity isn't installed — install the app or the agy CLI from antigravity.google."
+ANTIGRAVITY_NOT_RUNNING = "Antigravity isn't running — open the app or run agy to read live usage."
+ANTIGRAVITY_NO_SAVED_SIGN_IN = "No saved Antigravity sign-in found"
+
+
+def antigravity_installed() -> bool:
+    """True when the Antigravity app or the agy CLI is on this machine. agy keeps its sign-in in
+    the system keyring, so a missing token file says nothing about being signed out; only the
+    tool's own files tell "not installed" apart from "not running".
+    → tests/test_providers.py::test_antigravity_installed_detects_app_or_cli"""
+    if shutil.which("agy") or shutil.which("antigravity"):
+        return True
+    home = Path.home()
+    patterns = (
+        str(home / ".gemini" / "antigravity*"),
+        str(home / ".config" / "Antigravity"),
+        str(home / ".local" / "bin" / "agy"),
+        str(home / ".local" / "share" / "antigravity-ide"),
+        str(home / ".local" / "opt" / "Antigravity*"),
+        "/opt/Antigravity*",
+    )
+    return any(glob.glob(pattern) for pattern in patterns)
 
 
 def run_antigravity_remote(timeout: float) -> dict[str, Any]:
@@ -1352,7 +1374,7 @@ def run_antigravity_remote(timeout: float) -> dict[str, Any]:
         "label": "Antigravity",
         "status": "missing-oauth",
         "source": "antigravity-oauth",
-        "message": ANTIGRAVITY_NOT_SIGNED_IN,
+        "message": ANTIGRAVITY_NO_SAVED_SIGN_IN,
         "noCredentials": True,
         "limits": [],
     }
@@ -1623,11 +1645,13 @@ def run_antigravity_local(timeout: float) -> dict[str, Any]:
         "label": "Antigravity",
         "status": "not-running",
         "source": "local-antigravity",
-        "message": "Antigravity isn't running — open it to read live usage.",
+        "message": ANTIGRAVITY_NOT_RUNNING,
         "limits": [],
     }
     proc = find_antigravity_process()
     if not proc:
+        if not antigravity_installed():
+            result.update(status="missing-cli", message=ANTIGRAVITY_NOT_INSTALLED)
         return result
     pid, token, scheme = proc
     daemon_targets = list(_daemon_endpoints.get(pid) or ())

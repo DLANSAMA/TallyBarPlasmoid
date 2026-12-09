@@ -135,6 +135,29 @@ async def test_codex_rpc_signed_out_is_unauthorized_with_login_advice():
     assert child.terminated is True
 
 
+class _ApiKeyRpcChild(_FakeRpcChild):
+    async def request(self, method, params=None, timeout=0.0):
+        if method == "account/rateLimits/read":
+            return {"error": {"message": "chatgpt authentication required to read rate limits"}}
+        return {"result": {}}
+
+
+@pytest.mark.asyncio
+async def test_codex_rpc_api_key_sign_in_says_use_chatgpt():
+    # Signed in with an API key, codex is NOT signed out: the advice is to sign in with ChatGPT.
+    async def _fake_start(codex, argv):
+        return _ApiKeyRpcChild({})
+
+    with patch("providers.codex.shutil.which", return_value="/usr/bin/codex"), \
+         patch("providers.codex.JsonRpcChild.start", side_effect=_fake_start):
+        res = await providers.codex.run_codex_rpc(timeout=2.0)
+    assert res["status"] == "unauthorized"
+    assert res["message"] == providers.codex.CODEX_API_KEY_SIGN_IN
+    assert "API key" in res["message"] and "ChatGPT" in res["message"]
+    assert res["message"] != providers.codex.CODEX_SIGNED_OUT
+    assert res["signInHint"] == "terminal"
+
+
 @pytest.mark.parametrize("plan_type, name", [
     ("pro", "Pro"), ("plus", "Plus"), ("free", "Free"), ("team", "Team"),
     ("prolite", "Pro Lite"), ("edu_plus", "Edu Plus"), ("edu_pro", "Edu Pro"),
@@ -800,7 +823,8 @@ def test_google_one_credits_full_flow_caches_then_fast_path(tmp_path, monkeypatc
 
 def test_antigravity_local_not_running():
     # No language-server process found -> not-running fallback (no /proc touched).
-    with patch("providers.antigravity.find_antigravity_process", return_value=None):
+    with patch("providers.antigravity.find_antigravity_process", return_value=None), \
+         patch("providers.antigravity.antigravity_installed", return_value=True):
         res = providers.antigravity.run_antigravity_local(timeout=1.0)
     assert res["status"] == "not-running"
     assert res["label"] == "Antigravity"
@@ -2604,20 +2628,73 @@ def test_codex_rpc_launch_flags_are_accepted_by_the_installed_codex():
     assert done.returncode == 0, done.stderr[:300]
 
 
-def test_antigravity_remote_without_credentials_says_install_and_sign_in(monkeypatch):
+def test_antigravity_remote_without_credentials_claims_nothing_about_install(monkeypatch):
+    # agy keeps its sign-in in the system keyring, so no token file proves neither
+    # "not installed" nor "signed out".
     monkeypatch.setattr(providers.antigravity, "load_antigravity_oauth_credentials", lambda: [])
     res = providers.antigravity.run_antigravity_remote(timeout=1.0)
     assert res["status"] == "missing-oauth"
-    assert res["message"] == providers.antigravity.ANTIGRAVITY_NOT_SIGNED_IN
+    assert "install" not in res["message"].lower()
 
 
-def test_choose_antigravity_result_nothing_installed_gives_one_clear_message():
-    local = {"status": "not-running", "message": "Antigravity isn't running — open it to read live usage.", "limits": []}
-    remote = providers.antigravity.run_antigravity_remote(timeout=1.0)
-    out = providers.antigravity.choose_antigravity_result(local, remote)
-    assert out["status"] == "missing-oauth"
-    assert out["message"] == providers.antigravity.ANTIGRAVITY_NOT_SIGNED_IN
+@pytest.mark.parametrize("make", [
+    lambda home: (home / ".gemini" / "antigravity-cli").mkdir(parents=True),
+    lambda home: (home / ".gemini" / "antigravity").mkdir(parents=True),
+    lambda home: (home / ".config" / "Antigravity").mkdir(parents=True),
+])
+def test_antigravity_installed_detects_app_or_cli(make, monkeypatch):
+    monkeypatch.setattr(providers.antigravity.shutil, "which", lambda name: None)
+    assert providers.antigravity.antigravity_installed() is False
+    make(Path.home())
+    assert providers.antigravity.antigravity_installed() is True
+
+
+def test_antigravity_installed_finds_agy_on_path(monkeypatch):
+    monkeypatch.setattr(providers.antigravity.shutil, "which",
+                        lambda name: "/usr/local/bin/agy" if name == "agy" else None)
+    assert providers.antigravity.antigravity_installed() is True
+
+
+def _no_antigravity_running(monkeypatch, installed):
+    monkeypatch.setattr(providers.antigravity, "find_antigravity_process", lambda: None)
+    monkeypatch.setattr(providers.antigravity, "antigravity_installed", lambda: installed)
+    monkeypatch.setattr(providers.antigravity, "load_antigravity_oauth_credentials", lambda: [])
+
+
+def test_antigravity_not_installed_says_install_not_sign_in(monkeypatch):
+    _no_antigravity_running(monkeypatch, installed=False)
+    local = providers.antigravity.run_antigravity_local(timeout=1.0)
+    out = providers.antigravity.choose_antigravity_result(
+        local, providers.antigravity.run_antigravity_remote(timeout=1.0))
+    assert out["status"] == "missing-cli"
+    assert out["message"] == providers.antigravity.ANTIGRAVITY_NOT_INSTALLED
+    assert "sign in" not in out["message"].lower()
+    assert "noCredentials" not in out and out["limits"] == []
+    # Offline (no remote reading) gives the same advice.
+    assert providers.antigravity.choose_antigravity_result(local, None)["status"] == "missing-cli"
+
+
+def test_antigravity_installed_with_keyring_sign_in_says_open_it(monkeypatch):
+    # Installed, closed, no token file (agy's sign-in is in the keyring): open it, don't reinstall.
+    _no_antigravity_running(monkeypatch, installed=True)
+    local = providers.antigravity.run_antigravity_local(timeout=1.0)
+    out = providers.antigravity.choose_antigravity_result(
+        local, providers.antigravity.run_antigravity_remote(timeout=1.0))
+    assert out["status"] == "not-running"
+    assert out["message"] == providers.antigravity.ANTIGRAVITY_NOT_RUNNING
+    assert "install" not in out["message"].lower()
     assert "noCredentials" not in out
+
+
+def test_antigravity_running_without_saved_sign_in_adds_no_install_advice():
+    # The app is up but its API port wasn't found; the missing token file must not append
+    # "install it" advice to the local problem.
+    local = {"status": "no-port", "message": "Antigravity process found, no listening API port", "limits": []}
+    remote = {"status": "missing-oauth", "message": "No saved Antigravity sign-in found",
+              "noCredentials": True, "limits": []}
+    out = providers.antigravity.choose_antigravity_result(local, remote)
+    assert out["status"] == "no-port"
+    assert out["message"] == local["message"]
 
 
 @pytest.mark.parametrize("creds", [
