@@ -693,7 +693,7 @@ def _parse_iso_utc(value: Any) -> dt.datetime | None:
         ts = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except Exception:
         return None
-    return ts if ts.tzinfo is not None else ts.replace(tzinfo=dt.timezone.utc)
+    return ts if ts.tzinfo is not None else ts.replace(tzinfo=dt.UTC)
 
 
 def _stale_origin(cached: dict[str, Any], entry: dict[str, Any]) -> tuple[str, float] | None:
@@ -704,12 +704,12 @@ def _stale_origin(cached: dict[str, Any], entry: dict[str, Any]) -> tuple[str, f
     if isinstance(prior, str) and prior:
         origin = _parse_iso_utc(prior)
         if origin is not None:
-            return prior, (dt.datetime.now(dt.timezone.utc) - origin).total_seconds()
+            return prior, (dt.datetime.now(dt.UTC) - origin).total_seconds()
     cached_ts = cached.get("timestamp")
     ts = _parse_iso_utc(cached_ts)
     if ts is None:
         return None
-    return str(cached_ts), (dt.datetime.now(dt.timezone.utc) - ts).total_seconds()
+    return str(cached_ts), (dt.datetime.now(dt.UTC) - ts).total_seconds()
 
 
 _COST_CARRY_MAX_SECONDS = 6 * 3600
@@ -763,7 +763,7 @@ def fill_cost_from_finished_run(providers: dict[str, Any], doc: Any, names: Any,
         return filled
     if not 0 <= time.time() - started <= _COST_CARRY_MAX_SECONDS:
         return filled
-    started_dt = dt.datetime.fromtimestamp(started, dt.timezone.utc)
+    started_dt = dt.datetime.fromtimestamp(started, dt.UTC)
     if started_dt.astimezone().date() != dt.datetime.now().astimezone().date():
         return filled
     stamp = started_dt.astimezone().isoformat(timespec="seconds")
@@ -892,8 +892,8 @@ def carry_forward_provider_last_good(provider: dict[str, Any], cached: Any, key:
     except Exception:
         return provider
     if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=dt.timezone.utc)
-    age = (dt.datetime.now(dt.timezone.utc) - ts).total_seconds()
+        ts = ts.replace(tzinfo=dt.UTC)
+    age = (dt.datetime.now(dt.UTC) - ts).total_seconds()
 
     # Age is measured from the ORIGINAL good fetch (a staleAsOf already stamped by a prior
     # carry-forward, else the cache timestamp) so the window can't ratchet.
@@ -902,8 +902,8 @@ def carry_forward_provider_last_good(provider: dict[str, Any], cached: Any, key:
         try:
             origin = dt.datetime.fromisoformat(prior_stale_as_of.replace("Z", "+00:00"))
             if origin.tzinfo is None:
-                origin = origin.replace(tzinfo=dt.timezone.utc)
-            age = (dt.datetime.now(dt.timezone.utc) - origin).total_seconds()
+                origin = origin.replace(tzinfo=dt.UTC)
+            age = (dt.datetime.now(dt.UTC) - origin).total_seconds()
             stale_as_of = prior_stale_as_of
         except Exception:
             stale_as_of = str(cached_ts)

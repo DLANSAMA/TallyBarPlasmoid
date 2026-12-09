@@ -367,7 +367,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
 
     from .antigravity import RpcHarvest, _rpc_local_date, collect_antigravity_rpc_usage
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
+    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
     today_iso = current.date().isoformat()
     # Entries dated before this are pruned; nothing older is ingested (it would be pruned
     # in the same run and re-ingested on the next).
@@ -1164,7 +1164,7 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
     entries = {**ledger_entries, **cli_entries}
     if not entries:
         return None
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
+    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
     today_iso = current.date().isoformat()
     # "Last 30 days" = 30 local calendar dates including today, counted on dates (not a
     # timedelta from now, which spans 31 dates and shifts an hour across DST).
@@ -1410,7 +1410,7 @@ def update_cost_archive(summaries: dict[str, Any] | None,
     """
     import fcntl
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
+    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
     month_key = current.strftime("%Y-%m")
     cur: dict[str, Any] = {}
     failed = (summaries or {}).get(COST_SUMMARY_ERRORS_KEY) or {}
