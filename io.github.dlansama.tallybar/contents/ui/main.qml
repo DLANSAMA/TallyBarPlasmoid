@@ -48,6 +48,7 @@ PlasmoidItem {
     property string lastError: ""
     property bool configSaving: false
     property string configError: ""
+    property string notifyError: ""
     // Monotonic counter bumped each time a config write (writeConfig/writeRefreshInterval)
     // successfully lands a new config (configExecutable.onNewData). refresh()/refreshForeground()
     // snapshot it into configSeqAtRefreshStart when a refresh begins; if the counter has moved
@@ -389,11 +390,35 @@ PlasmoidItem {
         return muted.indexOf(provider) >= 0;
     }
 
-    // NeedsAttention for an actionable status (sign in / unlock) or a capacity window at
-    // >= 90% — never for extra-usage rows (Claude overage, credit pools), which the
-    // backend's notifications skip too. Rule lives in ui_helpers.needsAttention (node-tested).
+    function allAiMonthToDateSpend() {
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        let mtd = 0;
+        for (const key in providers) {
+            const c = providers[key] ? providers[key].costSummary : null;
+            if (!c)
+                continue;
+            const buckets = c.monthlyTokenUsage || [];
+            for (let i = 0; i < buckets.length; ++i) {
+                if (buckets[i] && buckets[i].inMonth)
+                    mtd += Number(buckets[i].cost || 0);
+            }
+        }
+        return mtd;
+    }
+
+    function monthlyBudgetOverrun() {
+        const cfg = root.telemetry && root.telemetry.config;
+        const budget = cfg ? Number(cfg.monthlyBudget || 0) : 0;
+        return UIHelpers.budgetOverrun(root.allAiMonthToDateSpend(), budget);
+    }
+
+    // NeedsAttention for a cross-provider monthly budget overrun (100%+), an actionable
+    // status (sign in / unlock), or a capacity window at >= 90% — never for extra-usage
+    // rows (Claude overage, credit pools), which the backend's notifications skip too.
+    // Rule lives in ui_helpers.needsAttention (node-tested).
     Plasmoid.status: UIHelpers.needsAttention(root.providerData(root.selectedProvider),
-                                              root.providerMuted(root.selectedProvider))
+                                              root.providerMuted(root.selectedProvider),
+                                              root.monthlyBudgetOverrun())
         ? PlasmaCore.Types.NeedsAttentionStatus : PlasmaCore.Types.ActiveStatus
     Plasmoid.title: "TallyBar"
     toolTipMainText: "TallyBar"
@@ -519,7 +544,21 @@ PlasmoidItem {
         engine: "executable"
         connectedSources: []
         onNewData: (sourceName, data) => {
+            const exitCode = Number(data["exit code"] || 0);
+            const stderr = String(data["stderr"] || "").trim();
             notifier.disconnectSource(sourceName);
+            if (exitCode === 0) {
+                root.notifyError = "";
+                return;
+            }
+            if (exitCode === 127) {
+                root.notifyError = i18n("notify-send not found — install libnotify for desktop alerts");
+            } else if (stderr.length > 0) {
+                root.notifyError = i18n("Notification failed: %1", stderr.slice(0, 120));
+            } else {
+                root.notifyError = i18n("Notification failed (exit code %1)", exitCode);
+            }
+            console.warn("io.github.dlansama.tallybar notify-send failed exitCode=" + exitCode + " stderr=" + stderr);
         }
     }
 
@@ -641,6 +680,7 @@ PlasmoidItem {
         }
         configSaving: root.configSaving
         configError: root.configError
+        notifyError: root.notifyError
         onProviderRequested: (provider) => {
             root.selectedProvider = provider;
         }
@@ -660,6 +700,7 @@ PlasmoidItem {
             root.writeConfig(changes);
         }
         onTestNotificationRequested: () => {
+            root.notifyError = "";
             root.fireNotifications([{
                 "title": i18n("TallyBar · test notification"),
                 "body": i18n("Usage alerts are working."),
