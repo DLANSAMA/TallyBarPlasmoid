@@ -32,6 +32,7 @@ recently on that machine. It keeps its own explicit fixture below.
 import atexit
 import os
 import shutil
+import signal
 import sys
 import tempfile
 from pathlib import Path
@@ -169,3 +170,19 @@ def _cost_scan_in_process(monkeypatch):
     process; tests/test_cost_worker.py switches the worker back on."""
     import backend
     monkeypatch.setattr(backend, "COST_SCAN_IN_PROCESS", True)
+
+
+@pytest.fixture(autouse=True)
+def _restore_sigpipe():
+    """``backend.main()`` sets ``SIGPIPE`` to ``SIG_DFL`` for CLI piping; restore the
+    prior handler after each test so in-process ``main()`` tests never poison ``SIGPIPE``
+    for later tests (where a daemon thread writing to a closing asyncio event-loop
+    self-pipe kills pytest with exit code 141)."""
+    if not hasattr(signal, "SIGPIPE"):
+        yield
+        return
+    prev = signal.getsignal(signal.SIGPIPE)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGPIPE, prev)

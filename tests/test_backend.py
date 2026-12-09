@@ -1255,10 +1255,14 @@ async def test_build_snapshot_cost_only_timeout_preserves_stale_carry_forward(mo
     import threading
 
     release = threading.Event()
+    finished = threading.Event()
 
     def _slow_scan(deadline=None):
-        release.wait(2.0)
-        return {}
+        try:
+            release.wait(2.0)
+            return {}
+        finally:
+            finished.set()
 
     async def _no_cookies(*a, **k):
         raise AssertionError("collect_browser_sessions must not run for --cost")
@@ -1281,6 +1285,7 @@ async def test_build_snapshot_cost_only_timeout_preserves_stale_carry_forward(mo
         snap = await backend.build_snapshot(args)
     finally:
         release.set()
+        finished.wait(2.0)
 
     assert snap["diagnostics"]["cost_summary_timeout"] is True
     assert snap["providers"]["antigravity"]["costSummary"]["stale"] is True
