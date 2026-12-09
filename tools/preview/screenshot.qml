@@ -208,6 +208,7 @@ Window {
     // screenshot can't show a configuration the widget can't actually reach.
     // ---------------------------------------------------------------------
     function openCostPopout(host) {
+        shot.keyHost = host;
         host.costGraphMode = shot.graphMode;
         host.costDrawerOpen = true;
         if (!host.drawerExpanded) {
@@ -239,6 +240,7 @@ Window {
             'import QtQuick; Rectangle { anchors.fill: parent; z: -1000; radius: 18; '
             + 'color: "#1c1c1e"; border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.08) }',
             win.mainItem, "costPopoutBackdrop");
+        shot.popoutWindow = win;
         shot.popoutItem = win.mainItem;
     }
 
@@ -285,7 +287,7 @@ Window {
 
     function pressKeys() {
         const names = shot.argValue("keys", "").split(",").filter((k) => k.length > 0);
-        if (names.length === 0 || !shot.popoutWindow) {
+        if (names.length === 0 || (shot.hosted && !shot.popoutWindow)) {
             settleTimer.start();
             return;
         }
@@ -309,12 +311,15 @@ Window {
         }
         const name = shot.pendingKeys[0];
         shot.pendingKeys = shot.pendingKeys.slice(1);
-        const win = shot.popoutWindow;
+        const win = shot.popoutWindow || shot;
         const codes = { Tab: Qt.Key_Tab, Backtab: Qt.Key_Backtab, Left: Qt.Key_Left,
-                        Right: Qt.Key_Right, Space: Qt.Key_Space, Return: Qt.Key_Return,
+                        Right: Qt.Key_Right, Up: Qt.Key_Up, Down: Qt.Key_Down,
+                        Space: Qt.Key_Space, Return: Qt.Key_Return,
                         Escape: Qt.Key_Escape };
         if (name === "Saving" || name === "Saved") {
             shot.keyHost.configSaving = name === "Saving";
+        } else if (name === "Copy") {
+            shot.keyEvents.keyClick(Qt.Key_C, Qt.ControlModifier, 0);
         } else if (name === "ClickNext") {
             const target = win.activeFocusItem.nextItemInFocusChain(true);
             console.log("clicked " + shot.focusLabel(target));
@@ -435,14 +440,17 @@ Window {
     // ---------------------------------------------------------------------
     Timer {
         interval: 1500
-        running: shot.settings
+        running: shot.settings || shot.argValue("keys", "").length > 0
         repeat: false
         onTriggered: shot.pressKeys()
     }
 
     function grabTarget() {
-        if (shot.keyHost)
+        if (shot.keyHost) {
             console.log("settingsDrawerOpen " + shot.keyHost.settingsDrawerOpen);
+            console.log("costDrawerOpen " + shot.keyHost.costDrawerOpen);
+            console.log("costGraphMode " + shot.keyHost.costGraphMode);
+        }
         const target = shot.hosted ? shot.popoutItem : backdrop;
         if (!target) {
             console.error("nothing to grab for component=" + shot.componentName);
@@ -467,10 +475,10 @@ Window {
         }
     }
 
-    // A Settings run grabs from settleTimer, after its keys.
+    // A Settings or keys= run grabs from settleTimer, after its keys.
     Timer {
         interval: 2500
-        running: shot.walk.length === 0 && !shot.settings
+        running: shot.walk.length === 0 && !shot.settings && shot.argValue("keys", "").length === 0
         repeat: false
         onTriggered: shot.grabTarget()
     }

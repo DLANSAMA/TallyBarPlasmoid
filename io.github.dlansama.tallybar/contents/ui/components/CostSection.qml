@@ -17,17 +17,33 @@ Item {
     readonly property string estimateNote: costSection.estimatedOutputTokens > 0
         ? i18n("Includes about %1 estimated output tokens: some subagent messages were logged without their final usage.", Fmt.compactCount(costSection.estimatedOutputTokens))
         : ""
+    // The window shown when keyboard-focused (defaults to "30d"; Up/Down cycles while focused).
+    property string focusedWindow: "30d"
+
+    function cycleFocusedWindow(delta) {
+        const order = weekText.visible ? ["today", "7d", "30d"] : ["today", "30d"];
+        const idx = order.indexOf(costSection.focusedWindow);
+        const next = ((idx < 0 ? order.length - 1 : idx) + delta + order.length) % order.length;
+        costSection.focusedWindow = order[next];
+    }
+
     // The window whose line the pointer is on: "today", "7d", or "30d" (the breakdown line
-    // under the 30-day line belongs to it); "" over the title.
+    // under the 30-day line belongs to it); "" over the title. Defaults to focusedWindow
+    // ("30d" initially) when keyboard-focused.
     readonly property string hoverWindow: {
-        if (!costMouse.containsMouse || !costSection.hasRealCost)
+        if (!costSection.hasRealCost)
             return "";
-        const y = costMouse.mouseY;
-        if (y >= monthText.y - 3)
-            return "30d";
-        if (weekText.visible && y >= weekText.y - 3)
-            return "7d";
-        return y >= todayText.y - 3 ? "today" : "";
+        if (costMouse.containsMouse) {
+            const y = costMouse.mouseY;
+            if (y >= monthText.y - 3)
+                return "30d";
+            if (weekText.visible && y >= weekText.y - 3)
+                return "7d";
+            return y >= todayText.y - 3 ? "today" : "";
+        }
+        if (costMouse.keyboardFocused)
+            return costSection.focusedWindow;
+        return "";
     }
     // Hovering a line shows that window by type (hover only, so the height never changes);
     // the estimate note rides with the 30-day figures it is part of.
@@ -114,8 +130,12 @@ Item {
         }
     }
 
-    MouseArea {
+    ActivateArea {
         id: costMouse
+        keyNavHost: root
+        stepRow: false
+        ringRadius: 6
+        ringColor: root.accentColor()
         Accessible.role: Accessible.Button
         Accessible.name: i18n("Cost details")
         Accessible.description: i18n("Toggle the cost graph drawer")
@@ -123,15 +143,20 @@ Item {
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
         hoverEnabled: true
-        activeFocusOnTab: true
-        onClicked: {
-            root.toggleCostPopout();
+        onActivated: root.toggleCostPopout()
+        onKeyboardFocusedChanged: {
+            if (!keyboardFocused)
+                costSection.focusedWindow = "30d";
         }
-        Keys.onPressed: (event) => {
-            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                event.accepted = true;
-                root.toggleCostPopout();
-            }
+        Keys.onUpPressed: (event) => {
+            costMouse.noteKeyboard(true);
+            costSection.cycleFocusedWindow(-1);
+            event.accepted = true;
+        }
+        Keys.onDownPressed: (event) => {
+            costMouse.noteKeyboard(true);
+            costSection.cycleFocusedWindow(1);
+            event.accepted = true;
         }
     }
 
@@ -141,16 +166,7 @@ Item {
         y: costSection.tipY
         delay: 450
         text: costSection.tipText
-        visible: costMouse.containsMouse && costSection.tipText.length > 0
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        radius: 6
-        color: "transparent"
-        border.width: 2
-        border.color: root.accentColor()
-        visible: costMouse.activeFocus
+        visible: (costMouse.containsMouse || costMouse.keyboardFocused) && costSection.tipText.length > 0
     }
 
     Text {

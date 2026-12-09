@@ -38,8 +38,12 @@ Item {
     property bool hostExpanded: true
     property bool costDrawerOpen: false
     property bool settingsDrawerOpen: false
-    // The item that had keyboard focus when Settings opened; SettingsPopout refocuses it on close.
+    // The item that had keyboard focus when Settings or Cost opened; the popout refocuses it on close.
     property Item settingsOpener: null
+    property Item costOpener: null
+    // False until a key is used in the main popup: ActivateArea hides its focus ring and
+    // focus tooltips after mouse clicks so they don't linger on clicked controls.
+    property bool keyNavigating: false
     // Set by the host (the panel's right-click "Settings" action) to ask for the Settings view;
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
@@ -936,8 +940,11 @@ Item {
         }
         root.settingsDrawerOpen = false;  // the two flyouts are mutually exclusive
         // Always (re)open on the Week tab — Day/Month are opt-in each time.
-        if (!root.costDrawerOpen)
+        if (!root.costDrawerOpen) {
+            const win = root.Window.window;
+            root.costOpener = win ? win.activeFocusItem : null;
             root.costGraphMode = "week";
+        }
         root.costDrawerOpen = !root.costDrawerOpen;
     }
 
@@ -1237,6 +1244,7 @@ Item {
     onSelectedProviderChanged: root.costDrawerOpen = false
     onVisibleChanged: {
         if (!root.visible) {
+            root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
         }
@@ -1245,6 +1253,7 @@ Item {
     onHostExpandedChanged: {
         root.openRequestedSettings();
         if (!root.hostExpanded) {
+            root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
         }
@@ -1454,6 +1463,11 @@ Item {
     // The token-usage graph is a SEPARATE floating window beside the widget (see
     // costPopout below), so the widget keeps its normal size when it opens.
     readonly property bool drawerExpanded: root.costDrawerOpen && root.hasCostSection()
+
+    focus: true
+    Keys.onPressed: (event) => {
+        root.keyNavigating = true;
+    }
 
     implicitWidth: root.contentWidth
     implicitHeight: root.popupFitHeight

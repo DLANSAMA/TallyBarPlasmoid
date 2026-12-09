@@ -7,6 +7,7 @@
 import QtQuick
 import QtQuick.Layouts
 import org.kde.plasma.core as PlasmaCore
+import "components"
 import "lib/format.js" as Fmt
 
 PlasmaCore.PopupPlasmaWindow {
@@ -28,11 +29,35 @@ PlasmaCore.PopupPlasmaWindow {
     // starts false, so binding visible here can't flash before placement.
     visible: root.drawerExpanded
 
+    // False until a key is used in this window: ActivateArea hides its focus ring until then,
+    // so the control focused on open doesn't look like a selected tab to a mouse user.
+    property bool keyNavigating: false
+
     // Close when the popout loses focus (click on the body/elsewhere) so it
     // behaves like a normal flyout. costDrawerOpen is the single source of truth.
     onActiveChanged: {
         if (!active)
             root.costDrawerOpen = false;
+    }
+
+    onVisibleChanged: {
+        if (visible) {
+            costPopout.keyNavigating = false;
+            Qt.callLater(costPopout.focusFirstControl);
+        } else {
+            // Hand focus back to the control that opened CostPopout (CostSection when
+            // opened from the keyboard) so the next Tab continues from there.
+            const opener = root.costOpener;
+            root.costOpener = null;
+            if (opener)
+                opener.forceActiveFocus(Qt.OtherFocusReason);
+        }
+    }
+
+    function focusFirstControl() {
+        const first = closeCostDrawerMouse.nextItemInFocusChain(true);
+        if (costPopout.visible && first && first !== closeCostDrawerMouse)
+            first.forceActiveFocus(Qt.TabFocusReason);
     }
 
     mainItem: Item {
@@ -115,8 +140,9 @@ PlasmaCore.PopupPlasmaWindow {
                     verticalAlignment: Text.AlignVCenter
                     text: "×"
 
-                    MouseArea {
+                    ActivateArea {
                         id: closeCostDrawerMouse
+                        ringRadius: 5
                         Accessible.role: Accessible.Button
                         Accessible.name: i18n("Close token usage")
                         Accessible.description: i18n("Close the token usage graph")
@@ -124,7 +150,7 @@ PlasmaCore.PopupPlasmaWindow {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         hoverEnabled: true
-                        onClicked: root.costDrawerOpen = false
+                        onActivated: root.costDrawerOpen = false
                     }
 
                 }
@@ -176,16 +202,18 @@ PlasmaCore.PopupPlasmaWindow {
                                     text: modelData.label
                                 }
 
-                                MouseArea {
+                                ActivateArea {
                                     id: graphModeMouse
+                                    ringRadius: 7
                                     Accessible.role: Accessible.Button
                                     Accessible.name: modelData.label
                                     Accessible.description: i18n("Show %1 token usage", modelData.label)
+                                    Accessible.checked: parent.selected
 
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
                                     hoverEnabled: true
-                                    onClicked: root.costGraphMode = modelData.mode
+                                    onActivated: root.costGraphMode = modelData.mode
                                 }
 
                                 Behavior on color {
@@ -354,8 +382,9 @@ epsilon: 0.01
                                     text: String(modelData.day || "").slice(0, 3)
                                 }
 
-                                MouseArea {
+                                ActivateArea {
                                     id: weekBarMouse
+                                    ringRadius: 4
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
@@ -365,8 +394,10 @@ epsilon: 0.01
                                     function tipKey() {
                                         return "w:" + String(dayColumn.modelData.date);
                                     }
-                                    function updateTip() {
-                                        const p = mapToItem(chartArea, mouseX, mouseY);
+                                    function updateTip(useCenter) {
+                                        const p = useCenter
+                                            ? mapToItem(chartArea, width / 2, height / 2)
+                                            : mapToItem(chartArea, mouseX, mouseY);
                                         chartArea.tipX = p.x;
                                         chartArea.tipY = p.y;
                                         const base = root.weekDayTooltipText(dayColumn.modelData);
@@ -376,22 +407,39 @@ epsilon: 0.01
                                         if (chartArea.tipShown)
                                             chartArea.tipText = chartArea.pendingTip;
                                     }
-                                    onEntered: { chartArea.hoverKey = tipKey(); chartArea.expandedKey = ""; updateTip(); chartTipHideTimer.stop(); chartTipTimer.restart(); }
-                                    onPositionChanged: updateTip()
+                                    onEntered: { chartArea.hoverKey = tipKey(); chartArea.expandedKey = ""; updateTip(false); chartTipHideTimer.stop(); chartTipTimer.restart(); }
+                                    onPositionChanged: updateTip(false)
                                     onExited: { if (chartArea.hoverKey !== tipKey()) return; chartArea.hoverKey = ""; chartArea.expandedKey = ""; chartTipTimer.stop(); chartTipHideTimer.restart(); }
-                                    onClicked: (mouse) => {
-                                        if (mouse.button === Qt.RightButton) {
-                                            // Copy the full breakdown (date + total + per-model rows).
-                                            const base = root.weekDayTooltipText(dayColumn.modelData);
-                                            tokenCard.copyBucketText(root.withModelLines(base, dayColumn.modelData, i18n("Daily total")));
-                                            return;
+                                    onKeyboardFocusedChanged: {
+                                        if (keyboardFocused) {
+                                            chartArea.hoverKey = tipKey();
+                                            chartArea.expandedKey = "";
+                                            updateTip(true);
+                                            chartTipHideTimer.stop();
+                                            chartTipTimer.stop();
+                                            chartArea.tipText = chartArea.pendingTip;
+                                            chartArea.tipShown = chartArea.pendingTip.length > 0;
+                                        } else if (chartArea.hoverKey === tipKey() && !containsMouse) {
+                                            chartArea.hoverKey = "";
+                                            chartArea.expandedKey = "";
+                                            chartTipTimer.stop();
+                                            chartTipHideTimer.restart();
                                         }
+                                    }
+                                    onActivated: {
+                                        chartArea.hoverKey = tipKey();
                                         chartArea.expandedKey = (chartArea.expandedKey === tipKey()) ? "" : tipKey();
-                                        updateTip();
-                                        // Reveal immediately on click — no 700ms hover-rest wait.
+                                        updateTip(keyboardFocused);
+                                        // Reveal immediately on click or Space/Enter — no 700ms hover-rest wait.
                                         chartTipTimer.stop();
+                                        chartTipHideTimer.stop();
                                         chartArea.tipText = chartArea.pendingTip;
                                         chartArea.tipShown = chartArea.pendingTip.length > 0;
+                                    }
+                                    onCopyRequested: {
+                                        // Copy the full breakdown (date + total + per-model rows).
+                                        const base = root.weekDayTooltipText(dayColumn.modelData);
+                                        tokenCard.copyBucketText(root.withModelLines(base, dayColumn.modelData, i18n("Daily total")));
                                     }
                                 }
 
@@ -479,8 +527,9 @@ epsilon: 0.01
                                     text: hourColumn.tick ? String(modelData.label || "") : ""
                                 }
 
-                                MouseArea {
+                                ActivateArea {
                                     id: hourBarMouse
+                                    ringRadius: 3
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
@@ -490,8 +539,10 @@ epsilon: 0.01
                                     function tipKey() {
                                         return "h:" + String(hourColumn.modelData.hour);
                                     }
-                                    function updateTip() {
-                                        const p = mapToItem(chartArea, mouseX, mouseY);
+                                    function updateTip(useCenter) {
+                                        const p = useCenter
+                                            ? mapToItem(chartArea, width / 2, height / 2)
+                                            : mapToItem(chartArea, mouseX, mouseY);
                                         chartArea.tipX = p.x;
                                         chartArea.tipY = p.y;
                                         const base = root.hourTooltipText(hourColumn.modelData);
@@ -501,21 +552,38 @@ epsilon: 0.01
                                         if (chartArea.tipShown)
                                             chartArea.tipText = chartArea.pendingTip;
                                     }
-                                    onEntered: { chartArea.hoverKey = tipKey(); chartArea.expandedKey = ""; updateTip(); chartTipHideTimer.stop(); chartTipTimer.restart(); }
-                                    onPositionChanged: updateTip()
+                                    onEntered: { chartArea.hoverKey = tipKey(); chartArea.expandedKey = ""; updateTip(false); chartTipHideTimer.stop(); chartTipTimer.restart(); }
+                                    onPositionChanged: updateTip(false)
                                     onExited: { if (chartArea.hoverKey !== tipKey()) return; chartArea.hoverKey = ""; chartArea.expandedKey = ""; chartTipTimer.stop(); chartTipHideTimer.restart(); }
-                                    onClicked: (mouse) => {
-                                        if (mouse.button === Qt.RightButton) {
-                                            const base = root.hourTooltipText(hourColumn.modelData);
-                                            tokenCard.copyBucketText(root.withModelLines(base, hourColumn.modelData, i18n("Hourly total")));
-                                            return;
+                                    onKeyboardFocusedChanged: {
+                                        if (keyboardFocused) {
+                                            chartArea.hoverKey = tipKey();
+                                            chartArea.expandedKey = "";
+                                            updateTip(true);
+                                            chartTipHideTimer.stop();
+                                            chartTipTimer.stop();
+                                            chartArea.tipText = chartArea.pendingTip;
+                                            chartArea.tipShown = chartArea.pendingTip.length > 0;
+                                        } else if (chartArea.hoverKey === tipKey() && !containsMouse) {
+                                            chartArea.hoverKey = "";
+                                            chartArea.expandedKey = "";
+                                            chartTipTimer.stop();
+                                            chartTipHideTimer.restart();
                                         }
+                                    }
+                                    onActivated: {
+                                        chartArea.hoverKey = tipKey();
                                         chartArea.expandedKey = (chartArea.expandedKey === tipKey()) ? "" : tipKey();
-                                        updateTip();
-                                        // Reveal immediately on click — no 700ms hover-rest wait.
+                                        updateTip(keyboardFocused);
+                                        // Reveal immediately on click or Space/Enter — no 700ms hover-rest wait.
                                         chartTipTimer.stop();
+                                        chartTipHideTimer.stop();
                                         chartArea.tipText = chartArea.pendingTip;
                                         chartArea.tipShown = chartArea.pendingTip.length > 0;
+                                    }
+                                    onCopyRequested: {
+                                        const base = root.hourTooltipText(hourColumn.modelData);
+                                        tokenCard.copyBucketText(root.withModelLines(base, hourColumn.modelData, i18n("Hourly total")));
                                     }
                                 }
 
@@ -577,12 +645,16 @@ epsilon: 0.01
                                         // (transparent colour) — the bump can't reveal them.
                                         opacity: Math.min(1, root.monthCellOpacity(modelData) + (monthCellMouse.containsMouse && modelData.inMonth === true ? 0.12 : 0))
 
-                                        MouseArea {
+                                        ActivateArea {
                                             id: monthCellMouse
+                                            ringRadius: 3
+                                            gridColumns: 7
                                             anchors.fill: parent
+                                            enabled: Boolean(modelData && modelData.inMonth === true)
+                                            activeFocusOnTab: Boolean(modelData && modelData.inMonth === true)
                                             hoverEnabled: true
                                             // Only the real month days are clickable; blank padding
-                                            // cells keep the arrow cursor.
+                                            // cells keep the arrow cursor and are skipped by Tab/arrows.
                                             cursorShape: (modelData && modelData.inMonth === true) ? Qt.PointingHandCursor : Qt.ArrowCursor
                                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                                             Accessible.role: Accessible.Button
@@ -590,8 +662,10 @@ epsilon: 0.01
                                             function tipKey() {
                                                 return "m:" + String(modelData.date);
                                             }
-                                            function updateTip() {
-                                                const p = mapToItem(chartArea, mouseX, mouseY);
+                                            function updateTip(useCenter) {
+                                                const p = useCenter
+                                                    ? mapToItem(chartArea, width / 2, height / 2)
+                                                    : mapToItem(chartArea, mouseX, mouseY);
                                                 chartArea.tipX = p.x;
                                                 chartArea.tipY = p.y;
                                                 const base = root.monthCellTooltipText(modelData);
@@ -601,22 +675,39 @@ epsilon: 0.01
                                                 if (chartArea.tipShown)
                                                     chartArea.tipText = chartArea.pendingTip;
                                             }
-                                            onEntered: { chartArea.hoverKey = tipKey(); chartArea.expandedKey = ""; updateTip(); chartTipHideTimer.stop(); chartTipTimer.restart(); }
-                                            onPositionChanged: updateTip()
+                                            onEntered: { chartArea.hoverKey = tipKey(); chartArea.expandedKey = ""; updateTip(false); chartTipHideTimer.stop(); chartTipTimer.restart(); }
+                                            onPositionChanged: updateTip(false)
                                             onExited: { if (chartArea.hoverKey !== tipKey()) return; chartArea.hoverKey = ""; chartArea.expandedKey = ""; chartTipTimer.stop(); chartTipHideTimer.restart(); }
-                                            onClicked: (mouse) => {
-                                                if (mouse.button === Qt.RightButton) {
-                                                    const base = root.monthCellTooltipText(modelData);
-                                                    if (base)
-                                                        tokenCard.copyBucketText(root.withModelLines(base, modelData, i18n("Daily total")));
-                                                    return;
+                                            onKeyboardFocusedChanged: {
+                                                if (keyboardFocused) {
+                                                    chartArea.hoverKey = tipKey();
+                                                    chartArea.expandedKey = "";
+                                                    updateTip(true);
+                                                    chartTipHideTimer.stop();
+                                                    chartTipTimer.stop();
+                                                    chartArea.tipText = chartArea.pendingTip;
+                                                    chartArea.tipShown = chartArea.pendingTip.length > 0;
+                                                } else if (chartArea.hoverKey === tipKey() && !containsMouse) {
+                                                    chartArea.hoverKey = "";
+                                                    chartArea.expandedKey = "";
+                                                    chartTipTimer.stop();
+                                                    chartTipHideTimer.restart();
                                                 }
+                                            }
+                                            onActivated: {
+                                                chartArea.hoverKey = tipKey();
                                                 chartArea.expandedKey = (chartArea.expandedKey === tipKey()) ? "" : tipKey();
-                                                updateTip();
-                                                // Reveal immediately on click — no 700ms hover-rest wait.
+                                                updateTip(keyboardFocused);
+                                                // Reveal immediately on click or Space/Enter — no 700ms hover-rest wait.
                                                 chartTipTimer.stop();
+                                                chartTipHideTimer.stop();
                                                 chartArea.tipText = chartArea.pendingTip;
                                                 chartArea.tipShown = chartArea.pendingTip.length > 0;
+                                            }
+                                            onCopyRequested: {
+                                                const base = root.monthCellTooltipText(modelData);
+                                                if (base)
+                                                    tokenCard.copyBucketText(root.withModelLines(base, modelData, i18n("Daily total")));
                                             }
                                         }
                                     }

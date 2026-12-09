@@ -106,7 +106,7 @@ ColumnLayout {
                         parent: quickAction
                         delay: 450
                         text: quickAction.modelData.label
-                        visible: quickActionMouse.containsMouse
+                        visible: quickActionMouse.containsMouse || quickActionMouse.keyboardFocused
                     }
 
                     Rectangle {
@@ -131,8 +131,11 @@ ColumnLayout {
                         color: quickActionMouse.containsMouse ? root.accentColor() : root.primaryTextColor(0.78)
                     }
 
-                    MouseArea {
+                    ActivateArea {
                         id: quickActionMouse
+                        keyNavHost: root
+                        ringRadius: 8
+                        ringColor: root.accentColor()
                         Accessible.role: Accessible.Button
                         Accessible.name: modelData.label
                         Accessible.description: i18n("Execute quick action: %1", modelData.label)
@@ -140,25 +143,7 @@ ColumnLayout {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         hoverEnabled: true
-                        activeFocusOnTab: true
-                        onClicked: {
-                            root.triggerAction(quickAction.modelData);
-                        }
-                        Keys.onPressed: (event) => {
-                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                                event.accepted = true;
-                                root.triggerAction(quickAction.modelData);
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 8
-                        color: "transparent"
-                        border.width: 2
-                        border.color: root.accentColor()
-                        visible: quickActionMouse.activeFocus
+                        onActivated: root.triggerAction(quickAction.modelData)
                     }
                 }
             }
@@ -227,36 +212,22 @@ ColumnLayout {
                 }
             }
 
-            MouseArea {
+            ActivateArea {
                 id: actionMouse
+                keyNavHost: root
+                stepRow: false
+                ringRadius: 5
+                ringColor: root.accentColor()
                 Accessible.role: Accessible.Button
                 Accessible.name: actionRow.modelData.label
                 Accessible.description: i18n("Activate %1", actionRow.modelData.label)
 
                 anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                activeFocusOnTab: true
-                onClicked: (mouse) => {
-                    root.triggerAction(actionRow.modelData);
-                }
-                Keys.onPressed: (event) => {
-                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                        event.accepted = true;
-                        root.triggerAction(actionRow.modelData);
-                    }
-                }
-            }
-
-            Rectangle {
-                anchors.fill: parent
                 anchors.leftMargin: -2
                 anchors.rightMargin: -2
-                radius: 5
-                color: "transparent"
-                border.width: 2
-                border.color: root.accentColor()
-                visible: actionMouse.activeFocus
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onActivated: root.triggerAction(actionRow.modelData)
             }
         }
     }

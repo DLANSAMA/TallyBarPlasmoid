@@ -46,7 +46,7 @@ Item {
                     text: root.providerMuted(providerTab.providerKey)
                         ? i18n("Muted — alerts off")
                         : root.tabStatusMessage(providerTab.providerKey)
-                    visible: tabMouse.containsMouse
+                    visible: (tabMouse.containsMouse || tabMouse.keyboardFocused)
                         && (root.tabStatusBad(providerTab.providerKey) || root.providerMuted(providerTab.providerKey))
                 }
 
@@ -162,36 +162,23 @@ Item {
                     color: root.mutedTextColor(0.7)
                 }
 
-                MouseArea {
+                ActivateArea {
                     id: tabMouse
+                    keyNavHost: root
+                    ringRadius: tabSurface.radius
+                    ringColor: root.accentColor()
                     Accessible.role: Accessible.Button
                     Accessible.name: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
                     Accessible.description: i18n("Switch to the %1 provider tab", root.tabLabel(providerTab.providerKey))
+                    Accessible.checked: providerTab.selected
 
-                    anchors.fill: parent
+                    anchors.fill: tabSurface
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    activeFocusOnTab: true
-                    onClicked: (mouse) => {
+                    onActivated: {
                         root.costDrawerOpen = false;
                         root.providerRequested(providerTab.providerKey);
                     }
-                    Keys.onPressed: (event) => {
-                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                            event.accepted = true;
-                            root.costDrawerOpen = false;
-                            root.providerRequested(providerTab.providerKey);
-                        }
-                    }
-                }
-
-                Rectangle {
-                    anchors.fill: tabSurface
-                    radius: tabSurface.radius
-                    color: "transparent"
-                    border.width: 2
-                    border.color: root.accentColor()
-                    visible: tabMouse.activeFocus
                 }
             }
         }

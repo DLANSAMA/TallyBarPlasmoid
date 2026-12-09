@@ -278,3 +278,96 @@ def test_a_mouse_click_moves_focus_to_the_clicked_control(tmp_path):
 def test_activate_area_takes_focus_on_press():
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "area.forceActiveFocus(Qt.MouseFocusReason)" in area
+
+
+def test_activate_area_exposes_extended_keyboard_controls():
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    assert "property bool stepRow: true" in area
+    assert "property int gridColumns: 0" in area
+    assert "readonly property bool keyboardFocused:" in area
+    assert "signal copyRequested()" in area
+    assert "Qt.ControlModifier" in area and "Qt.Key_C" in area
+    assert "Qt.Key_Up" in area and "Qt.Key_Down" in area
+
+
+@pytest.mark.parametrize("rel_path,min_controls", [
+    ("CostPopout.qml", 5),
+    ("components/EmptyStateSection.qml", 3),
+    ("components/ProviderTabBar.qml", 1),
+    ("components/ActionFooter.qml", 2),
+    ("components/CostSection.qml", 1),
+])
+def test_every_audited_control_uses_activate_area_with_accessibility(rel_path, min_controls):
+    # Static, so it runs in CI without QtQuick.
+    src = (UI / rel_path).read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", src), f"bare MouseArea remains in {rel_path}"
+    assert src.count("ActivateArea {") >= min_controls, f"expected >= {min_controls} ActivateArea in {rel_path}"
+    # Every ActivateArea block must declare Accessible.role and Accessible.name.
+    for m in re.finditer(r"\bActivateArea\s*\{", src):
+        depth, i = 1, m.end()
+        while i < len(src) and depth:
+            depth += {"{": 1, "}": -1}.get(src[i], 0)
+            i += 1
+        body = src[m.end():i - 1]
+        assert "Accessible.role:" in body and "Accessible.name:" in body, (
+            f"ActivateArea missing Accessible.role/name in {rel_path}"
+        )
+
+
+def test_cost_popout_focus_lifecycle_and_checked_tabs():
+    popout = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "property Item costOpener: null" in full
+    assert "root.costOpener = win ? win.activeFocusItem : null" in full
+    assert "property bool keyNavigating: false" in full
+    assert "property bool keyNavigating: false" in popout
+    assert "Qt.callLater(costPopout.focusFirstControl)" in popout
+    assert "const opener = root.costOpener;" in popout
+    assert "Accessible.checked: parent.selected" in popout
+    assert "gridColumns: 7" in popout
+    assert "enabled: Boolean(modelData && modelData.inMonth === true)" in popout
+    assert "activeFocusOnTab: Boolean(modelData && modelData.inMonth === true)" in popout
+    assert "onCopyRequested:" in popout
+    assert "if (chartArea.hoverKey !== tipKey()) return;" in popout
+
+
+def test_empty_state_and_popup_components_keyboard_contracts():
+    empty = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    assert "HoverHandler" not in empty and "TapHandler" not in empty
+    assert "activeFocusOnTab: emptyStateText.isLink" in empty
+    assert "enabled: emptyStateText.isLink" in empty
+    assert "emptyStateLinkArea.keyboardFocused" in empty
+
+    tabs = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    assert "Accessible.checked: providerTab.selected" in tabs
+    assert "tabMouse.containsMouse || tabMouse.keyboardFocused" in tabs
+
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    assert "quickActionMouse.containsMouse || quickActionMouse.keyboardFocused" in footer
+
+    cost = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
+    assert 'property string focusedWindow: "30d"' in cost
+    assert "costMouse.containsMouse || costMouse.keyboardFocused" in cost
+    assert "Keys.onUpPressed" in cost and "Keys.onDownPressed" in cost
+
+
+def test_cost_popout_keyboard_switches_mode_and_steps_buckets(tmp_path):
+    # Opening focuses Day tab; Right lands on Week, Right lands on Month, Space switches to month.
+    _, err = _render(tmp_path, "cost-keys", "component=CostPopout", "graphMode=week",
+                     "keys=Right,Right,Space,Tab,Right,Space,Copy", strict=True)
+    assert "costGraphMode month" in err, err[-600:]
+
+
+def test_cost_popout_escape_closes_the_flyout(tmp_path):
+    qml6 = shutil.which("qml6")
+    if qml6 is None or os.environ.get("CI"):
+        pytest.skip("qml6/QtQuick not available; offscreen render test skipped")
+    out = tmp_path / "cost-esc.png"
+    proc = subprocess.run([qml6, "tools/preview/screenshot.qml", "--", f"today={SHOT_DAY}",
+                           "component=CostPopout", "keys=Tab,Escape", f"out={out}"],
+                          cwd=REPO, env=dict(os.environ, **SHOT_ENV), capture_output=True, text=True, timeout=120)
+    if re.search(r"Could not load the Qt platform plugin|module \"QtTest\" is not installed", proc.stderr):
+        pytest.skip(f"offscreen render unavailable here: {proc.stderr[-200:]}")
+    assert "costDrawerOpen false" in proc.stderr, proc.stderr[-600:]
+    assert not out.exists()
+
