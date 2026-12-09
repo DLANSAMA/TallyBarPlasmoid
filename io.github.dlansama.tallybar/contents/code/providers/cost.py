@@ -765,12 +765,13 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                     for idx, blob in chunk_rows:
                         if not isinstance(blob, (bytes, bytearray)):
                             continue
+                        raw = bytes(blob)
                         # A steps row can repeat one request's usage record (field 9 plus an
                         # exact copy at 28.2); dedupe first so it counts once and stays one call.
-                        found = _dedupe_usage_records(_pb_find_usage(bytes(blob)))
+                        found = _dedupe_usage_records(_pb_find_usage(raw))
                         if not found:
                             continue
-                        step_secs = _pb_step_secs(bytes(blob))
+                        step_secs = _pb_step_secs(raw)
                         row_date = (_local_iso(step_secs) if step_secs else None) or steps_date
                         if row_date < cutoff:
                             if isinstance(idx, int):
@@ -839,19 +840,20 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                     for idx, blob in chunk_rows:
                         if not isinstance(blob, (bytes, bytearray)):
                             continue
-                        gens = _pb_generations(bytes(blob))
+                        raw = bytes(blob)
+                        all_gens = _pb_generations(raw, require_timestamp=False)
+                        gens = [g for g in all_gens if g["secs"] is not None]
                         if not gens:
-                            # Undated blob. Prefer the same structural read without the
+                            # Undated blob. Reuse the structural read without the
                             # timestamp requirement (field-4 records only, marker 26 — the
                             # 24-records here duplicate the steps scan). Only an unknown layout
                             # falls to the recursive scan, which sees every record TWICE (field 4
                             # + its field-17.2 copy), so exact duplicates are dropped first.
-                            undated = [g for g in _pb_generations(bytes(blob), require_timestamp=False)
-                                       if g.get("mk") == 26]
+                            undated = [g for g in all_gens if g.get("mk") == 26]
                             if undated:
                                 found = [{1: g["me"], 2: g["u"], 3: g["o"], 5: g["c"]} for g in undated]
                             else:
-                                found = _dedupe_usage_records(_pb_find_usage(bytes(blob), marker=26))
+                                found = _dedupe_usage_records(_pb_find_usage(raw, marker=26))
                             if not found:
                                 continue
                             # today_iso for a stem that already has "@" entries (genuinely new
