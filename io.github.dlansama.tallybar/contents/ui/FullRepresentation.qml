@@ -212,6 +212,10 @@ Item {
         return root.providerData().accentColor || Fmt.providerAccent(root.selectedProvider);
     }
 
+    function accentTextColor() {
+        return Fmt.accentTextColor(root.accentColor());
+    }
+
     function tabAccentColor(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         const p = providers[providerKey] || {};
@@ -276,7 +280,9 @@ Item {
     }
 
     function mutedTextColor(alpha) {
-        return Qt.rgba(0.86, 0.9, 1, alpha);
+        // 0.55 alpha floor keeps muted text >= 4.5:1 on #232629, #1c1c1e, and #141416.
+        const a = Number(alpha);
+        return Qt.rgba(0.86, 0.9, 1, isFinite(a) ? Math.max(0.55, a) : 0.55);
     }
 
     function separatorColor(alpha) {

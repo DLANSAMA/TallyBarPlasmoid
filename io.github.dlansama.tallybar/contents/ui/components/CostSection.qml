@@ -85,7 +85,7 @@ Item {
         anchors.leftMargin: 7
         anchors.baseline: costTitle.baseline
         visible: text.length > 0
-        color: root.mutedTextColor(0.45)
+        color: root.mutedTextColor(0.55)
         elide: Text.ElideRight
         font.family: root.uiFont
         font.pixelSize: 11
@@ -224,7 +224,7 @@ Item {
         anchors.rightMargin: 8
         anchors.top: costTitle.bottom
         anchors.topMargin: costSection.hasBreakdown ? 89 : 69
-        color: root.mutedTextColor(0.5)
+        color: root.mutedTextColor(0.55)
         elide: Text.ElideRight
         font.family: root.uiFont
         font.pixelSize: 10

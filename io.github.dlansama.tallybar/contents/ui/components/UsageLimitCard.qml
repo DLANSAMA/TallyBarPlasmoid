@@ -80,7 +80,7 @@ Item {
         anchors.leftMargin: 7
         anchors.baseline: label.baseline
         visible: text.length > 0
-        color: (root && root.mutedTextColor) ? root.mutedTextColor(0.45) : "#888888"
+        color: (root && root.mutedTextColor) ? root.mutedTextColor(0.55) : "#888888"
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""
         font.pixelSize: 11

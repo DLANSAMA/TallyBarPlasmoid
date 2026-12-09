@@ -29,7 +29,7 @@ ColumnLayout {
 
         Layout.fillWidth: true
         Layout.fillHeight: true
-        color: isLink ? root.accentColor() : root.mutedTextColor(0.68)
+        color: isLink ? root.accentTextColor() : root.mutedTextColor(0.68)
         elide: emptyStateSection.compact ? Text.ElideRight : Text.ElideNone
         font.family: root.uiFont
         font.pixelSize: emptyStateSection.compact ? 12 : 13
