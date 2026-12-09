@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import functools
 import glob
 import json
 import os
@@ -578,6 +579,33 @@ def _is_loopback_https(url: str) -> bool:
     return parts.scheme == "https" and parts.hostname in ("127.0.0.1", "localhost")
 
 
+@functools.lru_cache(maxsize=1)
+def _loopback_ssl_context() -> ssl.SSLContext:
+    """Cached unverified TLS client context for loopback HTTPS without loading OS CA bundles."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+@functools.lru_cache(maxsize=1)
+def _verified_ssl_context() -> ssl.SSLContext:
+    """Cached default verifying TLS context for non-loopback HTTPS."""
+    context = ssl.create_default_context()
+    context.check_hostname = True
+    context.verify_mode = ssl.CERT_REQUIRED
+    return context
+
+
+def _local_ssl_context(url: str) -> ssl.SSLContext | None:
+    """Return a cached SSLContext keyed by URL security mode, or None for non-HTTPS URLs."""
+    if urllib.parse.urlsplit(url).scheme != "https":
+        return None
+    if _is_loopback_https(url):
+        return _loopback_ssl_context()
+    return _verified_ssl_context()
+
+
 def post_local_json(url: str, token: str, timeout: float) -> tuple[int, Any]:
     body = json.dumps(
         {
@@ -597,13 +625,7 @@ def post_local_json(url: str, token: str, timeout: float) -> tuple[int, Any]:
     if token:
         headers["X-Codeium-Csrf-Token"] = token
     request = urllib.request.Request(url, data=body, method="POST", headers=headers)
-    context = ssl.create_default_context()
-    if _is_loopback_https(url):
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
-    else:
-        context.check_hostname = True
-        context.verify_mode = ssl.CERT_REQUIRED
+    context = _local_ssl_context(url)
     with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
         text = response.read(2_000_000).decode("utf-8", errors="replace")
         return int(response.status), json.loads(text)
@@ -688,10 +710,7 @@ def _post_local_rpc(url: str, token: str, body: dict[str, Any], timeout: float) 
         method="POST",
         headers=headers,
     )
-    context = ssl.create_default_context()
-    if _is_loopback_https(url):
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
+    context = _local_ssl_context(url)
     with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
         text = response.read(16_000_000).decode("utf-8", errors="replace")
         return int(response.status), json.loads(text)
