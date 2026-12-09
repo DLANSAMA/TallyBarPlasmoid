@@ -808,7 +808,7 @@ Item {
         return root.costGraphMode === "month" ? i18n("%1 this month", total) : i18n("%1 this week", total);
     }
 
-    function monthCellOpacity(cell) {
+    function monthCellOpacity(cell, maxTokens) {
         if (!cell || cell.inMonth !== true)
             return 0;
 
@@ -816,7 +816,8 @@ Item {
         if (tokens <= 0)
             return 1;
 
-        const ratio = Math.max(0, Math.min(1, tokens / root.maxMonthTokens()));
+        const peak = (maxTokens !== undefined && maxTokens > 0) ? maxTokens : root.maxMonthTokens();
+        const ratio = Math.max(0, Math.min(1, tokens / peak));
         return root.usageOpacityFromRatio(ratio, 0.28, 0.92);
     }
 
