@@ -94,6 +94,8 @@ _STEPS_PRUNED = "stepsPruned"
 # compute_local_cost_summaries' map entry naming each provider whose summary raised:
 # {provider: "<ExceptionClass>: <message>"}. Present only when one did; not a provider.
 COST_SUMMARY_ERRORS_KEY = "_errors"
+# Dotted "<idx>.<gi>" suffix for dated/per-generation '@' keys in the Antigravity ledger.
+_AT_DOTTED_SUFFIX_RE = re.compile(r"\d+\.\d+")
 
 
 # ---------------------------------------------------------------------------
@@ -551,6 +553,17 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
 
         rpc_covered: set[str] = set()
         deferred: set[str] = set()
+        db_keys_by_stem: dict[str, list[str]] = {}
+        if rpc_usage:
+            for k in entries:
+                if ":" in k:
+                    stem, suffix = k.rsplit(":", 1)
+                    if suffix.isdigit():
+                        db_keys_by_stem.setdefault(stem, []).append(k)
+                if "@" in k:
+                    stem, suffix = k.rsplit("@", 1)
+                    if suffix.isdigit() or _AT_DOTTED_SUFFIX_RE.fullmatch(suffix):
+                        db_keys_by_stem.setdefault(stem, []).append(k)
         for cascade_id, records in rpc_usage.items():
             rpc_covered.add(cascade_id)
             # With neither an RPC nor a disk time, a generation is dated from the cascade's
@@ -562,13 +575,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
             # nothing double-counts. RPC counts per generation, disk per step, so never gate
             # this on a record-count comparison.
             # → tests/test_cli_usage.py::test_rpc_supersedes_legacy_db_entries
-            prefix_len = len(cascade_id) + 1
-            for key in [k for k in entries
-                        if (k.startswith(f"{cascade_id}:") or k.startswith(f"{cascade_id}@"))
-                        and (k[prefix_len:].isdigit()
-                             or (k.startswith(f"{cascade_id}@")
-                                 and re.fullmatch(r"\d+\.\d+", k[prefix_len:]))
-                             )]:
+            for key in db_keys_by_stem.pop(cascade_id, ()):
                 del entries[key]
                 changed = True
             for rec in records:
@@ -643,12 +650,24 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
         # rsplit, not split: keys are "<cascadeId>#<stepKey>" and stepKey never contains
         # '#', so the LAST '#' is always the real separator — rsplit recovers the full cascade id
         # even in the (pathological) case where a cascade id itself contains a '#'.
-        rpc_stems = rpc_covered | {k.rsplit("#", 1)[0] for k in entries if "#" in k}
-        # First-scan backdating gates, snapshotted once per run: a stem with NO prior entries
-        # of a shape is a backlog ingest, dated to the DB file mtime (stamping ``today``
-        # would inflate "Today"); once it has some, new records are genuinely new.
-        colon_stems = {k.rsplit(":", 1)[0] for k in entries if ":" in k}
-        at_stems = {k.rsplit("@", 1)[0] for k in entries if "@" in k}
+        # First-scan backdating gates (colon_stems, at_stems) are snapshotted once per run: a
+        # stem with NO prior entries of a shape is a backlog ingest, dated to the DB file mtime
+        # (stamping ``today`` would inflate "Today"); once it has some, new records are genuinely
+        # new. All post-RPC stem indexes are built in a single pass over ``entries``.
+        hash_keys_by_stem: dict[str, list[str]] = {}
+        colon_stems: set[str] = set()
+        at_stems: set[str] = set()
+        seen_gen_idx_by_stem: dict[str, set[str]] = {}
+        for k in entries:
+            if "#" in k:
+                hash_keys_by_stem.setdefault(k.rsplit("#", 1)[0], []).append(k)
+            if ":" in k:
+                colon_stems.add(k.rsplit(":", 1)[0])
+            if "@" in k:
+                at_stem, at_suffix = k.rsplit("@", 1)
+                at_stems.add(at_stem)
+                seen_gen_idx_by_stem.setdefault(at_stem, set()).add(at_suffix.split(".", 1)[0])
+        rpc_stems = rpc_covered | hash_keys_by_stem.keys()
         # Per-DB scan memo (additive ledger key, rides the .bak mirror): skip BOTH passes
         # for a DB whose content signature (_db_signature: main + -wal mtime_ns/size)
         # matches its last COMPLETE scan (rows that never create entries can't be skipped
@@ -693,7 +712,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                     # exact conversation, the RPC re-harvest purges ':' and takes the
                     # stem back — ownership follows liveness. The rescan dates each row by
                     # its own step timestamp, so the session keeps its real days.
-                    for key in [k for k in entries if k.startswith(f"{stem}#")]:
+                    for key in hash_keys_by_stem.pop(stem, ()):
                         del entries[key]
                         changed = True
                     # The ledger's ':' keys were purged when the RPC took over, so a
@@ -788,12 +807,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                 # file never re-stamps old generations as "today". Generations missing a timestamp
                 # fall back to DB file mtime (old pre-2.0 blobs, expected to be rare).
                 gnew_idx = []
-                stem_prefix = f"{stem}@"
-                seen_gen_idx = {
-                    k[len(stem_prefix):].split(".", 1)[0]
-                    for k in entries
-                    if k.startswith(stem_prefix)
-                }
+                seen_gen_idx = seen_gen_idx_by_stem.get(stem, set())
                 try:
                     gnew_idx = [i for (i,) in _read_rows(
                         db_path, "SELECT idx FROM gen_metadata WHERE data IS NOT NULL")
@@ -857,6 +871,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                                         "o": vd.get(USAGE_OUTPUT, 0),
                                         "me": vd.get(USAGE_MODEL, 0),
                                     }
+                                    seen_gen_idx_by_stem.setdefault(stem, set()).add(str(idx))
                                     changed = True
                             continue
                         # gi counts every dated generation, so keys stay stable; only
@@ -878,6 +893,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                                 "o": gen["o"],
                                 "me": gen["me"],
                             }
+                            seen_gen_idx_by_stem.setdefault(stem, set()).add(str(idx))
                             changed = True
 
                 # Both passes completed cleanly within budget -> memo this content state.
