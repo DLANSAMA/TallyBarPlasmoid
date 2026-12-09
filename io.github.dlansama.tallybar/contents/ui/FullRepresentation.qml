@@ -22,6 +22,7 @@ Item {
     property bool liveLoaded: false
     property bool configSaving: false
     property string configError: ""
+    property string notifyError: ""
 
     // The only config-save error surface ("Save failed" + tooltip) lives inside the
     // settingsPopout, which auto-closes on focus-out. A --set-config write completes
@@ -426,7 +427,7 @@ Item {
     function degradedText() {
         const d = root.telemetry && root.telemetry.diagnostics;
         if (!d)
-            return root.refreshFailedText();
+            return root.refreshFailedText() || root.notifyError;
         // A whole-refresh fatal, or a post-snapshot (cache/notify) failure, reprints STALE
         // cached data with ok:true — the most severe cases, surfaced first. Truncate to ~80
         // chars so a stack string can't overflow the one-line banner (no raw tracebacks).
@@ -461,6 +462,8 @@ Item {
             return i18n("Price list is %1 days old — costs use those rates", d.pricing_catalog_age_days);
         if (d.pricing_catalog === "built-in")
             return i18n("No downloaded price list — costs use built-in rates");
+        if (root.notifyError.length > 0)
+            return root.notifyError;
         // refresh_skipped === "screen-locked" is deliberately NOT a banner: it happens on
         // every unlock, and the banner's +32px chrome (popupChromeHeight) squeezes the
         // metrics body into a scrollbar. The paused state rides the "Updated…" subtitle
@@ -1131,16 +1134,22 @@ Item {
         return 30;
     }
 
+    function allAiRowHeight() {
+        if (!root.allAiTotals().has)
+            return 0;
+        return root.monthlyBudgetValue() > 0 ? 37 : 27;
+    }
+
     function actionFooterHeight() {
         const rows = root.systemActionRows();
         let height = 0;
         for (let i = 0; i < rows.length; ++i) {
             height += root.actionRowHeight(rows[i], i);
         }
-        // All-AI cross-provider total row (26) + its top separator (1), shown only when some
-        // provider has cost data; then 1px rule + quick-action strip (44) + 1px rule + system
-        // action rows (Quit).
-        const allAi = root.allAiTotals().has ? 27 : 0;
+        // All-AI cross-provider total row (27 without a budget, 37 with the 4 px budget
+        // progress bar), shown only when some provider has cost data; then 1px rule +
+        // quick-action strip (44) + 1px rule + system action rows (Quit).
+        const allAi = root.allAiRowHeight();
         return allAi + 1 + 44 + 1 + height;
     }
 

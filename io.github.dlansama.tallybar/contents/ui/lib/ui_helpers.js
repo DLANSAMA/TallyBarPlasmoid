@@ -112,9 +112,20 @@ function usageLimits(limits) {
 // transient timeout/api-error, which would flap the tray badge.
 const ATTENTION_STATUSES = ["missing-cookies", "missing-dependency", "unauthorized", "wallet-locked", "wallet-state-unknown"];
 
-// Whether the panel should raise NeedsAttention for this provider: an actionable status,
-// or a capacity window at >= 90%. Muted providers never do; extra-usage rows never count.
-function needsAttention(provider, muted) {
+// True when a monthly budget is configured (> 0) and month-to-date spend has reached
+// or exceeded it (100%+), matching backend._BUDGET_THRESHOLDS's overrun tier.
+function budgetOverrun(mtd, budget) {
+    const cap = Number(budget);
+    const spent = Number(mtd);
+    return isFinite(cap) && cap > 0 && isFinite(spent) && spent >= cap;
+}
+
+// Whether the panel should raise NeedsAttention: a cross-provider monthly budget overrun
+// (even when the selected provider tab is muted), or for an unmuted provider an actionable
+// status or a capacity window at >= 90%. Extra-usage rows never count.
+function needsAttention(provider, muted, isBudgetOverrun) {
+    if (isBudgetOverrun)
+        return true;
     if (muted || !provider)
         return false;
     if (ATTENTION_STATUSES.indexOf(String(provider.status || "")) >= 0)
@@ -363,6 +374,7 @@ if (typeof module !== 'undefined') {
         statusUrl: statusUrl,
         statusIsBad: statusIsBad,
         usageLimits: usageLimits,
+        budgetOverrun: budgetOverrun,
         needsAttention: needsAttention,
         escapeNotificationMarkup: escapeNotificationMarkup,
         normalizedCostLine: normalizedCostLine,

@@ -133,6 +133,22 @@ def test_usage_limits_drops_extra_usage_rows():
     assert [r["label"] for r in _run_js_fn("usageLimits", idle)] == ["Weekly"]
 
 
+@pytest.mark.parametrize("mtd, budget, expected", [
+    (0, 0, False),
+    (50, 0, False),
+    (50, -10, False),
+    (79.99, 100, False),
+    (99.99, 100, False),
+    (100, 100, True),
+    (108, 100, True),
+    (540, 500, True),
+    (None, 100, False),
+    (100, None, False),
+])
+def test_budget_overrun(mtd, budget, expected):
+    assert _run_js_fn("budgetOverrun", mtd, budget) is expected
+
+
 @pytest.mark.parametrize("provider, muted, expected", [
     ({"status": "ok", "limits": [{"percent": 95}]}, False, True),                         # capacity window
     ({"status": "ok", "limits": [{"percent": 50}, {"percent": 97, "isExtraUsage": True}]}, False, False),  # overage row ignored
@@ -146,6 +162,19 @@ def test_usage_limits_drops_extra_usage_rows():
 ])
 def test_needs_attention(provider, muted, expected):
     assert _run_js_fn("needsAttention", provider, muted) is expected
+
+
+@pytest.mark.parametrize("provider, muted, mtd, budget, expected", [
+    ({"status": "ok", "limits": [{"percent": 40}]}, False, 400, 500, False),             # below cap (80%)
+    ({"status": "ok", "limits": [{"percent": 40}]}, False, 500, 500, True),              # exact 100%
+    ({"status": "ok", "limits": [{"percent": 40}]}, False, 540, 500, True),              # overrun (108%)
+    ({"status": "ok", "limits": [{"percent": 40}]}, False, 540, 0, False),               # zero budget disables
+    ({"status": "ok", "limits": [{"percent": 40}]}, True, 540, 500, True),               # muted tab still raises on budget overrun
+    (None, True, 500, 500, True),                                                        # overrun even without selected provider
+])
+def test_needs_attention_with_budget_overrun(provider, muted, mtd, budget, expected):
+    overrun = _run_js_fn("budgetOverrun", mtd, budget)
+    assert _run_js_fn("needsAttention", provider, muted, overrun) is expected
 
 
 @pytest.mark.parametrize("text, expected", [

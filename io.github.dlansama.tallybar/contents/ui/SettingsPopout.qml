@@ -607,6 +607,17 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
+            Text {
+                Layout.fillWidth: true
+                visible: root.notifyError.length > 0
+                color: "#ff665d"
+                font.family: root.uiFont
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: root.notifyError
+            }
+
             // --- Alert thresholds ----------------------------------------------
             Text {
                 color: root.mutedTextColor(0.55)
