@@ -1308,9 +1308,13 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
             month_cost += c
             month_tok += tok
             type_split_add(split_month, split)
-            slot = model_costs.setdefault(str(mname), {"cost": 0.0, "tokens": 0})
-            slot["cost"] += c
-            slot["tokens"] += tok
+            mkey = mname if type(mname) is str else str(mname)
+            slot = model_costs.get(mkey)
+            if slot is None:
+                model_costs[mkey] = {"cost": 0.0 + c, "tokens": tok}
+            else:
+                slot["cost"] += c
+                slot["tokens"] += tok
         if d in daily:
             bucket_add(daily[d], tok, c, mname)
             type_split_add(split_week, split)
@@ -1326,17 +1330,25 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
             else:
                 hourless_tok += tok
                 hourless_cost += c
-                slot = hourless_models.setdefault(str(mname), {"cost": 0.0, "tokens": 0})
-                slot["cost"] += c
-                slot["tokens"] += tok
+                mkey = mname if type(mname) is str else str(mname)
+                slot = hourless_models.get(mkey)
+                if slot is None:
+                    hourless_models[mkey] = {"cost": 0.0 + c, "tokens": tok}
+                else:
+                    slot["cost"] += c
+                    slot["tokens"] += tok
     if hourless_tok or hourless_cost:
         hnow = current.hour
         hourly[hnow]["tokens"] += hourless_tok
         hourly[hnow]["cost"] += hourless_cost
+        hmodels = hourly[hnow]["models"]
         for name, v in hourless_models.items():
-            slot = hourly[hnow]["models"].setdefault(name, {"cost": 0.0, "tokens": 0})
-            slot["cost"] += v["cost"]
-            slot["tokens"] += v["tokens"]
+            slot = hmodels.get(name)
+            if slot is None:
+                hmodels[name] = {"cost": 0.0 + v["cost"], "tokens": v["tokens"]}
+            else:
+                slot["cost"] += v["cost"]
+                slot["tokens"] += v["tokens"]
     # "Last 7 days" = the daily buckets summed, so it matches the Week graph's bars exactly.
     week_tok = sum(b["tokens"] for b in daily.values())
     week_cost = sum(b["cost"] for b in daily.values())
