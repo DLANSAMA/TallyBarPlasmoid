@@ -156,13 +156,30 @@ Item {
     function panelResetText() {
         const _ = root.nowTick;  // re-evaluate with the shared 30 s tick
         const l = root.primaryLimit();
-        let r = UIHelpers.resetText(l, Date.now()).replace(/^Resets in\s*/i, "").trim();
-        const m = r.match(/\d+\s*[dhm]/);   // first unit, e.g. "3d" / "20m"
-        if (m)
-            return m[0].replace(/\s+/g, "");
-        // A non-time reset ("Enterprise spend limit", "Monthly credit pool", "") would
-        // otherwise balloon the panel icon — keep it short.
-        return r.length > 0 ? "—" : "--";
+        const p = UIHelpers.resetParts(l, Date.now());
+        if (p.kind === "due")
+            return i18nc("compact reset due", "0m");
+        if (p.kind === "dh")
+            return i18nc("compact days", "%1d", p.days);
+        if (p.kind === "hm")
+            return i18nc("compact hours", "%1h", p.hours);
+        if (p.kind === "m")
+            return i18nc("compact minutes", "%1m", p.minutes);
+        if (p.kind === "raw") {
+            const m = p.text.match(/(\d+)\s*([dhm])/);
+            if (m) {
+                const n = Number(m[1]);
+                if (m[2] === "d")
+                    return i18nc("compact days", "%1d", n);
+                if (m[2] === "h")
+                    return i18nc("compact hours", "%1h", n);
+                return i18nc("compact minutes", "%1m", n);
+            }
+            // A non-time reset ("Enterprise spend limit", "Monthly credit pool", "") would
+            // otherwise balloon the panel icon — keep it short.
+            return p.text.length > 0 ? "—" : "--";
+        }
+        return "--";
     }
 
     function panelCostText() {
@@ -213,7 +230,9 @@ Item {
     Accessible.name: i18n("%1 usage monitor", providerData().label)
     Accessible.description: root.statusBad
         ? i18n("%1 — %2", providerData().label, root.statusText())
-        : providerData().label + " " + usageSummary() + (root.readingStale ? i18n(" (cached)") : "")
+        : (root.readingStale
+            ? i18n("%1 %2 (cached)", providerData().label, usageSummary())
+            : i18n("%1 %2", providerData().label, usageSummary()))
     // In text mode the icon sizes to the value (e.g. "$1.2k" / "3d 18h"); in percent
     // mode it keeps the original compact bar-glyph width.
     Layout.minimumWidth: root.textMode ? (panelLabel.implicitWidth + 8) : (vertical ? 24 : 32)

@@ -176,11 +176,76 @@ def test_reset_text_counts_down_from_reset_at():
     assert _js("resetText", None, now) == ""
 
 
+def test_reset_parts_structured_output():
+    now = NOW_MS
+    dh = {"reset": "Resets in 9h 0m", "resetAt": (NOW + dt.timedelta(days=2, hours=5, minutes=30)).isoformat()}
+    hm = {"reset": "Resets in 9h 0m", "resetAt": (NOW + dt.timedelta(hours=2, minutes=5)).isoformat()}
+    m = {"reset": "", "resetAt": (NOW + dt.timedelta(minutes=12, seconds=40)).isoformat()}
+    due = {"reset": "Resets in 1m", "resetAt": (NOW - dt.timedelta(seconds=5)).isoformat()}
+    assert _js("resetParts", dh, now) == {"kind": "dh", "days": 2, "hours": 5, "minutes": 30, "text": ""}
+    assert _js("resetParts", hm, now) == {"kind": "hm", "days": 0, "hours": 2, "minutes": 5, "text": ""}
+    assert _js("resetParts", m, now) == {"kind": "m", "days": 0, "hours": 0, "minutes": 12, "text": ""}
+    assert _js("resetParts", due, now) == {"kind": "due", "days": 0, "hours": 0, "minutes": 0, "text": ""}
+    # Backward compatibility: cached snapshots lacking resetAt or with non-countdown text fall back to raw.
+    assert _js("resetParts", {"reset": "Resets in 9h 0m"}, now) == {
+        "kind": "raw", "days": 0, "hours": 0, "minutes": 0, "text": "Resets in 9h 0m",
+    }
+    assert _js("resetParts", {"reset": "Resets in 9h 0m", "resetAt": "garbage"}, now) == {
+        "kind": "raw", "days": 0, "hours": 0, "minutes": 0, "text": "Resets in 9h 0m",
+    }
+    assert _js("resetParts", {"reset": "Monthly credit pool", "resetAt": hm["resetAt"]}, now) == {
+        "kind": "raw", "days": 0, "hours": 0, "minutes": 0, "text": "Monthly credit pool",
+    }
+    assert _js("resetParts", None, now) == {"kind": "empty", "days": 0, "hours": 0, "minutes": 0, "text": ""}
+    assert _js("resetParts", {}, now) == {"kind": "empty", "days": 0, "hours": 0, "minutes": 0, "text": ""}
+
+
+def test_duration_parts_structured_output():
+    assert _js("durationParts", 0) == {"kind": "now", "days": 0, "hours": 0, "minutes": 0}
+    assert _js("durationParts", 59) == {"kind": "now", "days": 0, "hours": 0, "minutes": 0}
+    assert _js("durationParts", 900) == {"kind": "m", "days": 0, "hours": 0, "minutes": 15}
+    assert _js("durationParts", 3 * 3600 + 25 * 60) == {"kind": "hm", "days": 0, "hours": 3, "minutes": 25}
+    assert _js("durationParts", 2 * 86400 + 4 * 3600 + 10 * 60) == {"kind": "dh", "days": 2, "hours": 4, "minutes": 10}
+
+
 def test_limit_card_and_panel_read_the_live_countdown():
     assert "limitResetText(modelData)" in (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
-    assert "UIHelpers.resetText(" in (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert "UIHelpers.resetParts(" in (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert "UIHelpers.resetParts(" in (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     main = (UI / "main.qml").read_text(encoding="utf-8")
-    assert "UIHelpers.resetText(" in main and 'limit.reset || ""' not in main
+    assert "UIHelpers.resetParts(" in main and 'limit.reset || ""' not in main
+
+
+def test_qml_localization_invariants_and_pot_coverage():
+    for name in ("FullRepresentation.qml", "SettingsPopout.qml", "CostPopout.qml",
+                 "CompactRepresentation.qml", "main.qml"):
+        src = (UI / name).read_text(encoding="utf-8")
+        assert 'Qt.locale("en_US")' not in src, f"{name} must use Qt.locale(), not en_US"
+        assert ".slice(0, 3)" not in src, f"{name} must format weekdays with Qt.locale(), not slice English strings"
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert 'i18n("Cached · ")' not in full and 'i18n(" (cached)")' not in full
+    assert 'i18n(" (paused: screen locked)")' not in full
+    compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert 'i18n(" (cached)")' not in compact
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert 'i18np("Refresh every %1 minute", "Refresh every %1 minutes", modelData)' in settings
+    assert 'i18nc("short minutes", "%1m", modelData)' in settings
+
+    pot = (REPO / "po" / "plasma_applet_io.github.dlansama.tallybar.pot").read_text(encoding="utf-8")
+    for expected in (
+        'msgid "Reset due"',
+        'msgid "Resets in %1h %2m"',
+        'msgid "On pace"',
+        'msgid "Pace: %1 · Lasts to reset"',
+        'msgid "At this pace: runs out in %1"',
+        'msgid "%1: KWallet locked"',
+        'msgid "All AI: on pace to exceed monthly budget"',
+        'msgid "Cached · Updated %1m ago"',
+        'msgid_plural "Cached · Updated %1m ago"',
+        'msgid "Refresh every %1 minute"',
+        'msgid_plural "Refresh every %1 minutes"',
+    ):
+        assert expected in pot, f"Missing from .pot catalog: {expected}"
 
 
 # ---- stale readings --------------------------------------------------------------------

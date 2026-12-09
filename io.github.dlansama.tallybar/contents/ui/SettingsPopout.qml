@@ -270,12 +270,18 @@ PlasmaCore.PopupPlasmaWindow {
                         border.color: root.accentTintColor(0.4)
 
                         Text {
-                            anchors.centerIn: parent
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 4
+                            anchors.rightMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
                             color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
                             font.family: root.uiFont
                             font.pixelSize: 11
                             textFormat: Text.PlainText
-                            text: modelData + "m"
+                            text: i18nc("short minutes", "%1m", modelData)
                         }
 
                         ActivateArea {
@@ -285,7 +291,7 @@ PlasmaCore.PopupPlasmaWindow {
                             hoverEnabled: true
                             onActivated: root.selectRefreshInterval(Number(modelData))
                             Accessible.role: Accessible.RadioButton
-                            Accessible.name: i18n("Refresh every %1 minutes", modelData)
+                            Accessible.name: i18np("Refresh every %1 minute", "Refresh every %1 minutes", modelData)
                             Accessible.checked: parent.sel
                         }
                     }
@@ -470,13 +476,15 @@ PlasmaCore.PopupPlasmaWindow {
                 Text {
                     Layout.fillWidth: true
                     color: root.primaryTextColor(0.92)
+                    elide: Text.ElideRight
                     font.family: root.uiFont
                     font.pixelSize: 13
                     text: i18n("Usage notifications")
                 }
 
                 Rectangle {
-                    Layout.preferredWidth: 50
+                    Layout.minimumWidth: 50
+                    Layout.preferredWidth: Math.min(Math.round((root.settingsWidth - 28) * 0.45), Math.max(50, Math.ceil(testButtonLabel.implicitWidth) + 20))
                     Layout.preferredHeight: 24
                     radius: 7
                     opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
@@ -485,7 +493,14 @@ PlasmaCore.PopupPlasmaWindow {
                     border.color: Qt.rgba(1, 1, 1, 0.1)
 
                     Text {
-                        anchors.centerIn: parent
+                        id: testButtonLabel
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
                         color: root.primaryTextColor(0.82)
                         font.family: root.uiFont
                         font.pixelSize: 11
@@ -672,7 +687,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                     property bool sel: settingsPopout.budgetIsCustom
 
-                    width: 84
+                    width: Math.min(Math.round((root.settingsWidth - 28) * 0.55), Math.max(84, Math.ceil(customBudgetLabel.implicitWidth) + 20))
                     height: 30
                     radius: 7
                     color: sel ? root.accentTintColor(0.22) : (customChipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
@@ -680,7 +695,14 @@ PlasmaCore.PopupPlasmaWindow {
                     border.color: root.accentTintColor(0.4)
 
                     Text {
-                        anchors.centerIn: parent
+                        id: customBudgetLabel
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
                         color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
                         font.family: root.uiFont
                         font.pixelSize: 11
@@ -705,7 +727,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                 Rectangle {
                     // The editor: visible while editing or when a custom value is already set.
-                    width: root.settingsWidth - 28 - 84 - 8
+                    width: Math.max(80, root.settingsWidth - 28 - customBudgetChip.width - 8)
                     height: 30
                     radius: 7
                     visible: settingsPopout.budgetEditing || settingsPopout.budgetIsCustom

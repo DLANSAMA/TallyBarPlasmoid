@@ -261,6 +261,19 @@ PlasmoidItem {
         return i18n("%1d ago", age.n);
     }
 
+    function formatResetText(limit) {
+        const p = UIHelpers.resetParts(limit, Date.now());
+        if (p.kind === "due")
+            return i18n("Reset due");
+        if (p.kind === "dh")
+            return i18n("Resets in %1d %2h", p.days, p.hours);
+        if (p.kind === "hm")
+            return i18n("Resets in %1h %2m", p.hours, p.minutes);
+        if (p.kind === "m")
+            return i18n("Resets in %1m", p.minutes);
+        return p.text;
+    }
+
     function tooltipText() {
         const _ = root.nowTick;  // re-evaluate with the shared tick
         const provider = root.providerData(root.selectedProvider);
@@ -279,7 +292,7 @@ PlasmoidItem {
             const pct = Math.max(0, Math.min(100, Number(limit.percent || 0)));
             const label = String(limit.label || "").trim();
             let line = (label.length > 0 ? label + " " : "") + UIHelpers.displayPercent(pct) + "%";
-            const reset = UIHelpers.resetText(limit, Date.now()).trim();
+            const reset = root.formatResetText(limit).trim();
             if (reset.length > 0)
                 line += " · " + reset;
             lines.push(line);
@@ -531,19 +544,112 @@ PlasmoidItem {
     // makes every invocation a distinct source.
     property int notifySeq: 0
 
+    function formatNotificationUsd(value, decimals) {
+        const amount = Math.max(0, Number(value || 0));
+        return "$" + amount.toLocaleString(Qt.locale(), 'f', decimals);
+    }
+
+    // Format a backend notification from its structured semantic fields through i18n()
+    // and Qt.locale(), falling back to n.title/n.body for legacy payloads and test alerts.
+    function formatNotification(n) {
+        if (!n)
+            return null;
+        const kind = String(n.kind || "");
+        const plabel = String(n.providerLabel || "");
+        const label = String(n.label || "");
+        const pct = UIHelpers.displayPercent(n.percent);
+        const threshold = Math.round(Number(n.threshold || 0));
+
+        if (kind === "status") {
+            const status = String(n.status || "");
+            const msg = String(n.message || "").trim();
+            if (status === "wallet-locked")
+                return {
+                    "title": i18n("%1: KWallet locked", plabel),
+                    "body": i18n("Unlock KWallet so TallyBar can read %1's session usage.", plabel)
+                };
+            if (status === "wallet-state-unknown")
+                return {
+                    "title": i18n("%1: KWallet unavailable", plabel),
+                    "body": i18n("TallyBar couldn't check KWallet, so %1's session usage is unavailable.", plabel)
+                };
+            if (status === "missing-cookies")
+                return {
+                    "title": i18n("%1: sign-in needed", plabel),
+                    "body": i18n("TallyBar can't read %1's browser session — sign in, then refresh.", plabel)
+                };
+            if (status === "unauthorized")
+                return {
+                    "title": i18n("%1: sign-in needed", plabel),
+                    "body": msg.length > 0 ? msg : i18n("%1 rejected the saved session — sign in again to restore usage.", plabel)
+                };
+            if (status === "timeout")
+                return {
+                    "title": i18n("%1: not responding", plabel),
+                    "body": i18n("The %1 usage request timed out.", plabel)
+                };
+            return {
+                "title": i18n("%1: usage error", plabel),
+                "body": msg.length > 0 ? msg : i18n("Couldn't load %1 usage.", plabel)
+            };
+        }
+        if (kind === "weekly-threshold") {
+            return {
+                "title": i18n("%1: weekly usage past %2%", plabel, threshold),
+                "body": i18n("%1 weekly window is at %2% used.", label, pct)
+            };
+        }
+        if (kind === "usage-threshold") {
+            if (threshold >= 100) {
+                return {
+                    "title": i18n("%1: %2 limit reached", plabel, label),
+                    "body": i18n("%1 is at %2% — limit reached.", label, pct)
+                };
+            }
+            return {
+                "title": i18n("%1: %2 %3% used", plabel, label, threshold),
+                "body": i18n("%1 usage has passed %2% (%3%).", label, threshold, pct)
+            };
+        }
+        if (kind === "budget-threshold") {
+            const mtdText = root.formatNotificationUsd(n.mtd, 2);
+            const budgetText = root.formatNotificationUsd(n.budget, 0);
+            return {
+                "title": threshold >= 100
+                    ? i18n("All AI: monthly budget reached")
+                    : i18n("All AI: %1% of monthly budget", threshold),
+                "body": i18n("%1 of %2 this month (%3%).", mtdText, budgetText, pct)
+            };
+        }
+        if (kind === "budget-projected") {
+            const projectedText = root.formatNotificationUsd(n.projected, 2);
+            const budgetText = root.formatNotificationUsd(n.budget, 0);
+            const elapsedPct = Math.round(Number(n.elapsedPct || 0));
+            return {
+                "title": i18n("All AI: on pace to exceed monthly budget"),
+                "body": i18n("Projected %1 vs %2 budget (%3% of month elapsed).", projectedText, budgetText, elapsedPct)
+            };
+        }
+        return {
+            "title": String(n.title || ""),
+            "body": String(n.body || "")
+        };
+    }
+
     // Fire desktop notifications. root.shellQuote escapes the title/body for the SHELL; the
     // body is additionally markup-escaped (UIHelpers.escapeNotificationMarkup) because the
     // notification server renders body markup and bodies can carry provider/API messages.
     function fireNotifications(list) {
         for (let i = 0; i < list.length; ++i) {
             const n = list[i];
-            if (!n || !n.title)
+            const formatted = root.formatNotification(n);
+            if (!formatted || !formatted.title)
                 continue;
             const urgency = n.urgency === "critical" ? "critical" : "normal";
             const cmd = "TALLYBAR_NSEQ=" + (++root.notifySeq) + " "
                 + "notify-send --app-name=TallyBar --urgency=" + urgency
                 + " --icon=utilities-system-monitor -- "
-                + root.shellQuote(n.title) + " " + root.shellQuote(UIHelpers.escapeNotificationMarkup(n.body || ""));
+                + root.shellQuote(formatted.title) + " " + root.shellQuote(UIHelpers.escapeNotificationMarkup(formatted.body || ""));
             notifier.connectSource(cmd);
         }
     }

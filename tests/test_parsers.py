@@ -918,4 +918,32 @@ def test_session_forecast_waits_for_enough_data():
 
 
 def test_session_forecast_says_when_the_window_will_last():
-    assert _session_pace(10, 120)["forecastText"] == "Lasts to reset"
+    detail = _session_pace(10, 120)
+    assert detail["forecastText"] == "Lasts to reset"
+    assert detail["forecastReady"] is True
+    assert detail["runoutKind"] == "lasts"
+    assert "runoutSeconds" not in detail
+
+
+def test_usage_pace_detail_emits_structured_fields_alongside_fallbacks():
+    on_pace = _session_pace(40, 120)  # 40% elapsed, 40% actual
+    assert on_pace["paceState"] == "on-pace"
+    assert on_pace["paceDeltaPercent"] == 0
+    assert on_pace["detailLeftText"] == "On pace"
+    assert on_pace["runoutKind"] == "lasts"
+
+    deficit = _session_pace(60, 120)  # 40% elapsed, 60% actual -> 20% in deficit, runs out before reset
+    assert deficit["paceState"] == "deficit"
+    assert deficit["paceDeltaPercent"] == 20
+    assert deficit["detailLeftText"] == "20% in deficit"
+    assert deficit["runoutKind"] == "runs-out"
+    assert isinstance(deficit["runoutSeconds"], int) and deficit["runoutSeconds"] > 0
+    assert deficit["detailRightText"].startswith("Runs out in ")
+    assert deficit["forecastReady"] is True
+
+    reserve = _session_pace(10, 120)  # 40% elapsed, 10% actual -> 30% in reserve
+    assert reserve["paceState"] == "reserve"
+    assert reserve["paceDeltaPercent"] == 30
+    assert reserve["detailLeftText"] == "30% in reserve"
+    assert reserve["runoutKind"] == "lasts"
+    assert reserve["detailRightText"] == "Lasts to reset"
