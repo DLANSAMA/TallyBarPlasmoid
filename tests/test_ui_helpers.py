@@ -168,3 +168,82 @@ def test_status_is_bad_is_not_re_inlined_in_qml():
         body = m.group(1)
         assert "UIHelpers.statusIsBad(" in body and "case " not in body, (
             f"{qml.name} re-implements statusIsBad instead of delegating to ui_helpers.js")
+
+
+ALL_BAD_STATUSES = [
+    "missing-cookies", "missing-cli", "missing-dependency", "unauthorized",
+    "api-error", "api-empty", "partial", "error", "timeout",
+    "wallet-locked", "wallet-state-unknown", "not-running", "no-port",
+    "missing-oauth", "oauth-expired", "oauth-unavailable",
+]
+VALID_RECOVERY_ACTIONS = {"unlock", "signin", "retry", "copy-install", "status-page", "settings"}
+
+
+@pytest.mark.parametrize("status", ALL_BAD_STATUSES)
+def test_recovery_actions_cover_all_bad_statuses(status):
+    for provider in ("claude", "codex", "gemini", "antigravity", "grok"):
+        actions = _run_js_fn("recoveryActionsFor", status, provider, "")
+        assert len(actions) >= 1, (status, provider, actions)
+        assert set(actions).issubset(VALID_RECOVERY_ACTIONS), (status, provider, actions)
+
+
+@pytest.mark.parametrize("status", ["ok", "loading", "idle", "cookies-ready", ""])
+def test_recovery_actions_empty_for_healthy_statuses(status):
+    assert _run_js_fn("recoveryActionsFor", status, "claude", "") == []
+
+
+def test_recovery_actions_specific_mappings():
+    assert _run_js_fn("recoveryActionsFor", "wallet-locked", "claude", "") == ["unlock", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "wallet-state-unknown", "grok", "") == ["unlock", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "missing-cookies", "claude", "") == ["signin", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "missing-cookies", "grok", "") == ["retry", "settings"]
+    assert _run_js_fn("recoveryActionsFor", "unauthorized", "codex", "terminal") == ["copy-install", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "unauthorized", "codex", "") == ["signin", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "missing-dependency", "claude", "") == ["copy-install", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "missing-cli", "codex", "") == ["copy-install", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "not-running", "antigravity", "") == ["retry", "settings"]
+    assert _run_js_fn("recoveryActionsFor", "timeout", "claude", "") == ["retry", "status-page"]
+    assert _run_js_fn("recoveryActionsFor", "api-error", "gemini", "") == ["retry", "status-page"]
+
+
+def test_install_command_for():
+    dep_cmd = _run_js_fn("installCommandFor", "missing-dependency", "claude")
+    assert "python-gobject" in dep_cmd and "python3-gi" in dep_cmd and "python3-gobject" in dep_cmd
+    assert "codex login" in _run_js_fn("installCommandFor", "missing-cli", "codex")
+    assert _run_js_fn("installCommandFor", "unauthorized", "codex") == "codex login"
+    assert _run_js_fn("installCommandFor", "timeout", "claude") == ""
+
+
+def test_build_diagnostics_payload_keeps_safe_metadata_only():
+    telemetry = {
+        "ok": True,
+        "timestamp": "2026-03-15T14:22:08-04:00",
+        "diagnostics": {"fatal": "connection timed out", "neverWorked": ["gemini"]},
+        "providers": {
+            "claude": {
+                "status": "timeout",
+                "source": "browser",
+                "message": "Timed out",
+                "stale": True,
+                "fetchedAt": "2026-03-15T14:00:00Z",
+                "tier": "Pro",
+                "limits": [{"label": "Session", "percent": 40}],
+                "cookies": "secret_session_cookie",
+                "token": "sk-ant-secret",
+            }
+        },
+    }
+    payload = _run_js_fn(
+        "buildDiagnosticsPayload", telemetry, "refresh failed details", "permission denied", "claude"
+    )
+    assert payload["ok"] is True
+    assert payload["selectedProvider"] == "claude"
+    assert payload["lastError"] == "refresh failed details"
+    assert payload["configError"] == "permission denied"
+    assert payload["diagnostics"] == telemetry["diagnostics"]
+    claude = payload["providers"]["claude"]
+    assert claude["status"] == "timeout"
+    assert claude["limitCount"] == 1
+    assert "cookies" not in claude and "token" not in claude
+    serialized = json.dumps(payload)
+    assert "secret_session_cookie" not in serialized and "sk-ant-secret" not in serialized

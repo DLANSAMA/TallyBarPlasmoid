@@ -472,3 +472,32 @@ def test_compact_empty_state_prints_a_failed_refresh_once_and_keeps_the_status_h
     msg, strip, mode = _probe(tmp_path, full, ["item.emptyStateMessage()", "item.degradedText()",
                                                "item.emptyStateMode()"], provider="codex", lastError=err)
     assert mode == "full" and msg == err and strip == ""
+
+
+def test_empty_state_uses_activate_area_and_data_driven_recovery():
+    src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", src)
+    assert "ActivateArea {" in src
+    assert "root.emptyStateRecoveryActions()" in src
+    assert "root.emptyStateShowsHideTab()" in src
+    assert 'root.triggerRecoveryAction("hide-tab")' in src
+
+
+def test_degraded_banner_expands_inline_with_untruncated_error_and_actions():
+    src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    full_fn = re.search(r"function degradedFullText\(\)\s*\{(.*?)\n    \}", src, re.S)
+    assert full_fn and ".slice(0, 80)" not in full_fn.group(1)
+    assert "property bool degradedBannerExpanded: false" in src
+    assert "degradedBannerExpandedHeight" in src
+    assert "root.copyToClipboard(root.degradedFullText()" in src
+    assert "root.refreshRequested()" in src
+    assert "TextEdit {" in src and "id: clipboardHelper" in src
+
+
+def test_settings_popout_displays_config_error_and_diagnostics_copy():
+    src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert 'i18n("Save failed: %1", root.configError)' in src
+    assert 'root.copyToClipboard(root.configError, "config-error")' in src
+    assert 'i18n("DIAGNOSTICS")' in src
+    assert 'i18n("Copy diagnostics JSON")' in src
+    assert "root.copyDiagnosticsJson()" in src

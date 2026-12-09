@@ -56,113 +56,129 @@ ColumnLayout {
         }
     }
 
-    Rectangle {
-        id: unlockButton
+    readonly property var recoveryActions: root.emptyStateRecoveryActions()
+    readonly property bool showHideTab: root.emptyStateShowsHideTab()
+
+    Row {
+        id: recoveryRow
         Layout.alignment: Qt.AlignHCenter
-        Layout.preferredHeight: 32
-        Layout.preferredWidth: unlockLabel.implicitWidth + 32
-        Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
-        visible: root.emptyStateShowsUnlock()
-        radius: 8
-        color: unlockMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
-        border.width: 1
-        border.color: Qt.rgba(1, 1, 1, 0.16)
+        Layout.preferredHeight: visible ? 32 : 0
+        Layout.bottomMargin: (emptyStateSection.compact || emptyStateSection.showHideTab) ? 0 : 8
+        visible: emptyStateSection.recoveryActions.length > 0
+            || (emptyStateSection.compact && emptyStateSection.showHideTab)
+        spacing: 8
 
-        Behavior on color {
-            ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
-        }
+        Repeater {
+            model: emptyStateSection.recoveryActions
 
-        Text {
-            id: unlockLabel
-            anchors.centerIn: parent
-            text: i18n("Unlock KWallet")
-            color: root.primaryTextColor(0.92)
-            font.family: root.uiFont
-            font.pixelSize: 12
-            font.weight: Font.DemiBold
-        }
+            delegate: Rectangle {
+                id: actionButton
 
-        MouseArea {
-            id: unlockMouse
-            Accessible.role: Accessible.Button
-            Accessible.name: i18n("Unlock KWallet")
-            Accessible.description: i18n("Run a foreground refresh that prompts for the KWallet password")
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            hoverEnabled: true
-            activeFocusOnTab: true
-            onClicked: root.unlockWalletRequested()
-            Keys.onPressed: (event) => {
-                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                    event.accepted = true;
-                    root.unlockWalletRequested();
+                required property string modelData
+                required property int index
+
+                height: 32
+                width: actionLabel.implicitWidth + (emptyStateSection.compact ? 22 : 28)
+                radius: 16
+                color: actionMouse.containsMouse
+                    ? Qt.rgba(1, 1, 1, 0.18)
+                    : (actionButton.index === 0 ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.07))
+                border.width: 1
+                border.color: actionButton.index === 0 ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.14)
+
+                Behavior on color {
+                    ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
+                }
+
+                Text {
+                    id: actionLabel
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: root.emptyStateActionLabel(actionButton.modelData, emptyStateSection.compact)
+                    color: root.primaryTextColor(actionButton.index === 0 ? 0.94 : 0.84)
+                    font.family: root.uiFont
+                    font.pixelSize: emptyStateSection.compact ? 11 : 12
+                    font.weight: actionButton.index === 0 ? Font.DemiBold : Font.Medium
+                }
+
+                ActivateArea {
+                    id: actionMouse
+                    anchors.fill: parent
+                    ringRadius: actionButton.radius
+                    ringColor: root.accentColor()
+                    cursorShape: Qt.PointingHandCursor
+                    hoverEnabled: true
+                    onActivated: root.triggerRecoveryAction(actionButton.modelData)
+                    Accessible.role: Accessible.Button
+                    Accessible.name: root.emptyStateActionAccessibleName(actionButton.modelData)
                 }
             }
         }
 
+        // In compact mode, keep Hide Tab inline in the single button row so emptyStateCompactHeight stays exact.
         Rectangle {
-            anchors.fill: parent
-            radius: unlockButton.radius
-            color: "transparent"
-            border.width: 2
-            border.color: root.accentColor()
-            visible: unlockMouse.activeFocus
+            id: compactHideTabButton
+            visible: emptyStateSection.compact && emptyStateSection.showHideTab
+            height: 32
+            width: compactHideTabLabel.implicitWidth + 18
+            radius: 16
+            color: compactHideTabMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
+            border.width: 1
+            border.color: Qt.rgba(1, 1, 1, 0.12)
+
+            Text {
+                id: compactHideTabLabel
+                anchors.centerIn: parent
+                text: i18n("Hide Tab")
+                color: root.mutedTextColor(0.75)
+                font.family: root.uiFont
+                font.pixelSize: 11
+                font.weight: Font.Medium
+            }
+
+            ActivateArea {
+                id: compactHideTabMouse
+                anchors.fill: parent
+                ringRadius: compactHideTabButton.radius
+                ringColor: root.accentColor()
+                cursorShape: Qt.PointingHandCursor
+                hoverEnabled: true
+                onActivated: root.triggerRecoveryAction("hide-tab")
+                Accessible.role: Accessible.Button
+                Accessible.name: i18n("Hide Tab")
+            }
         }
     }
 
-    // Sign-in button (missing-cookies / unauthorized); mutually exclusive with the unlock button.
-    Rectangle {
-        id: signInButton
+    // In full mode, show Hide Tab as a subtle centered link-style button beneath the primary actions.
+    Item {
+        id: fullHideTabButton
         Layout.alignment: Qt.AlignHCenter
-        Layout.preferredHeight: 32
-        Layout.preferredWidth: signInLabel.implicitWidth + 32
-        Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
-        visible: root.emptyStateShowsSignIn()
-        radius: 8
-        color: signInMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
-        border.width: 1
-        border.color: Qt.rgba(1, 1, 1, 0.16)
-
-        Behavior on color {
-            ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
-        }
+        Layout.preferredWidth: fullHideTabLabel.implicitWidth + 16
+        Layout.preferredHeight: visible ? 22 : 0
+        Layout.bottomMargin: 4
+        visible: !emptyStateSection.compact && emptyStateSection.showHideTab
 
         Text {
-            id: signInLabel
+            id: fullHideTabLabel
             anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider))
-            color: root.primaryTextColor(0.92)
+            text: i18n("Hide Tab")
+            color: fullHideTabMouse.containsMouse ? root.primaryTextColor(0.9) : root.mutedTextColor(0.68)
             font.family: root.uiFont
             font.pixelSize: 12
-            font.weight: Font.DemiBold
+            font.weight: Font.Medium
         }
 
-        MouseArea {
-            id: signInMouse
-            Accessible.role: Accessible.Button
-            Accessible.name: i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider))
-            Accessible.description: i18n("Open the sign-in page in your browser, then refresh")
+        ActivateArea {
+            id: fullHideTabMouse
             anchors.fill: parent
+            ringRadius: 6
+            ringColor: root.accentColor()
             cursorShape: Qt.PointingHandCursor
             hoverEnabled: true
-            activeFocusOnTab: true
-            onClicked: Qt.openUrlExternally(root.providerLoginUrl(root.selectedProvider))
-            Keys.onPressed: (event) => {
-                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                    event.accepted = true;
-                    Qt.openUrlExternally(root.providerLoginUrl(root.selectedProvider));
-                }
-            }
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            radius: signInButton.radius
-            color: "transparent"
-            border.width: 2
-            border.color: root.accentColor()
-            visible: signInMouse.activeFocus
+            onActivated: root.triggerRecoveryAction("hide-tab")
+            Accessible.role: Accessible.Button
+            Accessible.name: i18n("Hide Tab")
         }
     }
 }
