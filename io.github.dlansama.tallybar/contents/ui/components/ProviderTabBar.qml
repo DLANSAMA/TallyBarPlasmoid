@@ -162,36 +162,18 @@ Item {
                     color: root.mutedTextColor(0.7)
                 }
 
-                MouseArea {
+                AccessibleTabButton {
                     id: tabMouse
-                    Accessible.role: Accessible.Button
-                    Accessible.name: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
-                    Accessible.description: i18n("Switch to the %1 provider tab", root.tabLabel(providerTab.providerKey))
 
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    activeFocusOnTab: true
-                    onClicked: (mouse) => {
+                    anchors.fill: tabSurface
+                    ringRadius: tabSurface.radius
+                    selected: providerTab.selected
+                    accessibleName: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
+                    accessibleDescription: i18n("Switch to the %1 provider tab", root.tabLabel(providerTab.providerKey))
+                    onActivated: {
                         root.costDrawerOpen = false;
                         root.providerRequested(providerTab.providerKey);
                     }
-                    Keys.onPressed: (event) => {
-                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                            event.accepted = true;
-                            root.costDrawerOpen = false;
-                            root.providerRequested(providerTab.providerKey);
-                        }
-                    }
-                }
-
-                Rectangle {
-                    anchors.fill: tabSurface
-                    radius: tabSurface.radius
-                    color: "transparent"
-                    border.width: 2
-                    border.color: root.accentColor()
-                    visible: tabMouse.activeFocus
                 }
             }
         }

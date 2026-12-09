@@ -278,3 +278,48 @@ def test_a_mouse_click_moves_focus_to_the_clicked_control(tmp_path):
 def test_activate_area_takes_focus_on_press():
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "area.forceActiveFocus(Qt.MouseFocusReason)" in area
+
+
+def test_accessible_text_field_and_budget_field_semantics():
+    field = (UI / "components" / "AccessibleTextField.qml").read_text(encoding="utf-8")
+    assert "Accessible.role: Accessible.EditableText" in field
+    assert "Accessible.name: field.accessibleName" in field
+    assert "Accessible.description: field.accessibleDescription" in field
+    assert "border.width: 2" in field
+    assert "Qt.rgba(1, 1, 1, 0.9)" in field
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    budget = re.search(r"AccessibleTextField\s*\{\s*id:\s*budgetField\b(.*?)\n                \}", settings, re.S)
+    assert budget, "budgetField must use AccessibleTextField"
+    body = budget.group(1)
+    assert re.search(r"accessibleName:\s*i18n\(", body)
+    assert re.search(r"accessibleDescription:\s*i18n\(", body)
+
+
+def test_accessible_tab_buttons_expose_page_tab_and_checked_state():
+    tab = (UI / "components" / "AccessibleTabButton.qml").read_text(encoding="utf-8")
+    assert re.search(r"\bActivateArea\s*\{", tab)
+    assert "Accessible.role: Accessible.PageTab" in tab
+    assert "Accessible.checkable: true" in tab
+    assert re.search(r"Accessible\.checked:\s*\w+\.selected\b", tab)
+
+    provider_tabs = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", provider_tabs)
+    pt_block = re.search(r"AccessibleTabButton\s*\{\s*id:\s*tabMouse\b(.*?)\n                \}", provider_tabs, re.S)
+    assert pt_block and "selected: providerTab.selected" in pt_block.group(1)
+
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    gm_block = re.search(r"AccessibleTabButton\s*\{\s*id:\s*graphModeMouse\b(.*?)\n                                \}", cost, re.S)
+    assert gm_block and "selected: parent.selected" in gm_block.group(1)
+
+
+def test_month_calendar_padding_cells_are_ignored_for_accessibility():
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    cell = re.search(r"MouseArea\s*\{\s*id:\s*monthCellMouse\b(.*?)\n                                        \}", cost, re.S)
+    assert cell, "monthCellMouse block not found"
+    body = cell.group(1)
+    assert "modelData.inMonth === true" in body
+    assert "enabled: inMonthCell" in body
+    assert "Accessible.ignored: !inMonthCell" in body
+    assert "Accessible.role: inMonthCell ? Accessible.Button : Accessible.NoRole" in body
+

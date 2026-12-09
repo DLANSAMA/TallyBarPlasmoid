@@ -703,58 +703,37 @@ PlasmaCore.PopupPlasmaWindow {
                     }
                 }
 
-                Rectangle {
+                AccessibleTextField {
+                    id: budgetField
                     // The editor: visible while editing or when a custom value is already set.
                     width: root.settingsWidth - 28 - 84 - 8
                     height: 30
-                    radius: 7
                     visible: settingsPopout.budgetEditing || settingsPopout.budgetIsCustom
-                    color: Qt.rgba(1, 1, 1, 0.06)
-                    border.width: budgetField.activeFocus ? 1 : 0
-                    border.color: root.accentTintColor(0.4)
+                    prefixText: "$"
+                    prefixColor: root.primaryTextColor(0.6)
+                    textColor: root.primaryTextColor()
+                    fontFamily: root.uiFont
+                    fontPixelSize: 12
+                    accessibleName: i18n("Custom monthly budget")
+                    accessibleDescription: i18n("Enter a custom monthly budget amount in dollars")
+                    inputMethodHints: Qt.ImhFormattedNumbersOnly
+                    validator: DoubleValidator { bottom: 0; top: 1000000; decimals: 2; notation: DoubleValidator.StandardNotation }
+                    text: settingsPopout.budgetIsCustom ? String(root.monthlyBudgetValue()) : ""
 
-                    Text {
-                        id: dollarSign
-                        anchors.left: parent.left
-                        anchors.leftMargin: 9
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: "$"
-                        color: root.primaryTextColor(0.6)
-                        font.family: root.uiFont
-                        font.pixelSize: 12
+                    function commit() {
+                        // Parse with the RUNTIME locale's separators — the same locale the
+                        // DoubleValidator accepted the text under.
+                        const loc = Qt.locale();
+                        const v = UIHelpers.parseLocaleAmount(budgetField.text, loc.decimalPoint, loc.groupSeparator);
+                        if (!isNaN(v) && v >= 0 && v <= 1000000)
+                            root.configChangeRequested({ "monthlyBudget": v });
+                        settingsPopout.budgetEditing = false;
                     }
 
-                    TextInput {
-                        id: budgetField
-                        anchors.left: dollarSign.right
-                        anchors.leftMargin: 3
-                        anchors.right: parent.right
-                        anchors.rightMargin: 9
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: root.primaryTextColor()
-                        font.family: root.uiFont
-                        font.pixelSize: 12
-                        selectByMouse: true
-                        clip: true
-                        inputMethodHints: Qt.ImhFormattedNumbersOnly
-                        validator: DoubleValidator { bottom: 0; top: 1000000; decimals: 2; notation: DoubleValidator.StandardNotation }
-                        text: settingsPopout.budgetIsCustom ? String(root.monthlyBudgetValue()) : ""
-
-                        function commit() {
-                            // Parse with the RUNTIME locale's separators — the same locale the
-                            // DoubleValidator accepted the text under.
-                            const loc = Qt.locale();
-                            const v = UIHelpers.parseLocaleAmount(budgetField.text, loc.decimalPoint, loc.groupSeparator);
-                            if (!isNaN(v) && v >= 0 && v <= 1000000)
-                                root.configChangeRequested({ "monthlyBudget": v });
-                            settingsPopout.budgetEditing = false;
-                        }
-
-                        onAccepted: budgetField.commit()
-                        onActiveFocusChanged: {
-                            if (!activeFocus && settingsPopout.budgetEditing)
-                                budgetField.commit();
-                        }
+                    onAccepted: budgetField.commit()
+                    onActiveFocusChanged: {
+                        if (!activeFocus && settingsPopout.budgetEditing)
+                            budgetField.commit();
                     }
                 }
             }
