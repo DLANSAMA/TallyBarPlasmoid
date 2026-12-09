@@ -87,6 +87,7 @@ def test_not_running_never_raises_tray_attention():
 
 def test_status_is_bad():
     assert _run_js_fn("statusIsBad", "missing-cookies") is True
+    assert _run_js_fn("statusIsBad", "cookie-decrypt-failed") is True
     assert _run_js_fn("statusIsBad", "wallet-locked") is True
     assert _run_js_fn("statusIsBad", "ok") is False
     assert _run_js_fn("statusIsBad", "") is False
@@ -103,6 +104,16 @@ def test_compact_usd():
     assert _run_js_fn("compactUsd", 250) == "$250"
     assert _run_js_fn("compactUsd", 0.004) == "<$0.01"
     assert _run_js_fn("compactUsd", 12.34) == "$12.34"
+
+
+@pytest.mark.parametrize("used, show_remaining, expected", [
+    (0, False, 0), (0.4, False, 0), (12.5, False, 13), (99.6, False, 99), (100, False, 100),
+    (0, True, 100), (0.01, True, 99), (0.4, True, 99), (12.5, True, 88), (14.5, True, 86),
+    (68, True, 32), (85.5, True, 15), (87.5, True, 13), (99.5, True, 1), (99.6, True, 1),
+    (99.99, True, 1), (100, True, 0), (105, True, 0), (-5, True, 100), (None, True, 100), ("x", True, 0),
+])
+def test_display_quota_percent(used, show_remaining, expected):
+    assert _run_js_fn("displayQuotaPercent", used, show_remaining) == expected
 
 
 def test_pretty_model_name():
@@ -139,6 +150,22 @@ def test_usage_limits_drops_extra_usage_rows():
     assert [r["label"] for r in _run_js_fn("usageLimits", idle)] == ["Weekly"]
 
 
+@pytest.mark.parametrize("mtd, budget, expected", [
+    (0, 0, False),
+    (50, 0, False),
+    (50, -10, False),
+    (79.99, 100, False),
+    (99.99, 100, False),
+    (100, 100, True),
+    (108, 100, True),
+    (540, 500, True),
+    (None, 100, False),
+    (100, None, False),
+])
+def test_budget_overrun(mtd, budget, expected):
+    assert _run_js_fn("budgetOverrun", mtd, budget) is expected
+
+
 @pytest.mark.parametrize("provider, muted, expected", [
     ({"status": "ok", "limits": [{"percent": 95}]}, False, True),                         # capacity window
     ({"status": "ok", "limits": [{"percent": 50}, {"percent": 97, "isExtraUsage": True}]}, False, False),  # overage row ignored
@@ -152,6 +179,19 @@ def test_usage_limits_drops_extra_usage_rows():
 ])
 def test_needs_attention(provider, muted, expected):
     assert _run_js_fn("needsAttention", provider, muted) is expected
+
+
+@pytest.mark.parametrize("provider, muted, mtd, budget, expected", [
+    ({"status": "ok", "limits": [{"percent": 40}]}, False, 400, 500, False),             # below cap (80%)
+    ({"status": "ok", "limits": [{"percent": 40}]}, False, 500, 500, True),              # exact 100%
+    ({"status": "ok", "limits": [{"percent": 40}]}, False, 540, 500, True),              # overrun (108%)
+    ({"status": "ok", "limits": [{"percent": 40}]}, False, 540, 0, False),               # zero budget disables
+    ({"status": "ok", "limits": [{"percent": 40}]}, True, 540, 500, True),               # muted tab still raises on budget overrun
+    (None, True, 500, 500, True),                                                        # overrun even without selected provider
+])
+def test_needs_attention_with_budget_overrun(provider, muted, mtd, budget, expected):
+    overrun = _run_js_fn("budgetOverrun", mtd, budget)
+    assert _run_js_fn("needsAttention", provider, muted, overrun) is expected
 
 
 @pytest.mark.parametrize("text, expected", [

@@ -453,18 +453,15 @@ def run_grok_bot(
         status, body = post(GROK_BOT_USAGE_URL, max(0.5, deadline - time.monotonic()))
     except Exception as exc:  # never str(exc) → tests/test_providers.py::test_grok_bot_timeout_and_network_errors
         if _is_timeout(exc):
-            return fail("timeout", f"{GROK_BOT_LABEL} telemetry timed out")
-        if isinstance(exc, urllib.error.URLError):
-            return fail("api-error", "Couldn't reach the Grok Bot usage service")
-        return fail("api-error", f"Grok Bot usage request failed ({exc.__class__.__name__})")
+            return fail("timeout", f"{GROK_BOT_LABEL} request timed out")
+        return fail("api-error", "Couldn't reach the Grok Bot usage service")
 
     if status == 401:
         return fail("unauthorized", _SIGN_IN_AGAIN)
     if status == 415:
-        return fail("api-error", "Grok Bot's usage service refused the JSON request (HTTP 415)")
+        return fail("api-error", "Grok Bot usage service rejected the request")
     if status != 200:
-        code = _connect_error_code(body)
-        return fail("api-error", f"Grok Bot usage request failed (HTTP {status}{', ' + code if code else ''})")
+        return fail("api-error", "Grok Bot usage service is temporarily unavailable")
     usage = _json_object(body) if isinstance(body, str) else None
     if usage is None:
         return fail("api-error", "Grok Bot returned an unreadable usage response")

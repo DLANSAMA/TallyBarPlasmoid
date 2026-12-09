@@ -285,3 +285,187 @@ async def test_collect_without_pygobject_reports_the_undecryptable_hosts(tmp_pat
     assert diagnostics["kwallet"]["missingDependency"] == "PyGObject"
     assert diagnostics["stores"][0]["undecryptedHosts"] == [".claude.ai"]
     assert cookies.pygobject_blocks_cookies(diagnostics, ("claude.ai",))
+
+
+# --- SQLite LIKE domain filtering & per-store crypto reuse --------------------------
+
+def test_normalize_domains_collapses_covered_subdomains_and_dedupes():
+    domains = (
+        "claude.ai",
+        ".CLAUDE.AI",
+        "openai.com",
+        "auth.openai.com",
+        "antigravity.google.com",
+        "gemini.google.com",
+        "google.com",
+        "accounts.google.com",
+        "notgoogle.com",
+    )
+    assert cookies._normalize_domains(domains) == (
+        "claude.ai",
+        "openai.com",
+        "google.com",
+        "notgoogle.com",
+    )
+
+
+def test_sqlite_like_filter_rejects_suffix_false_positives_and_preserves_counts(tmp_path):
+    # Chromium store with matching hosts, suffix false positive ("notclaude.ai"),
+    # and unrelated noise rows.
+    c_db = tmp_path / "Cookies"
+    con = sqlite3.connect(str(c_db))
+    con.execute(
+        "create table cookies (host_key text, name text, path text, value text, "
+        "encrypted_value blob, is_secure integer, expires_utc integer, last_access_utc integer)"
+    )
+    con.executemany(
+        "insert into cookies values (?, ?, '/', ?, x'', 1, 0, 0)",
+        [
+            (".claude.ai", "s1", "ok1"),
+            ("api.claude.ai", "s2", "ok2"),
+            ("notclaude.ai", "fp", "bad"),
+            ("unrelated.example.org", "u1", "noise"),
+            ("another.example.net", "u2", "noise"),
+        ],
+    )
+    con.commit()
+    con.close()
+
+    store = cookies.CookieStore("Chrome", "chrome", "Default", c_db)
+    found, stats = cookies.read_chromium_cookies(store, MagicMock(), {}, ("claude.ai",))
+    assert {c.host for c in found} == {".claude.ai", "api.claude.ai"}
+    assert stats["rows"] == 5
+    assert stats["matched"] == 2
+    assert stats["errors"] == 0
+
+    # Firefox store with the exact same host distribution.
+    f_db = tmp_path / "cookies.sqlite"
+    con = sqlite3.connect(str(f_db))
+    con.execute(
+        "create table moz_cookies (host text, name text, path text, value text, "
+        "isSecure integer, expiry integer, lastAccessed integer)"
+    )
+    con.executemany(
+        "insert into moz_cookies values (?, ?, '/', ?, 1, 0, 0)",
+        [
+            (".claude.ai", "s1", "ok1"),
+            ("api.claude.ai", "s2", "ok2"),
+            ("notclaude.ai", "fp", "bad"),
+            ("unrelated.example.org", "u1", "noise"),
+            ("another.example.net", "u2", "noise"),
+        ],
+    )
+    con.commit()
+    con.close()
+
+    ff_found, ff_stats = cookies.read_firefox_cookies(f_db, ("claude.ai",))
+    assert {c.host for c in ff_found} == {".claude.ai", "api.claude.ai"}
+    assert ff_stats["rows"] == 5
+    assert ff_stats["matched"] == 2
+    assert ff_stats["errors"] == 0
+
+
+def test_sqlite_like_filter_escapes_wildcards_and_handles_empty_domain(tmp_path):
+    f_db = tmp_path / "cookies.sqlite"
+    con = sqlite3.connect(str(f_db))
+    con.execute(
+        "create table moz_cookies (host text, name text, path text, value text, "
+        "isSecure integer, expiry integer, lastAccessed integer)"
+    )
+    con.executemany(
+        "insert into moz_cookies values (?, ?, '/', ?, 1, 0, 0)",
+        [
+            ("a_b.example", "exact", "v1"),
+            ("axb.example", "wildcard_fp", "v2"),
+            ("100%.example", "pct", "v3"),
+        ],
+    )
+    con.commit()
+    con.close()
+
+    found, stats = cookies.read_firefox_cookies(f_db, ("a_b.example", "100%.example"))
+    assert {c.host for c in found} == {"a_b.example", "100%.example"}
+    assert stats["rows"] == 3
+    assert stats["matched"] == 2
+
+    # An empty normalized domain (e.g. ".") must fall back to the unfiltered scan safely.
+    where_sql, where_params = cookies._build_host_like_where("host", cookies._normalize_domains((".",)))
+    assert where_sql == "" and where_params == ()
+    empty_found, empty_stats = cookies.read_firefox_cookies(f_db, (".",))
+    assert empty_found == []
+    assert empty_stats["rows"] == 3
+    assert empty_stats["matched"] == 0
+
+
+@pytest.mark.skipif(_OPENSSL is None, reason="openssl CLI not available")
+def test_read_chromium_cookies_derives_pbkdf2_once_per_candidate_per_store(tmp_path, evp, monkeypatch):
+    # Regression test: PBKDF2 must be computed once per candidate password per store
+    # (3 key sizes/digests per candidate), not once per encrypted cookie.
+    password = b"real-store-password"
+    wrong_pw = b"wrong-first-password"
+    passwords = {"chrome": [wrong_pw, password]}
+    # chromium_key_candidates will produce: [wrong_pw, password, b"peanuts"] -> 3 candidates
+    expected_candidates = len(cookies.chromium_key_candidates("chrome", passwords))
+    assert expected_candidates == 3
+
+    c_db = tmp_path / "Cookies"
+    con = sqlite3.connect(str(c_db))
+    con.execute(
+        "create table cookies (host_key text, name text, path text, value text, "
+        "encrypted_value blob, is_secure integer, expires_utc integer, last_access_utc integer)"
+    )
+    rows = []
+    for i in range(15):
+        ct = _encrypt_v10_cbc(password, f"cookie-secret-value-{i:02d}".encode())
+        rows.append((".claude.ai", f"sid{i}", "/", "", ct, 1, 0, 0))
+    # Also add a suffix false positive that must not be decrypted at all.
+    rows.append(("notclaude.ai", "fp", "/", "", _encrypt_v10_cbc(password, b"should-skip"), 1, 0, 0))
+    con.executemany("insert into cookies values (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    con.commit()
+    con.close()
+
+    real_pbkdf2 = hashlib.pbkdf2_hmac
+    pbkdf2_calls = 0
+
+    def counting_pbkdf2(*args, **kwargs):
+        nonlocal pbkdf2_calls
+        pbkdf2_calls += 1
+        return real_pbkdf2(*args, **kwargs)
+
+    monkeypatch.setattr(cookies.hashlib, "pbkdf2_hmac", counting_pbkdf2)
+
+    store = cookies.CookieStore("Chrome", "chrome", "Default", c_db)
+    found, stats = cookies.read_chromium_cookies(store, evp, passwords, ("claude.ai",))
+
+    assert len(found) == 15
+    assert stats["rows"] == 16
+    assert stats["matched"] == 15
+    assert stats["decrypted"] == 15
+    assert stats["errors"] == 0
+    assert {c.value for c in found} == {f"cookie-secret-value-{i:02d}" for i in range(15)}
+    # Exactly 3 PBKDF2 derivations (key_128, key_256_sha1, key_256_sha256) per candidate password,
+    # independent of the 15 encrypted cookies in the store.
+    assert pbkdf2_calls == expected_candidates * 3
+
+
+def test_read_chromium_cookies_falls_back_to_decrypt_chromium_value_for_mock_crypto(tmp_path):
+    c_db = tmp_path / "Cookies"
+    con = sqlite3.connect(str(c_db))
+    con.execute(
+        "create table cookies (host_key text, name text, path text, value text, "
+        "encrypted_value blob, is_secure integer, expires_utc integer)"
+    )
+    con.execute("insert into cookies values ('.claude.ai', 'sid', '/', '', ?, 1, 0)", (b"v10" + b"\x02" * 16,))
+    con.commit()
+    con.close()
+
+    mock_crypto = MagicMock()
+    mock_crypto.decrypt_aes_128_cbc.return_value = b"mock-decrypted-value"
+    store = cookies.CookieStore("Chrome", "chrome", "Default", c_db)
+    found, stats = cookies.read_chromium_cookies(store, mock_crypto, {"chrome": [b"pw"]}, ("claude.ai",))
+
+    assert len(found) == 1
+    assert found[0].value == "mock-decrypted-value"
+    assert stats["decrypted"] == 1
+    assert mock_crypto.decrypt_aes_128_cbc.called
+

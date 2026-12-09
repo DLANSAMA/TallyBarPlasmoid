@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 from parsers import as_dict, epoch_to_utc, relative_reset
@@ -390,6 +391,19 @@ def _attach_grok_billing_week_detail(p_data: dict[str, Any]) -> None:
         break
 
 
+def _format_percent_text(value: float, suffix: str) -> str:
+    val = max(0.0, min(100.0, float(value)))
+    if 0 < val < 10 and (tenths := int(val * 10 + 0.5)) < 100:
+        # Format from the ROUNDED value: 0.04 must not read "0.0%", 9.96 not "10.0%".
+        if tenths == 0:
+            return f"<0.1% {suffix}"
+        if tenths % 10 == 0:
+            return f"{tenths // 10}% {suffix}"
+        return f"{tenths / 10:.1f}% {suffix}"
+    whole = min(99, int(val + 0.5)) if val < 100 else 100
+    return f"{whole}% {suffix}"
+
+
 def enrich_ui_formatting(providers: dict[str, Any]) -> None:
     for p_key, p_data in providers.items():
         if not isinstance(p_data, dict):
@@ -418,17 +432,11 @@ def enrich_ui_formatting(providers: dict[str, Any]) -> None:
             pct = max(0.0, min(100.0, float(limit.get("percent") or 0)))
             if limit.get("idle"):
                 limit["formattedUsedText"] = "Not started"
-            elif 0 < pct < 10 and (tenths := int(pct * 10 + 0.5)) < 100:
-                # Format from the ROUNDED value: 0.04 must not read "0.0%", 9.96 not "10.0%".
-                if tenths == 0:
-                    limit["formattedUsedText"] = "<0.1% used"
-                elif tenths % 10 == 0:
-                    limit["formattedUsedText"] = f"{tenths // 10}% used"
-                else:
-                    limit["formattedUsedText"] = f"{tenths / 10:.1f}% used"
+                limit["formattedRemainingText"] = "Not started"
             else:
-                whole = min(99, int(pct + 0.5)) if pct < 100 else 100
-                limit["formattedUsedText"] = f"{whole}% used"
+                limit["formattedUsedText"] = _format_percent_text(pct, "used")
+                rem = float(Decimal("100") - Decimal(str(pct)))
+                limit["formattedRemainingText"] = _format_percent_text(rem, "left")
 
             pace = _metric_pace_line(limit) or _session_forecast_line(limit)
             if pace:

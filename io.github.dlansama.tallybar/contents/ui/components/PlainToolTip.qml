@@ -9,9 +9,78 @@ import org.kde.kirigami as Kirigami
 QQC2.ToolTip {
     id: tip
 
+    property bool triggerHovered: false
+    property bool triggerFocused: false
+    property bool enabledCondition: true
+    property bool dismissed: false
+    property bool hoverLatched: false
+
+    readonly property bool tooltipHovered: tipHover.hovered
+    readonly property bool shouldShow: !tip.dismissed
+        && tip.enabledCondition
+        && tip.text.length > 0
+        && (tip.triggerFocused || tip.triggerHovered || tip.tooltipHovered || tip.hoverLatched)
+
+    function dismiss() {
+        tip.dismissed = true;
+        tip.hoverLatched = false;
+        hideTimer.stop();
+    }
+
+    function resetDismissed() {
+        tip.dismissed = false;
+    }
+
+    closePolicy: QQC2.Popup.NoAutoClose
+    visible: tip.shouldShow
+
+    onTriggerHoveredChanged: {
+        if (tip.triggerHovered) {
+            hideTimer.stop();
+            tip.hoverLatched = true;
+        } else if (!tip.tooltipHovered) {
+            hideTimer.restart();
+        }
+        if (!tip.triggerHovered && !tip.triggerFocused && !tip.tooltipHovered)
+            tip.dismissed = false;
+    }
+
+    onTriggerFocusedChanged: {
+        if (!tip.triggerHovered && !tip.triggerFocused && !tip.tooltipHovered)
+            tip.dismissed = false;
+    }
+
+    Timer {
+        id: hideTimer
+        interval: 150
+        repeat: false
+        onTriggered: {
+            if (!tip.triggerHovered && !tip.tooltipHovered) {
+                tip.hoverLatched = false;
+                if (!tip.triggerFocused)
+                    tip.dismissed = false;
+            }
+        }
+    }
+
     contentItem: Item {
         implicitWidth: Math.min(label.maxTextLength, label.contentWidth)
         implicitHeight: label.implicitHeight
+
+        HoverHandler {
+            id: tipHover
+            margin: 8
+            onHoveredChanged: {
+                if (hovered) {
+                    hideTimer.stop();
+                    tip.hoverLatched = true;
+                } else if (!tip.triggerHovered) {
+                    hideTimer.restart();
+                }
+                if (!tip.triggerHovered && !tip.triggerFocused && !hovered)
+                    tip.dismissed = false;
+            }
+        }
 
         Text {
             id: label
