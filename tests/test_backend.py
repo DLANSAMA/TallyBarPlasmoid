@@ -1681,6 +1681,49 @@ def test_update_config_values_rewrites_a_saved_grok_bot_tab_as_grok(tmp_path, mo
     assert out["providers"] == ["codex", "grok"]
 
 
+def test_custom_provider_order_survives_enabled_providers_and_config_updates(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "CONFIG_PATH", tmp_path / ".tallybar" / "config.json")
+    custom = ["claude", "codex", "grok", "gemini", "antigravity"]
+    out = backend.update_config_values({"providers": custom})
+    assert out["providers"] == custom
+    assert backend.public_config(out)["providers"] == custom
+    # Unrelated config save keeps the custom order intact.
+    out2 = backend.update_config_values({"notificationsEnabled": False})
+    assert out2["providers"] == custom
+    assert backend.public_config(out2)["providers"] == custom
+    # Deduplication and unknown filtering preserve order of valid keys.
+    out3 = backend.update_config_values({"providers": ["grok", "bogus", "claude", "grok", "codex"]})
+    assert out3["providers"] == ["grok", "claude", "codex"]
+
+
+def test_custom_provider_order_appends_new_catalog_provider(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "CONFIG_PATH", tmp_path / ".tallybar" / "config.json")
+    backend.CONFIG_PATH.parent.mkdir(parents=True)
+    backend.CONFIG_PATH.write_text(json.dumps({
+        "providers": ["claude", "codex"],
+        "providerCatalog": list(backend.PROVIDER_ORDER),
+    }))
+    monkeypatch.setattr(backend, "PROVIDER_ORDER", (*backend.PROVIDER_ORDER, "newprov"))
+    assert backend.public_config(backend.load_config())["providers"] == ["claude", "codex", "newprov"]
+    out = backend.update_config_values({"notificationsEnabled": False})
+    assert out["providers"] == ["claude", "codex", "newprov"]
+    assert out["providerCatalog"] == list(backend.PROVIDER_ORDER)
+
+
+def test_default_provider_accepts_all_and_falls_back_for_single_provider(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "CONFIG_PATH", tmp_path / ".tallybar" / "config.json")
+    out = backend.update_config_values({"providers": ["claude", "codex"], "defaultProvider": "all"})
+    assert out["defaultProvider"] == "all"
+    assert backend.public_config(out)["defaultProvider"] == "all"
+    # With only one enabled provider, public_config falls back to that provider without erasing saved "all".
+    out_one = backend.update_config_values({"providers": ["claude"]})
+    assert out_one["defaultProvider"] == "all"
+    assert backend.public_config(out_one)["defaultProvider"] == "claude"
+    # Re-enabling a second provider restores "all".
+    out_two = backend.update_config_values({"providers": ["claude", "grok"]})
+    assert backend.public_config(out_two)["defaultProvider"] == "all"
+
+
 @pytest.mark.asyncio
 async def test_pre_upgrade_price_cache_is_refetched_at_once():
     """A pricing cache saved before prompt tiers (no "version") is refused by get_pricing,

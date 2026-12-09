@@ -211,13 +211,18 @@ PlasmoidItem {
 
 
     function activeProviderTabs() {
-        // Respect the user's provider-visibility choice (config.providers) — keep the
-        // canonical order, fall back to all providers if unset or empty (never 0 tabs).
+        // Respect the user's provider-visibility and ordering choice (config.providers);
+        // fall back to canonical order if unset or empty (never 0 tabs).
         const cfg = root.telemetry && root.telemetry.config;
         const enabled = cfg && Array.isArray(cfg.providers) ? cfg.providers : null;
         if (!enabled || enabled.length === 0)
             return root.providerOrder;
-        const tabs = root.providerOrder.filter((p) => enabled.indexOf(p) >= 0);
+        const tabs = [];
+        for (let i = 0; i < enabled.length; ++i) {
+            const p = enabled[i];
+            if (root.providerOrder.indexOf(p) >= 0 && tabs.indexOf(p) < 0)
+                tabs.push(p);
+        }
         return tabs.length > 0 ? tabs : root.providerOrder;
     }
 
@@ -226,16 +231,17 @@ PlasmoidItem {
         // providerOrder, both reactive), so it self-updates — don't reassign it here (that would
         // destroy the binding). Only reconcile the selection so it never points at a hidden tab.
         const tabs = root.activeProviders;
+        const selectable = tabs.length >= 2 ? ["all"].concat(tabs) : tabs;
         // The saved default applies once, on the first config that carries it (a cached
         // snapshot written by an older version doesn't): a later Settings change must not
         // yank the tab the user is looking at.
         const cfg = root.telemetry && root.telemetry.config;
         if (!root.defaultProviderApplied && cfg && typeof cfg.defaultProvider === "string") {
             root.defaultProviderApplied = true;
-            if (tabs.indexOf(cfg.defaultProvider) >= 0)
+            if (selectable.indexOf(cfg.defaultProvider) >= 0)
                 root.selectedProvider = cfg.defaultProvider;
         }
-        if (tabs.indexOf(root.selectedProvider) < 0)
+        if (selectable.indexOf(root.selectedProvider) < 0)
             root.selectedProvider = tabs[0];
     }
 
@@ -263,6 +269,30 @@ PlasmoidItem {
 
     function tooltipText() {
         const _ = root.nowTick;  // re-evaluate with the shared tick
+        if (root.selectedProvider === "all") {
+            if (root.loading)
+                return i18n("Refreshing usage");
+            const tabs = root.activeProviders || [];
+            let lines = [i18n("All Providers")];
+            for (let i = 0; i < tabs.length; ++i) {
+                const key = tabs[i];
+                const p = root.providerData(key);
+                const primary = UIHelpers.providerPrimaryLimit(p);
+                if (!primary) {
+                    lines.push((p.label || key) + ": " + (p.message || p.status || i18n("No usage data")));
+                    continue;
+                }
+                const pct = Math.max(0, Math.min(100, Number(primary.percent || 0)));
+                let line = (p.label || key) + " " + UIHelpers.displayPercent(pct) + "%";
+                const reset = UIHelpers.resetText(primary, Date.now()).trim();
+                if (reset.length > 0)
+                    line += " · " + reset;
+                if (p.stale === true)
+                    line += i18n(" (cached)");
+                lines.push(line);
+            }
+            return lines.join("\n");
+        }
         const provider = root.providerData(root.selectedProvider);
         const limits = provider.limits || [];
         if (root.loading)
@@ -383,17 +413,23 @@ PlasmoidItem {
     // Providers the user has muted are dropped from the panel's attention/badge
     // logic (they stay visible in the popup). Reads config.mutedProviders written via the
     // config-write DataSource.
-    function providerMuted(provider) {
+    function mutedProvidersList() {
         const cfg = root.telemetry && root.telemetry.config;
-        const muted = cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
-        return muted.indexOf(provider) >= 0;
+        return cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
+    }
+
+    function providerMuted(provider) {
+        return root.mutedProvidersList().indexOf(provider) >= 0;
     }
 
     // NeedsAttention for an actionable status (sign in / unlock) or a capacity window at
     // >= 90% — never for extra-usage rows (Claude overage, credit pools), which the
     // backend's notifications skip too. Rule lives in ui_helpers.needsAttention (node-tested).
-    Plasmoid.status: UIHelpers.needsAttention(root.providerData(root.selectedProvider),
-                                              root.providerMuted(root.selectedProvider))
+    Plasmoid.status: (root.selectedProvider === "all"
+            ? UIHelpers.anyNeedsAttention(root.telemetry && root.telemetry.providers,
+                                          root.activeProviders, root.mutedProvidersList())
+            : UIHelpers.needsAttention(root.providerData(root.selectedProvider),
+                                       root.providerMuted(root.selectedProvider)))
         ? PlasmaCore.Types.NeedsAttentionStatus : PlasmaCore.Types.ActiveStatus
     Plasmoid.title: "TallyBar"
     toolTipMainText: "TallyBar"
@@ -603,6 +639,7 @@ PlasmoidItem {
     compactRepresentation: CompactRepresentation {
         vertical: Plasmoid.formFactor === PlasmaCore.Types.Vertical
         selectedProvider: root.selectedProvider
+        activeProviders: root.activeProviders
         telemetry: root.telemetry
         nowTick: root.nowTick
         onToggleRequested: () => {

@@ -292,7 +292,7 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            // --- Provider visibility -------------------------------------------
+            // --- Provider visibility and order ---------------------------------
             Text {
                 color: root.mutedTextColor(0.55)
                 font.family: root.uiFont
@@ -306,7 +306,7 @@ PlasmaCore.PopupPlasmaWindow {
                 spacing: 6
 
                 Repeater {
-                    model: root.allProviderKeys
+                    model: root.orderedProviderKeys()
 
                     delegate: Rectangle {
                         required property var modelData
@@ -346,6 +346,53 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
+            // Reorder enabled providers left/right; flat Row so ActivateArea Left/Right
+            // arrow keys step across every move button in the row.
+            Row {
+                Layout.fillWidth: true
+                Layout.topMargin: -5
+                visible: root.providersValue().length >= 2
+                spacing: 2
+
+                Repeater {
+                    model: root.providerReorderButtons()
+
+                    delegate: Rectangle {
+                        required property var modelData
+
+                        readonly property int slotCount: root.allProviderKeys.length * 2
+                        width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
+                        height: 20
+                        radius: 5
+                        opacity: modelData.enabled ? 1.0 : 0.28
+                        color: (modelData.enabled && moveMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.04)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.82)
+                            font.family: root.uiFont
+                            font.pixelSize: 12
+                            textFormat: Text.PlainText
+                            text: modelData.delta < 0 ? "‹" : "›"
+                        }
+
+                        ActivateArea {
+                            id: moveMouse
+                            anchors.fill: parent
+                            ringRadius: 5
+                            hoverEnabled: true
+                            enabled: modelData.enabled
+                            cursorShape: modelData.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: root.moveProvider(modelData.key, modelData.delta)
+                            Accessible.role: Accessible.Button
+                            Accessible.name: modelData.delta < 0
+                                ? i18n("Move %1 left", root.providerShortLabel(modelData.key))
+                                : i18n("Move %1 right", root.providerShortLabel(modelData.key))
+                        }
+                    }
+                }
+            }
+
             // --- Tab the widget opens on ---------------------------------------
             Text {
                 color: root.mutedTextColor(0.55)
@@ -357,17 +404,18 @@ PlasmaCore.PopupPlasmaWindow {
 
             Row {
                 Layout.fillWidth: true
-                spacing: 6
+                spacing: 4
 
                 Repeater {
-                    model: root.allProviderKeys
+                    model: ["all"].concat(root.orderedProviderKeys())
 
                     delegate: Rectangle {
                         required property var modelData
 
                         property bool act: root.defaultProviderValue() === modelData
+                        readonly property int chipCount: root.allProviderKeys.length + 1
 
-                        width: (root.settingsWidth - 28 - 6 * (root.allProviderKeys.length - 1)) / root.allProviderKeys.length
+                        width: (root.settingsWidth - 28 - 4 * (chipCount - 1)) / chipCount
                         height: 28
                         radius: 7
                         color: act ? root.accentTintColor(0.22) : (openMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
@@ -375,12 +423,17 @@ PlasmaCore.PopupPlasmaWindow {
                         border.color: root.accentTintColor(0.4)
 
                         Text {
-                            anchors.centerIn: parent
+                            anchors.fill: parent
+                            anchors.leftMargin: 2
+                            anchors.rightMargin: 2
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
                             color: parent.act ? root.primaryTextColor() : root.primaryTextColor(0.7)
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: 10
                             textFormat: Text.PlainText
-                            text: root.providerShortLabel(modelData)
+                            text: modelData === "all" ? i18n("All") : root.providerShortLabel(modelData)
                         }
 
                         ActivateArea {
@@ -393,7 +446,9 @@ PlasmaCore.PopupPlasmaWindow {
                                 "defaultProvider": parent.act ? "" : modelData
                             })
                             Accessible.role: Accessible.RadioButton
-                            Accessible.name: i18n("Open on %1", root.providerShortLabel(modelData))
+                            Accessible.name: modelData === "all"
+                                ? i18n("Open on All")
+                                : i18n("Open on %1", root.providerShortLabel(modelData))
                             Accessible.checked: parent.act
                         }
                     }

@@ -7,6 +7,8 @@ Notable changes to TallyBar. Format follows
 ## [Unreleased]
 
 ### Added
+- A merged **All** overview tab (shown first whenever two or more providers are enabled) displays one compact row per enabled provider in your custom order, with provider-accent bars, pace ticks, live reset countdowns, and status cues. Clicking or pressing Enter on a row opens that provider's tab. When **All** is active, the panel indicator tracks the highest-pressure non-muted provider, Plasma attention watches all enabled non-muted providers, and the hover tooltip lists every enabled provider.
+- Custom provider tab order is now preserved across restarts and config saves, with keyboard-accessible Move left/right controls under **SHOW PROVIDERS** and an **All** option under **OPENS ON** in Settings.
 - Settings works from the keyboard: Tab and Shift+Tab move through every control, Space
   or Enter activates it, the arrow keys step along a row, and a focus ring shows where you
   are. The panel's right-click menu has a **Settings** entry that opens it directly.

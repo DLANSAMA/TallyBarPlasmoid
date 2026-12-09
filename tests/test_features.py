@@ -205,11 +205,11 @@ def test_update_config_values_whitelist_and_validate(tmp_path, monkeypatch):
     out2 = backend.update_config_values({"panelDisplayMode": "nonsense"})
     assert out2["panelDisplayMode"] == "cost"
 
-    # providers: canonical order, unknowns dropped, empty list ignored (never 0 tabs).
+    # providers: user order preserved, unknowns dropped, empty list ignored (never 0 tabs).
     out3 = backend.update_config_values({"providers": ["claude", "codex", "bogus"]})
-    assert out3["providers"] == ["codex", "claude"]
+    assert out3["providers"] == ["claude", "codex"]
     out4 = backend.update_config_values({"providers": []})
-    assert out4["providers"] == ["codex", "claude"]
+    assert out4["providers"] == ["claude", "codex"]
 
     # public_config surfaces the new keys with defaults when absent.
     pub = backend.public_config({})

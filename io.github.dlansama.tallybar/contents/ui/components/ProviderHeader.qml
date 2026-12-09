@@ -22,7 +22,7 @@ Item {
         font.pixelSize: 13
         font.weight: Font.DemiBold
         textFormat: Text.PlainText
-        text: root.providerData().label
+        text: root.headerTitleText()
     }
 
     Text {
