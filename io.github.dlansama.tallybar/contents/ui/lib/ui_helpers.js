@@ -70,6 +70,7 @@ function statusUrl(providerKey) {
 function statusIsBad(status) {
     switch (status) {
     case "missing-cookies":
+    case "cookie-decrypt-failed":
     case "missing-cli":
     case "missing-dependency":
     case "unauthorized":

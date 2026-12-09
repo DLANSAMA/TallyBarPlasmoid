@@ -410,7 +410,7 @@ Item {
         // cached data with ok:true — the most severe cases, surfaced first. Truncate to ~80
         // chars so a stack string can't overflow the one-line banner (no raw tracebacks).
         if (d.fatal)
-            return i18n("Backend error — showing last values (%1)", String(d.fatal).slice(0, 80));
+            return i18n("Backend error — showing last values");
         if (d.post_snapshot_error)
             return i18n("Post-refresh step failed — alerts and cache may be stale");
         const failed = root.refreshFailedText();
@@ -458,12 +458,42 @@ Item {
         return false;
     }
 
+    // Action chip shown on the right of the degraded banner: "unlock" for KWallet lock states,
+    // "retry" for recoverable refresh/backend/cost/orchestrator errors, or "" when informational.
+    function degradedAction() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        if (!d)
+            return root.refreshFailedText().length > 0 ? "retry" : "";
+        if (d.fatal || d.post_snapshot_error || root.refreshFailedText().length > 0)
+            return "retry";
+        if (d.cost_scan_running)
+            return "";
+        if (d.cost_summary_timeout)
+            return "retry";
+        const wallet = d.browser && d.browser.kwallet ? d.browser.kwallet.status : "";
+        if (wallet === "wallet-locked" || wallet === "wallet-state-unknown")
+            return "unlock";
+        if (d.cost_summary_error || d.orchestrator_error || d.pricing_refresh_error)
+            return "retry";
+        return "";
+    }
+
+    function triggerDegradedAction() {
+        const action = root.degradedAction();
+        if (action === "unlock")
+            root.unlockWalletRequested();
+        else if (action === "retry")
+            root.refreshRequested();
+    }
+
     // A refresh that failed while readings are on screen: the values below are the last good
     // ones. The empty state already prints lastError itself, so no strip repeats it there.
     function refreshFailedText() {
         if (root.lastError.length === 0 || root.emptyStateMode() === "full")
             return "";
-        return i18n("Refresh failed, showing last values: %1", root.lastError.slice(0, 80));
+        if (root.lastError.indexOf("Backend did not respond") >= 0)
+            return i18n("Refresh failed — Backend did not respond in time");
+        return i18n("Refresh failed — showing last values");
     }
 
     // A short, actionable hint for a provider whose local server/CLI isn't running
@@ -520,17 +550,23 @@ Item {
         const browser = d && d.browser ? d.browser : null;
         const stores = browser && browser.stores ? browser.stores : [];
         const site = root.providerLoginSite(root.selectedProvider);
-        if (!stores || stores.length === 0)
-            return i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser.", site);
-        // Pick the store with the most decrypted rows — the one most likely to be the user's
-        // active profile — and tell them to sign in there.
-        let best = stores[0];
-        for (let i = 1; i < stores.length; ++i) {
-            if (Number(stores[i].decrypted || 0) > Number(best.decrypted || 0))
-                best = stores[i];
+        let hint = "";
+        if (!stores || stores.length === 0) {
+            hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser.", site);
+        } else {
+            // Pick the store with the most decrypted rows — the one most likely to be the user's
+            // active profile — and tell them to sign in there.
+            let best = stores[0];
+            for (let i = 1; i < stores.length; ++i) {
+                if (Number(stores[i].decrypted || 0) > Number(best.decrypted || 0))
+                    best = stores[i];
+            }
+            const where = best.profile ? best.browser + " (" + best.profile + ")" : best.browser;
+            hint = i18n("Sign in to %1 in %2, then refresh.", site, where);
         }
-        const where = best.profile ? best.browser + " (" + best.profile + ")" : best.browser;
-        return i18n("Sign in to %1 in %2, then refresh.", site, where);
+        if (root.selectedProvider === "codex")
+            return hint + " " + i18n("Or install the Codex CLI and run codex login.");
+        return hint;
     }
 
     // True when the selected provider's empty state is a locked/unreadable KWallet — the
@@ -540,6 +576,39 @@ Item {
     function emptyStateShowsUnlock() {
         const s = String(root.providerData().status || "");
         return s === "wallet-locked" || s === "wallet-state-unknown";
+    }
+
+    // True when the empty state should show a Retry button: a recoverable error state where
+    // neither KWallet unlock nor browser sign-in applies.
+    function emptyStateShowsRetry() {
+        if (root.loading || root.emptyStateShowsUnlock() || root.emptyStateShowsSignIn())
+            return false;
+        if (root.lastError.length > 0 && root.emptyStateMode() === "full")
+            return true;
+        const s = String(root.providerData().status || "");
+        switch (s) {
+        case "timeout":
+        case "api-error":
+        case "error":
+        case "not-running":
+        case "no-port":
+        case "api-empty":
+        case "cookie-decrypt-failed":
+        case "unauthorized":
+        case "missing-dependency":
+        case "missing-cli":
+        case "partial":
+        case "missing-oauth":
+        case "oauth-expired":
+        case "oauth-unavailable":
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    function emptyStateShowsAction() {
+        return root.emptyStateShowsUnlock() || root.emptyStateShowsSignIn() || root.emptyStateShowsRetry();
     }
 
     // "full": nothing else to show, so the message fills the body. "compact": the provider has
@@ -563,7 +632,7 @@ Item {
     readonly property int emptyStateFullHintHeight: 52
     function emptyStateCompactHeight() {
         return root.emptyStateCompactMessageHeight + (root.emptyStateHint().length > 0 ? root.emptyStateCompactHintHeight : 0)
-            + ((root.emptyStateShowsUnlock() || root.emptyStateShowsSignIn()) ? root.emptyStateCompactButtonHeight : 0);
+            + (root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0);
     }
 
     // The empty-state message, enriched with a remediation hint per status. Falls
@@ -623,6 +692,8 @@ Item {
             return i18n("KWallet state couldn't be checked. Unlock it and refresh to read this provider's session cookies.");
         if (status === "missing-dependency")
             return i18n("PyGObject isn't installed, so TallyBar can't decrypt your browser's cookies. Install python-gobject (Arch), python3-gi (Debian/Ubuntu) or python3-gobject (Fedora), then refresh.");
+        if (status === "cookie-decrypt-failed")
+            return i18n("TallyBar found your %1 session cookies, but couldn't decrypt them. Check your keyring or browser profile, then retry.", root.providerLoginSite(root.selectedProvider));
         if (status === "missing-cookies")
             return root.cookieHint();
         // "missing-cli" carries its own install advice; "not-running" is the generic per-provider hint.
@@ -1430,10 +1501,10 @@ Item {
             parts.unshift(root.emptyStateCompactHeight());
 
         if (parts.length === 0)
-            // Empty state. The "Unlock KWallet" / "Sign in" button needs ~44px more
+            // Empty state. The action button (Unlock / Sign in / Retry) needs ~44px more
             // than the bare message — keep this mirror in lockstep with the empty-state
-            // ColumnLayout. (The two buttons are mutually exclusive by status, so one 44px add.)
-            return ((root.emptyStateShowsUnlock() || root.emptyStateShowsSignIn()) ? 174 : 130)
+            // ColumnLayout. (The buttons are mutually exclusive by status, so one 44px add.)
+            return (root.emptyStateShowsAction() ? 174 : 130)
                 + (root.emptyStateHint().length > 0 ? root.emptyStateFullHintHeight : 0);
 
         let total = 0;
@@ -1446,7 +1517,7 @@ Item {
     // Chrome around the scrollable body, excluding the footer (actionFooterHeight()).
     readonly property int popupChromeFixedHeight: 6 + 58 + 8 + 50 + 8 + 10 + 8 + 10
     // The degraded banner, when shown: its own strip plus one ColumnLayout gap above the body.
-    readonly property int degradedBannerHeight: 24 + 8
+    readonly property int degradedBannerHeight: 28 + 8
     readonly property real popupChromeHeight: root.popupChromeFixedHeight + root.actionFooterHeight() + (root.degradedText().length > 0 ? root.degradedBannerHeight : 0)
     readonly property real popupScreenCap: Math.max(440, root.availableScreenHeight - 96)
     readonly property real popupFitHeight: Math.max(360, Math.min(root.popupScreenCap, root.popupChromeHeight + root.metricsBodyHeight() + 6))
@@ -1537,28 +1608,104 @@ Item {
         // Degraded-state banner: first UI consumer of telemetry.diagnostics (cost-scan
         // timeout / KWallet locked / cost error). Lives in the fixed chrome above the
         // scrollable body — never inside it — so it doesn't touch metricsBodyHeight().
-        // Its height (24) + one ColumnLayout gap (8) is mirrored in popupChromeHeight.
+        // Its height (28) + one ColumnLayout gap (8) is mirrored in popupChromeHeight.
         Rectangle {
+            id: degradedBanner
             Layout.fillWidth: true
-            Layout.preferredHeight: visible ? 24 : 0
+            Layout.preferredHeight: visible ? 28 : 0
             visible: root.degradedText().length > 0
-            radius: 6
+            radius: 7
             color: Qt.rgba(0.92, 0.6, 0.2, 0.16)
             border.width: 1
             border.color: Qt.rgba(0.96, 0.7, 0.3, 0.32)
 
-            Text {
+            HoverHandler {
+                id: degradedBannerHover
+            }
+
+            PlainToolTip {
+                visible: degradedBannerHover.hovered && root.degradedText().length > 0
+                delay: 300
+                text: root.degradedText()
+            }
+
+            RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 9
-                anchors.rightMargin: 9
-                verticalAlignment: Text.AlignVCenter
-                horizontalAlignment: Text.AlignLeft
-                elide: Text.ElideRight
-                color: Qt.rgba(1, 0.92, 0.78, 0.95)
-                font.family: root.uiFont
-                font.pixelSize: 11
-                textFormat: Text.PlainText
-                text: root.degradedText()
+                anchors.rightMargin: 6
+                spacing: 8
+
+                Text {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    verticalAlignment: Text.AlignVCenter
+                    horizontalAlignment: Text.AlignLeft
+                    elide: Text.ElideRight
+                    color: Qt.rgba(1, 0.92, 0.78, 0.95)
+                    font.family: root.uiFont
+                    font.pixelSize: 11
+                    textFormat: Text.PlainText
+                    text: root.degradedText()
+                }
+
+                Rectangle {
+                    id: degradedActionButton
+                    readonly property string actionKind: root.degradedAction()
+                    readonly property string actionLabel: actionKind === "unlock" ? i18n("Unlock") : i18n("Retry")
+
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredHeight: 20
+                    Layout.preferredWidth: degradedActionText.implicitWidth + 16
+                    visible: actionKind.length > 0
+                    radius: 10
+                    color: degradedActionMouse.containsMouse ? Qt.rgba(0.98, 0.78, 0.36, 0.30) : Qt.rgba(0.98, 0.78, 0.36, 0.20)
+                    border.width: 1
+                    border.color: Qt.rgba(0.99, 0.84, 0.48, 0.32)
+
+                    Behavior on color {
+                        ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
+                    }
+
+                    Text {
+                        id: degradedActionText
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: degradedActionButton.actionLabel
+                        color: Qt.rgba(1, 0.95, 0.84, 0.96)
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                    }
+
+                    MouseArea {
+                        id: degradedActionMouse
+                        Accessible.role: Accessible.Button
+                        Accessible.name: degradedActionButton.actionKind === "unlock" ? i18n("Unlock KWallet") : i18n("Retry refresh")
+                        Accessible.description: degradedActionButton.actionKind === "unlock"
+                            ? i18n("Run a foreground refresh that prompts for the KWallet password")
+                            : i18n("Refresh usage data now")
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        hoverEnabled: true
+                        activeFocusOnTab: true
+                        onClicked: root.triggerDegradedAction()
+                        Keys.onPressed: (event) => {
+                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                                event.accepted = true;
+                                root.triggerDegradedAction();
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: degradedActionButton.radius
+                        color: "transparent"
+                        border.width: 2
+                        border.color: root.accentColor()
+                        visible: degradedActionMouse.activeFocus
+                    }
+                }
             }
         }
 

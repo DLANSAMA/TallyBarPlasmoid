@@ -71,6 +71,7 @@ def test_dashboard_and_status_urls():
 
 def test_status_is_bad():
     assert _run_js_fn("statusIsBad", "missing-cookies") is True
+    assert _run_js_fn("statusIsBad", "cookie-decrypt-failed") is True
     assert _run_js_fn("statusIsBad", "wallet-locked") is True
     assert _run_js_fn("statusIsBad", "ok") is False
     assert _run_js_fn("statusIsBad", "") is False

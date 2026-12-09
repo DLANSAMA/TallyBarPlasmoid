@@ -659,19 +659,68 @@ async def test_missing_pygobject_relabels_gemini_only_for_google_hosts(no_networ
 
 
 @pytest.mark.asyncio
-async def test_missing_pygobject_needs_the_dependency_to_be_missing():
-    """Undecryptable hosts with gi present (a locked or wrong key) keep the sign-in status."""
+async def test_missing_pygobject_needs_the_dependency_to_be_missing(tmp_path, monkeypatch):
+    """Undecryptable hosts with gi present relabel to cookie-decrypt-failed (not missing-dependency
+    or missing-cookies) and stay quiet in desktop notifications."""
     browser = _pygobject_missing_browser(missing=False)
     res = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", browser_stats=browser)
-    assert res["providers"]["claude"]["status"] == "missing-cookies"
+    assert res["providers"]["claude"]["status"] == "cookie-decrypt-failed"
+    assert "decrypted" in res["providers"]["claude"]["message"].lower()
+    # Gemini had no undecrypted hosts, so it stays missing-cookies.
+    assert res["providers"]["gemini"]["status"] == "missing-cookies"
+
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    (tmp_path / "n.json").write_text(json.dumps({"fired": [], "everOk": ["claude"]}))
+    out = backend.compute_notifications({"claude": res["providers"]["claude"]},
+                                        {"notificationsEnabled": True})
+    assert out == []
 
 
 def test_pygobject_blocks_cookies_is_per_domain():
-    from cookies import pygobject_blocks_cookies
+    from cookies import has_undecrypted_cookies, pygobject_blocks_cookies
     browser = _pygobject_missing_browser(".claude.ai")
     assert pygobject_blocks_cookies(browser, ("claude.ai",))
     assert not pygobject_blocks_cookies(browser, ("gemini.google.com", "google.com"))
     assert not pygobject_blocks_cookies(None, ("claude.ai",))
+    browser_no_missing = _pygobject_missing_browser(".claude.ai", missing=False)
+    assert not pygobject_blocks_cookies(browser_no_missing, ("claude.ai",))
+    assert has_undecrypted_cookies(browser_no_missing, ("claude.ai",))
+    assert not has_undecrypted_cookies(browser_no_missing, ("gemini.google.com", "google.com"))
+    assert not has_undecrypted_cookies(None, ("claude.ai",))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cookie_status", ["missing-cookies", "unauthorized"])
+async def test_codex_missing_cli_surfaces_browser_sign_in_from_cookie_fallback(cookie_status):
+    """When codex CLI is absent and the browser cookie check finds no valid session, surface
+    the browser sign-in status instead of stranding the user on missing-cli."""
+    args = MagicMock()
+    args.no_network = False
+    args.timeout = 0.5
+
+    async def fake_codex_rpc(timeout):
+        return {"label": "Codex", "status": "missing-cli", "source": "json-rpc",
+                "message": "Codex CLI not installed", "limits": []}
+
+    async def fake_codex_cookie(cookies, timeout):
+        return {"label": "Codex", "status": cookie_status, "source": "browser-api",
+                "message": "Sign in to chatgpt.com", "limits": []}
+
+    async def fast_threaded(func, *a, **k):
+        return {"label": "X", "status": "ok", "limits": []}
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value=None), \
+         patch("backend.collect_browser_sessions", return_value=([], {"kwallet": {"status": "ok"}})), \
+         patch("backend.run_threaded_provider", side_effect=fast_threaded), \
+         patch("backend.run_claude_api", return_value={"label": "Claude", "status": "ok", "limits": []}), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex_rpc), \
+         patch("backend.run_openai_cookie_api", side_effect=fake_codex_cookie), \
+         patch("backend.compute_local_cost_summaries", return_value={}):
+        res = await backend.build_snapshot(args)
+
+    assert res["providers"]["codex"]["status"] == cookie_status
+    assert res["providers"]["codex"]["source"] == "browser-api"
 
 
 # --- D1/D2: carry-forward wired end-to-end through build_snapshot + persistence ---
