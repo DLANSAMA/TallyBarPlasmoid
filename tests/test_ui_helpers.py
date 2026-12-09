@@ -89,6 +89,16 @@ def test_compact_usd():
     assert _run_js_fn("compactUsd", 12.34) == "$12.34"
 
 
+@pytest.mark.parametrize("used, show_remaining, expected", [
+    (0, False, 0), (0.4, False, 0), (12.5, False, 13), (99.6, False, 99), (100, False, 100),
+    (0, True, 100), (0.01, True, 99), (0.4, True, 99), (12.5, True, 88), (14.5, True, 86),
+    (68, True, 32), (85.5, True, 15), (87.5, True, 13), (99.5, True, 1), (99.6, True, 1),
+    (99.99, True, 1), (100, True, 0), (105, True, 0), (-5, True, 100), (None, True, 100), ("x", True, 0),
+])
+def test_display_quota_percent(used, show_remaining, expected):
+    assert _run_js_fn("displayQuotaPercent", used, show_remaining) == expected
+
+
 def test_pretty_model_name():
     assert _run_js_fn("prettyModelName", "claude-opus-4-7") == "Claude Opus 4.7"
     assert _run_js_fn("prettyModelName", "gemini-3.5-flash") == "Gemini 3.5 Flash"

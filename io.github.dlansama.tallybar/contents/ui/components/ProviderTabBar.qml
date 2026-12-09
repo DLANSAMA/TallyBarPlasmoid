@@ -32,6 +32,9 @@ Item {
                 property var tabProvider: root.telemetry && root.telemetry.providers ? root.telemetry.providers[providerKey] : ({
                 })
                 property real sessionPct: root.providerSessionPercent(providerKey)
+                readonly property real sessionBarPct: (root && root.showRemainingUsage && root.showRemainingUsage())
+                    ? ((root.providerHasUsageLimit && root.providerHasUsageLimit(providerKey)) ? Math.max(0, 100 - sessionPct) : 0)
+                    : sessionPct
                 readonly property real tabContentWidth: Math.max(root.switcherTabWidth(providerKey), 54)
 
                 width: root.switcherTabWidth(providerKey)
@@ -82,7 +85,7 @@ Item {
                             anchors.left: parent.left
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
-                            width: providerTab.sessionPct > 0 ? Math.max(parent.height, parent.width * providerTab.sessionPct / 100) : 0
+                            width: providerTab.sessionBarPct > 0 ? Math.max(parent.height, parent.width * providerTab.sessionBarPct / 100) : 0
                             radius: parent.radius
                             color: root.tabUsageColor(providerTab.providerKey, providerTab.sessionPct, providerTab.selected)
                             opacity: providerTab.selected ? 1.0 : 0.8

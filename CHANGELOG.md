@@ -7,6 +7,10 @@ Notable changes to TallyBar. Format follows
 ## [Unreleased]
 
 ### Added
+- A new **Quota display** setting (**Used** / **Remaining**) switches usage cards, provider
+  tab preview bars, panel bars/pace text, and tooltips between consumed usage (`% used`) and
+  remaining capacity (`% left`), inverting bar fills and pace markers while keeping warning
+  pulses and desktop alerts keyed off consumed usage.
 - Settings works from the keyboard: Tab and Shift+Tab move through every control, Space
   or Enter activates it, the arrow keys step along a row, and a focus ring shows where you
   are. The panel's right-click menu has a **Settings** entry that opens it directly.
