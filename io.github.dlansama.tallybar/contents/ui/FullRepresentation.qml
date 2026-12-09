@@ -433,7 +433,9 @@ Item {
         if (d.orchestrator_error)
             return i18n("Some providers failed to load — data may be partial");
         if (d.pricing_refresh_error)
-            return i18n("Price list update failed — costs use cached rates");
+            return d.pricing_catalog === "built-in"
+                ? i18n("Price list update failed — costs use built-in rates")
+                : i18n("Price list update failed — costs use cached rates");
         if (d.pricing_catalog_old)
             return i18n("Price list is %1 days old — costs use those rates", d.pricing_catalog_age_days);
         if (d.pricing_catalog === "built-in")

@@ -1171,6 +1171,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     provider_start = time.monotonic()
     api_tasks = {}
     local_tasks = {}
+    pricing_task: asyncio.Task | None = None
     to_expired = False
     try:
         async with asyncio.timeout(args.timeout + 1.0) as to:
@@ -1261,7 +1262,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                                     diagnostics["pricing_refresh_error"] = scrub_credentials(reason)[:160]
                             except Exception as exc:
                                 diagnostics["pricing_refresh_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
-                        group.create_task(_safe_refresh_pricing(args.timeout))
+                        pricing_task = group.create_task(_safe_refresh_pricing(args.timeout))
     except TimeoutError:
         to_expired = True
     except BaseExceptionGroup as eg:
@@ -1291,6 +1292,11 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     except Exception as exc:
         diagnostics["orchestrator_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
     mark("providers", provider_start)
+    if pricing_task is not None and pricing_task.cancelled():
+        diagnostics.setdefault("pricing_refresh_error", "price list download timed out" if to_expired
+                               else "price list update was cancelled")
+    if "pricing_refresh_error" in diagnostics:
+        print(f"tallybar: price list update failed: {diagnostics['pricing_refresh_error']}", file=sys.stderr)
 
     # After the refresh task: a successful fetch has just reset the age. Offline runs report
     # an old catalog too; only a run that tried the network can claim a failed refresh.

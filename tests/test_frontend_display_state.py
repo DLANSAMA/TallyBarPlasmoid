@@ -324,6 +324,8 @@ def test_price_list_problems_ride_the_degraded_strip_below_the_louder_banners(tm
     assert shown(old) == "Price list is 30 days old — costs use those rates"
     assert shown({"pricing_catalog": "built-in"}) == "No downloaded price list — costs use built-in rates"
     assert shown({"pricing_refresh_error": "OSError: offline", **old}).startswith("Price list update failed")
+    assert shown({"pricing_refresh_error": "OSError: offline", "pricing_catalog": "built-in"}) == \
+        "Price list update failed — costs use built-in rates"
     assert shown({"cost_summary_error": "x", **old}).startswith("Cost summary error")
     assert shown({"pricing_catalog_age_days": 2}) == ""
 
