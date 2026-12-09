@@ -278,3 +278,40 @@ def test_a_mouse_click_moves_focus_to_the_clicked_control(tmp_path):
 def test_activate_area_takes_focus_on_press():
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "area.forceActiveFocus(Qt.MouseFocusReason)" in area
+
+
+def test_cost_popout_chart_views_share_bucket_mouse_and_hover_key_guard():
+    # Static, so it runs in CI without QtQuick: all three chart views (Week, Day, Month)
+    # must route hover/exit/click through ChartBucketMouse and chartArea's shared helpers,
+    # keeping the hoverKey exit guard and non-empty baseText click guard in one place.
+    src = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    inline_comp = re.search(r"component\s+ChartBucketMouse\s*:\s*MouseArea\s*\{(.*?)\n    \}", src, re.S)
+    assert inline_comp, "ChartBucketMouse inline component not found in CostPopout.qml"
+    comp_body = inline_comp.group(1)
+    assert "chartHost.exitBucket(" in comp_body
+    assert "chartHost.enterBucket(" in comp_body
+    assert "chartHost.updateBucketTip(" in comp_body
+    assert "chartHost.clickBucket(" in comp_body
+    assert "Accessible.role: Accessible.Button" in comp_body
+    assert "Accessible.name:" in comp_body
+
+    exit_fn = re.search(r"function\s+exitBucket\s*\(\s*(\w+)\s*\)\s*\{([^}]*)\}", src, re.S)
+    assert exit_fn, "chartArea.exitBucket helper not found"
+    key_param, exit_body = exit_fn.group(1), exit_fn.group(2)
+    assert re.search(rf"if\s*\(\s*chartArea\.hoverKey\s*!==\s*{re.escape(key_param)}\s*\)\s*return\s*;", exit_body), (
+        "exitBucket must guard teardown on chartArea.hoverKey !== key"
+    )
+
+    click_fn = re.search(r"function\s+clickBucket\s*\([^)]*\)\s*\{(.*?)\n                    \}", src, re.S)
+    assert click_fn, "chartArea.clickBucket helper not found"
+    click_body = click_fn.group(1)
+    assert "base.length > 0" in click_body and "base.length === 0" in click_body
+
+    for mouse_id in ("weekBarMouse", "hourBarMouse", "monthCellMouse"):
+        m = re.search(rf"ChartBucketMouse\s*\{{[^{{}}]*\bid\s*:\s*{mouse_id}\b([^{{}}]*)\}}", src, re.S)
+        assert m, f"{mouse_id} must be a ChartBucketMouse instance"
+        assert "chartHost: chartArea" in m.group(1), f"{mouse_id} must pass chartHost: chartArea"
+        if mouse_id == "monthCellMouse":
+            assert "inMonth === true" in m.group(1), "monthCellMouse must gate interactive on inMonth === true"
+

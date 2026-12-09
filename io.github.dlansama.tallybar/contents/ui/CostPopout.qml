@@ -35,6 +35,39 @@ PlasmaCore.PopupPlasmaWindow {
             root.costDrawerOpen = false;
     }
 
+    // Inline components use their own scope in Qt 6, so chartArea is passed in explicitly.
+    component ChartBucketMouse: MouseArea {
+        id: bucketMouse
+
+        required property var chartHost
+        required property string bucketKey
+        required property var bucketData
+        required property string baseText
+        required property string totalLabel
+        property bool interactive: true
+
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        cursorShape: bucketMouse.interactive ? Qt.PointingHandCursor : Qt.ArrowCursor
+        Accessible.role: Accessible.Button
+        Accessible.name: bucketMouse.baseText.replace(/\n/g, ", ")
+
+        onEntered: bucketMouse.chartHost.enterBucket(
+            bucketMouse, bucketMouse.mouseX, bucketMouse.mouseY,
+            bucketMouse.bucketKey, bucketMouse.bucketData,
+            bucketMouse.baseText, bucketMouse.totalLabel)
+        onPositionChanged: bucketMouse.chartHost.updateBucketTip(
+            bucketMouse, bucketMouse.mouseX, bucketMouse.mouseY,
+            bucketMouse.bucketKey, bucketMouse.bucketData,
+            bucketMouse.baseText, bucketMouse.totalLabel)
+        onExited: bucketMouse.chartHost.exitBucket(bucketMouse.bucketKey)
+        onClicked: (mouse) => bucketMouse.chartHost.clickBucket(
+            bucketMouse, bucketMouse.mouseX, bucketMouse.mouseY, mouse.button,
+            bucketMouse.bucketKey, bucketMouse.bucketData,
+            bucketMouse.baseText, bucketMouse.totalLabel)
+    }
+
     mainItem: Item {
         id: tokenCard
 
@@ -250,6 +283,51 @@ PlasmaCore.PopupPlasmaWindow {
                         onTriggered: chartArea.tipShown = false
                     }
 
+                    function updateBucketTip(sourceItem, localX, localY, key, data, baseText, totalLabel) {
+                        const p = sourceItem.mapToItem(chartArea, localX, localY);
+                        chartArea.tipX = p.x;
+                        chartArea.tipY = p.y;
+                        const base = String(baseText || "");
+                        chartArea.pendingTip = (base.length > 0 && chartArea.expandedKey === key)
+                            ? root.withModelLines(base, data, totalLabel) : base;
+                        if (chartArea.tipShown)
+                            chartArea.tipText = chartArea.pendingTip;
+                    }
+
+                    function enterBucket(sourceItem, localX, localY, key, data, baseText, totalLabel) {
+                        chartArea.hoverKey = key;
+                        chartArea.expandedKey = "";
+                        updateBucketTip(sourceItem, localX, localY, key, data, baseText, totalLabel);
+                        chartTipHideTimer.stop();
+                        chartTipTimer.restart();
+                    }
+
+                    function exitBucket(key) {
+                        if (chartArea.hoverKey !== key)
+                            return;
+                        chartArea.hoverKey = "";
+                        chartArea.expandedKey = "";
+                        chartTipTimer.stop();
+                        chartTipHideTimer.restart();
+                    }
+
+                    function clickBucket(sourceItem, localX, localY, button, key, data, baseText, totalLabel) {
+                        const base = String(baseText || "");
+                        if (button === Qt.RightButton) {
+                            if (base.length > 0)
+                                tokenCard.copyBucketText(root.withModelLines(base, data, totalLabel));
+                            return;
+                        }
+                        if (base.length === 0)
+                            return;
+                        chartArea.expandedKey = (chartArea.expandedKey === key) ? "" : key;
+                        updateBucketTip(sourceItem, localX, localY, key, data, base, totalLabel);
+                        // Reveal immediately on click — no 700ms hover-rest wait.
+                        chartTipTimer.stop();
+                        chartArea.tipText = chartArea.pendingTip;
+                        chartArea.tipShown = chartArea.pendingTip.length > 0;
+                    }
+
                     Rectangle {
                         anchors.left: parent.left
                         anchors.right: parent.right
@@ -354,45 +432,13 @@ epsilon: 0.01
                                     text: String(modelData.day || "").slice(0, 3)
                                 }
 
-                                MouseArea {
+                                ChartBucketMouse {
                                     id: weekBarMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: root.weekDayTooltipText(dayColumn.modelData).replace(/\n/g, ", ")
-                                    function tipKey() {
-                                        return "w:" + String(dayColumn.modelData.date);
-                                    }
-                                    function updateTip() {
-                                        const p = mapToItem(chartArea, mouseX, mouseY);
-                                        chartArea.tipX = p.x;
-                                        chartArea.tipY = p.y;
-                                        const base = root.weekDayTooltipText(dayColumn.modelData);
-                                        chartArea.pendingTip = (chartArea.expandedKey === tipKey())
-                                            ? root.withModelLines(base, dayColumn.modelData, i18n("Daily total")) : base;
-                                        // Already shown (moving within a bar): refresh text live.
-                                        if (chartArea.tipShown)
-                                            chartArea.tipText = chartArea.pendingTip;
-                                    }
-                                    onEntered: { chartArea.hoverKey = tipKey(); chartArea.expandedKey = ""; updateTip(); chartTipHideTimer.stop(); chartTipTimer.restart(); }
-                                    onPositionChanged: updateTip()
-                                    onExited: { if (chartArea.hoverKey !== tipKey()) return; chartArea.hoverKey = ""; chartArea.expandedKey = ""; chartTipTimer.stop(); chartTipHideTimer.restart(); }
-                                    onClicked: (mouse) => {
-                                        if (mouse.button === Qt.RightButton) {
-                                            // Copy the full breakdown (date + total + per-model rows).
-                                            const base = root.weekDayTooltipText(dayColumn.modelData);
-                                            tokenCard.copyBucketText(root.withModelLines(base, dayColumn.modelData, i18n("Daily total")));
-                                            return;
-                                        }
-                                        chartArea.expandedKey = (chartArea.expandedKey === tipKey()) ? "" : tipKey();
-                                        updateTip();
-                                        // Reveal immediately on click — no 700ms hover-rest wait.
-                                        chartTipTimer.stop();
-                                        chartArea.tipText = chartArea.pendingTip;
-                                        chartArea.tipShown = chartArea.pendingTip.length > 0;
-                                    }
+                                    chartHost: chartArea
+                                    bucketKey: "w:" + String(dayColumn.modelData.date)
+                                    bucketData: dayColumn.modelData
+                                    baseText: root.weekDayTooltipText(dayColumn.modelData)
+                                    totalLabel: i18n("Daily total")
                                 }
 
                             }
@@ -479,44 +525,13 @@ epsilon: 0.01
                                     text: hourColumn.tick ? String(modelData.label || "") : ""
                                 }
 
-                                MouseArea {
+                                ChartBucketMouse {
                                     id: hourBarMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: root.hourTooltipText(hourColumn.modelData).replace(/\n/g, ", ")
-                                    function tipKey() {
-                                        return "h:" + String(hourColumn.modelData.hour);
-                                    }
-                                    function updateTip() {
-                                        const p = mapToItem(chartArea, mouseX, mouseY);
-                                        chartArea.tipX = p.x;
-                                        chartArea.tipY = p.y;
-                                        const base = root.hourTooltipText(hourColumn.modelData);
-                                        chartArea.pendingTip = (chartArea.expandedKey === tipKey())
-                                            ? root.withModelLines(base, hourColumn.modelData, i18n("Hourly total")) : base;
-                                        // Already shown (moving within a bar): refresh text live.
-                                        if (chartArea.tipShown)
-                                            chartArea.tipText = chartArea.pendingTip;
-                                    }
-                                    onEntered: { chartArea.hoverKey = tipKey(); chartArea.expandedKey = ""; updateTip(); chartTipHideTimer.stop(); chartTipTimer.restart(); }
-                                    onPositionChanged: updateTip()
-                                    onExited: { if (chartArea.hoverKey !== tipKey()) return; chartArea.hoverKey = ""; chartArea.expandedKey = ""; chartTipTimer.stop(); chartTipHideTimer.restart(); }
-                                    onClicked: (mouse) => {
-                                        if (mouse.button === Qt.RightButton) {
-                                            const base = root.hourTooltipText(hourColumn.modelData);
-                                            tokenCard.copyBucketText(root.withModelLines(base, hourColumn.modelData, i18n("Hourly total")));
-                                            return;
-                                        }
-                                        chartArea.expandedKey = (chartArea.expandedKey === tipKey()) ? "" : tipKey();
-                                        updateTip();
-                                        // Reveal immediately on click — no 700ms hover-rest wait.
-                                        chartTipTimer.stop();
-                                        chartArea.tipText = chartArea.pendingTip;
-                                        chartArea.tipShown = chartArea.pendingTip.length > 0;
-                                    }
+                                    chartHost: chartArea
+                                    bucketKey: "h:" + String(hourColumn.modelData.hour)
+                                    bucketData: hourColumn.modelData
+                                    baseText: root.hourTooltipText(hourColumn.modelData)
+                                    totalLabel: i18n("Hourly total")
                                 }
 
                             }
@@ -577,47 +592,14 @@ epsilon: 0.01
                                         // (transparent colour) — the bump can't reveal them.
                                         opacity: Math.min(1, root.monthCellOpacity(modelData) + (monthCellMouse.containsMouse && modelData.inMonth === true ? 0.12 : 0))
 
-                                        MouseArea {
+                                        ChartBucketMouse {
                                             id: monthCellMouse
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            // Only the real month days are clickable; blank padding
-                                            // cells keep the arrow cursor.
-                                            cursorShape: (modelData && modelData.inMonth === true) ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                            acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                            Accessible.role: Accessible.Button
-                                            Accessible.name: root.monthCellTooltipText(modelData).replace(/\n/g, ", ")
-                                            function tipKey() {
-                                                return "m:" + String(modelData.date);
-                                            }
-                                            function updateTip() {
-                                                const p = mapToItem(chartArea, mouseX, mouseY);
-                                                chartArea.tipX = p.x;
-                                                chartArea.tipY = p.y;
-                                                const base = root.monthCellTooltipText(modelData);
-                                                chartArea.pendingTip = (base && chartArea.expandedKey === tipKey())
-                                                    ? root.withModelLines(base, modelData, i18n("Daily total")) : base;
-                                                // Already shown (moving within a day): refresh text live.
-                                                if (chartArea.tipShown)
-                                                    chartArea.tipText = chartArea.pendingTip;
-                                            }
-                                            onEntered: { chartArea.hoverKey = tipKey(); chartArea.expandedKey = ""; updateTip(); chartTipHideTimer.stop(); chartTipTimer.restart(); }
-                                            onPositionChanged: updateTip()
-                                            onExited: { if (chartArea.hoverKey !== tipKey()) return; chartArea.hoverKey = ""; chartArea.expandedKey = ""; chartTipTimer.stop(); chartTipHideTimer.restart(); }
-                                            onClicked: (mouse) => {
-                                                if (mouse.button === Qt.RightButton) {
-                                                    const base = root.monthCellTooltipText(modelData);
-                                                    if (base)
-                                                        tokenCard.copyBucketText(root.withModelLines(base, modelData, i18n("Daily total")));
-                                                    return;
-                                                }
-                                                chartArea.expandedKey = (chartArea.expandedKey === tipKey()) ? "" : tipKey();
-                                                updateTip();
-                                                // Reveal immediately on click — no 700ms hover-rest wait.
-                                                chartTipTimer.stop();
-                                                chartArea.tipText = chartArea.pendingTip;
-                                                chartArea.tipShown = chartArea.pendingTip.length > 0;
-                                            }
+                                            chartHost: chartArea
+                                            bucketKey: "m:" + String(modelData ? modelData.date : "")
+                                            bucketData: modelData
+                                            baseText: root.monthCellTooltipText(modelData)
+                                            totalLabel: i18n("Daily total")
+                                            interactive: Boolean(modelData && modelData.inMonth === true)
                                         }
                                     }
 
