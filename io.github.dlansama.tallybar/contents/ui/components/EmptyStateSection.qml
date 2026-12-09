@@ -64,7 +64,8 @@ ColumnLayout {
         Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
         visible: root.emptyStateShowsUnlock()
         radius: 8
-        color: unlockMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
+        opacity: root.loading ? 0.5 : 1.0
+        color: (!root.loading && unlockMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
         border.width: 1
         border.color: Qt.rgba(1, 1, 1, 0.16)
 
@@ -75,7 +76,8 @@ ColumnLayout {
         Text {
             id: unlockLabel
             anchors.centerIn: parent
-            text: i18n("Unlock KWallet")
+            textFormat: Text.PlainText
+            text: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")
             color: root.primaryTextColor(0.92)
             font.family: root.uiFont
             font.pixelSize: 12
@@ -85,14 +87,22 @@ ColumnLayout {
         MouseArea {
             id: unlockMouse
             Accessible.role: Accessible.Button
-            Accessible.name: i18n("Unlock KWallet")
-            Accessible.description: i18n("Run a foreground refresh that prompts for the KWallet password")
+            Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")
+            Accessible.description: root.loading
+                ? i18n("Wait for the current refresh to finish before unlocking KWallet")
+                : i18n("Run a foreground refresh that prompts for the KWallet password")
             anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
+            enabled: !root.loading
+            cursorShape: root.loading ? Qt.ArrowCursor : Qt.PointingHandCursor
             hoverEnabled: true
-            activeFocusOnTab: true
-            onClicked: root.unlockWalletRequested()
+            activeFocusOnTab: !root.loading
+            onClicked: {
+                if (!root.loading)
+                    root.unlockWalletRequested();
+            }
             Keys.onPressed: (event) => {
+                if (root.loading)
+                    return;
                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                     event.accepted = true;
                     root.unlockWalletRequested();

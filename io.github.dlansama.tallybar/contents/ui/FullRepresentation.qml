@@ -23,15 +23,24 @@ Item {
     property bool configSaving: false
     property string configError: ""
 
-    // The only config-save error surface ("Save failed" + tooltip) lives inside the
-    // settingsPopout, which auto-closes on focus-out. A --set-config write completes
-    // asynchronously, so it can fail AFTER the popout has closed (flock contention,
-    // disk-full, the ~25s config watchdog) — leaving the failure invisible and the stale
-    // value silently persisted. Re-open the popout whenever a fresh error appears so the
-    // user always sees it. A successful save clears configError to "" (no re-open).
+    // Clear optimistic interval selection whenever a save finishes (success, failure, or
+    // configWatchdog timeout) so a failed write never wedges pendingRefreshInterval.
+    onConfigSavingChanged: {
+        if (!root.configSaving)
+            root.pendingRefreshInterval = 0;
+    }
+
+    // Re-open the settings popout when a fresh save error arrives ONLY while the main
+    // popup is actually expanded and visible — never pop a stray window over other desktop
+    // windows after the user closed the popup. If the popup was closed, degradedText()
+    // surfaces a one-line save error notice when it next opens, and Settings keeps showing
+    // root.configError until the next save succeeds.
     onConfigErrorChanged: {
-        if (root.configError.length > 0)
-            root.settingsDrawerOpen = true;
+        if (root.configError.length > 0) {
+            root.pendingRefreshInterval = 0;
+            if (root.hostExpanded && root.visible)
+                root.settingsDrawerOpen = true;
+        }
     }
     property var tabs: ["codex", "claude", "gemini", "antigravity", "grok"]
     property var screenGeometry: null
@@ -404,8 +413,10 @@ Item {
     // but the UI showed nowhere. Empty string = no banner.
     function degradedText() {
         const d = root.telemetry && root.telemetry.diagnostics;
-        if (!d)
-            return root.refreshFailedText();
+        if (!d) {
+            const failedNoDiag = root.refreshFailedText();
+            return failedNoDiag.length > 0 ? failedNoDiag : root.configErrorBannerText();
+        }
         // A whole-refresh fatal, or a post-snapshot (cache/notify) failure, reprints STALE
         // cached data with ok:true — the most severe cases, surfaced first. Truncate to ~80
         // chars so a stack string can't overflow the one-line banner (no raw tracebacks).
@@ -416,6 +427,9 @@ Item {
         const failed = root.refreshFailedText();
         if (failed.length > 0)
             return failed;
+        const cfgErr = root.configErrorBannerText();
+        if (cfgErr.length > 0)
+            return cfgErr;
         // A worker scan still running outranks the plain timeout (both flags are set): the
         // totals are not stale for lack of a scan but waiting on one.
         if (d.cost_scan_running)
@@ -464,6 +478,14 @@ Item {
         if (root.lastError.length === 0 || root.emptyStateMode() === "full")
             return "";
         return i18n("Refresh failed, showing last values: %1", root.lastError.slice(0, 80));
+    }
+
+    // A settings save that failed (including one that completed after the popup closed):
+    // surface a one-line notice in the degraded strip until the next save succeeds.
+    function configErrorBannerText() {
+        if (root.configSaving || root.configError.length === 0)
+            return "";
+        return i18n("Settings save failed: %1", root.configError.slice(0, 80));
     }
 
     // A short, actionable hint for a provider whose local server/CLI isn't running

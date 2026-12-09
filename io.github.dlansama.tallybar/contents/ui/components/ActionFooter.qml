@@ -99,20 +99,27 @@ ColumnLayout {
 
                     required property int index
                     required property var modelData
+                    readonly property bool isBusy: root.loading && String(quickAction.modelData.command || "") === "refresh"
 
                     width: 38
                     height: parent.height
+
+                    HoverHandler {
+                        id: quickActionHover
+                        cursorShape: quickAction.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
+                    }
+
                     PlainToolTip {
                         parent: quickAction
                         delay: 450
-                        text: quickAction.modelData.label
-                        visible: quickActionMouse.containsMouse
+                        text: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label
+                        visible: quickActionHover.hovered || quickActionMouse.containsMouse
                     }
 
                     Rectangle {
                         anchors.fill: parent
                         radius: 8
-                        color: quickActionMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
+                        color: (!quickAction.isBusy && quickActionMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
                         border.width: 0
 
                         Behavior on color {
@@ -127,24 +134,32 @@ ColumnLayout {
                         anchors.centerIn: parent
                         width: 16
                         height: 16
+                        opacity: quickAction.isBusy ? 0.4 : 1.0
                         source: quickAction.modelData.icon
-                        color: quickActionMouse.containsMouse ? root.accentColor() : root.primaryTextColor(0.78)
+                        color: (!quickAction.isBusy && quickActionMouse.containsMouse) ? root.accentColor() : root.primaryTextColor(0.78)
                     }
 
                     MouseArea {
                         id: quickActionMouse
                         Accessible.role: Accessible.Button
-                        Accessible.name: modelData.label
-                        Accessible.description: i18n("Execute quick action: %1", modelData.label)
+                        Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label
+                        Accessible.description: quickAction.isBusy
+                            ? i18n("A refresh is already in progress")
+                            : i18n("Execute quick action: %1", quickAction.modelData.label)
 
                         anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
+                        enabled: !quickAction.isBusy
+                        cursorShape: quickAction.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
                         hoverEnabled: true
-                        activeFocusOnTab: true
+                        activeFocusOnTab: !quickAction.isBusy
                         onClicked: {
+                            if (quickAction.isBusy)
+                                return;
                             root.triggerAction(quickAction.modelData);
                         }
                         Keys.onPressed: (event) => {
+                            if (quickAction.isBusy)
+                                return;
                             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                                 event.accepted = true;
                                 root.triggerAction(quickAction.modelData);
