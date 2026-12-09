@@ -1097,6 +1097,8 @@ def test_antigravity_token_expiry_seconds_variants():
     assert abs(providers.antigravity.antigravity_token_expiry_seconds({"expiry_date": ms}) - now) < 1
     iso = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).isoformat().replace("+00:00", "Z")
     assert abs(providers.antigravity.antigravity_token_expiry_seconds({"expiryDate": iso}) - now) < 2
+    iso_ns = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "123Z"
+    assert abs(providers.antigravity.antigravity_token_expiry_seconds({"expiryDate": iso_ns}) - now) < 2
     assert providers.antigravity.antigravity_token_expiry_seconds({}) is None
     assert providers.antigravity.antigravity_token_expiry_seconds({"expiry": "not-a-date"}) is None
 

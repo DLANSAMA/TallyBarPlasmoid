@@ -274,7 +274,7 @@ def _timestamp_iso(value: Any) -> str:
     stamp: dt.datetime | None = None
     try:
         if isinstance(value, str) and value.strip():
-            stamp = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            stamp = dt.datetime.fromisoformat(value.strip())
             if stamp.tzinfo is None:
                 stamp = stamp.replace(tzinfo=dt.timezone.utc)
         elif isinstance(value, dict):
