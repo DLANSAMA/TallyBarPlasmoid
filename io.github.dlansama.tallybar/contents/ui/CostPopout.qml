@@ -7,6 +7,7 @@
 import QtQuick
 import QtQuick.Layouts
 import org.kde.plasma.core as PlasmaCore
+import "components"
 import "lib/format.js" as Fmt
 
 PlasmaCore.PopupPlasmaWindow {
@@ -106,8 +107,8 @@ PlasmaCore.PopupPlasmaWindow {
                 }
 
                 Text {
-                    Layout.preferredWidth: 22
-                    Layout.preferredHeight: 22
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
                     color: closeCostDrawerMouse.containsMouse ? root.primaryTextColor() : root.mutedTextColor(0.7)
                     font.family: root.uiFont
                     font.pixelSize: 21
@@ -234,6 +235,114 @@ PlasmaCore.PopupPlasmaWindow {
                     // while its bucket still owns it, else it stops the timer the new bar just
                     // started and the tip never shows. Entering a bucket starts it collapsed.
                     property string hoverKey: ""
+                    // Active hour index for the Day-mode stepper (defaults to busiest or current hour).
+                    property int selectedHourIndex: defaultHourIndex()
+
+                    function defaultHourIndex() {
+                        const history = root ? root.costHourHistory() : [];
+                        if (!history || history.length === 0)
+                            return -1;
+                        let best = -1;
+                        let bestTokens = 0;
+                        for (let i = 0; i < history.length; ++i) {
+                            const t = Number(history[i].tokens || 0);
+                            if (t > bestTokens) {
+                                bestTokens = t;
+                                best = i;
+                            }
+                        }
+                        if (best >= 0)
+                            return best;
+                        const nowHour = new Date().getHours();
+                        for (let i = 0; i < history.length; ++i) {
+                            if (Number(history[i].hour) === nowHour)
+                                return i;
+                        }
+                        return Math.max(0, Math.min(history.length - 1, nowHour));
+                    }
+
+                    function effectiveHourIndex() {
+                        const history = root ? root.costHourHistory() : [];
+                        if (!history || history.length === 0)
+                            return -1;
+                        if (chartArea.selectedHourIndex >= 0 && chartArea.selectedHourIndex < history.length)
+                            return chartArea.selectedHourIndex;
+                        return chartArea.defaultHourIndex();
+                    }
+
+                    function selectedHourBucket() {
+                        const history = root ? root.costHourHistory() : [];
+                        const idx = chartArea.effectiveHourIndex();
+                        return (idx >= 0 && idx < history.length) ? history[idx] : null;
+                    }
+
+                    function showHourTip(idx, toggleExpanded) {
+                        const history = root ? root.costHourHistory() : [];
+                        if (!history || idx < 0 || idx >= history.length)
+                            return;
+                        const bucket = history[idx];
+                        const key = "h:" + String(bucket.hour);
+                        const col = hourRepeater.itemAt(idx);
+                        if (col) {
+                            const p = col.mapToItem(chartArea, col.width / 2, col.height * 0.45);
+                            chartArea.tipX = p.x;
+                            chartArea.tipY = p.y;
+                        } else {
+                            chartArea.tipX = chartArea.width * ((idx + 0.5) / history.length);
+                            chartArea.tipY = chartArea.height * 0.45;
+                        }
+                        if (toggleExpanded)
+                            chartArea.expandedKey = (chartArea.expandedKey === key) ? "" : key;
+                        else
+                            chartArea.expandedKey = "";
+                        const base = root.hourTooltipText(bucket);
+                        chartArea.pendingTip = (chartArea.expandedKey === key)
+                            ? root.withModelLines(base, bucket, i18n("Hourly total")) : base;
+                        chartArea.hoverKey = "";
+                        chartTipHideTimer.stop();
+                        chartTipTimer.stop();
+                        chartArea.tipText = chartArea.pendingTip;
+                        chartArea.tipShown = chartArea.pendingTip.length > 0;
+                    }
+
+                    function stepHour(delta) {
+                        const history = root ? root.costHourHistory() : [];
+                        const count = history ? history.length : 0;
+                        if (count <= 0)
+                            return;
+                        const current = chartArea.effectiveHourIndex();
+                        const next = ((current + delta) % count + count) % count;
+                        chartArea.selectedHourIndex = next;
+                        chartArea.showHourTip(next, false);
+                    }
+
+                    function copySelectedHour() {
+                        const bucket = chartArea.selectedHourBucket();
+                        if (!bucket)
+                            return;
+                        const base = root.hourTooltipText(bucket);
+                        tokenCard.copyBucketText(root.withModelLines(base, bucket, i18n("Hourly total")));
+                    }
+
+                    Connections {
+                        target: root
+                        function onCostGraphModeChanged() {
+                            chartTipTimer.stop();
+                            chartTipHideTimer.stop();
+                            chartArea.hoverKey = "";
+                            chartArea.expandedKey = "";
+                            chartArea.tipShown = false;
+                            chartArea.selectedHourIndex = chartArea.defaultHourIndex();
+                        }
+                        function onSelectedProviderChanged() {
+                            chartTipTimer.stop();
+                            chartTipHideTimer.stop();
+                            chartArea.hoverKey = "";
+                            chartArea.expandedKey = "";
+                            chartArea.tipShown = false;
+                            chartArea.selectedHourIndex = chartArea.defaultHourIndex();
+                        }
+                    }
 
                     Timer {
                         id: chartTipTimer
@@ -416,11 +525,13 @@ epsilon: 0.01
                         spacing: 2
 
                         Repeater {
+                            id: hourRepeater
                             model: root.costGraphMode === "day" ? root.costHourHistory() : []
 
                             delegate: Item {
                                 id: hourColumn
 
+                                required property int index
                                 required property var modelData
                                 property real tokens: Number(modelData.tokens || 0)
                                 property int hour: Number(modelData.hour || 0)
@@ -505,6 +616,7 @@ epsilon: 0.01
                                     onPositionChanged: updateTip()
                                     onExited: { if (chartArea.hoverKey !== tipKey()) return; chartArea.hoverKey = ""; chartArea.expandedKey = ""; chartTipTimer.stop(); chartTipHideTimer.restart(); }
                                     onClicked: (mouse) => {
+                                        chartArea.selectedHourIndex = hourColumn.index;
                                         if (mouse.button === Qt.RightButton) {
                                             const base = root.hourTooltipText(hourColumn.modelData);
                                             tokenCard.copyBucketText(root.withModelLines(base, hourColumn.modelData, i18n("Hourly total")));
@@ -690,6 +802,165 @@ epsilon: 0.01
 
                     }
 
+                }
+
+                // Equivalent 24px+ target-size controls for Day mode's 24 thin hourly bars.
+                RowLayout {
+                    id: hourStepperRow
+
+                    readonly property bool hasHours: (root ? root.costHourHistory().length : 0) > 0
+                    readonly property var activeBucket: chartArea.selectedHourBucket()
+                    readonly property string activeHourLabel: activeBucket
+                        ? root.formatHourLong(activeBucket.hour)
+                        : i18n("No hourly data")
+
+                    visible: root.costGraphMode === "day"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root.costHourControlHeight  // mirrored in drawerHeightFor()
+                    spacing: 6
+
+                    Rectangle {
+                        id: prevHourButton
+
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        opacity: hourStepperRow.hasHours ? 1.0 : 0.4
+                        color: prevHourMouse.containsMouse && hourStepperRow.hasHours
+                            ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.1)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.86)
+                            font.family: root.uiFont
+                            font.pixelSize: 13
+                            text: "‹"
+                        }
+
+                        ActivateArea {
+                            id: prevHourMouse
+                            anchors.fill: parent
+                            ringRadius: 6
+                            enabled: hourStepperRow.hasHours
+                            hoverEnabled: true
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: chartArea.stepHour(-1)
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Previous hour")
+                        }
+                    }
+
+                    Rectangle {
+                        id: inspectHourButton
+
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 24
+                        Layout.preferredWidth: 120
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        opacity: hourStepperRow.hasHours ? 1.0 : 0.4
+                        color: inspectHourMouse.containsMouse && hourStepperRow.hasHours
+                            ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.1)
+
+                        Text {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            color: root.primaryTextColor(0.9)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            textFormat: Text.PlainText
+                            text: hourStepperRow.activeHourLabel
+                        }
+
+                        ActivateArea {
+                            id: inspectHourMouse
+                            anchors.fill: parent
+                            ringRadius: 6
+                            enabled: hourStepperRow.hasHours
+                            hoverEnabled: true
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: chartArea.showHourTip(chartArea.effectiveHourIndex(), true)
+                            Accessible.role: Accessible.Button
+                            Accessible.name: hourStepperRow.hasHours
+                                ? i18n("Inspect %1 breakdown", hourStepperRow.activeHourLabel)
+                                : i18n("No hourly data")
+                        }
+                    }
+
+                    Rectangle {
+                        id: nextHourButton
+
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        opacity: hourStepperRow.hasHours ? 1.0 : 0.4
+                        color: nextHourMouse.containsMouse && hourStepperRow.hasHours
+                            ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.1)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.86)
+                            font.family: root.uiFont
+                            font.pixelSize: 13
+                            text: "›"
+                        }
+
+                        ActivateArea {
+                            id: nextHourMouse
+                            anchors.fill: parent
+                            ringRadius: 6
+                            enabled: hourStepperRow.hasHours
+                            hoverEnabled: true
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: chartArea.stepHour(1)
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Next hour")
+                        }
+                    }
+
+                    Rectangle {
+                        id: copyHourButton
+
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        opacity: hourStepperRow.hasHours ? 1.0 : 0.4
+                        color: copyHourMouse.containsMouse && hourStepperRow.hasHours
+                            ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.1)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.86)
+                            font.family: root.uiFont
+                            font.pixelSize: 12
+                            text: "⧉"
+                        }
+
+                        ActivateArea {
+                            id: copyHourMouse
+                            anchors.fill: parent
+                            ringRadius: 6
+                            enabled: hourStepperRow.hasHours
+                            hoverEnabled: true
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: chartArea.copySelectedHour()
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Copy hourly breakdown")
+                        }
+                    }
                 }
 
             Rectangle {
