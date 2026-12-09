@@ -335,6 +335,38 @@ function prettyModelName(name) {
     return s.replace(/\b\w/g, function(c) { return c.toUpperCase(); });
 }
 
+// Local calendar YYYY-MM-DD for a JS epoch ms (defaults to now), matching the backend's
+// local-date month buckets so midnight rollovers update without waiting for a fetch.
+function localIsoDate(nowMs) {
+    const d = (nowMs === undefined || nowMs === null) ? new Date() : new Date(nowMs);
+    if (isNaN(d.getTime()))
+        return "";
+    const pad = function(n) { return n < 10 ? "0" + n : String(n); };
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+}
+
+// Day-of-month numeral ("1".."31") parsed from an ISO date string, or "" if invalid.
+function isoDayNumber(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ""));
+    if (!m)
+        return "";
+    const day = Number(m[3]);
+    return (isFinite(day) && day >= 1 && day <= 31) ? String(day) : "";
+}
+
+// Classify a month-grid cell relative to todayIso ("YYYY-MM-DD"): "out", "past", "today", or "future".
+function monthCellTemporalState(cell, todayIso) {
+    if (!cell || cell.inMonth !== true)
+        return "out";
+    const dateStr = String(cell.date || "").slice(0, 10);
+    const todayStr = String(todayIso || "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !/^\d{4}-\d{2}-\d{2}$/.test(todayStr))
+        return "past";
+    if (dateStr === todayStr)
+        return "today";
+    return dateStr > todayStr ? "future" : "past";
+}
+
 if (typeof module !== 'undefined') {
     module.exports = {
         tabLabel: tabLabel,
@@ -359,6 +391,9 @@ if (typeof module !== 'undefined') {
         ageParts: ageParts,
         unpricedModels: unpricedModels,
         parseLocaleAmount: parseLocaleAmount,
-        prettyModelName: prettyModelName
+        prettyModelName: prettyModelName,
+        localIsoDate: localIsoDate,
+        isoDayNumber: isoDayNumber,
+        monthCellTemporalState: monthCellTemporalState
     };
 }

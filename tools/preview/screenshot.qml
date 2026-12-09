@@ -361,6 +361,9 @@ Window {
             initial.settingsRequested = true;
         if (request === "deferred")
             initial.hostExpanded = false;
+        const todayArg = argValue("today", "");
+        if (todayArg.length > 0 && snapshotPath.length === 0 && !compact)
+            initial.todayOverride = todayArg;
         loader.setSource(repoRoot + "/io.github.dlansama.tallybar/contents/ui/"
                          + (hosted ? "FullRepresentation" : componentName) + ".qml", initial);
     }

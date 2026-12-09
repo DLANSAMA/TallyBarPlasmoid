@@ -206,11 +206,13 @@ PlasmaCore.PopupPlasmaWindow {
                 Item {
                     id: chartArea
 
+                    readonly property int chartHeight: 150 + (root.costGraphMode === "month" ? root.costMonthHeaderHeight : 0)
+
                     Layout.fillWidth: true
                     Layout.fillHeight: false
-                    Layout.minimumHeight: 150
-                    Layout.preferredHeight: 150
-                    Layout.maximumHeight: 150
+                    Layout.minimumHeight: chartHeight
+                    Layout.preferredHeight: chartHeight
+                    Layout.maximumHeight: chartHeight
 
                     // Hover tooltip shared by the weekly bars and the month calendar.
                     // The per-cell MouseAreas set pendingTip + the pointer position (mapped
@@ -531,12 +533,41 @@ epsilon: 0.01
                         visible: root.costGraphMode === "month"
                         anchors.fill: parent
 
+                        Row {
+                            id: monthWeekdayHeader
+
+                            anchors.top: parent.top
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: monthCalendar.width
+                            height: root.costMonthHeaderHeight
+                            spacing: monthCalendar.columnSpacing
+
+                            Repeater {
+                                model: [Locale.Sunday, Locale.Monday, Locale.Tuesday, Locale.Wednesday, Locale.Thursday, Locale.Friday, Locale.Saturday]
+
+                                delegate: Text {
+                                    required property int modelData
+
+                                    width: monthCalendar.cellW
+                                    height: monthWeekdayHeader.height
+                                    color: root.mutedTextColor(0.56)
+                                    font.family: root.uiFont
+                                    font.pixelSize: 10
+                                    font.weight: Font.Medium
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    textFormat: Text.PlainText
+                                    text: Qt.locale().dayName(modelData, Locale.NarrowFormat)
+                                }
+                            }
+                        }
+
                         Item {
                             id: monthGridHolder
 
                             anchors.left: parent.left
                             anchors.right: parent.right
-                            anchors.top: parent.top
+                            anchors.top: monthWeekdayHeader.bottom
                             anchors.bottom: parent.bottom
                             anchors.topMargin: 5
                             anchors.bottomMargin: 5
@@ -566,16 +597,48 @@ epsilon: 0.01
                                     model: root.costGraphMode === "month" ? root.costMonthHistory() : []
 
                                     delegate: Rectangle {
+                                        id: monthCell
+
                                         required property var modelData
+                                        readonly property bool inMonth: !!(modelData && modelData.inMonth === true)
+                                        readonly property bool isToday: root.monthCellIsToday(modelData)
 
                                         width: monthCalendar.cellW
                                         height: monthCalendar.cellH
                                         radius: 3
-                                        color: root.monthCellColor(modelData)
-                                        // Hover lift: brighten the in-month cell a touch so it reads
-                                        // as clickable. Out-of-month padding cells stay at 0 opacity
-                                        // (transparent colour) — the bump can't reveal them.
-                                        opacity: Math.min(1, root.monthCellOpacity(modelData) + (monthCellMouse.containsMouse && modelData.inMonth === true ? 0.12 : 0))
+                                        color: "transparent"
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: parent.radius
+                                            color: root.monthCellColor(monthCell.modelData)
+                                            // Hover lift: brighten the in-month cell a touch so it reads
+                                            // as clickable. Out-of-month padding cells stay at 0 opacity
+                                            // (transparent colour) — the bump can't reveal them.
+                                            opacity: Math.min(1, root.monthCellOpacity(monthCell.modelData) + (monthCellMouse.containsMouse && monthCell.inMonth ? 0.12 : 0))
+                                        }
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            visible: monthCell.inMonth
+                                            color: root.monthCellTextColor(monthCell.modelData)
+                                            font.family: root.uiFont
+                                            font.pixelSize: 10
+                                            font.weight: monthCell.isToday ? Font.Medium : Font.Normal
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            textFormat: Text.PlainText
+                                            text: root.monthCellDayText(monthCell.modelData)
+                                        }
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: parent.radius
+                                            visible: monthCell.isToday
+                                            color: "transparent"
+                                            border.width: 1.5
+                                            border.color: root.primaryTextColor(0.92)
+                                        }
 
                                         MouseArea {
                                             id: monthCellMouse
@@ -583,20 +646,20 @@ epsilon: 0.01
                                             hoverEnabled: true
                                             // Only the real month days are clickable; blank padding
                                             // cells keep the arrow cursor.
-                                            cursorShape: (modelData && modelData.inMonth === true) ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                            cursorShape: monthCell.inMonth ? Qt.PointingHandCursor : Qt.ArrowCursor
                                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                                             Accessible.role: Accessible.Button
-                                            Accessible.name: root.monthCellTooltipText(modelData).replace(/\n/g, ", ")
+                                            Accessible.name: root.monthCellTooltipText(monthCell.modelData).replace(/\n/g, ", ")
                                             function tipKey() {
-                                                return "m:" + String(modelData.date);
+                                                return "m:" + String(monthCell.modelData.date);
                                             }
                                             function updateTip() {
                                                 const p = mapToItem(chartArea, mouseX, mouseY);
                                                 chartArea.tipX = p.x;
                                                 chartArea.tipY = p.y;
-                                                const base = root.monthCellTooltipText(modelData);
+                                                const base = root.monthCellTooltipText(monthCell.modelData);
                                                 chartArea.pendingTip = (base && chartArea.expandedKey === tipKey())
-                                                    ? root.withModelLines(base, modelData, i18n("Daily total")) : base;
+                                                    ? root.withModelLines(base, monthCell.modelData, i18n("Daily total")) : base;
                                                 // Already shown (moving within a day): refresh text live.
                                                 if (chartArea.tipShown)
                                                     chartArea.tipText = chartArea.pendingTip;
@@ -606,9 +669,9 @@ epsilon: 0.01
                                             onExited: { if (chartArea.hoverKey !== tipKey()) return; chartArea.hoverKey = ""; chartArea.expandedKey = ""; chartTipTimer.stop(); chartTipHideTimer.restart(); }
                                             onClicked: (mouse) => {
                                                 if (mouse.button === Qt.RightButton) {
-                                                    const base = root.monthCellTooltipText(modelData);
+                                                    const base = root.monthCellTooltipText(monthCell.modelData);
                                                     if (base)
-                                                        tokenCard.copyBucketText(root.withModelLines(base, modelData, i18n("Daily total")));
+                                                        tokenCard.copyBucketText(root.withModelLines(base, monthCell.modelData, i18n("Daily total")));
                                                     return;
                                                 }
                                                 chartArea.expandedKey = (chartArea.expandedKey === tipKey()) ? "" : tipKey();
