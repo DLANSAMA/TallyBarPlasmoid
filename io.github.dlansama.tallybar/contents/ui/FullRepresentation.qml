@@ -316,6 +316,17 @@ Item {
         return firstUsage >= 0 ? root.safePercent(limits[firstUsage].percent || 0) : 0;
     }
 
+    function providerHasUsageLimit(providerKey) {
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        const provider = providers[providerKey] || ({});
+        const limits = provider.limits || [];
+        for (let i = 0; i < limits.length; ++i) {
+            if (!limits[i].isExtraUsage && !limits[i].idle)
+                return true;
+        }
+        return false;
+    }
+
     function tabUsageColor(providerKey, percent, selected) {
         // Usage bars stay the provider color at every percentage — no warning/critical
         // recolor; the fill width still encodes how full it is.
@@ -330,6 +341,16 @@ Item {
     }
 
     function metricUsedText(limit) {
+        if (!limit)
+            return "";
+        if (root.showRemainingUsage()) {
+            if (limit.idle)
+                return i18n("Not started");
+            const formatted = String(limit.formattedRemainingText || "").trim();
+            if (formatted.length > 0)
+                return formatted;
+            return i18n("%1% left", UIHelpers.displayQuotaPercent(limit.percent || 0, true));
+        }
         return String(limit.formattedUsedText || "").trim();
     }
 
@@ -360,7 +381,7 @@ Item {
         const p = Number(limit.pacePercent);
         if (!isFinite(p) || p <= 0 || p >= 100)
             return -1;
-        return p;
+        return root.showRemainingUsage() ? (100 - p) : p;
     }
 
     function extraUsageDetail() {
@@ -972,6 +993,12 @@ Item {
     }
     function panelModeValue() {
         return String(root.configValue("panelDisplayMode", "percent"));
+    }
+    function usageDisplayModeValue() {
+        return String(root.configValue("usageDisplayMode", "used")) === "remaining" ? "remaining" : "used";
+    }
+    function showRemainingUsage() {
+        return root.usageDisplayModeValue() === "remaining";
     }
     function defaultProviderValue() {
         return String(root.configValue("defaultProvider", ""));

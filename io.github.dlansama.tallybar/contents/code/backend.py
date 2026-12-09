@@ -281,6 +281,7 @@ def public_config(config: dict[str, Any]) -> dict[str, Any]:
         "notificationsEnabled": config.get("notificationsEnabled", True),
         "notificationThresholds": config.get("notificationThresholds", list(DEFAULT_NOTIFY_THRESHOLDS)),
         "panelDisplayMode": config.get("panelDisplayMode", "percent"),
+        "usageDisplayMode": config.get("usageDisplayMode") if config.get("usageDisplayMode") in _USAGE_DISPLAY_MODES else "used",
         "monthlyBudget": config.get("monthlyBudget", 0),
         "defaultProvider": _effective_default_provider(config, enabled),
         "claudeSignInFallback": config.get("claudeSignInFallback") is True,
@@ -994,11 +995,12 @@ def update_refresh_interval(minutes: float) -> dict[str, Any]:
 
 
 _PANEL_DISPLAY_MODES = ("percent", "reset", "cost", "pace")
+_USAGE_DISPLAY_MODES = ("used", "remaining")
 
 
 def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
     """Whitelisted, validated load-modify-save of the user-tunable config keys
-    (notifications, panel display, providers, mutedProviders, monthlyBudget,
+    (notifications, panel display, usage display, providers, mutedProviders, monthlyBudget,
     defaultProvider, claudeSignInFallback, refreshIntervalMinutes), under the same exclusive flock as
     update_refresh_interval so concurrent writes can't lost-update config.json.
     Unknown/invalid keys are ignored rather than raising."""
@@ -1022,6 +1024,10 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
                 mode = str(updates["panelDisplayMode"])
                 if mode in _PANEL_DISPLAY_MODES:
                     config["panelDisplayMode"] = mode
+            if "usageDisplayMode" in updates:
+                mode = str(updates["usageDisplayMode"])
+                if mode in _USAGE_DISPLAY_MODES:
+                    config["usageDisplayMode"] = mode
             if "notificationThresholds" in updates:
                 raw = updates["notificationThresholds"]
                 if isinstance(raw, list):
@@ -1736,7 +1742,7 @@ def main() -> int:
     parser.add_argument("--set-refresh-interval", type=float, help="write the refresh interval to the TallyBar config")
     parser.add_argument("--last-snapshot", action="store_true", help="print the cached last snapshot (no network) and exit")
     parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON) and exit")
-    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, panelDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, refreshIntervalMinutes) and exit")
+    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, refreshIntervalMinutes) and exit")
     args = parser.parse_args()
 
     if args.version:

@@ -261,6 +261,11 @@ PlasmoidItem {
         return i18n("%1d ago", age.n);
     }
 
+    function showRemainingUsage() {
+        const cfg = root.telemetry && root.telemetry.config;
+        return cfg && String(cfg.usageDisplayMode || "used") === "remaining";
+    }
+
     function tooltipText() {
         const _ = root.nowTick;  // re-evaluate with the shared tick
         const provider = root.providerData(root.selectedProvider);
@@ -273,12 +278,18 @@ PlasmoidItem {
 
         // One line per usage window — "<label> <pct>% · <reset>" — so the tooltip
         // shows the pace/reset breakdown for the selected provider without opening the popup.
+        const showRemaining = root.showRemainingUsage();
         let lines = [provider.label];
         for (let i = 0; i < limits.length; ++i) {
             const limit = limits[i];
             const pct = Math.max(0, Math.min(100, Number(limit.percent || 0)));
             const label = String(limit.label || "").trim();
-            let line = (label.length > 0 ? label + " " : "") + UIHelpers.displayPercent(pct) + "%";
+            const metric = limit.idle
+                ? i18n("Not started")
+                : (showRemaining
+                    ? i18n("%1% left", UIHelpers.displayQuotaPercent(pct, true))
+                    : UIHelpers.displayPercent(pct) + "%");
+            let line = (label.length > 0 ? label + " " : "") + metric;
             const reset = UIHelpers.resetText(limit, Date.now()).trim();
             if (reset.length > 0)
                 line += " · " + reset;

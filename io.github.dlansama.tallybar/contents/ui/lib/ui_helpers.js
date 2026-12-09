@@ -191,6 +191,24 @@ function displayPercent(value) {
     return (n < 100 && rounded >= 100) ? 99 : rounded;
 }
 
+// Same half-up rounding as displayPercent, optionally inverted to remaining capacity.
+// In remaining mode, a non-exhausted window (< 100% used) never reads 0% left and a
+// started window (> 0% used) never reads 100% left.
+function displayQuotaPercent(usedValue, showRemaining) {
+    if (!showRemaining)
+        return displayPercent(usedValue);
+    const n = Number(usedValue);
+    if (!isFinite(n))
+        return 0;
+    const used = Math.max(0, Math.min(100, n));
+    const rounded = Math.round(100 - used);
+    if (used < 100 && rounded <= 0)
+        return 1;
+    if (used > 0 && rounded >= 100)
+        return 99;
+    return rounded;
+}
+
 // Epoch ms of an ISO-8601 timestamp, NaN when unparseable. A string without an offset is UTC,
 // as in the backend's parsers.relative_reset (Date.parse would read it as local time), and
 // fraction digits beyond milliseconds are dropped (the QML JS engine rejects them).
@@ -351,6 +369,7 @@ if (typeof module !== 'undefined') {
         costLineValue: costLineValue,
         compactUsd: compactUsd,
         displayPercent: displayPercent,
+        displayQuotaPercent: displayQuotaPercent,
         parseIsoMs: parseIsoMs,
         relativeReset: relativeReset,
         resetText: resetText,
