@@ -1,8 +1,10 @@
 """OpenSSL EVP crypto primitives and KDE KWallet D-Bus client."""
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import ctypes.util
+from collections.abc import Iterator
 from typing import Any
 
 APP_ID = "io.github.dlansama.tallybar"
@@ -15,6 +17,48 @@ GCM_TAG_LEN = 16
 
 class CryptoError(RuntimeError):
     pass
+
+
+class _EvpSession:
+    """Thread-local reusable EVP_CIPHER_CTX for decrypting multiple cookies in one store."""
+
+    def __init__(self, evp: "OpenSslEvp") -> None:
+        self._evp = evp
+        self._lib = evp.lib
+        self._ctx = self._lib.EVP_CIPHER_CTX_new()
+        if not self._ctx:
+            raise CryptoError("EVP_CIPHER_CTX_new failed")
+        self._aes_128_cbc: int | None = None
+        self._aes_256_gcm: int | None = None
+        self._dirty = False
+
+    def _prepare_ctx(self) -> int:
+        if not self._ctx:
+            raise CryptoError("EVP session is closed")
+        if self._dirty:
+            if self._lib.EVP_CIPHER_CTX_reset(self._ctx) != 1:
+                raise CryptoError("EVP_CIPHER_CTX_reset failed")
+        self._dirty = True
+        return self._ctx
+
+    def decrypt_aes_128_cbc(self, key: bytes, iv: bytes, ciphertext: bytes) -> bytes:
+        self._evp._validate_aes_128_cbc_args(key, iv)
+        ctx = self._prepare_ctx()
+        if self._aes_128_cbc is None:
+            self._aes_128_cbc = self._lib.EVP_aes_128_cbc()
+        return self._evp._decrypt_with_ctx(ctx, self._aes_128_cbc, key, iv, ciphertext)
+
+    def decrypt_aes_256_gcm(self, key: bytes, nonce: bytes, ciphertext: bytes, tag: bytes) -> bytes:
+        self._evp._validate_aes_256_gcm_args(key, nonce, tag)
+        ctx = self._prepare_ctx()
+        if self._aes_256_gcm is None:
+            self._aes_256_gcm = self._lib.EVP_aes_256_gcm()
+        return self._evp._decrypt_gcm_with_ctx(ctx, self._aes_256_gcm, key, nonce, ciphertext, tag)
+
+    def close(self) -> None:
+        if self._ctx:
+            self._lib.EVP_CIPHER_CTX_free(self._ctx)
+            self._ctx = None
 
 
 class OpenSslEvp:
@@ -35,6 +79,8 @@ class OpenSslEvp:
         lib = self.lib
         lib.EVP_CIPHER_CTX_new.restype = ctypes.c_void_p
         lib.EVP_CIPHER_CTX_free.argtypes = [ctypes.c_void_p]
+        lib.EVP_CIPHER_CTX_reset.argtypes = [ctypes.c_void_p]
+        lib.EVP_CIPHER_CTX_reset.restype = ctypes.c_int
         lib.EVP_aes_128_cbc.restype = ctypes.c_void_p
         lib.EVP_aes_256_gcm.restype = ctypes.c_void_p
         lib.EVP_DecryptInit_ex.argtypes = [
@@ -80,8 +126,8 @@ class OpenSslEvp:
                 except Exception:
                     pass
 
-    def decrypt_aes_128_cbc(self, key: bytes, iv: bytes, ciphertext: bytes) -> bytes:
-        if not self.available: raise CryptoError("libcrypto unavailable")
+    @staticmethod
+    def _validate_aes_128_cbc_args(key: bytes, iv: bytes) -> None:
         # Validate sizes BEFORE libcrypto: create_string_buffer allocates exactly
         # len(x)+1 bytes, but AES-128 unconditionally reads 16 key/IV bytes — a short
         # key/IV would make OpenSSL over-read adjacent heap. Reject cleanly instead.
@@ -89,11 +135,10 @@ class OpenSslEvp:
             raise CryptoError(f"AES-128-CBC requires a 16-byte key (got {len(key)})")
         if len(iv) != 16:
             raise CryptoError(f"AES-128-CBC requires a 16-byte IV (got {len(iv)})")
-        return self._decrypt(self.lib.EVP_aes_128_cbc(), key, iv, ciphertext)
 
-    def decrypt_aes_256_gcm(self, key: bytes, nonce: bytes, ciphertext: bytes, tag: bytes) -> bytes:
-        if not self.available: raise CryptoError("libcrypto unavailable")
-        # Validate sizes BEFORE libcrypto (see decrypt_aes_128_cbc): AES-256 reads 32
+    @staticmethod
+    def _validate_aes_256_gcm_args(key: bytes, nonce: bytes, tag: bytes) -> None:
+        # Validate sizes BEFORE libcrypto (see _validate_aes_128_cbc_args): AES-256 reads 32
         # key bytes regardless of the buffer size, and the GCM tag must be the standard
         # 16 bytes so an over-/under-long tag can't be validated against a wrong length.
         if len(key) != 32:
@@ -102,12 +147,48 @@ class OpenSslEvp:
             raise CryptoError("AES-256-GCM requires a non-empty nonce")
         if len(tag) != GCM_TAG_LEN:
             raise CryptoError(f"AES-256-GCM requires a {GCM_TAG_LEN}-byte tag (got {len(tag)})")
+
+    @contextlib.contextmanager
+    def session(self) -> Iterator[_EvpSession]:
+        """Yield a scoped, single-thread EVP session that reuses one EVP_CIPHER_CTX."""
+        if not self.available:
+            raise CryptoError("libcrypto unavailable")
+        sess = _EvpSession(self)
+        try:
+            yield sess
+        finally:
+            sess.close()
+
+    def decrypt_aes_128_cbc(self, key: bytes, iv: bytes, ciphertext: bytes) -> bytes:
+        if not self.available:
+            raise CryptoError("libcrypto unavailable")
+        self._validate_aes_128_cbc_args(key, iv)
+        return self._decrypt(self.lib.EVP_aes_128_cbc(), key, iv, ciphertext)
+
+    def decrypt_aes_256_gcm(self, key: bytes, nonce: bytes, ciphertext: bytes, tag: bytes) -> bytes:
+        if not self.available:
+            raise CryptoError("libcrypto unavailable")
+        self._validate_aes_256_gcm_args(key, nonce, tag)
         ctx = self.lib.EVP_CIPHER_CTX_new()
         if not ctx:
             raise CryptoError("EVP_CIPHER_CTX_new failed")
-        key_buf = iv_buf = out = in_buf = tag_buf = None
         try:
             cipher = self.lib.EVP_aes_256_gcm()
+            return self._decrypt_gcm_with_ctx(ctx, cipher, key, nonce, ciphertext, tag)
+        finally:
+            self.lib.EVP_CIPHER_CTX_free(ctx)
+
+    def _decrypt_gcm_with_ctx(
+        self,
+        ctx: Any,
+        cipher: Any,
+        key: bytes,
+        nonce: bytes,
+        ciphertext: bytes,
+        tag: bytes,
+    ) -> bytes:
+        key_buf = iv_buf = out = in_buf = tag_buf = None
+        try:
             if self.lib.EVP_DecryptInit_ex(ctx, cipher, None, None, None) != 1:
                 raise CryptoError("EVP_DecryptInit_ex failed")
             if self.lib.EVP_CIPHER_CTX_ctrl(ctx, self.EVP_CTRL_GCM_SET_IVLEN, len(nonce), None) != 1:
@@ -134,13 +215,9 @@ class OpenSslEvp:
             total += final_len.value
             return out.raw[:total]
         finally:
-            self.lib.EVP_CIPHER_CTX_free(ctx)
             self._wipe(key_buf, iv_buf, out, in_buf, tag_buf)
 
-    def _decrypt(self, cipher: int, key: bytes, iv: bytes, ciphertext: bytes) -> bytes:
-        ctx = self.lib.EVP_CIPHER_CTX_new()
-        if not ctx:
-            raise CryptoError("EVP_CIPHER_CTX_new failed")
+    def _decrypt_with_ctx(self, ctx: Any, cipher: Any, key: bytes, iv: bytes, ciphertext: bytes) -> bytes:
         key_buf = iv_buf = out = in_buf = None
         try:
             key_buf = ctypes.create_string_buffer(key)
@@ -161,8 +238,16 @@ class OpenSslEvp:
             total += final_len.value
             return out.raw[:total]
         finally:
-            self.lib.EVP_CIPHER_CTX_free(ctx)
             self._wipe(key_buf, iv_buf, out, in_buf)
+
+    def _decrypt(self, cipher: int, key: bytes, iv: bytes, ciphertext: bytes) -> bytes:
+        ctx = self.lib.EVP_CIPHER_CTX_new()
+        if not ctx:
+            raise CryptoError("EVP_CIPHER_CTX_new failed")
+        try:
+            return self._decrypt_with_ctx(ctx, cipher, key, iv, ciphertext)
+        finally:
+            self.lib.EVP_CIPHER_CTX_free(ctx)
 
 
 class KWalletClient:

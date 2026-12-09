@@ -79,6 +79,12 @@ def _used_text(pct):
     return data["codex"]["limits"][0]["formattedUsedText"]
 
 
+def _remaining_text(pct):
+    data = {"codex": {"limits": [{"label": "Session", "percent": pct, "unit": "%"}]}}
+    enrich_ui_formatting(data)
+    return data["codex"]["limits"][0]["formattedRemainingText"]
+
+
 @pytest.mark.parametrize("pct,text", [(99.6, "99% used"), (99.99, "99% used"), (100, "100% used"),
                                       (12.5, "13% used"), (14.5, "15% used"), (37.4, "37% used"),
                                       (0.5, "0.5% used"), (9.96, "10% used"), (9.94, "9.9% used"),
@@ -86,6 +92,24 @@ def _used_text(pct):
                                       (0, "0% used"), (10, "10% used")])
 def test_percent_text_rounds_half_up_and_never_shows_100_early(pct, text):
     assert _used_text(pct) == text
+
+
+@pytest.mark.parametrize("pct,text", [(0, "100% left"), (0.01, "99% left"), (0.4, "99% left"),
+                                      (12.5, "88% left"), (14.5, "86% left"), (37.4, "63% left"),
+                                      (68, "32% left"), (90, "10% left"), (90.04, "10% left"),
+                                      (90.06, "9.9% left"), (94.96, "5% left"), (99.5, "0.5% left"),
+                                      (99.95, "0.1% left"), (99.96, "<0.1% left"), (99.99, "<0.1% left"),
+                                      (100, "0% left")])
+def test_remaining_percent_text_rounds_half_up_and_respects_boundaries(pct, text):
+    assert _remaining_text(pct) == text
+
+
+def test_idle_window_formats_not_started_in_both_modes():
+    data = {"codex": {"limits": [{"label": "Session", "percent": 0, "idle": True, "unit": "%"}]}}
+    enrich_ui_formatting(data)
+    row = data["codex"]["limits"][0]
+    assert row["formattedUsedText"] == "Not started"
+    assert row["formattedRemainingText"] == "Not started"
 
 
 def test_credit_amount_text():

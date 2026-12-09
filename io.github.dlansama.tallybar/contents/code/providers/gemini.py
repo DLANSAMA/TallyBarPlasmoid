@@ -235,14 +235,14 @@ def run_gemini_web(
         if _is_timeout_exc(exc):
             result.update(status="timeout", message="Gemini request timed out")
         else:
-            result.update(status="api-error", message=scrub_credentials(str(exc))[:160])
+            result.update(status="api-error", message="Couldn't reach Gemini")
         return result
     if status == 401 or status == 403:
-        result.update(status="unauthorized", message=f"Gemini rejected session cookies ({status})",
+        result.update(status="unauthorized", message="Gemini session expired — sign in to gemini.google.com in your browser",
                       actionUrl=GEMINI_SIGNIN_FALLBACK)
         return result
     if status < 200 or status >= 300:
-        result.update(status="api-error", message=f"Gemini usage page returned HTTP {status}")
+        result.update(status="api-error", message="Gemini usage service is temporarily unavailable")
         return result
 
     at = extract_embedded_config_value(html, "SNlM0e")
@@ -258,7 +258,7 @@ def run_gemini_web(
         else:
             result.update(
                 status="api-empty",
-                message="Gemini usage page loaded without required RPC tokens",
+                message="Couldn't read Gemini usage from the page",
             )
         return result
 
@@ -268,27 +268,27 @@ def run_gemini_web(
         if _is_timeout_exc(exc):
             result.update(status="timeout", message="Gemini request timed out")
         else:
-            result.update(status="api-error", message=scrub_credentials(str(exc))[:160])
+            result.update(status="api-error", message="Couldn't reach Gemini")
         return result
     if rpc_status == 401 or rpc_status == 403:
-        result.update(status="unauthorized", message=f"Gemini quota RPC rejected session cookies ({rpc_status})",
+        result.update(status="unauthorized", message="Gemini session expired — sign in to gemini.google.com in your browser",
                       actionUrl=GEMINI_SIGNIN_FALLBACK)
         return result
     if rpc_status < 200 or rpc_status >= 300:
-        result.update(status="api-error", message=f"Gemini quota RPC returned HTTP {rpc_status}")
+        result.update(status="api-error", message="Gemini usage service is temporarily unavailable")
         return result
 
     try:
         payload = parse_batchexecute_payload(text, GEMINI_USAGE_INFO_RPC)
         limits = parse_gemini_usage_info(payload)
-    except Exception as exc:
-        result.update(status="api-error", message=f"Gemini usage parse failed: {scrub_credentials(str(exc))[:120]}")
+    except Exception:
+        result.update(status="api-error", message="Couldn't read Gemini usage response")
         return result
     if limits:
         _save_gemini_tokens(at, bl, sid)
     result.update(
         status="ok" if limits else "api-empty",
-        message="Read gemini.google.com/usage metrics RPC" if limits else "Gemini usage RPC returned no recognizable limits",
+        message="Read Gemini usage" if limits else "Gemini didn't return any usage limits",
         limits=limits,
     )
     # gemini.google.com never returns the tier; apply_cost_summaries propagates it.
