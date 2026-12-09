@@ -228,11 +228,33 @@ def chromium_key_candidates(family: str, passwords: dict[str, list[bytes]]) -> l
     return candidates
 
 
-def decode_plaintext(host: str, plaintext: bytes) -> str | None:
-    host_digest = hashlib.sha256(host.encode("utf-8")).digest()
-    variants = [plaintext]
+@dataclasses.dataclass(frozen=True)
+class _DerivedChromiumKeys:
+    key_128: bytes
+    key_256_sha1: bytes
+    key_256_sha256: bytes
+
+
+def _derive_chromium_keys(family: str, passwords: dict[str, list[bytes]]) -> list[_DerivedChromiumKeys]:
+    derived: list[_DerivedChromiumKeys] = []
+    for password in chromium_key_candidates(family, passwords):
+        # Linux Chromium derives cookie keys with exactly one PBKDF2-HMAC iteration.
+        # This is a hardcoded Chromium requirement, not a TallyBar design choice.
+        derived.append(
+            _DerivedChromiumKeys(
+                key_128=hashlib.pbkdf2_hmac("sha1", password, SALT, 1, 16),
+                key_256_sha1=hashlib.pbkdf2_hmac("sha1", password, SALT, 1, 32),
+                key_256_sha256=hashlib.pbkdf2_hmac("sha256", password, SALT, 1, 32),
+            )
+        )
+    return derived
+
+
+def _decode_plaintext_with_digest(plaintext: bytes, host_digest: bytes) -> str | None:
     if plaintext.startswith(host_digest):
-        variants.insert(0, plaintext[32:])
+        variants: tuple[bytes, ...] = (plaintext[32:], plaintext)
+    else:
+        variants = (plaintext,)
     for value in variants:
         try:
             decoded = value.decode("utf-8")
@@ -240,6 +262,49 @@ def decode_plaintext(host: str, plaintext: bytes) -> str | None:
             continue
         if "\x00" not in decoded:
             return decoded
+    return None
+
+
+def decode_plaintext(host: str, plaintext: bytes) -> str | None:
+    return _decode_plaintext_with_digest(plaintext, hashlib.sha256(host.encode("utf-8")).digest())
+
+
+def _decrypt_chromium_value_with_keys(
+    decryptor: Any,
+    host_digest: bytes,
+    encrypted: bytes,
+    derived_keys: list[_DerivedChromiumKeys],
+) -> str | None:
+    if not encrypted:
+        return ""
+    if not (encrypted.startswith(b"v10") or encrypted.startswith(b"v11")):
+        return _decode_plaintext_with_digest(encrypted, host_digest)
+
+    body = encrypted[3:]
+    can_gcm = len(body) > 12 + GCM_TAG_LEN
+    if can_gcm:
+        nonce = body[:12]
+        ciphertext = body[12:-GCM_TAG_LEN]
+        tag = body[-GCM_TAG_LEN:]
+
+    for keys in derived_keys:
+        try:
+            plaintext = decryptor.decrypt_aes_128_cbc(keys.key_128, LINUX_IV, body)
+            decoded = _decode_plaintext_with_digest(plaintext, host_digest)
+            if decoded is not None:
+                return decoded
+        except Exception:
+            pass
+
+        if can_gcm:
+            for key_256 in (keys.key_256_sha1, keys.key_256_sha256):
+                try:
+                    plaintext = decryptor.decrypt_aes_256_gcm(key_256, nonce, ciphertext, tag)
+                    decoded = _decode_plaintext_with_digest(plaintext, host_digest)
+                    if decoded is not None:
+                        return decoded
+                except Exception:
+                    pass
     return None
 
 
@@ -252,8 +317,9 @@ def decrypt_chromium_value(
 ) -> str | None:
     if not encrypted:
         return ""
+    host_digest = hashlib.sha256(host.encode("utf-8")).digest()
     if not (encrypted.startswith(b"v10") or encrypted.startswith(b"v11")):
-        return decode_plaintext(host, encrypted)
+        return _decode_plaintext_with_digest(encrypted, host_digest)
 
     body = encrypted[3:]
     for password in chromium_key_candidates(family, passwords):
@@ -262,7 +328,7 @@ def decrypt_chromium_value(
         key_128 = hashlib.pbkdf2_hmac("sha1", password, SALT, 1, 16)
         try:
             plaintext = crypto.decrypt_aes_128_cbc(key_128, LINUX_IV, body)
-            decoded = decode_plaintext(host, plaintext)
+            decoded = _decode_plaintext_with_digest(plaintext, host_digest)
             if decoded is not None:
                 return decoded
         except Exception:
@@ -276,7 +342,7 @@ def decrypt_chromium_value(
                 key_256 = hashlib.pbkdf2_hmac(digest, password, SALT, 1, 32)
                 try:
                     plaintext = crypto.decrypt_aes_256_gcm(key_256, nonce, ciphertext, tag)
-                    decoded = decode_plaintext(host, plaintext)
+                    decoded = _decode_plaintext_with_digest(plaintext, host_digest)
                     if decoded is not None:
                         return decoded
                 except Exception:
@@ -344,6 +410,9 @@ def read_chromium_cookies(
     }
     cookies: list[BrowserCookie] = []
     undecrypted_hosts: set[str] = set()
+    normalized_domains = _normalize_domains(domain_filter) if domain_filter else ()
+    where_sql, where_params = _build_host_like_where("host_key", normalized_domains)
+    use_session = isinstance(crypto, OpenSslEvp) and crypto.available is True
     with sqlite_copy(store.path) as tmp:
         if not tmp:
             stats["errors"] = 1
@@ -358,45 +427,82 @@ def read_chromium_cookies(
             secure_col = "is_secure" if "is_secure" in columns else "0 as is_secure"
             expiry_col = "expires_utc" if "expires_utc" in columns else "0 as expires_utc"
             access_col = "last_access_utc" if "last_access_utc" in columns else "0 as last_access_utc"
-            rows = con.execute(
-                f"""
-                select host_key, name, path, {value_col}, encrypted_value, {secure_col}, {expiry_col},
-                       {access_col}
-                from cookies
-                """
-            )
-            for row in rows:
-                counts["rows"] += 1
-                host = str(row["host_key"] or "")
-                if domain_filter and not host_matches_any(host, domain_filter):
-                    continue
-                counts["matched"] += 1
-                value = str(row["value"] or "")
-                encrypted = bytes(row["encrypted_value"] or b"")
-                if not value and encrypted:
-                    decrypted = decrypt_chromium_value(crypto, host, encrypted, store.family, passwords)
-                    if decrypted is None:
-                        counts["errors"] += 1
-                        undecrypted_hosts.add(host)
-                        continue
-                    value = decrypted
-                    counts["decrypted"] += 1
-                if not value:
-                    continue
-                found.append(
-                    BrowserCookie(
-                        browser=store.browser,
-                        profile=store.profile,
-                        host=host,
-                        name=str(row["name"] or ""),
-                        path=str(row["path"] or "/"),
-                        value=value,
-                        secure=bool(row["is_secure"]),
-                        expires_utc=int(row["expires_utc"] or 0),
-                        expires_unix=_chromium_time_unix(row["expires_utc"]),
-                        last_used_unix=_chromium_time_unix(row["last_access_utc"]),
-                    )
+            if where_sql:
+                count_row = con.execute("SELECT COUNT(*) FROM cookies").fetchone()
+                counts["rows"] = int(count_row[0]) if count_row is not None else 0
+                rows = con.execute(
+                    f"""
+                    select host_key, name, path, {value_col}, encrypted_value, {secure_col}, {expiry_col},
+                           {access_col}
+                    from cookies
+                    {where_sql}
+                    """,
+                    where_params,
                 )
+            else:
+                rows = con.execute(
+                    f"""
+                    select host_key, name, path, {value_col}, encrypted_value, {secure_col}, {expiry_col},
+                           {access_col}
+                    from cookies
+                    """
+                )
+            derived_keys: list[_DerivedChromiumKeys] | None = None
+            evp_session: Any = None
+            host_digests: dict[str, bytes] = {}
+            with contextlib.ExitStack() as stack:
+                for row in rows:
+                    if not where_sql:
+                        counts["rows"] += 1
+                    host = str(row["host_key"] or "")
+                    if normalized_domains and not _host_matches_normalized(host, normalized_domains):
+                        continue
+                    counts["matched"] += 1
+                    value = str(row["value"] or "")
+                    encrypted = bytes(row["encrypted_value"] or b"")
+                    if not value and encrypted:
+                        if not (encrypted.startswith(b"v10") or encrypted.startswith(b"v11")):
+                            host_digest = host_digests.get(host)
+                            if host_digest is None:
+                                host_digest = hashlib.sha256(host.encode("utf-8")).digest()
+                                host_digests[host] = host_digest
+                            decrypted = _decode_plaintext_with_digest(encrypted, host_digest)
+                        elif use_session:
+                            host_digest = host_digests.get(host)
+                            if host_digest is None:
+                                host_digest = hashlib.sha256(host.encode("utf-8")).digest()
+                                host_digests[host] = host_digest
+                            if derived_keys is None:
+                                derived_keys = _derive_chromium_keys(store.family, passwords)
+                            if evp_session is None:
+                                evp_session = stack.enter_context(crypto.session())
+                            decrypted = _decrypt_chromium_value_with_keys(
+                                evp_session, host_digest, encrypted, derived_keys
+                            )
+                        else:
+                            decrypted = decrypt_chromium_value(crypto, host, encrypted, store.family, passwords)
+                        if decrypted is None:
+                            counts["errors"] += 1
+                            undecrypted_hosts.add(host)
+                            continue
+                        value = decrypted
+                        counts["decrypted"] += 1
+                    if not value:
+                        continue
+                    found.append(
+                        BrowserCookie(
+                            browser=store.browser,
+                            profile=store.profile,
+                            host=host,
+                            name=str(row["name"] or ""),
+                            path=str(row["path"] or "/"),
+                            value=value,
+                            secure=bool(row["is_secure"]),
+                            expires_utc=int(row["expires_utc"] or 0),
+                            expires_unix=_chromium_time_unix(row["expires_utc"]),
+                            last_used_unix=_chromium_time_unix(row["last_access_utc"]),
+                        )
+                    )
             return found, counts
 
         try:
@@ -419,6 +525,8 @@ def read_firefox_cookies(path: Path, domain_filter: tuple[str, ...]) -> tuple[li
         "errors": 0,
     }
     cookies: list[BrowserCookie] = []
+    normalized_domains = _normalize_domains(domain_filter) if domain_filter else ()
+    where_sql, where_params = _build_host_like_where("host", normalized_domains)
     with sqlite_copy(path) as tmp:
         if not tmp:
             stats["errors"] = 1
@@ -429,10 +537,22 @@ def read_firefox_cookies(path: Path, domain_filter: tuple[str, ...]) -> tuple[li
             found: list[BrowserCookie] = []
             columns = {r["name"] for r in con.execute("pragma table_info(moz_cookies)")}
             access_col = "lastAccessed" if "lastAccessed" in columns else "0 as lastAccessed"
-            for row in con.execute(f"select host, name, path, value, isSecure, expiry, {access_col} from moz_cookies"):
-                counts["rows"] += 1
+            if where_sql:
+                count_row = con.execute("SELECT COUNT(*) FROM moz_cookies").fetchone()
+                counts["rows"] = int(count_row[0]) if count_row is not None else 0
+                rows = con.execute(
+                    f"select host, name, path, value, isSecure, expiry, {access_col} from moz_cookies {where_sql}",
+                    where_params,
+                )
+            else:
+                rows = con.execute(
+                    f"select host, name, path, value, isSecure, expiry, {access_col} from moz_cookies"
+                )
+            for row in rows:
+                if not where_sql:
+                    counts["rows"] += 1
                 host = str(row["host"] or "")
-                if domain_filter and not host_matches_any(host, domain_filter):
+                if normalized_domains and not _host_matches_normalized(host, normalized_domains):
                     continue
                 counts["matched"] += 1
                 value = str(row["value"] or "")
@@ -461,6 +581,38 @@ def read_firefox_cookies(path: Path, domain_filter: tuple[str, ...]) -> tuple[li
     return cookies, stats
 
 
+def _normalize_domains(domains: tuple[str, ...]) -> tuple[str, ...]:
+    """Normalize target domains once and collapse subdomains covered by a parent domain."""
+    normed = list(dict.fromkeys(domain.lstrip(".").lower() for domain in domains))
+    if not normed or "" in normed:
+        return tuple(normed)
+    return tuple(
+        domain for domain in normed
+        if not any(domain != parent and domain.endswith("." + parent) for parent in normed)
+    )
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _build_host_like_where(column: str, normalized_domains: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
+    """Build a parameterized SQLite LIKE superset filter, or empty strings to fall back."""
+    if not normalized_domains or any(not domain for domain in normalized_domains):
+        return "", ()
+    clauses = " OR ".join(f"{column} LIKE ? ESCAPE '\\'" for _ in normalized_domains)
+    params = tuple(f"%{_escape_like(domain)}" for domain in normalized_domains)
+    return f"WHERE {clauses}", params
+
+
+def _host_matches_normalized(host: str, normalized_domains: tuple[str, ...]) -> bool:
+    normalized = host.lstrip(".").lower()
+    for domain in normalized_domains:
+        if normalized == domain or normalized.endswith("." + domain):
+            return True
+    return False
+
+
 def host_matches_any(host: str, domains: tuple[str, ...]) -> bool:
     normalized = host.lstrip(".").lower()
     for domain in domains:
@@ -479,9 +631,10 @@ def select_session_cookies(cookies: list[BrowserCookie], domains: tuple[str, ...
     the latest ``last_used_unix`` among its matching cookies; ties (or stores without
     access times) fall back to the most cookies, then discovery order."""
     current = time.time() if now is None else now
+    normalized_domains = _normalize_domains(domains)
     stores: dict[tuple[str, str], list[BrowserCookie]] = {}
     for item in cookies:
-        if not host_matches_any(item.host, domains):
+        if not _host_matches_normalized(item.host, normalized_domains):
             continue
         if item.expires_unix is not None and item.expires_unix <= current:
             continue
@@ -504,8 +657,9 @@ def pygobject_blocks_cookies(browser: dict[str, Any] | None, domains: tuple[str,
     browser = browser or {}
     if (browser.get("kwallet") or {}).get("missingDependency") != "PyGObject":
         return False
+    normalized_domains = _normalize_domains(domains)
     return any(
-        host_matches_any(str(host), domains)
+        _host_matches_normalized(str(host), normalized_domains)
         for store in browser.get("stores") or []
         for host in store.get("undecryptedHosts") or []
     )
