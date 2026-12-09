@@ -15,6 +15,8 @@ Item {
     property var primaryLimit: (root && root.overviewPrimaryLimit) ? root.overviewPrimaryLimit(providerKey) : null
     property bool hasLimit: primaryLimit !== null && primaryLimit !== undefined
     property real pct: (hasLimit && root && root.safePercent) ? root.safePercent(primaryLimit.percent || 0) : 0
+    readonly property bool showRemaining: !!(root && root.showRemainingUsage && root.showRemainingUsage())
+    readonly property real barPct: showRemaining ? (hasLimit ? Math.max(0, 100 - pct) : 0) : pct
     property string severity: String(primaryLimit && primaryLimit.severity ? primaryLimit.severity : "")
     property bool muted: (root && root.providerMuted) ? root.providerMuted(providerKey) : false
     property bool statusBad: (root && root.tabStatusBad) ? root.tabStatusBad(providerKey) : false
@@ -28,8 +30,10 @@ Item {
         if (!row.hasLimit)
             return row.statusCue;
         const label = String(row.primaryLimit.label || "").trim();
-        const pctText = UIHelpers.displayPercent(row.pct);
-        const base = label.length > 0 ? i18n("%1 · %2% used", label, pctText) : i18n("%1% used", pctText);
+        const pctText = UIHelpers.displayQuotaPercent(row.pct, row.showRemaining);
+        const base = row.showRemaining
+            ? (label.length > 0 ? i18n("%1 · %2% left", label, pctText) : i18n("%1% left", pctText))
+            : (label.length > 0 ? i18n("%1 · %2% used", label, pctText) : i18n("%1% used", pctText));
         return row.provider.stale === true ? base + i18n(" (cached)") : base;
     }
 
@@ -42,8 +46,13 @@ Item {
     SequentialAnimation {
         id: rowPulseAnim
 
-        running: (root && root.visible) ? row.warning : false
+        running: !!(root && root.visible && root.hostExpanded && row.warning)
         loops: Animation.Infinite
+
+        onRunningChanged: {
+            if (!running)
+                row.pulse = 1.0;
+        }
 
         NumberAnimation {
             target: row
@@ -59,13 +68,6 @@ Item {
             to: 1.0
             duration: row.critical ? 450 : 1250
             easing.type: Easing.InOutSine
-        }
-    }
-
-    onWarningChanged: {
-        if (!warning) {
-            rowPulseAnim.stop();
-            pulse = 1.0;
         }
     }
 
@@ -181,10 +183,10 @@ Item {
         Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             height: parent.height
-            width: row.pct > 0 ? Math.max(parent.height, parent.width * row.pct / 100) : 0
+            width: row.barPct > 0 ? Math.max(parent.height, parent.width * row.barPct / 100) : 0
             radius: parent.radius
             color: (root && root.tabAccentColor) ? root.tabAccentColor(row.providerKey) : "#3daee9"
-            opacity: row.warning ? row.pulse : ((root && root.usageOpacityFromPercent) ? root.usageOpacityFromPercent(row.pct, 0.72, 0.96) : 0.8)
+            opacity: row.warning ? row.pulse : ((root && root.usageOpacityFromPercent) ? root.usageOpacityFromPercent(row.barPct, 0.72, 0.96) : 0.8)
 
             Behavior on width {
                 SpringAnimation {

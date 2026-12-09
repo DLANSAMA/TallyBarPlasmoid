@@ -9,6 +9,16 @@ Notable changes to TallyBar. Format follows
 ### Added
 - A merged **All** overview tab (shown first whenever two or more providers are enabled) displays one compact row per enabled provider in your custom order, with provider-accent bars, pace ticks, live reset countdowns, and status cues. Clicking or pressing Enter on a row opens that provider's tab. When **All** is active, the panel indicator tracks the highest-pressure non-muted provider, Plasma attention watches all enabled non-muted providers, and the hover tooltip lists every enabled provider.
 - Custom provider tab order is now preserved across restarts and config saves, with keyboard-accessible Move left/right controls under **SHOW PROVIDERS** and an **All** option under **OPENS ON** in Settings.
+- A new **Quota display** setting (**Used** / **Remaining**) switches usage cards, provider
+  tab preview bars, panel bars/pace text, and tooltips between consumed usage (`% used`) and
+  remaining capacity (`% left`), inverting bar fills and pace markers while keeping warning
+  pulses and desktop alerts keyed off consumed usage.
+- Inline recovery actions and plain-language error messages: the degraded banner now shows a
+  right-aligned **Unlock** or **Retry** chip with a full-message hover tooltip, the empty state
+  offers a keyboard-accessible **Retry** button for recoverable errors, expired Claude Code
+  OAuth hides the contradictory browser sign-in button, missing Codex CLI falls back to browser
+  sign-in, Chromium cookie decryption failures report `cookie-decrypt-failed` instead of signed
+  out, and provider errors avoid raw exceptions, `lsof` output, HTTP codes, and RPC jargon.
 - Settings works from the keyboard: Tab and Shift+Tab move through every control, Space
   or Enter activates it, the arrow keys step along a row, and a focus ring shows where you
   are. The panel's right-click menu has a **Settings** entry that opens it directly.

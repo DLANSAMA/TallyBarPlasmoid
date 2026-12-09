@@ -94,6 +94,8 @@ _STEPS_PRUNED = "stepsPruned"
 # compute_local_cost_summaries' map entry naming each provider whose summary raised:
 # {provider: "<ExceptionClass>: <message>"}. Present only when one did; not a provider.
 COST_SUMMARY_ERRORS_KEY = "_errors"
+# Dotted "<idx>.<gi>" suffix for dated/per-generation '@' keys in the Antigravity ledger.
+_AT_DOTTED_SUFFIX_RE = re.compile(r"\d+\.\d+")
 
 
 # ---------------------------------------------------------------------------
@@ -551,6 +553,17 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
 
         rpc_covered: set[str] = set()
         deferred: set[str] = set()
+        db_keys_by_stem: dict[str, list[str]] = {}
+        if rpc_usage:
+            for k in entries:
+                if ":" in k:
+                    stem, suffix = k.rsplit(":", 1)
+                    if suffix.isdigit():
+                        db_keys_by_stem.setdefault(stem, []).append(k)
+                if "@" in k:
+                    stem, suffix = k.rsplit("@", 1)
+                    if suffix.isdigit() or _AT_DOTTED_SUFFIX_RE.fullmatch(suffix):
+                        db_keys_by_stem.setdefault(stem, []).append(k)
         for cascade_id, records in rpc_usage.items():
             rpc_covered.add(cascade_id)
             # With neither an RPC nor a disk time, a generation is dated from the cascade's
@@ -562,13 +575,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
             # nothing double-counts. RPC counts per generation, disk per step, so never gate
             # this on a record-count comparison.
             # → tests/test_cli_usage.py::test_rpc_supersedes_legacy_db_entries
-            prefix_len = len(cascade_id) + 1
-            for key in [k for k in entries
-                        if (k.startswith(f"{cascade_id}:") or k.startswith(f"{cascade_id}@"))
-                        and (k[prefix_len:].isdigit()
-                             or (k.startswith(f"{cascade_id}@")
-                                 and re.fullmatch(r"\d+\.\d+", k[prefix_len:]))
-                             )]:
+            for key in db_keys_by_stem.pop(cascade_id, ()):
                 del entries[key]
                 changed = True
             for rec in records:
@@ -643,12 +650,24 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
         # rsplit, not split: keys are "<cascadeId>#<stepKey>" and stepKey never contains
         # '#', so the LAST '#' is always the real separator — rsplit recovers the full cascade id
         # even in the (pathological) case where a cascade id itself contains a '#'.
-        rpc_stems = rpc_covered | {k.rsplit("#", 1)[0] for k in entries if "#" in k}
-        # First-scan backdating gates, snapshotted once per run: a stem with NO prior entries
-        # of a shape is a backlog ingest, dated to the DB file mtime (stamping ``today``
-        # would inflate "Today"); once it has some, new records are genuinely new.
-        colon_stems = {k.rsplit(":", 1)[0] for k in entries if ":" in k}
-        at_stems = {k.rsplit("@", 1)[0] for k in entries if "@" in k}
+        # First-scan backdating gates (colon_stems, at_stems) are snapshotted once per run: a
+        # stem with NO prior entries of a shape is a backlog ingest, dated to the DB file mtime
+        # (stamping ``today`` would inflate "Today"); once it has some, new records are genuinely
+        # new. All post-RPC stem indexes are built in a single pass over ``entries``.
+        hash_keys_by_stem: dict[str, list[str]] = {}
+        colon_stems: set[str] = set()
+        at_stems: set[str] = set()
+        seen_gen_idx_by_stem: dict[str, set[str]] = {}
+        for k in entries:
+            if "#" in k:
+                hash_keys_by_stem.setdefault(k.rsplit("#", 1)[0], []).append(k)
+            if ":" in k:
+                colon_stems.add(k.rsplit(":", 1)[0])
+            if "@" in k:
+                at_stem, at_suffix = k.rsplit("@", 1)
+                at_stems.add(at_stem)
+                seen_gen_idx_by_stem.setdefault(at_stem, set()).add(at_suffix.split(".", 1)[0])
+        rpc_stems = rpc_covered | hash_keys_by_stem.keys()
         # Per-DB scan memo (additive ledger key, rides the .bak mirror): skip BOTH passes
         # for a DB whose content signature (_db_signature: main + -wal mtime_ns/size)
         # matches its last COMPLETE scan (rows that never create entries can't be skipped
@@ -693,7 +712,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                     # exact conversation, the RPC re-harvest purges ':' and takes the
                     # stem back — ownership follows liveness. The rescan dates each row by
                     # its own step timestamp, so the session keeps its real days.
-                    for key in [k for k in entries if k.startswith(f"{stem}#")]:
+                    for key in hash_keys_by_stem.pop(stem, ()):
                         del entries[key]
                         changed = True
                     # The ledger's ':' keys were purged when the RPC took over, so a
@@ -746,12 +765,13 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                     for idx, blob in chunk_rows:
                         if not isinstance(blob, (bytes, bytearray)):
                             continue
+                        raw = bytes(blob)
                         # A steps row can repeat one request's usage record (field 9 plus an
                         # exact copy at 28.2); dedupe first so it counts once and stays one call.
-                        found = _dedupe_usage_records(_pb_find_usage(bytes(blob)))
+                        found = _dedupe_usage_records(_pb_find_usage(raw))
                         if not found:
                             continue
-                        step_secs = _pb_step_secs(bytes(blob))
+                        step_secs = _pb_step_secs(raw)
                         row_date = (_local_iso(step_secs) if step_secs else None) or steps_date
                         if row_date < cutoff:
                             if isinstance(idx, int):
@@ -788,12 +808,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                 # file never re-stamps old generations as "today". Generations missing a timestamp
                 # fall back to DB file mtime (old pre-2.0 blobs, expected to be rare).
                 gnew_idx = []
-                stem_prefix = f"{stem}@"
-                seen_gen_idx = {
-                    k[len(stem_prefix):].split(".", 1)[0]
-                    for k in entries
-                    if k.startswith(stem_prefix)
-                }
+                seen_gen_idx = seen_gen_idx_by_stem.get(stem, set())
                 try:
                     gnew_idx = [i for (i,) in _read_rows(
                         db_path, "SELECT idx FROM gen_metadata WHERE data IS NOT NULL")
@@ -825,19 +840,20 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                     for idx, blob in chunk_rows:
                         if not isinstance(blob, (bytes, bytearray)):
                             continue
-                        gens = _pb_generations(bytes(blob))
+                        raw = bytes(blob)
+                        all_gens = _pb_generations(raw, require_timestamp=False)
+                        gens = [g for g in all_gens if g["secs"] is not None]
                         if not gens:
-                            # Undated blob. Prefer the same structural read without the
+                            # Undated blob. Reuse the structural read without the
                             # timestamp requirement (field-4 records only, marker 26 — the
                             # 24-records here duplicate the steps scan). Only an unknown layout
                             # falls to the recursive scan, which sees every record TWICE (field 4
                             # + its field-17.2 copy), so exact duplicates are dropped first.
-                            undated = [g for g in _pb_generations(bytes(blob), require_timestamp=False)
-                                       if g.get("mk") == 26]
+                            undated = [g for g in all_gens if g.get("mk") == 26]
                             if undated:
                                 found = [{1: g["me"], 2: g["u"], 3: g["o"], 5: g["c"]} for g in undated]
                             else:
-                                found = _dedupe_usage_records(_pb_find_usage(bytes(blob), marker=26))
+                                found = _dedupe_usage_records(_pb_find_usage(raw, marker=26))
                             if not found:
                                 continue
                             # today_iso for a stem that already has "@" entries (genuinely new
@@ -857,6 +873,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                                         "o": vd.get(USAGE_OUTPUT, 0),
                                         "me": vd.get(USAGE_MODEL, 0),
                                     }
+                                    seen_gen_idx_by_stem.setdefault(stem, set()).add(str(idx))
                                     changed = True
                             continue
                         # gi counts every dated generation, so keys stay stable; only
@@ -878,6 +895,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                                 "o": gen["o"],
                                 "me": gen["me"],
                             }
+                            seen_gen_idx_by_stem.setdefault(stem, set()).add(str(idx))
                             changed = True
 
                 # Both passes completed cleanly within budget -> memo this content state.
@@ -1290,9 +1308,13 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
             month_cost += c
             month_tok += tok
             type_split_add(split_month, split)
-            slot = model_costs.setdefault(str(mname), {"cost": 0.0, "tokens": 0})
-            slot["cost"] += c
-            slot["tokens"] += tok
+            mkey = mname if type(mname) is str else str(mname)
+            slot = model_costs.get(mkey)
+            if slot is None:
+                model_costs[mkey] = {"cost": 0.0 + c, "tokens": tok}
+            else:
+                slot["cost"] += c
+                slot["tokens"] += tok
         if d in daily:
             bucket_add(daily[d], tok, c, mname)
             type_split_add(split_week, split)
@@ -1308,17 +1330,25 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
             else:
                 hourless_tok += tok
                 hourless_cost += c
-                slot = hourless_models.setdefault(str(mname), {"cost": 0.0, "tokens": 0})
-                slot["cost"] += c
-                slot["tokens"] += tok
+                mkey = mname if type(mname) is str else str(mname)
+                slot = hourless_models.get(mkey)
+                if slot is None:
+                    hourless_models[mkey] = {"cost": 0.0 + c, "tokens": tok}
+                else:
+                    slot["cost"] += c
+                    slot["tokens"] += tok
     if hourless_tok or hourless_cost:
         hnow = current.hour
         hourly[hnow]["tokens"] += hourless_tok
         hourly[hnow]["cost"] += hourless_cost
+        hmodels = hourly[hnow]["models"]
         for name, v in hourless_models.items():
-            slot = hourly[hnow]["models"].setdefault(name, {"cost": 0.0, "tokens": 0})
-            slot["cost"] += v["cost"]
-            slot["tokens"] += v["tokens"]
+            slot = hmodels.get(name)
+            if slot is None:
+                hmodels[name] = {"cost": 0.0 + v["cost"], "tokens": v["tokens"]}
+            else:
+                slot["cost"] += v["cost"]
+                slot["tokens"] += v["tokens"]
     # "Last 7 days" = the daily buckets summed, so it matches the Week graph's bars exactly.
     week_tok = sum(b["tokens"] for b in daily.values())
     week_cost = sum(b["cost"] for b in daily.values())
