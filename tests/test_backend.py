@@ -225,11 +225,15 @@ def test_read_firefox_cookies_quoting(tmp_path):
 
 def test_post_local_json_ssl_relaxed():
     import ssl
-    with patch("urllib.request.urlopen") as mock_urlopen:
+    import urllib.request
+    import http_helpers
+    with patch("urllib.request.build_opener") as mock_build_opener:
         mock_response = MagicMock()
         mock_response.read.return_value = b'{"status": "ok"}'
         mock_response.status = 200
-        mock_urlopen.return_value.__enter__.return_value = mock_response
+        mock_opener = MagicMock()
+        mock_opener.open.return_value.__enter__.return_value = mock_response
+        mock_build_opener.return_value = mock_opener
 
         status, data = providers.antigravity.post_local_json(
             "https://localhost:12345/api",
@@ -239,21 +243,28 @@ def test_post_local_json_ssl_relaxed():
         assert status == 200
         assert data == {"status": "ok"}
 
-        args, kwargs = mock_urlopen.call_args
-        context = kwargs["context"]
+        handlers = mock_build_opener.call_args.args
+        assert any(isinstance(h, http_helpers._RefuseRedirects) for h in handlers)
+        https_handler = next(h for h in handlers if isinstance(h, urllib.request.HTTPSHandler))
+        context = https_handler._context
         assert context.check_hostname is False
         assert context.verify_mode == ssl.CERT_NONE
+        assert mock_opener.open.call_args.kwargs["timeout"] == 1.0
 
-        mock_urlopen.reset_mock()
+        mock_build_opener.reset_mock()
+        mock_opener.reset_mock()
         status, data = providers.antigravity.post_local_json(
             "https://example.com/api",
             "token123",
             timeout=1.0
         )
-        args, kwargs = mock_urlopen.call_args
-        context = kwargs["context"]
+        handlers = mock_build_opener.call_args.args
+        assert any(isinstance(h, http_helpers._RefuseRedirects) for h in handlers)
+        https_handler = next(h for h in handlers if isinstance(h, urllib.request.HTTPSHandler))
+        context = https_handler._context
         assert context.check_hostname is True
         assert context.verify_mode == ssl.CERT_REQUIRED
+        assert mock_opener.open.call_args.kwargs["timeout"] == 1.0
 
 
 # --- Orchestrator provider-selection logic (CLAUDE.md "provider quirks") ---

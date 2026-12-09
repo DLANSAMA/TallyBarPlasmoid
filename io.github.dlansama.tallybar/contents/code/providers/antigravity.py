@@ -24,7 +24,7 @@ from accounting import (
     antigravity_tier,
     now_iso,
 )
-from http_helpers import scrub_credentials
+from http_helpers import _RefuseRedirects, scrub_credentials
 from io_helpers import atomic_write_text, clamp_to_deadline, deadline_passed
 from parsers import (
     antigravity_model_entries,
@@ -578,6 +578,29 @@ def _is_loopback_https(url: str) -> bool:
     return parts.scheme == "https" and parts.hostname in ("127.0.0.1", "localhost")
 
 
+def _open_local_request(request: urllib.request.Request, timeout: float) -> Any:
+    """Open a local RPC request with loopback-only TLS relaxation and strict 3xx refusal.
+
+    Passing ``context=`` to ``urllib.request.urlopen`` bypasses the installed opener and falls
+    back to CPython's default redirect handler, which would follow 3xx responses, leak
+    ``X-Codeium-Csrf-Token`` cross-origin, and reuse the ``CERT_NONE`` context on untrusted
+    targets. Building a dedicated opener with ``_RefuseRedirects`` keeps self-signed loopback
+    TLS working while turning any 3xx into an ``HTTPError``.
+    """
+    context = ssl.create_default_context()
+    if _is_loopback_https(request.full_url):
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    else:
+        context.check_hostname = True
+        context.verify_mode = ssl.CERT_REQUIRED
+    opener = urllib.request.build_opener(
+        _RefuseRedirects(),
+        urllib.request.HTTPSHandler(context=context),
+    )
+    return opener.open(request, timeout=timeout)
+
+
 def post_local_json(url: str, token: str, timeout: float) -> tuple[int, Any]:
     body = json.dumps(
         {
@@ -597,14 +620,7 @@ def post_local_json(url: str, token: str, timeout: float) -> tuple[int, Any]:
     if token:
         headers["X-Codeium-Csrf-Token"] = token
     request = urllib.request.Request(url, data=body, method="POST", headers=headers)
-    context = ssl.create_default_context()
-    if _is_loopback_https(url):
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
-    else:
-        context.check_hostname = True
-        context.verify_mode = ssl.CERT_REQUIRED
-    with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
+    with _open_local_request(request, timeout) as response:
         text = response.read(2_000_000).decode("utf-8", errors="replace")
         return int(response.status), json.loads(text)
 
@@ -688,11 +704,7 @@ def _post_local_rpc(url: str, token: str, body: dict[str, Any], timeout: float) 
         method="POST",
         headers=headers,
     )
-    context = ssl.create_default_context()
-    if _is_loopback_https(url):
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
-    with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
+    with _open_local_request(request, timeout) as response:
         text = response.read(16_000_000).decode("utf-8", errors="replace")
         return int(response.status), json.loads(text)
 
