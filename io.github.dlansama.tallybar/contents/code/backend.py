@@ -35,6 +35,7 @@ from io_helpers import (
     save_json_with_backup,
     to_daemon_thread,
 )
+from provider_status import STATUS_FETCH_TIMEOUT, load_cached_statuses, poll_provider_statuses
 from providers import (
     GEMINI_DOMAINS,
     apply_claude_oauth_fallback,
@@ -92,6 +93,7 @@ __all__ = [
     "load_snapshot",
     "main",
     "now_iso",
+    "poll_provider_statuses",
     "public_config",
     "refresh_worst_case_seconds",
     "run_antigravity_local",
@@ -1172,6 +1174,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     api_tasks = {}
     local_tasks = {}
     pricing_task: asyncio.Task | None = None
+    status_task: asyncio.Task[dict[str, dict[str, str]]] | None = None
     to_expired = False
     try:
         async with asyncio.timeout(args.timeout + 1.0) as to:
@@ -1263,6 +1266,21 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                             except Exception as exc:
                                 diagnostics["pricing_refresh_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
                         pricing_task = group.create_task(_safe_refresh_pricing(args.timeout))
+
+                    async def _safe_poll_statuses(t: float) -> dict[str, dict[str, str]]:
+                        try:
+                            incidents, poll_err = await poll_provider_statuses(t)
+                            if poll_err:
+                                diagnostics["status_poll_error"] = scrub_credentials(poll_err)[:160]
+                            return incidents
+                        except Exception as exc:
+                            diagnostics["status_poll_error"] = scrub_credentials(
+                                f"{exc.__class__.__name__}: {str(exc)}")[:160]
+                            return {}
+
+                    status_task = group.create_task(
+                        _safe_poll_statuses(min(STATUS_FETCH_TIMEOUT, args.timeout))
+                    )
     except TimeoutError:
         to_expired = True
     except BaseExceptionGroup as eg:
@@ -1297,6 +1315,22 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                                else "price list update was cancelled")
     if "pricing_refresh_error" in diagnostics:
         print(f"tallybar: price list update failed: {diagnostics['pricing_refresh_error']}", file=sys.stderr)
+
+    provider_incidents: dict[str, dict[str, str]] = {}
+    if args.no_network:
+        provider_incidents = load_cached_statuses()
+    elif status_task is not None:
+        if status_task.cancelled():
+            diagnostics.setdefault(
+                "status_poll_error",
+                "status poll timed out" if to_expired else "status poll cancelled",
+            )
+        elif status_task.exception() is not None:
+            _status_exc = status_task.exception()
+            diagnostics["status_poll_error"] = scrub_credentials(
+                f"{_status_exc.__class__.__name__}: {str(_status_exc)}")[:160]
+        else:
+            provider_incidents = status_task.result() or {}
 
     # After the refresh task: a successful fetch has just reset the age. Offline runs report
     # an old catalog too; only a run that tried the network can claim a failed refresh.
@@ -1493,6 +1527,18 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     # Runs AFTER the carry-forward so a carried reading is replaced only by a newer capture; a
     # live cookie reading is never touched. → tests/test_claude_statusline_fallback.py
     providers["claude"] = apply_claude_statusline_fallback(providers["claude"], load_claude_statusline())
+
+    # Attach active status-page incidents after carry-forward and fallbacks so a frozen
+    # cached reading surfaces an active outage right away and a resolved outage clears it.
+    for _name in PROVIDER_ORDER:
+        _entry = providers.get(_name)
+        if not isinstance(_entry, dict):
+            continue
+        _inc = provider_incidents.get(_name)
+        if isinstance(_inc, dict):
+            _entry["incident"] = _inc
+        else:
+            _entry.pop("incident", None)
 
     # Merge the cost summaries computed CONCURRENTLY since the top of build_snapshot
     # (the scan overlapped the network fetches above). It runs ONLY after this await,

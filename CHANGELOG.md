@@ -7,6 +7,12 @@ Notable changes to TallyBar. Format follows
 ## [Unreleased]
 
 ### Added
+- Active provider service outages now appear inline as a clickable amber incident strip below
+  the provider header (opening the provider's status page) and as a warning glyph with
+  incident tooltip on affected non-muted tabs, even while cached limits are carried forward.
+  Public status feeds (`status.claude.com`, `status.openai.com`, `status.x.ai`, and Google
+  Apps Status for Gemini/Antigravity) are polled concurrently with zero credentials and cached
+  for 5 minutes in `~/.tallybar/provider_status_cache.json`.
 - Settings works from the keyboard: Tab and Shift+Tab move through every control, Space
   or Enter activates it, the arrow keys step along a row, and a focus ring shows where you
   are. The panel's right-click menu has a **Settings** entry that opens it directly.

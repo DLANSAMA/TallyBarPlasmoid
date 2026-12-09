@@ -316,6 +316,10 @@ with them:
 | `cli-chat-proxy.grok.com` | xAI's billing service, for the Grok bar |
 | `api2.cursor.sh` | the dashboard service the Grok Bot app itself uses |
 | `raw.githubusercontent.com` | the price catalog (no credentials sent) |
+| `status.claude.com` | Claude service status feed (no credentials sent) |
+| `status.openai.com` | OpenAI / Codex service status feed (no credentials sent) |
+| `status.x.ai` | xAI / Grok service status feed (no credentials sent) |
+| `www.google.com` | Google Workspace / Gemini service status feed (no credentials sent) |
 
 A request that carries cookies follows a redirect only to another HTTPS address, so a
 signed-out Google page can lead to `accounts.google.com`. The `codex` CLI and the
