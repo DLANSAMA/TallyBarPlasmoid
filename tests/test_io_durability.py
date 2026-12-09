@@ -146,3 +146,45 @@ async def test_to_daemon_thread_burst_runs_concurrently():
     assert elapsed < 0.8, f"burst took {elapsed:.2f}s — to_daemon_thread is serializing calls"
     # Every worker must be a daemon so a stuck one can never gate interpreter exit.
     assert seen_daemon and all(seen_daemon)
+
+
+@pytest.mark.asyncio
+async def test_to_daemon_thread_cancelled_future_skips_loop_wakeup(monkeypatch):
+    """A timed-out/cancelled to_daemon_thread worker must not call loop.call_soon_threadsafe
+    when it finishes later — otherwise it can write to a closing loop's self-pipe and trigger
+    SIGPIPE (exit 141) after backend.main() sets SIGPIPE to SIG_DFL."""
+    import asyncio
+    import threading
+
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def slow():
+        entered.set()
+        release.wait(timeout=5.0)
+        finished.set()
+        return "late"
+
+    loop = asyncio.get_running_loop()
+    wakeups = []
+    real_call_soon_threadsafe = loop.call_soon_threadsafe
+
+    def tracked_call_soon_threadsafe(*args, **kwargs):
+        wakeups.append(args)
+        return real_call_soon_threadsafe(*args, **kwargs)
+
+    monkeypatch.setattr(loop, "call_soon_threadsafe", tracked_call_soon_threadsafe)
+
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(io_helpers.to_daemon_thread(slow), timeout=0.05)
+        assert entered.wait(timeout=1.0)
+    finally:
+        release.set()
+
+    assert finished.wait(timeout=1.0)
+    # Give the worker thread a brief window to finish its post-func check.
+    await asyncio.sleep(0.05)
+    assert wakeups == []
+

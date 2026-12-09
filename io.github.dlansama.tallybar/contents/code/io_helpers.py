@@ -252,6 +252,10 @@ def to_daemon_thread(func: Any, *args: Any) -> asyncio.Future[Any]:
             result, exc = func(*args), None
         except BaseException as err:
             result, exc = None, err
+        # Skip waking the loop when the awaiter is already gone: under SIG_DFL SIGPIPE, writing
+        # to a closing loop's self-pipe kills the process → tests/test_io_durability.py::test_to_daemon_thread_cancelled_future_skips_loop_wakeup
+        if fut.cancelled() or fut.done() or loop.is_closed():
+            return
         try:
             loop.call_soon_threadsafe(_deliver, result, exc)
         except RuntimeError:
