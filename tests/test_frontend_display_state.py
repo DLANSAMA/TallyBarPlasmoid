@@ -472,3 +472,22 @@ def test_compact_empty_state_prints_a_failed_refresh_once_and_keeps_the_status_h
     msg, strip, mode = _probe(tmp_path, full, ["item.emptyStateMessage()", "item.degradedText()",
                                                "item.emptyStateMode()"], provider="codex", lastError=err)
     assert mode == "full" and msg == err and strip == ""
+
+
+def test_cost_section_height_definition_subtracts_missing_week_line():
+    src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "readonly property int costWeekLineHeight: 21" in src
+    body = re.search(r"function costSectionHeight\(\)\s*\{.*?\n    \}", src, re.S).group(0)
+    assert "root.weekCostText(" in body and "root.costWeekLineHeight" in body
+
+
+def test_cost_section_height_collapses_without_week_line(tmp_path):
+    with_week = _snapshot()
+    without_week = _snapshot()
+    without_week["providers"]["claude"]["costSummary"]["last7Days"] = ""
+    without_week["providers"]["claude"]["costSummary"]["weekLine"] = ""
+    h_with = _probe(tmp_path, with_week, ["item.costSectionHeight()"], provider="claude")[0]
+    h_without, scroller = _probe(tmp_path, without_week, ["item.costSectionHeight()", _SCROLLER], provider="claude")
+    assert h_without == h_with - 21
+    assert scroller is not None and scroller[0] is False, scroller
+

@@ -1279,12 +1279,16 @@ Item {
     // Layout.preferredHeight AND the metricsBodyHeight() mirror, so the two can never
     // diverge (the documented scrollbar foot-gun).
     readonly property int costSectionBaseHeight: 107
+    readonly property int costWeekLineHeight: 21
     readonly property int costBreakdownLineHeight: 20
     readonly property int costUnpricedLineHeight: 20
     function costSectionHeight() {
         if (!root.hasCostSection())
             return 0;
+        const cost = root.costSummary() || ({});
+        const hasWeek = root.hasCostSummary() && root.weekCostText(cost).length > 0;
         return root.costSectionBaseHeight
+            - (hasWeek ? 0 : root.costWeekLineHeight)
             + (root.costBreakdownText().length > 0 ? root.costBreakdownLineHeight : 0)
             + (root.unpricedModelsText().length > 0 ? root.costUnpricedLineHeight : 0);
     }
@@ -1490,7 +1494,7 @@ Item {
 
         anchors.left: parent.left
         anchors.verticalCenter: parent.verticalCenter
-        anchors.verticalCenterOffset: 240
+        anchors.verticalCenterOffset: Math.min(240, Math.max(0, parent.height / 2 - 24))
         width: 1
         height: 1
     }

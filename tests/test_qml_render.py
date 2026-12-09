@@ -278,3 +278,54 @@ def test_a_mouse_click_moves_focus_to_the_clicked_control(tmp_path):
 def test_activate_area_takes_focus_on_press():
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "area.forceActiveFocus(Qt.MouseFocusReason)" in area
+
+
+def test_cost_popout_tooltip_wrapping_copy_feedback_and_baseline_rule():
+    src = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    # Tooltip caps width to chartArea.width + 20 without a chartTip <-> chartTipLabel width loop.
+    assert "chartArea.width + 20" in src
+    assert "width: chartTipLabel.implicitWidth + 16" not in src
+    assert "wrapMode: Text.WrapAtWordBoundaryOrAnywhere" in src
+    assert "width: Math.max(0, chartTip.width - 16)" in src
+    assert "y: Math.max(-6, Math.min(chartArea.height - height + 10," in src
+    # Right-click copy drives a transient i18n("Copied") overlay badge.
+    assert 'text: i18n("Copied")' in src
+    assert "copiedTimer.restart()" in src
+    # Chart baseline rule anchors to parent.bottom (not barBase.top) and month fillFraction stays 0.96.
+    assert "anchors.bottom: barBase.top" not in src
+    assert 'anchors.bottomMargin: root.costGraphMode === "day" ? 19 : 21' in src
+    assert "readonly property real fillFraction: 0.96" in src
+
+
+def test_settings_popout_has_overlay_scrollbar_and_clamped_anchor():
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert "HoverHandler {" in settings
+    assert "visible: settingsScroller.interactive" in settings
+    assert "settingsScroller.visibleArea.yPosition" in settings
+    assert "settingsScroller.visibleArea.heightRatio" in settings
+    assert not re.search(r"\bMouseArea\s*\{", settings)
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    flyout = re.search(r"id:\s*flyoutAnchor(.*?)\n    \}", full, re.S)
+    anchor = re.search(r"id:\s*settingsAnchor(.*?)\n    \}", full, re.S)
+    assert flyout and "anchors.verticalCenterOffset: 160" in flyout.group(1)
+    assert anchor and "Math.min(240, Math.max(0, parent.height / 2 - 24))" in anchor.group(1)
+
+
+def test_usage_limit_card_elision_priority():
+    src = (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
+    label = re.search(r"id:\s*label\b(.*?)\n    \}", src, re.S)
+    reset = re.search(r"id:\s*resetText\b(.*?)\n    \}", src, re.S)
+    detail_right = re.search(r"id:\s*detailRightText\b(.*?)\n    \}", src, re.S)
+    assert label and "width: Math.min(implicitWidth, parent.width)" in label.group(1)
+    assert "sublabel.implicitWidth" not in label.group(1)
+    assert reset and "parent.width / 2" in reset.group(1) and "elide: Text.ElideRight" in reset.group(1)
+    assert detail_right and "parent.width / 2" in detail_right.group(1) and "elide: Text.ElideRight" in detail_right.group(1)
+
+
+def test_cost_section_collapses_hidden_week_line_spacing():
+    src = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
+    assert "anchors.topMargin: weekText.visible ? 48 : 27" in src
+    assert "anchors.topMargin: weekText.visible ? 69 : 48" in src
+    assert "anchors.topMargin: (costSection.hasBreakdown ? 89 : 69) - (weekText.visible ? 0 : 21)" in src
+

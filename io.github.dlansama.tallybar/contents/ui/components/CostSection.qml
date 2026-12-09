@@ -190,7 +190,7 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: 8
         anchors.top: costTitle.bottom
-        anchors.topMargin: 48
+        anchors.topMargin: weekText.visible ? 48 : 27
         color: root.primaryTextColor(0.8)
         elide: Text.ElideRight
         font.family: root.uiFont
@@ -206,7 +206,7 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: 8
         anchors.top: costTitle.bottom
-        anchors.topMargin: 69
+        anchors.topMargin: weekText.visible ? 69 : 48
         color: root.mutedTextColor(0.64)
         elide: Text.ElideRight
         font.family: root.uiFont
@@ -223,7 +223,7 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: 8
         anchors.top: costTitle.bottom
-        anchors.topMargin: costSection.hasBreakdown ? 89 : 69
+        anchors.topMargin: (costSection.hasBreakdown ? 89 : 69) - (weekText.visible ? 0 : 21)
         color: root.mutedTextColor(0.5)
         elide: Text.ElideRight
         font.family: root.uiFont
