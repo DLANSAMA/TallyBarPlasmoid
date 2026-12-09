@@ -110,59 +110,118 @@ ColumnLayout {
         }
     }
 
-    // Sign-in button (missing-cookies / unauthorized); mutually exclusive with the unlock button.
-    Rectangle {
-        id: signInButton
+    // Sign-in + Change profile buttons (missing-cookies / unauthorized); mutually exclusive with the unlock button.
+    Row {
+        id: signInActionsRow
         Layout.alignment: Qt.AlignHCenter
         Layout.preferredHeight: 32
-        Layout.preferredWidth: signInLabel.implicitWidth + 32
         Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
-        visible: root.emptyStateShowsSignIn()
-        radius: 8
-        color: signInMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
-        border.width: 1
-        border.color: Qt.rgba(1, 1, 1, 0.16)
+        visible: root.emptyStateShowsSignIn() || root.emptyStateShowsChangeProfile()
+        spacing: 8
 
-        Behavior on color {
-            ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
-        }
+        Rectangle {
+            id: signInButton
+            height: 32
+            width: signInLabel.implicitWidth + 28
+            visible: root.emptyStateShowsSignIn()
+            radius: 8
+            color: signInMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.12)
+            border.width: 1
+            border.color: Qt.rgba(1, 1, 1, 0.16)
 
-        Text {
-            id: signInLabel
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider))
-            color: root.primaryTextColor(0.92)
-            font.family: root.uiFont
-            font.pixelSize: 12
-            font.weight: Font.DemiBold
-        }
+            Behavior on color {
+                ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
+            }
 
-        MouseArea {
-            id: signInMouse
-            Accessible.role: Accessible.Button
-            Accessible.name: i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider))
-            Accessible.description: i18n("Open the sign-in page in your browser, then refresh")
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            hoverEnabled: true
-            activeFocusOnTab: true
-            onClicked: Qt.openUrlExternally(root.providerLoginUrl(root.selectedProvider))
-            Keys.onPressed: (event) => {
-                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                    event.accepted = true;
-                    Qt.openUrlExternally(root.providerLoginUrl(root.selectedProvider));
+            Text {
+                id: signInLabel
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider))
+                color: root.primaryTextColor(0.92)
+                font.family: root.uiFont
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+            }
+
+            MouseArea {
+                id: signInMouse
+                Accessible.role: Accessible.Button
+                Accessible.name: i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider))
+                Accessible.description: i18n("Open the sign-in page in your browser, then refresh")
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                hoverEnabled: true
+                activeFocusOnTab: true
+                onClicked: root.openExternalUrlSafe(root.providerLoginUrl(root.selectedProvider))
+                Keys.onPressed: (event) => {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                        event.accepted = true;
+                        root.openExternalUrlSafe(root.providerLoginUrl(root.selectedProvider));
+                    }
                 }
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                radius: signInButton.radius
+                color: "transparent"
+                border.width: 2
+                border.color: root.accentColor()
+                visible: signInMouse.activeFocus
             }
         }
 
         Rectangle {
-            anchors.fill: parent
-            radius: signInButton.radius
-            color: "transparent"
-            border.width: 2
-            border.color: root.accentColor()
-            visible: signInMouse.activeFocus
+            id: changeProfileButton
+            height: 32
+            width: changeProfileLabel.implicitWidth + 24
+            visible: root.emptyStateShowsChangeProfile()
+            radius: 8
+            color: changeProfileMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
+            border.width: 1
+            border.color: Qt.rgba(1, 1, 1, 0.10)
+
+            Behavior on color {
+                ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
+            }
+
+            Text {
+                id: changeProfileLabel
+                anchors.centerIn: parent
+                text: i18n("Change profile")
+                color: root.primaryTextColor(0.82)
+                font.family: root.uiFont
+                font.pixelSize: 12
+                font.weight: Font.Medium
+            }
+
+            MouseArea {
+                id: changeProfileMouse
+                Accessible.role: Accessible.Button
+                Accessible.name: i18n("Change profile")
+                Accessible.description: i18n("Open Settings to choose a browser profile for this provider")
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                hoverEnabled: true
+                activeFocusOnTab: true
+                onClicked: root.openProfileSettings(changeProfileMouse)
+                Keys.onPressed: (event) => {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                        event.accepted = true;
+                        root.openProfileSettings(changeProfileMouse);
+                    }
+                }
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                radius: changeProfileButton.radius
+                color: "transparent"
+                border.width: 2
+                border.color: root.accentColor()
+                visible: changeProfileMouse.activeFocus
+            }
         }
     }
 }

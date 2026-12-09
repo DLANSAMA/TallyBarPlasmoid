@@ -194,7 +194,11 @@ def post_gemini_batchexecute(
     )
 
 
-def run_gemini_web(cookies: list[BrowserCookie], timeout: float) -> dict[str, Any]:
+def run_gemini_web(
+    cookies: list[BrowserCookie],
+    timeout: float,
+    pinned_store: tuple[str, str] | None = None,
+) -> dict[str, Any]:
     result: dict[str, Any] = {
         "label": "Gemini",
         "status": "missing-cookies",
@@ -202,10 +206,10 @@ def run_gemini_web(cookies: list[BrowserCookie], timeout: float) -> dict[str, An
         "message": "No gemini.google.com browser session cookies",
         "limits": [],
     }
-    if not has_session_cookies(cookies, GEMINI_DOMAINS):
+    if not has_session_cookies(cookies, GEMINI_DOMAINS, pinned_store=pinned_store):
         return result
 
-    jar = cookiejar_for_domains(cookies, GEMINI_DOMAINS)
+    jar = cookiejar_for_domains(cookies, GEMINI_DOMAINS, pinned_store=pinned_store)
 
     cached = _load_gemini_tokens()
     if cached is not None:
@@ -398,7 +402,11 @@ def google_one_credit_fresh(prev: Any) -> dict[str, Any] | None:
     return fresh_credit_balance(prev, GOOGLE_ONE_REFRESH_SECONDS, source="google-one-ai")
 
 
-def run_google_one_credits(cookies: list[BrowserCookie], timeout: float) -> dict[str, Any]:
+def run_google_one_credits(
+    cookies: list[BrowserCookie],
+    timeout: float,
+    pinned_store: tuple[str, str] | None = None,
+) -> dict[str, Any]:
     """Fetch the Google One AI credit balance via the DrWK4 batchexecute RPC.
 
     Returns a result dict whose ``creditBalance`` (when status is ``ok``) is the
@@ -411,10 +419,10 @@ def run_google_one_credits(cookies: list[BrowserCookie], timeout: float) -> dict
         "message": "No one.google.com browser session cookies",
         "creditBalance": None,
     }
-    if not has_session_cookies(cookies, GOOGLE_ONE_DOMAINS):
+    if not has_session_cookies(cookies, GOOGLE_ONE_DOMAINS, pinned_store=pinned_store):
         return result
 
-    jar = cookiejar_for_domains(cookies, GOOGLE_ONE_DOMAINS)
+    jar = cookiejar_for_domains(cookies, GOOGLE_ONE_DOMAINS, pinned_store=pinned_store)
 
     cached = _load_google_one_tokens()
     if cached is not None:

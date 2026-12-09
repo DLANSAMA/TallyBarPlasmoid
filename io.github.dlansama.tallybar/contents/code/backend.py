@@ -271,6 +271,65 @@ def _effective_default_provider(config: dict[str, Any], enabled: list[str]) -> s
     return saved if saved in enabled else enabled[0]
 
 
+COOKIE_SOURCE_PROVIDERS = ("claude", "gemini", "codex")
+
+
+def _normalize_cookie_source_entry(value: Any) -> str | dict[str, str]:
+    if value == "auto" or value is None:
+        return "auto"
+    if isinstance(value, dict):
+        browser = value.get("browser")
+        profile = value.get("profile")
+        if (isinstance(browser, str) and isinstance(profile, str)
+                and "\x00" not in browser and "\x00" not in profile):
+            b = browser.strip()
+            p = profile.strip()
+            if b and p and len(b) <= 200 and len(p) <= 200:
+                return {"browser": b, "profile": p}
+    return "auto"
+
+
+def _normalize_cookie_sources(raw: Any) -> dict[str, str | dict[str, str]]:
+    result: dict[str, str | dict[str, str]] = {p: "auto" for p in COOKIE_SOURCE_PROVIDERS}
+    if not isinstance(raw, dict):
+        return result
+    for provider in COOKIE_SOURCE_PROVIDERS:
+        if provider in raw:
+            result[provider] = _normalize_cookie_source_entry(raw[provider])
+    return result
+
+
+def _cookie_source_pin(value: Any) -> tuple[str, str] | None:
+    norm = _normalize_cookie_source_entry(value)
+    if isinstance(norm, dict):
+        return (norm["browser"], norm["profile"])
+    return None
+
+
+def _pinned_cookie_stores_for_snapshot(config: dict[str, Any]) -> set[tuple[str, str]] | None:
+    """Return the exact set of (browser, profile) stores to scan when every enabled
+    browser-backed provider has an explicit pin, or None when any enabled browser-backed
+    provider is in Auto mode."""
+    enabled = set(_enabled_providers(config))
+    sources = _normalize_cookie_sources(config.get("cookieSources"))
+    needed: list[str] = []
+    if "claude" in enabled:
+        needed.append("claude")
+    if "gemini" in enabled or "antigravity" in enabled:
+        needed.append("gemini")
+    if "codex" in enabled:
+        needed.append("codex")
+    if not needed:
+        return set()
+    pins: set[tuple[str, str]] = set()
+    for provider in needed:
+        pin = _cookie_source_pin(sources.get(provider))
+        if pin is None:
+            return None
+        pins.add(pin)
+    return pins
+
+
 def public_config(config: dict[str, Any]) -> dict[str, Any]:
     enabled = _enabled_providers(config)
     return {
@@ -283,6 +342,7 @@ def public_config(config: dict[str, Any]) -> dict[str, Any]:
         "monthlyBudget": config.get("monthlyBudget", 0),
         "defaultProvider": _effective_default_provider(config, enabled),
         "claudeSignInFallback": config.get("claudeSignInFallback") is True,
+        "cookieSources": _normalize_cookie_sources(config.get("cookieSources")),
         # Per-provider mute. A muted provider is dropped from the panel's
         # attention/badge logic and from desktop notifications, but stays visible in the popup.
         "mutedProviders": config.get("mutedProviders", []),
@@ -1052,6 +1112,18 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
                     config["defaultProvider"] = key
             if "claudeSignInFallback" in updates:
                 config["claudeSignInFallback"] = updates["claudeSignInFallback"] is True
+            if "cookieSources" in updates and isinstance(updates["cookieSources"], dict):
+                current_sources = _normalize_cookie_sources(config.get("cookieSources"))
+                for provider, raw_source in updates["cookieSources"].items():
+                    if provider not in COOKIE_SOURCE_PROVIDERS:
+                        continue
+                    if raw_source == "auto":
+                        current_sources[provider] = "auto"
+                    elif isinstance(raw_source, dict):
+                        norm = _normalize_cookie_source_entry(raw_source)
+                        if isinstance(norm, dict):
+                            current_sources[provider] = norm
+                config["cookieSources"] = current_sources
             if "monthlyBudget" in updates:
                 # 0 (or absent) disables the budget alert.
                 try:
@@ -1154,7 +1226,18 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             )
         )
 
-    cookie_task = asyncio.create_task(collect_browser_sessions(args.timeout, args.background))
+    cookie_sources = _normalize_cookie_sources(config.get("cookieSources"))
+    claude_pin = _cookie_source_pin(cookie_sources.get("claude"))
+    gemini_pin = _cookie_source_pin(cookie_sources.get("gemini"))
+    codex_pin = _cookie_source_pin(cookie_sources.get("codex"))
+    only_stores = _pinned_cookie_stores_for_snapshot(config)
+
+    if only_stores is None:
+        cookie_task = asyncio.create_task(collect_browser_sessions(args.timeout, args.background))
+    else:
+        cookie_task = asyncio.create_task(
+            collect_browser_sessions(args.timeout, args.background, only_stores=only_stores)
+        )
 
     cookie_start = time.monotonic()
     try:
@@ -1210,17 +1293,34 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                             fallback=providers["antigravity"],
                         )
                     )
-                    api_tasks["gemini"] = group.create_task(
-                        run_threaded_provider(
-                            run_gemini_web,
-                            cookies,
-                            args.timeout,
-                            timeout=args.timeout,
-                            fallback=providers["gemini"],
+                    if gemini_pin is None:
+                        api_tasks["gemini"] = group.create_task(
+                            run_threaded_provider(
+                                run_gemini_web,
+                                cookies,
+                                args.timeout,
+                                timeout=args.timeout,
+                                fallback=providers["gemini"],
+                            )
                         )
+                    else:
+                        api_tasks["gemini"] = group.create_task(
+                            run_threaded_provider(
+                                run_gemini_web,
+                                cookies,
+                                args.timeout,
+                                gemini_pin,
+                                timeout=args.timeout,
+                                fallback=providers["gemini"],
+                            )
+                        )
+                    claude_coro = (
+                        run_claude_api(cookies, args.timeout, prev_claude)
+                        if claude_pin is None
+                        else run_claude_api(cookies, args.timeout, prev_claude, pinned_store=claude_pin)
                     )
                     api_tasks["claude"] = group.create_task(
-                        bounded_provider(run_claude_api(cookies, args.timeout, prev_claude), args.timeout, providers["claude"])
+                        bounded_provider(claude_coro, args.timeout, providers["claude"])
                     )
 
                     # Grok Bot opens its own KWallet handle, so it needs --background to
@@ -1239,15 +1339,27 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                     # Skip the one.google.com credit RPC when the previous snapshot's balance
                     # is still fresh; it's carried forward at the apply site below.
                     if carried_g1 is None:
-                        api_tasks["google_one"] = group.create_task(
-                            run_threaded_provider(
-                                run_google_one_credits,
-                                cookies,
-                                args.timeout,
-                                timeout=args.timeout,
-                                fallback={"label": "Google One", "status": "error", "creditBalance": None},
+                        if gemini_pin is None:
+                            api_tasks["google_one"] = group.create_task(
+                                run_threaded_provider(
+                                    run_google_one_credits,
+                                    cookies,
+                                    args.timeout,
+                                    timeout=args.timeout,
+                                    fallback={"label": "Google One", "status": "error", "creditBalance": None},
+                                )
                             )
-                        )
+                        else:
+                            api_tasks["google_one"] = group.create_task(
+                                run_threaded_provider(
+                                    run_google_one_credits,
+                                    cookies,
+                                    args.timeout,
+                                    gemini_pin,
+                                    timeout=args.timeout,
+                                    fallback={"label": "Google One", "status": "error", "creditBalance": None},
+                                )
+                            )
                     # Missing, expired or pre-upgrade pricing cache (one get_pricing refuses,
                     # see pricing_data.PRICING_CACHE_VERSION): refresh concurrently in the
                     # TaskGroup.
@@ -1372,8 +1484,13 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             # Capped to what's left of the refresh budget so refresh_worst_case_seconds is a
             # guarantee the widget's watchdog can rely on, not just the usual case.
             fallback_budget = min(args.timeout, max(0.1, snapshot_deadline - time.monotonic()))
+            codex_coro = (
+                run_openai_cookie_api(cookies, fallback_budget)
+                if codex_pin is None
+                else run_openai_cookie_api(cookies, fallback_budget, pinned_store=codex_pin)
+            )
             codex_cookie = await bounded_provider(
-                run_openai_cookie_api(cookies, fallback_budget),
+                codex_coro,
                 fallback_budget,
                 default_provider("Codex", "browser-api"),
             )
@@ -1395,11 +1512,11 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             apply_google_one_credits(providers["antigravity"], google_one_result)
 
     else:
-        for provider, domains in {
-            "gemini": GEMINI_DOMAINS,
-            "claude": ("claude.ai",),
-        }.items():
-            count = len(select_session_cookies(cookies, domains))
+        for provider, domains, pin in (
+            ("gemini", GEMINI_DOMAINS, gemini_pin),
+            ("claude", ("claude.ai",), claude_pin),
+        ):
+            count = len(select_session_cookies(cookies, domains, pinned_store=pin))
             providers[provider].update(
                 status="cookies-ready" if count else "missing-cookies",
                 source="browser-cookies",
@@ -1411,7 +1528,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # Grok Bot has no local data at all; it was never scheduled.
         providers["grokbot"].update(status="idle", message="Network skipped (--no-network)")
 
-    browser_status = (diagnostics.get("browser") or {}).get("kwallet", {}).get("status")
+    browser_diag_kwallet = diagnostics.get("browser") or {}
+    browser_status = browser_diag_kwallet.get("kwallet", {}).get("status")
     # wallet-locked (isOpen said "closed") and wallet-state-unknown (isOpen couldn't be
     # checked during a background refresh — crypto.py) both mean the browser cookies were
     # unreadable this run, NOT that the user is signed out. Relabel the resulting
@@ -1424,7 +1542,19 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             if browser_status == "wallet-locked"
             else "KWallet lock state could not be checked during background refresh"
         )
-        for provider in ("gemini", "claude"):
+        available_or_scanned = (
+            browser_diag_kwallet.get("availableStores")
+            or browser_diag_kwallet.get("stores")
+            or []
+        )
+        gecko_keys = {
+            (s.get("browser"), s.get("profile"))
+            for s in available_or_scanned
+            if isinstance(s, dict) and s.get("family") == "gecko"
+        }
+        for provider, pin in (("gemini", gemini_pin), ("claude", claude_pin)):
+            if pin is not None and pin in gecko_keys:
+                continue
             if providers[provider]["status"] == "missing-cookies":
                 providers[provider].update(
                     status=browser_status,
@@ -1434,9 +1564,9 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     # Cookies left encrypted by a missing PyGObject are an install problem, not a sign-out:
     # missing-dependency is deliberately absent from _ACTIONABLE_BAD_STATUSES (no notification).
     # → tests/test_backend.py::test_missing_pygobject_relabels_and_stays_quiet
-    for provider, domains in (("gemini", GEMINI_DOMAINS), ("claude", ("claude.ai",))):
+    for provider, domains, pin in (("gemini", GEMINI_DOMAINS, gemini_pin), ("claude", ("claude.ai",), claude_pin)):
         if (providers[provider]["status"] == "missing-cookies"
-                and pygobject_blocks_cookies(diagnostics.get("browser"), domains)):
+                and pygobject_blocks_cookies(diagnostics.get("browser"), domains, pinned_store=pin)):
             providers[provider].update(status="missing-dependency", message=MISSING_PYGOBJECT_MESSAGE)
 
     # A cookie collection that timed out or crashed left the jar empty: the cookie-dependent

@@ -472,3 +472,69 @@ def test_compact_empty_state_prints_a_failed_refresh_once_and_keeps_the_status_h
     msg, strip, mode = _probe(tmp_path, full, ["item.emptyStateMessage()", "item.degradedText()",
                                                "item.emptyStateMode()"], provider="codex", lastError=err)
     assert mode == "full" and msg == err and strip == ""
+
+
+# ---- browser profile pinning & cookieHint ----------------------------------------------
+
+def test_cookie_hint_target_prefers_pinned_profile_with_display_name():
+    telemetry = {
+        "config": {
+            "cookieSources": {
+                "claude": {"browser": "Chrome", "profile": "Profile 1"},
+                "gemini": "auto",
+            }
+        },
+        "diagnostics": {
+            "browser": {
+                "availableStores": [
+                    {"browser": "Chrome", "profile": "Profile 1", "displayName": "Work", "family": "chrome"},
+                    {"browser": "Zen", "profile": "abc.default", "displayName": "Default", "family": "gecko"},
+                ],
+                "stores": [
+                    {"browser": "Chrome", "profile": "Default", "displayName": "Personal", "decrypted": 50, "lastUsedUnix": 1700000000},
+                    {"browser": "Zen", "profile": "abc.default", "displayName": "Default", "decrypted": 0, "lastUsedUnix": 1750000000},
+                ],
+            }
+        },
+    }
+    pinned = _js("resolveCookieHintTarget", telemetry, "claude")
+    assert pinned["pinned"] is True
+    assert pinned["label"] == "Chrome (Work)"
+
+    # In Auto mode, the most recently active store wins — including Gecko stores with decrypted == 0.
+    auto = _js("resolveCookieHintTarget", telemetry, "gemini")
+    assert auto["pinned"] is False
+    assert auto["label"] == "Zen (Default)"
+
+    # No stores discovered -> null target (triggers generic hint).
+    empty = {"config": {"cookieSources": {"claude": "auto"}}, "diagnostics": {"browser": {"stores": [], "availableStores": []}}}
+    assert _js("resolveCookieHintTarget", empty, "claude") is None
+
+
+def test_available_browser_stores_dedupes_and_formats_chip_labels():
+    telemetry = {
+        "diagnostics": {
+            "browser": {
+                "availableStores": [
+                    {"browser": "Chrome", "profile": "Profile 1", "displayName": "Work", "family": "chrome"},
+                    {"browser": "Chrome", "profile": "Profile 1", "displayName": "Work", "family": "chrome"},
+                    {"browser": "Vivaldi", "profile": "Default", "displayName": "Default", "family": "vivaldi"},
+                ]
+            }
+        }
+    }
+    stores = _js("availableBrowserStores", telemetry)
+    assert len(stores) == 2
+    assert _js("formatBrowserChipLabel", "Chrome", "Profile 1", "Work") == "Chrome · Work"
+    assert _js("formatBrowserProfile", "Chrome", "Profile 1", "Work") == "Chrome (Work)"
+
+
+def test_empty_state_has_change_profile_button_that_opens_settings():
+    empty_qml = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert 'i18n("Change profile")' in empty_qml
+    assert "root.openProfileSettings(" in empty_qml
+    assert "root.openExternalUrlSafe(root.providerLoginUrl(root.selectedProvider))" in empty_qml
+    assert "function openProfileSettings(" in full_qml and "root.settingsDrawerOpen = true;" in full_qml
+    assert "emptyStateShowsChangeProfile()" in full_qml
+
