@@ -15,7 +15,7 @@ from accounting import (
     missing_cookie_provider,
 )
 from cookies import BrowserCookie, cookiejar_for_domains, has_session_cookies
-from http_helpers import http_json_async, scrub_credentials
+from http_helpers import http_json_async
 from parsers import (
     as_dict,
     extract_limits_from_json,
@@ -93,7 +93,7 @@ async def run_openai_cookie_api(cookies: list[BrowserCookie], timeout: float) ->
             "label": "Codex",
             "status": "timeout" if is_timeout else "api-error",
             "source": "browser-api",
-            "message": "Codex API request timed out" if is_timeout else scrub_credentials(str(exc))[:160],
+            "message": "Codex request timed out" if is_timeout else "Couldn't reach Codex",
             "limits": [],
         }
     if status == 401 or status == 403:
@@ -101,7 +101,7 @@ async def run_openai_cookie_api(cookies: list[BrowserCookie], timeout: float) ->
             "label": "Codex",
             "status": "unauthorized",
             "source": "browser-api",
-            "message": f"API rejected session cookies ({status})",
+            "message": "ChatGPT session expired — sign in to chatgpt.com in your browser",
             "limits": [],
         }
     if status < 200 or status >= 300:
@@ -109,7 +109,7 @@ async def run_openai_cookie_api(cookies: list[BrowserCookie], timeout: float) ->
             "label": "Codex",
             "status": "api-error",
             "source": "browser-api",
-            "message": f"API returned HTTP {status}",
+            "message": "Codex usage service is temporarily unavailable",
             "limits": [],
         }
     limits = extract_limits_from_json(data)
@@ -117,7 +117,7 @@ async def run_openai_cookie_api(cookies: list[BrowserCookie], timeout: float) ->
         "label": "Codex",
         "status": "ok" if limits else "api-empty",
         "source": "browser-api",
-        "message": "Usage API returned data" if limits else "API returned no recognizable limits",
+        "message": "Read Codex usage" if limits else "Codex didn't return any usage limits",
         "limits": limits,
     }
 
@@ -350,7 +350,7 @@ async def run_codex_rpc(timeout: float) -> dict[str, Any]:
                 return result
             result.update(
                 status="api-error",
-                message=scrub_credentials(f"Codex app-server error: {error_text}")[:160],
+                message="Couldn't read usage from Codex CLI",
             )
             return result
         account_result = as_dict(message.get("result"))
@@ -373,7 +373,7 @@ async def run_codex_rpc(timeout: float) -> dict[str, Any]:
             "label": "Codex",
             "status": "ok" if limits else "api-empty",
             "source": "codex-json-rpc",
-            "message": "Read account/rateLimits via Codex app-server",
+            "message": "Read Codex usage" if limits else "Codex didn't return any usage limits",
             "limits": limits,
             "tier": tier,
         }
@@ -382,10 +382,10 @@ async def run_codex_rpc(timeout: float) -> dict[str, Any]:
             provider["creditBalance"] = credits
         return provider
     except asyncio.TimeoutError:
-        result.update(status="timeout", message="Codex JSON-RPC timed out")
+        result.update(status="timeout", message="Codex request timed out")
         return result
-    except Exception as exc:
-        result.update(status="api-error", message=scrub_credentials(str(exc))[:160])
+    except Exception:
+        result.update(status="api-error", message="Couldn't reach Codex CLI")
         return result
     finally:
         if child is not None:

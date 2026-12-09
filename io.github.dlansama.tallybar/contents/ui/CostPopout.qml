@@ -83,6 +83,17 @@ PlasmaCore.PopupPlasmaWindow {
         focus: true
 
         Keys.onEscapePressed: (event) => {
+            if (chartArea.tipShown || chartTipTimer.running || chartArea.expandedKey.length > 0) {
+                chartTipTimer.stop();
+                chartTipHideTimer.stop();
+                chartArea.expandedKey = "";
+                chartArea.hoverKey = "";
+                chartArea.focusKey = "";
+                chartArea.pendingTip = "";
+                chartArea.tipShown = false;
+                event.accepted = true;
+                return;
+            }
             root.costDrawerOpen = false;
             event.accepted = true;
         }
@@ -326,8 +337,13 @@ PlasmaCore.PopupPlasmaWindow {
                     }
                     Timer {
                         id: chartTipHideTimer
-                        interval: 50
-                        onTriggered: chartArea.tipShown = false
+                        interval: 120
+                        onTriggered: {
+                            if (!chartTipHover.hovered && chartArea.hoverKey.length === 0 && chartArea.focusKey.length === 0) {
+                                chartArea.expandedKey = "";
+                                chartArea.tipShown = false;
+                            }
+                        }
                     }
 
                     Rectangle {
@@ -468,7 +484,14 @@ epsilon: 0.01
                                     }
                                     onEntered: { chartArea.hoverKey = tipKey(); chartArea.focusKey = ""; chartArea.expandedKey = ""; updateTip(false); chartTipHideTimer.stop(); chartTipTimer.restart(); }
                                     onPositionChanged: updateTip(false)
-                                    onExited: { if (chartArea.hoverKey !== tipKey()) return; chartArea.hoverKey = ""; chartArea.expandedKey = ""; chartTipTimer.stop(); chartTipHideTimer.restart(); }
+                                    onExited: {
+                                        if (chartArea.hoverKey !== tipKey()) return;
+                                        chartArea.hoverKey = "";
+                                        if (chartArea.focusKey !== tipKey()) {
+                                            chartTipTimer.stop();
+                                            chartTipHideTimer.restart();
+                                        }
+                                    }
                                     onActiveFocusChanged: {
                                         if (activeFocus) {
                                             chartArea.weekFocusIndex = dayColumn.index;
@@ -486,7 +509,7 @@ epsilon: 0.01
                                             if (chartArea.focusKey !== tipKey())
                                                 return;
                                             chartArea.focusKey = "";
-                                            if (chartArea.hoverKey === "") {
+                                            if (chartArea.hoverKey.length === 0 && !chartTipHover.hovered) {
                                                 chartArea.expandedKey = "";
                                                 chartTipTimer.stop();
                                                 chartTipHideTimer.restart();
@@ -626,7 +649,14 @@ epsilon: 0.01
                                     }
                                     onEntered: { chartArea.hoverKey = tipKey(); chartArea.focusKey = ""; chartArea.expandedKey = ""; updateTip(false); chartTipHideTimer.stop(); chartTipTimer.restart(); }
                                     onPositionChanged: updateTip(false)
-                                    onExited: { if (chartArea.hoverKey !== tipKey()) return; chartArea.hoverKey = ""; chartArea.expandedKey = ""; chartTipTimer.stop(); chartTipHideTimer.restart(); }
+                                    onExited: {
+                                        if (chartArea.hoverKey !== tipKey()) return;
+                                        chartArea.hoverKey = "";
+                                        if (chartArea.focusKey !== tipKey()) {
+                                            chartTipTimer.stop();
+                                            chartTipHideTimer.restart();
+                                        }
+                                    }
                                     onActiveFocusChanged: {
                                         if (activeFocus) {
                                             chartArea.hourFocusIndex = hourColumn.index;
@@ -644,7 +674,7 @@ epsilon: 0.01
                                             if (chartArea.focusKey !== tipKey())
                                                 return;
                                             chartArea.focusKey = "";
-                                            if (chartArea.hoverKey === "") {
+                                            if (chartArea.hoverKey.length === 0 && !chartTipHover.hovered) {
                                                 chartArea.expandedKey = "";
                                                 chartTipTimer.stop();
                                                 chartTipHideTimer.restart();
@@ -712,7 +742,7 @@ epsilon: 0.01
                                 Repeater {
                                     model: root.costGraphMode === "month" ? root.costMonthHistory() : []
 
-                                    delegate: Rectangle {
+                                    delegate: Item {
                                         id: monthCell
 
                                         required property var modelData
@@ -720,12 +750,16 @@ epsilon: 0.01
 
                                         width: monthCalendar.cellW
                                         height: monthCalendar.cellH
-                                        radius: 3
-                                        color: root.monthCellColor(modelData)
-                                        // Hover lift: brighten the in-month cell a touch so it reads
-                                        // as clickable. Out-of-month padding cells stay at 0 opacity
-                                        // (transparent colour) — the bump can't reveal them.
-                                        opacity: Math.min(1, root.monthCellOpacity(modelData) + (monthCellMouse.containsMouse && modelData.inMonth === true ? 0.12 : 0))
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: 3
+                                            color: root.monthCellColor(modelData)
+                                            // Hover lift: brighten the in-month cell a touch so it reads
+                                            // as clickable. Out-of-month padding cells stay at 0 opacity
+                                            // (transparent colour) — the bump can't reveal them.
+                                            opacity: Math.min(1, root.monthCellOpacity(modelData) + (monthCellMouse.containsMouse && modelData.inMonth === true ? 0.12 : 0))
+                                        }
 
                                         ActivateArea {
                                             id: monthCellMouse
@@ -765,9 +799,18 @@ epsilon: 0.01
                                             }
                                             onEntered: { chartArea.hoverKey = tipKey(); chartArea.focusKey = ""; chartArea.expandedKey = ""; updateTip(false); chartTipHideTimer.stop(); chartTipTimer.restart(); }
                                             onPositionChanged: updateTip(false)
-                                            onExited: { if (chartArea.hoverKey !== tipKey()) return; chartArea.hoverKey = ""; chartArea.expandedKey = ""; chartTipTimer.stop(); chartTipHideTimer.restart(); }
+                                            onExited: {
+                                                if (chartArea.hoverKey !== tipKey()) return;
+                                                chartArea.hoverKey = "";
+                                                if (chartArea.focusKey !== tipKey()) {
+                                                    chartTipTimer.stop();
+                                                    chartTipHideTimer.restart();
+                                                }
+                                            }
                                             onActiveFocusChanged: {
                                                 if (activeFocus) {
+                                                    if (!inMonth)
+                                                        return;
                                                     chartArea.monthFocusIndex = monthCell.index;
                                                     if (costPopout.keyNavigating) {
                                                         chartArea.focusKey = tipKey();
@@ -783,7 +826,7 @@ epsilon: 0.01
                                                     if (chartArea.focusKey !== tipKey())
                                                         return;
                                                     chartArea.focusKey = "";
-                                                    if (chartArea.hoverKey === "") {
+                                                    if (chartArea.hoverKey.length === 0 && !chartTipHover.hovered) {
                                                         chartArea.expandedKey = "";
                                                         chartTipTimer.stop();
                                                         chartTipHideTimer.restart();
@@ -856,6 +899,18 @@ epsilon: 0.01
 
                         Behavior on scale {
                             NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+                        }
+
+                        HoverHandler {
+                            id: chartTipHover
+                            enabled: chartArea.tipShown
+                            onHoveredChanged: {
+                                if (hovered) {
+                                    chartTipHideTimer.stop();
+                                } else if (chartArea.hoverKey.length === 0 && chartArea.focusKey.length === 0) {
+                                    chartTipHideTimer.restart();
+                                }
+                            }
                         }
 
                         Text {
