@@ -278,3 +278,212 @@ def test_a_mouse_click_moves_focus_to_the_clicked_control(tmp_path):
 def test_activate_area_takes_focus_on_press():
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "area.forceActiveFocus(Qt.MouseFocusReason)" in area
+
+
+def test_activate_area_supports_panel_safe_options():
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    assert "property bool stepWithArrows: true" in area
+    assert "property bool focusOnPress: true" in area
+    assert "property bool keyboardOnlyRing: false" in area
+    assert "if (area.focusOnPress)" in area
+    assert "area.stepWithArrows &&" in area
+    assert "mouse.button === Qt.LeftButton" in area
+
+
+def test_compact_representation_uses_activate_area_for_keyboard_and_a11y():
+    src = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert 'import "components"' in src
+    assert not re.search(r"\bMouseArea\s*\{", src)
+    assert src.count("ActivateArea {") == 1
+    assert "stepWithArrows: false" in src
+    assert "focusOnPress: false" in src
+    assert "keyboardOnlyRing: true" in src
+    assert "acceptedButtons: Qt.LeftButton | Qt.MiddleButton" in src
+    assert "onActivated: root.toggleRequested()" in src
+    assert "Qt.Key_PageUp" in src and "Qt.Key_Up" in src
+    assert "Qt.Key_PageDown" in src and "Qt.Key_Down" in src
+    assert "!root.vertical" in src
+    assert "root.cycleModeRequested(1)" in src and "root.cycleModeRequested(-1)" in src
+    # Accessible.* must live on the focusable ActivateArea, not on the non-focusable root Item.
+    before_area, after_area = src.split("ActivateArea {", 1)
+    assert "Accessible.role:" not in before_area
+    assert "Accessible.role: Accessible.Button" in after_area
+    assert "Accessible.name:" in after_area
+    assert "Accessible.description:" in after_area
+    assert "root.panelModeLabel()" in after_area
+
+
+def test_empty_state_section_uses_activate_area_for_link_and_buttons():
+    src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\b(?:MouseArea|HoverHandler|TapHandler)\s*\{", src)
+    assert src.count("ActivateArea {") == 3
+    assert "enabled: emptyStateText.isLink" in src
+    assert "visible: emptyStateText.isLink" in src
+    assert "activeFocusOnTab: emptyStateText.isLink" in src
+    assert "emptyStateLinkArea.containsMouse || emptyStateLinkArea.activeFocus" in src
+    assert "onActivated: root.openExternalUrlSafe(emptyStateText.actionUrl)" in src
+    assert "Accessible.role: Accessible.Link" in src
+    assert "Accessible.role: Accessible.StaticText" in src
+    assert "onActivated: root.openExternalUrlSafe(root.providerLoginUrl(root.selectedProvider))" in src
+    assert "Qt.openUrlExternally" not in src
+
+
+def _run_qml_probe(tmp_path, name, qml_source):
+    qml6 = shutil.which("qml6")
+    if qml6 is None or os.environ.get("CI"):
+        pytest.skip("qml6/QtQuick not available; offscreen QML test skipped")
+    script = tmp_path / f"{name}.qml"
+    script.write_text(qml_source, encoding="utf-8")
+    proc = subprocess.run([qml6, str(script)], cwd=REPO, env=dict(os.environ, **SHOT_ENV),
+                          capture_output=True, text=True, timeout=60)
+    if re.search(r"Could not load the Qt platform plugin|module \"QtTest\" is not installed", proc.stderr):
+        pytest.skip(f"offscreen QtTest unavailable here: {proc.stderr[-200:]}")
+    assert "TypeError" not in proc.stderr and "ReferenceError" not in proc.stderr, proc.stderr[-800:]
+    assert proc.returncode == 0, proc.stderr[-800:]
+    return proc.stderr
+
+
+def test_compact_representation_keyboard_activation_and_mode_cycling(tmp_path):
+    ui_url = UI.resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "compact_keys", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{ui_url}" as UI
+
+Window {{
+    id: win
+    width: 120; height: 60; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    Item {{
+        id: panelHost
+        anchors.fill: parent
+        Keys.onPressed: (event) => {{
+            console.log("parentKey " + event.key);
+            event.accepted = true;
+        }}
+        UI.CompactRepresentation {{
+            id: compact
+            anchors.centerIn: parent
+            width: 36; height: 24
+            selectedProvider: "claude"
+            telemetry: ({{
+                "config": {{ "panelDisplayMode": "percent" }},
+                "providers": {{ "claude": {{ "label": "Claude", "status": "ok", "limits": [{{ "percent": 42 }}] }} }}
+            }})
+            onToggleRequested: console.log("toggleRequested")
+            onCycleModeRequested: (dir) => console.log("cycleModeRequested " + dir)
+        }}
+    }}
+
+    Timer {{
+        interval: 200; running: true; repeat: false
+        onTriggered: {{
+            let area = null;
+            for (let i = 0; i < compact.children.length; ++i) {{
+                if (compact.children[i].ringShown !== undefined)
+                    area = compact.children[i];
+            }}
+            ev.mouseClick(compact, compact.width / 2, compact.height / 2, Qt.LeftButton, Qt.NoModifier, 0);
+            console.log("afterClick ringShown=" + area.ringShown + " focus=" + area.activeFocus);
+            area.forceActiveFocus(Qt.TabFocusReason);
+            console.log("afterTab ringShown=" + area.ringShown + " focus=" + area.activeFocus);
+            ev.keyClick(Qt.Key_Return, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Space, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Up, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_PageUp, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Down, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_PageDown, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Left, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
+            compact.vertical = true;
+            ev.keyClick(Qt.Key_Up, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Down, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_PageUp, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_PageDown, Qt.NoModifier, 0);
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "afterClick ringShown=false focus=false" in err, err
+    assert "afterTab ringShown=true focus=true" in err, err
+    assert err.count("toggleRequested") == 3, err
+    cycles = [line.rsplit(" ", 1)[1] for line in err.splitlines() if "cycleModeRequested " in line]
+    assert cycles == ["1", "1", "-1", "-1", "1", "-1"], err
+    parent_keys = [line.rsplit(" ", 1)[1] for line in err.splitlines() if "parentKey " in line]
+    assert len(parent_keys) == 4, err
+
+
+def test_empty_state_link_keyboard_activation_and_non_link_skip(tmp_path):
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "empty_state_keys", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{comp_url}" as Comp
+
+Window {{
+    id: win
+    width: 320; height: 200; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    QtObject {{
+        id: stubRoot
+        property string actionUrl: "https://example.com/signin"
+        property string uiFont: "sans-serif"
+        property string selectedProvider: "gemini"
+        function emptyStateMode() {{ return "full"; }}
+        function emptyStateCompactHeight() {{ return 50; }}
+        function providerActionUrl() {{ return actionUrl; }}
+        function accentColor() {{ return "#4285f4"; }}
+        function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function emptyStateHint() {{ return ""; }}
+        function emptyStateMessage() {{ return "Sign in to Gemini"; }}
+        function emptyStateShowsUnlock() {{ return false; }}
+        function emptyStateShowsSignIn() {{ return false; }}
+        function providerLoginSite() {{ return "gemini.google.com"; }}
+        function providerLoginUrl() {{ return "https://gemini.google.com"; }}
+        function openExternalUrlSafe(url) {{ console.log("openExternalUrlSafe " + url); }}
+        function unlockWalletRequested() {{}}
+    }}
+
+    Comp.EmptyStateSection {{
+        id: section
+        anchors.fill: parent
+        root: stubRoot
+        availableHeight: 180
+    }}
+
+    Timer {{
+        interval: 200; running: true; repeat: false
+        onTriggered: {{
+            const txt = section.children[0];
+            let linkArea = null;
+            for (let i = 0; i < txt.children.length; ++i) {{
+                if (txt.children[i].ringShown !== undefined)
+                    linkArea = txt.children[i];
+            }}
+            linkArea.forceActiveFocus(Qt.TabFocusReason);
+            console.log("linkFocus ring=" + linkArea.ringShown + " underline=" + txt.font.underline
+                        + " role=" + (linkArea.Accessible.role === Accessible.Link));
+            ev.keyClick(Qt.Key_Return, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Space, Qt.NoModifier, 0);
+            stubRoot.actionUrl = "";
+            console.log("noLink tab=" + linkArea.activeFocusOnTab + " visible=" + linkArea.visible
+                        + " staticRole=" + (txt.Accessible.role === Accessible.StaticText));
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "linkFocus ring=true underline=true role=true" in err, err
+    assert err.count("openExternalUrlSafe https://example.com/signin") == 2, err
+    assert "noLink tab=false visible=false staticRole=true" in err, err
+

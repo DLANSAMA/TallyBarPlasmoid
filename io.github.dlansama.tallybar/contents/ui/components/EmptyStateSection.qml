@@ -34,25 +34,32 @@ ColumnLayout {
         font.family: root.uiFont
         font.pixelSize: emptyStateSection.compact ? 12 : 13
         maximumLineCount: emptyStateSection.compact ? (root.emptyStateHint().length > 0 ? 5 : 3) : 100
-        font.underline: isLink && emptyStateLinkHover.hovered
+        font.underline: isLink && (emptyStateLinkArea.containsMouse || emptyStateLinkArea.activeFocus)
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         wrapMode: Text.WordWrap
         textFormat: Text.PlainText
         text: root.emptyStateMessage()
 
-        Accessible.role: isLink ? Accessible.Button : Accessible.StaticText
-        Accessible.name: text
-        Accessible.description: isLink ? i18n("Open the sign-in page in your browser") : ""
+        Accessible.role: Accessible.StaticText
+        Accessible.name: isLink ? "" : text
+        Accessible.ignored: isLink
 
-        HoverHandler {
-            id: emptyStateLinkHover
+        ActivateArea {
+            id: emptyStateLinkArea
+            anchors.fill: parent
             enabled: emptyStateText.isLink
+            visible: emptyStateText.isLink
+            activeFocusOnTab: emptyStateText.isLink
+            hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-        }
-        TapHandler {
-            enabled: emptyStateText.isLink
-            onTapped: root.openExternalUrlSafe(emptyStateText.actionUrl)
+            stepWithArrows: false
+            ringRadius: 6
+            ringColor: root.accentColor()
+            onActivated: root.openExternalUrlSafe(emptyStateText.actionUrl)
+            Accessible.role: Accessible.Link
+            Accessible.name: emptyStateText.text
+            Accessible.description: i18n("Open the sign-in page in your browser")
         }
     }
 
@@ -82,7 +89,7 @@ ColumnLayout {
             font.weight: Font.DemiBold
         }
 
-        MouseArea {
+        ActivateArea {
             id: unlockMouse
             Accessible.role: Accessible.Button
             Accessible.name: i18n("Unlock KWallet")
@@ -90,23 +97,10 @@ ColumnLayout {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
             hoverEnabled: true
-            activeFocusOnTab: true
-            onClicked: root.unlockWalletRequested()
-            Keys.onPressed: (event) => {
-                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                    event.accepted = true;
-                    root.unlockWalletRequested();
-                }
-            }
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            radius: unlockButton.radius
-            color: "transparent"
-            border.width: 2
-            border.color: root.accentColor()
-            visible: unlockMouse.activeFocus
+            stepWithArrows: false
+            ringRadius: 8
+            ringColor: root.accentColor()
+            onActivated: root.unlockWalletRequested()
         }
     }
 
@@ -138,7 +132,7 @@ ColumnLayout {
             font.weight: Font.DemiBold
         }
 
-        MouseArea {
+        ActivateArea {
             id: signInMouse
             Accessible.role: Accessible.Button
             Accessible.name: i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider))
@@ -146,23 +140,10 @@ ColumnLayout {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
             hoverEnabled: true
-            activeFocusOnTab: true
-            onClicked: Qt.openUrlExternally(root.providerLoginUrl(root.selectedProvider))
-            Keys.onPressed: (event) => {
-                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                    event.accepted = true;
-                    Qt.openUrlExternally(root.providerLoginUrl(root.selectedProvider));
-                }
-            }
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            radius: signInButton.radius
-            color: "transparent"
-            border.width: 2
-            border.color: root.accentColor()
-            visible: signInMouse.activeFocus
+            stepWithArrows: false
+            ringRadius: 8
+            ringColor: root.accentColor()
+            onActivated: root.openExternalUrlSafe(root.providerLoginUrl(root.selectedProvider))
         }
     }
 }
