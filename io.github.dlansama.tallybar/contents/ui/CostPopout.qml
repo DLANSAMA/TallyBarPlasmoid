@@ -43,6 +43,14 @@ PlasmaCore.PopupPlasmaWindow {
         focus: true
 
         Keys.onEscapePressed: (event) => {
+            if (chartArea.tipShown || chartTipTimer.running || chartArea.expandedKey.length > 0) {
+                chartTipTimer.stop();
+                chartTipHideTimer.stop();
+                chartArea.expandedKey = "";
+                chartArea.tipShown = false;
+                event.accepted = true;
+                return;
+            }
             root.costDrawerOpen = false;
             event.accepted = true;
         }
@@ -240,6 +248,26 @@ PlasmaCore.PopupPlasmaWindow {
                     // while its bucket still owns it, else it stops the timer the new bar just
                     // started and the tip never shows. Entering a bucket starts it collapsed.
                     property string hoverKey: ""
+                    property string focusKey: ""
+
+                    function stepBucket(item, forward) {
+                        const next = item.nextItemInFocusChain(forward);
+                        if (next && next !== item && next.parent && item.parent
+                                && next.parent.parent === item.parent.parent)
+                            next.forceActiveFocus(forward ? Qt.TabFocusReason : Qt.BacktabFocusReason);
+                    }
+
+                    Connections {
+                        target: root
+                        function onCostGraphModeChanged() {
+                            chartTipTimer.stop();
+                            chartTipHideTimer.stop();
+                            chartArea.hoverKey = "";
+                            chartArea.focusKey = "";
+                            chartArea.expandedKey = "";
+                            chartArea.tipShown = false;
+                        }
+                    }
 
                     Timer {
                         id: chartTipTimer
@@ -252,8 +280,13 @@ PlasmaCore.PopupPlasmaWindow {
                     }
                     Timer {
                         id: chartTipHideTimer
-                        interval: 50
-                        onTriggered: chartArea.tipShown = false
+                        interval: 120
+                        onTriggered: {
+                            if (!chartTipHover.hovered && chartArea.hoverKey.length === 0 && chartArea.focusKey.length === 0) {
+                                chartArea.expandedKey = "";
+                                chartArea.tipShown = false;
+                            }
+                        }
                     }
 
                     Rectangle {
@@ -364,6 +397,7 @@ epsilon: 0.01
                                     id: weekBarMouse
                                     anchors.fill: parent
                                     hoverEnabled: true
+                                    activeFocusOnTab: true
                                     cursorShape: Qt.PointingHandCursor
                                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                                     Accessible.role: Accessible.Button
@@ -371,8 +405,10 @@ epsilon: 0.01
                                     function tipKey() {
                                         return "w:" + String(dayColumn.modelData.date);
                                     }
-                                    function updateTip() {
-                                        const p = mapToItem(chartArea, mouseX, mouseY);
+                                    function updateTip(fromFocus) {
+                                        const p = fromFocus
+                                            ? mapToItem(chartArea, width / 2, height / 2)
+                                            : mapToItem(chartArea, mouseX, mouseY);
                                         chartArea.tipX = p.x;
                                         chartArea.tipY = p.y;
                                         const base = root.weekDayTooltipText(dayColumn.modelData);
@@ -382,9 +418,36 @@ epsilon: 0.01
                                         if (chartArea.tipShown)
                                             chartArea.tipText = chartArea.pendingTip;
                                     }
-                                    onEntered: { chartArea.hoverKey = tipKey(); chartArea.expandedKey = ""; updateTip(); chartTipHideTimer.stop(); chartTipTimer.restart(); }
-                                    onPositionChanged: updateTip()
-                                    onExited: { if (chartArea.hoverKey !== tipKey()) return; chartArea.hoverKey = ""; chartArea.expandedKey = ""; chartTipTimer.stop(); chartTipHideTimer.restart(); }
+                                    onActiveFocusChanged: {
+                                        if (activeFocus) {
+                                            chartArea.focusKey = tipKey();
+                                            chartArea.expandedKey = "";
+                                            updateTip(true);
+                                            chartTipHideTimer.stop();
+                                            chartTipTimer.stop();
+                                            chartArea.tipText = chartArea.pendingTip;
+                                            chartArea.tipShown = chartArea.pendingTip.length > 0;
+                                        } else {
+                                            if (chartArea.focusKey !== tipKey())
+                                                return;
+                                            chartArea.focusKey = "";
+                                            if (chartArea.hoverKey.length === 0 && !chartTipHover.hovered) {
+                                                chartArea.expandedKey = "";
+                                                chartTipTimer.stop();
+                                                chartTipHideTimer.restart();
+                                            }
+                                        }
+                                    }
+                                    onEntered: { chartArea.hoverKey = tipKey(); chartArea.expandedKey = ""; updateTip(false); chartTipHideTimer.stop(); chartTipTimer.restart(); }
+                                    onPositionChanged: updateTip(false)
+                                    onExited: {
+                                        if (chartArea.hoverKey !== tipKey()) return;
+                                        chartArea.hoverKey = "";
+                                        if (chartArea.focusKey !== tipKey()) {
+                                            chartTipTimer.stop();
+                                            chartTipHideTimer.restart();
+                                        }
+                                    }
                                     onClicked: (mouse) => {
                                         if (mouse.button === Qt.RightButton) {
                                             // Copy the full breakdown (date + total + per-model rows).
@@ -393,12 +456,38 @@ epsilon: 0.01
                                             return;
                                         }
                                         chartArea.expandedKey = (chartArea.expandedKey === tipKey()) ? "" : tipKey();
-                                        updateTip();
+                                        updateTip(false);
                                         // Reveal immediately on click — no 700ms hover-rest wait.
+                                        chartTipHideTimer.stop();
                                         chartTipTimer.stop();
                                         chartArea.tipText = chartArea.pendingTip;
                                         chartArea.tipShown = chartArea.pendingTip.length > 0;
                                     }
+                                    Keys.onPressed: (event) => {
+                                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                                            event.accepted = true;
+                                            if (event.isAutoRepeat)
+                                                return;
+                                            chartArea.expandedKey = (chartArea.expandedKey === tipKey()) ? "" : tipKey();
+                                            updateTip(true);
+                                            chartTipHideTimer.stop();
+                                            chartTipTimer.stop();
+                                            chartArea.tipText = chartArea.pendingTip;
+                                            chartArea.tipShown = chartArea.pendingTip.length > 0;
+                                        } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
+                                            event.accepted = true;
+                                            chartArea.stepBucket(weekBarMouse, event.key === Qt.Key_Right);
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: 4
+                                    color: "transparent"
+                                    border.width: 2
+                                    border.color: root.accentColor()
+                                    visible: weekBarMouse.activeFocus
                                 }
 
                             }
@@ -489,6 +578,7 @@ epsilon: 0.01
                                     id: hourBarMouse
                                     anchors.fill: parent
                                     hoverEnabled: true
+                                    activeFocusOnTab: true
                                     cursorShape: Qt.PointingHandCursor
                                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                                     Accessible.role: Accessible.Button
@@ -496,8 +586,10 @@ epsilon: 0.01
                                     function tipKey() {
                                         return "h:" + String(hourColumn.modelData.hour);
                                     }
-                                    function updateTip() {
-                                        const p = mapToItem(chartArea, mouseX, mouseY);
+                                    function updateTip(fromFocus) {
+                                        const p = fromFocus
+                                            ? mapToItem(chartArea, width / 2, height / 2)
+                                            : mapToItem(chartArea, mouseX, mouseY);
                                         chartArea.tipX = p.x;
                                         chartArea.tipY = p.y;
                                         const base = root.hourTooltipText(hourColumn.modelData);
@@ -507,9 +599,36 @@ epsilon: 0.01
                                         if (chartArea.tipShown)
                                             chartArea.tipText = chartArea.pendingTip;
                                     }
-                                    onEntered: { chartArea.hoverKey = tipKey(); chartArea.expandedKey = ""; updateTip(); chartTipHideTimer.stop(); chartTipTimer.restart(); }
-                                    onPositionChanged: updateTip()
-                                    onExited: { if (chartArea.hoverKey !== tipKey()) return; chartArea.hoverKey = ""; chartArea.expandedKey = ""; chartTipTimer.stop(); chartTipHideTimer.restart(); }
+                                    onActiveFocusChanged: {
+                                        if (activeFocus) {
+                                            chartArea.focusKey = tipKey();
+                                            chartArea.expandedKey = "";
+                                            updateTip(true);
+                                            chartTipHideTimer.stop();
+                                            chartTipTimer.stop();
+                                            chartArea.tipText = chartArea.pendingTip;
+                                            chartArea.tipShown = chartArea.pendingTip.length > 0;
+                                        } else {
+                                            if (chartArea.focusKey !== tipKey())
+                                                return;
+                                            chartArea.focusKey = "";
+                                            if (chartArea.hoverKey.length === 0 && !chartTipHover.hovered) {
+                                                chartArea.expandedKey = "";
+                                                chartTipTimer.stop();
+                                                chartTipHideTimer.restart();
+                                            }
+                                        }
+                                    }
+                                    onEntered: { chartArea.hoverKey = tipKey(); chartArea.expandedKey = ""; updateTip(false); chartTipHideTimer.stop(); chartTipTimer.restart(); }
+                                    onPositionChanged: updateTip(false)
+                                    onExited: {
+                                        if (chartArea.hoverKey !== tipKey()) return;
+                                        chartArea.hoverKey = "";
+                                        if (chartArea.focusKey !== tipKey()) {
+                                            chartTipTimer.stop();
+                                            chartTipHideTimer.restart();
+                                        }
+                                    }
                                     onClicked: (mouse) => {
                                         if (mouse.button === Qt.RightButton) {
                                             const base = root.hourTooltipText(hourColumn.modelData);
@@ -517,12 +636,38 @@ epsilon: 0.01
                                             return;
                                         }
                                         chartArea.expandedKey = (chartArea.expandedKey === tipKey()) ? "" : tipKey();
-                                        updateTip();
+                                        updateTip(false);
                                         // Reveal immediately on click — no 700ms hover-rest wait.
+                                        chartTipHideTimer.stop();
                                         chartTipTimer.stop();
                                         chartArea.tipText = chartArea.pendingTip;
                                         chartArea.tipShown = chartArea.pendingTip.length > 0;
                                     }
+                                    Keys.onPressed: (event) => {
+                                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                                            event.accepted = true;
+                                            if (event.isAutoRepeat)
+                                                return;
+                                            chartArea.expandedKey = (chartArea.expandedKey === tipKey()) ? "" : tipKey();
+                                            updateTip(true);
+                                            chartTipHideTimer.stop();
+                                            chartTipTimer.stop();
+                                            chartArea.tipText = chartArea.pendingTip;
+                                            chartArea.tipShown = chartArea.pendingTip.length > 0;
+                                        } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
+                                            event.accepted = true;
+                                            chartArea.stepBucket(hourBarMouse, event.key === Qt.Key_Right);
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: 3
+                                    color: "transparent"
+                                    border.width: 2
+                                    border.color: root.accentColor()
+                                    visible: hourBarMouse.activeFocus
                                 }
 
                             }
@@ -571,22 +716,27 @@ epsilon: 0.01
                                 Repeater {
                                     model: root.costGraphMode === "month" ? root.costMonthHistory() : []
 
-                                    delegate: Rectangle {
+                                    delegate: Item {
                                         required property var modelData
 
                                         width: monthCalendar.cellW
                                         height: monthCalendar.cellH
-                                        radius: 3
-                                        color: root.monthCellColor(modelData)
-                                        // Hover lift: brighten the in-month cell a touch so it reads
-                                        // as clickable. Out-of-month padding cells stay at 0 opacity
-                                        // (transparent colour) — the bump can't reveal them.
-                                        opacity: Math.min(1, root.monthCellOpacity(modelData) + (monthCellMouse.containsMouse && modelData.inMonth === true ? 0.12 : 0))
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: 3
+                                            color: root.monthCellColor(modelData)
+                                            // Hover lift: brighten the in-month cell a touch so it reads
+                                            // as clickable. Out-of-month padding cells stay at 0 opacity
+                                            // (transparent colour) — the bump can't reveal them.
+                                            opacity: Math.min(1, root.monthCellOpacity(modelData) + (monthCellMouse.containsMouse && modelData.inMonth === true ? 0.12 : 0))
+                                        }
 
                                         MouseArea {
                                             id: monthCellMouse
                                             anchors.fill: parent
                                             hoverEnabled: true
+                                            activeFocusOnTab: Boolean(modelData && modelData.inMonth === true)
                                             // Only the real month days are clickable; blank padding
                                             // cells keep the arrow cursor.
                                             cursorShape: (modelData && modelData.inMonth === true) ? Qt.PointingHandCursor : Qt.ArrowCursor
@@ -596,8 +746,10 @@ epsilon: 0.01
                                             function tipKey() {
                                                 return "m:" + String(modelData.date);
                                             }
-                                            function updateTip() {
-                                                const p = mapToItem(chartArea, mouseX, mouseY);
+                                            function updateTip(fromFocus) {
+                                                const p = fromFocus
+                                                    ? mapToItem(chartArea, width / 2, height / 2)
+                                                    : mapToItem(chartArea, mouseX, mouseY);
                                                 chartArea.tipX = p.x;
                                                 chartArea.tipY = p.y;
                                                 const base = root.monthCellTooltipText(modelData);
@@ -607,9 +759,38 @@ epsilon: 0.01
                                                 if (chartArea.tipShown)
                                                     chartArea.tipText = chartArea.pendingTip;
                                             }
-                                            onEntered: { chartArea.hoverKey = tipKey(); chartArea.expandedKey = ""; updateTip(); chartTipHideTimer.stop(); chartTipTimer.restart(); }
-                                            onPositionChanged: updateTip()
-                                            onExited: { if (chartArea.hoverKey !== tipKey()) return; chartArea.hoverKey = ""; chartArea.expandedKey = ""; chartTipTimer.stop(); chartTipHideTimer.restart(); }
+                                            onActiveFocusChanged: {
+                                                if (activeFocus) {
+                                                    if (!modelData || modelData.inMonth !== true)
+                                                        return;
+                                                    chartArea.focusKey = tipKey();
+                                                    chartArea.expandedKey = "";
+                                                    updateTip(true);
+                                                    chartTipHideTimer.stop();
+                                                    chartTipTimer.stop();
+                                                    chartArea.tipText = chartArea.pendingTip;
+                                                    chartArea.tipShown = chartArea.pendingTip.length > 0;
+                                                } else {
+                                                    if (chartArea.focusKey !== tipKey())
+                                                        return;
+                                                    chartArea.focusKey = "";
+                                                    if (chartArea.hoverKey.length === 0 && !chartTipHover.hovered) {
+                                                        chartArea.expandedKey = "";
+                                                        chartTipTimer.stop();
+                                                        chartTipHideTimer.restart();
+                                                    }
+                                                }
+                                            }
+                                            onEntered: { chartArea.hoverKey = tipKey(); chartArea.expandedKey = ""; updateTip(false); chartTipHideTimer.stop(); chartTipTimer.restart(); }
+                                            onPositionChanged: updateTip(false)
+                                            onExited: {
+                                                if (chartArea.hoverKey !== tipKey()) return;
+                                                chartArea.hoverKey = "";
+                                                if (chartArea.focusKey !== tipKey()) {
+                                                    chartTipTimer.stop();
+                                                    chartTipHideTimer.restart();
+                                                }
+                                            }
                                             onClicked: (mouse) => {
                                                 if (mouse.button === Qt.RightButton) {
                                                     const base = root.monthCellTooltipText(modelData);
@@ -618,12 +799,38 @@ epsilon: 0.01
                                                     return;
                                                 }
                                                 chartArea.expandedKey = (chartArea.expandedKey === tipKey()) ? "" : tipKey();
-                                                updateTip();
+                                                updateTip(false);
                                                 // Reveal immediately on click — no 700ms hover-rest wait.
+                                                chartTipHideTimer.stop();
                                                 chartTipTimer.stop();
                                                 chartArea.tipText = chartArea.pendingTip;
                                                 chartArea.tipShown = chartArea.pendingTip.length > 0;
                                             }
+                                            Keys.onPressed: (event) => {
+                                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                                                    event.accepted = true;
+                                                    if (event.isAutoRepeat || !modelData || modelData.inMonth !== true)
+                                                        return;
+                                                    chartArea.expandedKey = (chartArea.expandedKey === tipKey()) ? "" : tipKey();
+                                                    updateTip(true);
+                                                    chartTipHideTimer.stop();
+                                                    chartTipTimer.stop();
+                                                    chartArea.tipText = chartArea.pendingTip;
+                                                    chartArea.tipShown = chartArea.pendingTip.length > 0;
+                                                } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
+                                                    event.accepted = true;
+                                                    chartArea.stepBucket(monthCellMouse, event.key === Qt.Key_Right);
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: 3
+                                            color: "transparent"
+                                            border.width: 2
+                                            border.color: root.accentColor()
+                                            visible: monthCellMouse.activeFocus
                                         }
                                     }
 
@@ -676,6 +883,18 @@ epsilon: 0.01
 
                         Behavior on scale {
                             NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+                        }
+
+                        HoverHandler {
+                            id: chartTipHover
+                            enabled: chartArea.tipShown
+                            onHoveredChanged: {
+                                if (hovered) {
+                                    chartTipHideTimer.stop();
+                                } else if (chartArea.hoverKey.length === 0 && chartArea.focusKey.length === 0) {
+                                    chartTipHideTimer.restart();
+                                }
+                            }
                         }
 
                         Text {

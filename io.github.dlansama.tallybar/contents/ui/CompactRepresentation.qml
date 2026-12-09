@@ -16,6 +16,12 @@ Item {
     property string selectedProvider: "gemini"
     readonly property real primaryPercent: percentAt(0)
     readonly property real secondaryPercent: percentAt(1)
+    readonly property real primaryDisplayPercent: displayPercentAt(0)
+    readonly property real secondaryDisplayPercent: displayPercentAt(1)
+    readonly property bool showRemaining: {
+        const cfg = root.telemetry && root.telemetry.config;
+        return cfg && String(cfg.usageDisplayMode || "used") === "remaining";
+    }
     // Worst of EVERY capacity window, not just the two drawn: Antigravity's Claude · GPT lanes
     // and Claude's per-model caps sit at index 2+, and a near-exhausted one must still pulse.
     readonly property real worstPercent: worstUsagePercent()
@@ -52,6 +58,15 @@ Item {
         return Math.max(0, Math.min(100, Number(limits[index].percent || 0)));
     }
 
+    function displayPercentAt(index) {
+        const limits = root.usageRows();
+        if (limits.length <= index)
+            return 0;
+
+        const used = Math.max(0, Math.min(100, Number(limits[index].percent || 0)));
+        return root.showRemaining ? Math.max(0, 100 - used) : used;
+    }
+
     function worstUsagePercent() {
         const limits = root.usageRows();
         let worst = 0;
@@ -69,7 +84,7 @@ Item {
         const count = Math.min(2, limits.length);
         for (let i = 0; i < count; ++i) {
             const pct = Math.max(0, Math.min(100, Number(limits[i].percent || 0)));
-            parts.push(UIHelpers.displayPercent(pct) + "%");
+            parts.push(UIHelpers.displayQuotaPercent(pct, root.showRemaining) + "%");
         }
         return parts.join("/");
     }
@@ -106,6 +121,8 @@ Item {
         case "missing-cookies":
         case "unauthorized":
             return i18n("sign-in needed");
+        case "cookie-decrypt-failed":
+            return i18n("cookie error");
         case "missing-dependency":
             return i18n("PyGObject missing");
         case "wallet-locked":
@@ -200,7 +217,7 @@ Item {
         const l = root.primaryLimit();
         if (!l)
             return "--";
-        const session = UIHelpers.displayPercent(Number(l.percent || 0));
+        const session = UIHelpers.displayQuotaPercent(Number(l.percent || 0), root.showRemaining);
         const limits = root.usageRows();
         const lane = String(l.label || "");
         for (let i = 1; i < limits.length; i++) {
@@ -211,7 +228,7 @@ Item {
             // Antigravity carries two lanes (Gemini / Claude·GPT) — pair the
             // primary limit with its own lane's weekly, not another lane's.
             if (weekly && (String(w.label || "") === lane || /^week/i.test(String(w.label || ""))))
-                return session + "/" + UIHelpers.displayPercent(Number(w.percent || 0)) + "%";
+                return session + "/" + UIHelpers.displayQuotaPercent(Number(w.percent || 0), root.showRemaining) + "%";
         }
         return session + "%";
     }
@@ -302,7 +319,7 @@ Item {
                 anchors.left: parent.left
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
-                width: root.primaryPercent > 0 ? Math.max(parent.height, parent.width * root.primaryPercent / 100) : 0
+                width: root.primaryDisplayPercent > 0 ? Math.max(parent.height, parent.width * root.primaryDisplayPercent / 100) : 0
                 radius: parent.radius
                 color: root.compactFillColor()
                 opacity: root.warning ? root.warningPulse : 0.95
@@ -337,7 +354,7 @@ Item {
                 anchors.left: parent.left
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
-                width: root.secondaryPercent > 0 ? Math.max(parent.height, parent.width * root.secondaryPercent / 100) : 0
+                width: root.secondaryDisplayPercent > 0 ? Math.max(parent.height, parent.width * root.secondaryDisplayPercent / 100) : 0
                 radius: parent.radius
                 color: root.compactFillColor()
                 opacity: root.warning ? Math.max(0.62, root.warningPulse) : 0.72

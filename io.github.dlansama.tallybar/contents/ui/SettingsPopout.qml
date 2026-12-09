@@ -241,6 +241,63 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
+            // --- Quota display mode --------------------------------------------
+            Text {
+                color: root.mutedTextColor(0.55)
+                font.family: root.uiFont
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                text: i18n("QUOTA DISPLAY")
+            }
+
+            Row {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Repeater {
+                    model: [{
+                        "m": "used", "l": i18n("Used")
+                    }, {
+                        "m": "remaining", "l": i18n("Remaining")
+                    }]
+
+                    delegate: Rectangle {
+                        required property var modelData
+
+                        property bool sel: root.usageDisplayModeValue() === modelData.m
+
+                        width: (root.settingsWidth - 28 - 6) / 2
+                        height: 30
+                        radius: 7
+                        color: sel ? root.accentTintColor(0.22) : (udMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+                        border.width: sel ? 1 : 0
+                        border.color: root.accentTintColor(0.4)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            textFormat: Text.PlainText
+                            text: modelData.l
+                        }
+
+                        ActivateArea {
+                            id: udMouse
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            hoverEnabled: true
+                            onActivated: root.configChangeRequested({
+                                "usageDisplayMode": modelData.m
+                            })
+                            Accessible.role: Accessible.RadioButton
+                            Accessible.name: i18n("Quota display %1", modelData.l)
+                            Accessible.checked: parent.sel
+                        }
+                    }
+                }
+            }
+
             // --- Refresh interval (moved here from the main footer) -------------
             Text {
                 color: root.mutedTextColor(0.55)
@@ -563,6 +620,17 @@ PlasmaCore.PopupPlasmaWindow {
                         Accessible.checked: notifToggle.on
                     }
                 }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: root.notifyError.length > 0
+                color: "#ff665d"
+                font.family: root.uiFont
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: root.notifyError
             }
 
             // --- Alert thresholds ----------------------------------------------

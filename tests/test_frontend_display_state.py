@@ -79,7 +79,7 @@ def test_compact_usd_applies_thresholds_after_rounding(value, expected):
 
 # ---- one bad-status set ----------------------------------------------------------------
 
-BAD = ["missing-cookies", "missing-dependency", "missing-cli", "unauthorized", "api-error", "api-empty", "partial", "error",
+BAD = ["missing-cookies", "cookie-decrypt-failed", "missing-dependency", "missing-cli", "unauthorized", "api-error", "api-empty", "partial", "error",
        "timeout", "wallet-locked", "wallet-state-unknown", "not-running", "no-port", "missing-oauth",
        "oauth-expired", "oauth-unavailable"]
 
@@ -537,3 +537,72 @@ def test_compact_empty_state_prints_a_failed_refresh_once_and_keeps_the_status_h
     msg, strip, mode = _probe(tmp_path, full, ["item.emptyStateMessage()", "item.degradedText()",
                                                "item.emptyStateMode()"], provider="codex", lastError=err)
     assert mode == "full" and msg == err and strip == ""
+
+
+_WARNING_PULSE_STATE = (
+    "(function f(o){"
+    "if(o.warning!==undefined&&o.pulse!==undefined&&o.resources){"
+    "for(let j=0;j<o.resources.length;++j){"
+    "const r=o.resources[j];"
+    "if(r.running!==undefined&&r.loops!==undefined)"
+    "return [Boolean(o.warning),Boolean(r.running),Number(o.pulse)];"
+    "}}"
+    "for(let i=0;i<(o.children?o.children.length:0);++i){"
+    "const hit=f(o.children[i]);if(hit)return hit;"
+    "}return null;})(item)"
+)
+
+
+def test_warning_pulse_stops_when_host_collapsed_and_runs_when_expanded(tmp_path):
+    snap = _snapshot(codex={"limits": [{"label": "Session", "percent": 82.0, "reset": "Resets in 1h"}]})
+    collapsed = _probe(tmp_path, snap, [_WARNING_PULSE_STATE], provider="codex", hostExpanded=0)[0]
+    expanded = _probe(tmp_path, snap, [_WARNING_PULSE_STATE], provider="codex", hostExpanded=1)[0]
+    assert collapsed == [True, False, 1.0], collapsed
+    assert expanded is not None and expanded[0] is True and expanded[1] is True, expanded
+
+def test_degraded_banner_has_plain_tooltip_and_inline_action_chip():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "id: degradedBanner" in full_qml
+    assert "PlainToolTip {" in full_qml
+    assert "function degradedAction()" in full_qml
+    assert "id: degradedActionButton" in full_qml
+    assert "root.unlockWalletRequested()" in full_qml
+    assert "root.refreshRequested()" in full_qml
+    # No raw exception slicing in degradedText / refreshFailedText.
+    assert "String(d.fatal).slice(" not in full_qml
+    assert "root.lastError.slice(" not in full_qml
+
+
+def test_empty_state_has_keyboard_accessible_retry_button_and_lockstep_height():
+    empty_qml = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "id: retryButton" in empty_qml
+    assert "visible: root.emptyStateShowsRetry()" in empty_qml
+    assert "onClicked: root.refreshRequested()" in empty_qml
+    assert "activeFocusOnTab: true" in empty_qml
+    assert "Accessible.role: Accessible.Button" in empty_qml
+    assert "function emptyStateShowsRetry()" in full_qml
+    assert "root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0" in full_qml
+    assert "root.emptyStateShowsAction() ? 174 : 130" in full_qml
+    assert 'status === "cookie-decrypt-failed"' in full_qml
+
+
+def test_degraded_banner_action_and_empty_state_retry_probe(tmp_path):
+    snap = _snapshot(claude={"status": "unauthorized", "signInHint": "terminal", "limits": [],
+                             "message": "Claude Code sign-in expired; open Claude Code to renew it"})
+    snap["diagnostics"] = {"browser": {"kwallet": {"status": "wallet-locked"}}}
+    action, sign_in, retry, scroller = _probe(
+        tmp_path, snap,
+        ["item.degradedAction()", "item.emptyStateShowsSignIn()", "item.emptyStateShowsRetry()", _SCROLLER],
+        provider="claude")
+    assert (action, sign_in, retry) == ("unlock", False, True)
+    assert scroller[0] is False, scroller
+
+    snap2 = _snapshot(claude={"status": "cookie-decrypt-failed", "limits": []})
+    snap2["diagnostics"] = {"orchestrator_error": "boom"}
+    action2, msg2, retry2, sign_in2 = _probe(
+        tmp_path, snap2,
+        ["item.degradedAction()", "item.emptyStateMessage()", "item.emptyStateShowsRetry()", "item.emptyStateShowsSignIn()"],
+        provider="claude")
+    assert (action2, retry2, sign_in2) == ("retry", True, False)
+    assert "decrypt" in msg2.lower()

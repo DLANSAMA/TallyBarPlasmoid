@@ -323,6 +323,10 @@ _last_fetch_time: float = 0.0
 # → tests/test_pricing_lookup.py::test_usage_date_picks_the_intro_or_list_rate
 _resolve_memo: dict[str, dict[str, float]] = {}
 _match_memo: dict[str, tuple[str, bool]] = {}
+# Precomputed read-only long-context tier dicts for catalog entries, keyed by id(prices)
+# with the base dict stored beside it so identity is verified (entry[0] is prices).
+# Rebuilt atomically in _install_catalog so prompt_tier_prices avoids per-hit dict allocation.
+_long_tier_cache: dict[int, tuple[dict[str, float], dict[str, float]]] = {}
 # Bumped (under _pricing_lock) every time _active_pricing is (re)built. get_pricing scans
 # the catalog OUTSIDE the lock — it runs once per usage record — and only memoizes its
 # answer if the generation it scanned is still current.
@@ -561,12 +565,31 @@ def _install_catalog(
     """Swap in a catalog (None = unloaded), dropping memoized resolutions and bumping the
     generation. ``fetched_at`` is the time of a fetch made this run, 0.0 for a catalog read
     from disk (its age is the cache file's own fetchedAt). The caller holds _pricing_lock."""
-    global _active_pricing, _last_fetch_time, _catalog_generation
+    global _active_pricing, _last_fetch_time, _catalog_generation, _long_tier_cache
+    new_long_tiers: dict[int, tuple[dict[str, float], dict[str, float]]] = {}
+    if entries:
+        for _, prices in entries:
+            if prices.get("long_context_threshold") and id(prices) not in new_long_tiers:
+                new_long_tiers[id(prices)] = (
+                    prices,
+                    {key: prices.get("long_" + key, rate)
+                     for key, rate in prices.items()
+                     if not key.startswith("long_")},
+                )
     _active_pricing = entries
+    _long_tier_cache = new_long_tiers
     _last_fetch_time = fetched_at
     _resolve_memo.clear()
     _match_memo.clear()
     _catalog_generation += 1
+
+
+def get_long_tier_prices(prices: dict[str, float]) -> dict[str, float] | None:
+    """Return the precomputed long-context tier dict for a catalog entry, or None."""
+    entry = _long_tier_cache.get(id(prices))
+    if entry is not None and entry[0] is prices:
+        return entry[1]
+    return None
 
 
 async def refresh_pricing(timeout: float = 10.0) -> bool:
@@ -616,8 +639,11 @@ def _today() -> str:
 
 def _usage_day(usage_date: str | None) -> str:
     """The ISO ``YYYY-MM-DD`` day a usage falls on; today for None or anything unreadable."""
-    if isinstance(usage_date, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", usage_date[:10]):
-        return usage_date[:10]
+    if isinstance(usage_date, str) and len(usage_date) >= 10:
+        day = usage_date if len(usage_date) == 10 else usage_date[:10]
+        if (day[4] == "-" and day[7] == "-" and day.isascii()
+                and day[:4].isdigit() and day[5:7].isdigit() and day[8:10].isdigit()):
+            return day
     return _today()
 
 

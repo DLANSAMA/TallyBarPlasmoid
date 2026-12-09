@@ -21,9 +21,13 @@ ColumnLayout {
 
         property var totals: root.allAiTotals()
         property real budget: root.monthlyBudgetValue()
+        property bool hasBudget: allAiRow.budget > 0
+        property real budgetPercent: allAiRow.hasBudget ? (allAiRow.totals.mtd / allAiRow.budget * 100) : 0
+        property bool isOverrun: UIHelpers.budgetOverrun(allAiRow.totals.mtd, allAiRow.budget)
+        property bool isWarning: allAiRow.hasBudget && !allAiRow.isOverrun && allAiRow.budgetPercent >= 80
 
         Layout.fillWidth: true
-        Layout.preferredHeight: visible ? 27 : 0
+        Layout.preferredHeight: root.allAiRowHeight()
         visible: allAiRow.totals.has
 
         Rectangle {
@@ -35,8 +39,11 @@ ColumnLayout {
         }
 
         RowLayout {
-            anchors.fill: parent
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
             anchors.topMargin: 1
+            height: allAiRow.hasBudget ? 22 : parent.height - 1
             spacing: 8
 
             Text {
@@ -52,7 +59,7 @@ ColumnLayout {
 
             Text {
                 Layout.alignment: Qt.AlignVCenter
-                color: root.primaryTextColor(0.9)
+                color: allAiRow.isOverrun ? "#ff665d" : (allAiRow.isWarning ? "#e0a23c" : root.primaryTextColor(0.9))
                 elide: Text.ElideRight
                 font.family: root.uiFont
                 font.pixelSize: 11
@@ -69,6 +76,30 @@ ColumnLayout {
                     }
                     return i18n("%1 · last 30 days", root.compactUsd(t.m30));
                 }
+            }
+        }
+
+        Rectangle {
+            id: budgetTrack
+
+            visible: allAiRow.hasBudget
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 6
+            height: 4
+            radius: 2
+            color: root.neutralUsageColor(0.2)
+
+            Rectangle {
+                property real fillRatio: allAiRow.hasBudget ? Math.max(0, Math.min(1, allAiRow.totals.mtd / allAiRow.budget)) : 0
+
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                height: parent.height
+                width: fillRatio > 0 ? Math.max(parent.height, parent.width * fillRatio) : 0
+                radius: parent.radius
+                color: allAiRow.isOverrun ? "#ff665d" : (allAiRow.isWarning ? "#e0a23c" : root.accentColor())
             }
         }
     }
@@ -103,10 +134,12 @@ ColumnLayout {
                     width: 38
                     height: parent.height
                     PlainToolTip {
+                        id: quickActionTip
                         parent: quickAction
                         delay: 450
                         text: quickAction.modelData.label
-                        visible: quickActionMouse.containsMouse
+                        triggerHovered: quickActionMouse.containsMouse
+                        triggerFocused: quickActionMouse.activeFocus
                     }
 
                     Rectangle {
@@ -145,7 +178,10 @@ ColumnLayout {
                             root.triggerAction(quickAction.modelData);
                         }
                         Keys.onPressed: (event) => {
-                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                            if (event.key === Qt.Key_Escape && (quickActionTip.visible || quickActionTip.shouldShow)) {
+                                event.accepted = true;
+                                quickActionTip.dismiss();
+                            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                                 event.accepted = true;
                                 root.triggerAction(quickAction.modelData);
                             }
