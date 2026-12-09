@@ -288,3 +288,16 @@ def test_provider_header_refresh_button_is_accessible_and_elides_text():
     assert "Accessible.role: Accessible.Button" in header
     assert "PlainToolTip" in header
 
+
+def test_usage_limit_card_gates_pulse_animation_on_host_expanded():
+    # Static, so it runs in CI (which has no QtQuick modules).
+    # In Plasma 6, closing the popup leaves root.visible true while hostExpanded goes false;
+    # gating rowPulseAnim on hostExpanded prevents 60 FPS background animation while closed.
+    card = (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
+    anim = re.search(r"SequentialAnimation\s*\{\s*id:\s*rowPulseAnim\b(.*?)\n    \}", card, re.S)
+    assert anim, "rowPulseAnim SequentialAnimation not found in UsageLimitCard.qml"
+    body = anim.group(1)
+    assert re.search(r"running\s*:[^\n]*root\.visible[^\n]*root\.hostExpanded[^\n]*row\.warning", body), body
+    assert re.search(r"onRunningChanged\s*:\s*\{\s*if\s*\(\s*!running\s*\)\s*row\.pulse\s*=\s*1\.0\s*;", body, re.S), body
+    assert "rowPulseAnim.stop()" not in card
+
