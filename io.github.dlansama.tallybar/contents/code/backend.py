@@ -1160,7 +1160,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     try:
         cookies, browser_stats = await asyncio.wait_for(cookie_task, timeout=args.timeout + 1.0)
         diagnostics["browser"] = browser_stats
-    except asyncio.TimeoutError:
+    except TimeoutError:
         cookies = []
         diagnostics["browser"] = {"status": "timeout", "message": "Browser cookie collection timed out"}
     except Exception as exc:
@@ -1543,7 +1543,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 carry -= fill_cost_from_finished_run(
                     providers, scan_handle.baseline_doc, carry, cached_snapshot)
             carry_forward_cost_summaries(providers, cached_snapshot, carry)
-    except (TimeoutError, asyncio.TimeoutError):
+    except TimeoutError:
         diagnostics["cost_summary_timeout"] = True
         carry_forward_cost_summaries(providers, cached_snapshot)
     except (asyncio.CancelledError, KeyboardInterrupt, SystemExit):
