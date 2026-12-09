@@ -1044,7 +1044,6 @@ def _with_unpriced(summary: dict[str, Any] | None, models: Any) -> dict[str, Any
 def local_claude_token_summary(
     projects_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
 ) -> dict[str, str] | None:
@@ -1157,7 +1156,7 @@ def local_claude_token_summary(
                 type_split_add(split_today, split)
                 bucket_add(hourly[hour], tokens, cost, part_model)
 
-    summary = token_summary(today_tokens, month_tokens, "local-claude-logs", today_cost, month_cost, tier,
+    summary = token_summary(today_tokens, month_tokens, "local-claude-logs", today_cost, month_cost,
                             now=current,
                             type_split={"today": split_today, "7d": split_week, "30d": split_month},
                             daily=weekly_token_usage(daily),
@@ -1173,7 +1172,6 @@ def local_claude_token_summary(
 def local_codex_token_summary(
     sessions_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
 ) -> dict[str, str] | None:
@@ -1230,7 +1228,7 @@ def local_codex_token_summary(
             type_split_add(split_today, split)
             bucket_add(hourly[timestamp.hour], tokens, cost, model)
 
-    summary = token_summary(today_tokens, month_tokens, "local-codex-logs", today_cost, month_cost, tier,
+    summary = token_summary(today_tokens, month_tokens, "local-codex-logs", today_cost, month_cost,
                             now=current,
                             type_split={"today": split_today, "7d": split_week, "30d": split_month},
                             daily=weekly_token_usage(daily),
@@ -1275,7 +1273,6 @@ def local_grok_token_summary(
     logs_dir: Path | None = None,
     sessions_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
     week_start: dt.datetime | None = None,
@@ -1451,7 +1448,7 @@ def local_grok_token_summary(
     except Exception:
         pass
 
-    summary = token_summary(today_tokens, month_tokens, "local-grok-logs", today_cost, month_cost, tier,
+    summary = token_summary(today_tokens, month_tokens, "local-grok-logs", today_cost, month_cost,
                             now=current,
                             type_split={"today": split_today, "7d": split_week, "30d": split_month},
                             daily=weekly_token_usage(daily),
@@ -1624,7 +1621,6 @@ def _parse_gemini_file(path: Path) -> list[dict[str, Any]] | None:
 def local_gemini_token_summary(
     gemini_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
 ) -> dict[str, str] | None:
@@ -1690,7 +1686,7 @@ def local_gemini_token_summary(
             type_split_add(split_today, split)
             bucket_add(hourly[timestamp.hour], tokens, cost, model)
 
-    summary = token_summary(today_tokens, month_tokens, "local-gemini-logs", today_cost, month_cost, tier,
+    summary = token_summary(today_tokens, month_tokens, "local-gemini-logs", today_cost, month_cost,
                             now=current,
                             type_split={"today": split_today, "7d": split_week, "30d": split_month},
                             daily=weekly_token_usage(daily),
