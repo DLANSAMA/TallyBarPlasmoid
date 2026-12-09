@@ -192,7 +192,9 @@ def test_staleness_comes_from_the_providers_own_fetch_time():
     age = lambda p: _js("readingAgeSeconds", p, snap, NOW_MS)  # noqa: E731
     assert age({"stale": True, "fetchedAt": day3}) == 3 * 86400
     assert age({"stale": True, "staleAsOf": h2, "fetchedAt": day3}) == 7200  # carried reading wins
-    assert age({"fetchedAt": day3}) == 10  # a fresh reading ignores fetchedAt
+    assert age({"fetchedAt": day3}) == 3 * 86400  # fresh per-provider fetchedAt wins over snapshotTimestamp
+    assert _js("readingAgeSeconds", {"fetchedAt": snap}, h2, NOW_MS) == 10  # single-provider refresh beats older snapshot
+    assert _js("readingAgeSeconds", {}, h2, NOW_MS) == 7200  # untouched provider without fetchedAt uses snapshotTimestamp
     assert age({"stale": True}) == 10  # no stamp of its own: the snapshot's
     assert age({"stale": True, "staleAsOf": "junk", "fetchedAt": h2}) == 7200
     assert _js("readingAgeSeconds", {}, "", NOW_MS) == -1
@@ -472,3 +474,29 @@ def test_compact_empty_state_prints_a_failed_refresh_once_and_keeps_the_status_h
     msg, strip, mode = _probe(tmp_path, full, ["item.emptyStateMessage()", "item.degradedText()",
                                                "item.emptyStateMode()"], provider="codex", lastError=err)
     assert mode == "full" and msg == err and strip == ""
+
+
+def test_per_provider_refresh_wiring_in_qml():
+    main = (UI / "main.qml").read_text(encoding="utf-8")
+    assert 'property string refreshingProvider: ""' in main
+    assert "function refreshProvider(provider)" in main
+    assert '" --provider " + provider' in main
+    assert "root.providerOrder.indexOf(key) < 0" in main
+    assert "refreshingProvider: root.refreshingProvider" in main
+    assert "onProviderRefreshRequested:" in main
+    watchdog = re.search(r"id:\s*refreshWatchdog.*?\n    \}", main, re.S).group(0)
+    assert 'root.refreshingProvider = "";' in watchdog
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert 'property string refreshingProvider: ""' in full
+    assert "signal providerRefreshRequested(string provider)" in full
+    assert "function isSelectedProviderRefreshing()" in full
+    updated = re.search(r"function updatedText\(\).*?\n    \}", full, re.S).group(0)
+    assert "root.isSelectedProviderRefreshing()" in updated
+
+    header = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
+    assert 'source: "view-refresh"' in header
+    assert "PlainToolTip" in header
+    assert "Accessible.role: Accessible.Button" in header
+    assert "root.providerRefreshRequested(root.selectedProvider)" in header
+

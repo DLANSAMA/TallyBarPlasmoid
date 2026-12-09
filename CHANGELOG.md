@@ -7,6 +7,10 @@ Notable changes to TallyBar. Format follows
 ## [Unreleased]
 
 ### Added
+- Per-provider refresh: a compact refresh button in the provider header refreshes only the
+  active provider (`backend.py --provider <key>`), skipping unrelated providers, unnecessary
+  browser cookie reads, and the local cost scan while preserving cached entries and per-tab
+  update ages. Full refreshes also skip providers hidden in Settings.
 - Settings works from the keyboard: Tab and Shift+Tab move through every control, Space
   or Enter activates it, the arrow keys step along a row, and a focus ring shows where you
   are. The panel's right-click menu has a **Settings** entry that opens it directly.

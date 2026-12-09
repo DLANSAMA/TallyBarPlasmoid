@@ -16,6 +16,7 @@ Item {
     })
     property string selectedProvider: "claude"
     property bool loading: false
+    property string refreshingProvider: ""
     property string lastError: ""
     // True once a live fetch has painted (mirrors main.qml's liveLoaded). When false the
     // body is showing the cold-start cache, so the subtitle prefixes "Cached · ".
@@ -99,6 +100,7 @@ Item {
 
     signal providerRequested(string provider)
     signal refreshRequested()
+    signal providerRefreshRequested(string provider)
     signal settingsRequestHandled()
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
@@ -1184,11 +1186,15 @@ Item {
         return UIHelpers.readingAgeSeconds(root.providerData(), root.telemetry ? root.telemetry.timestamp : "", Date.now());
     }
 
+    function isSelectedProviderRefreshing() {
+        return root.loading && (root.refreshingProvider === "" || root.refreshingProvider === root.selectedProvider);
+    }
+
     // 0 = fresh, 1 = stale (older than ~2× the refresh interval). Keyed off nowTick so it
     // advances while the popup is open. While loading we treat data as fresh (a refresh is
     // already in flight). Cache paints keep their original timestamp, so age is honest.
     function stalenessLevel() {
-        if (root.loading)
+        if (root.isSelectedProviderRefreshing())
             return 0;
         const secs = root.snapshotAgeSeconds();
         if (secs < 0)
@@ -1206,7 +1212,7 @@ Item {
     }
 
     function updatedText() {
-        if (root.loading)
+        if (root.isSelectedProviderRefreshing())
             return i18n("Refreshing");
 
         if (root.telemetry && root.telemetry.timestamp) {
