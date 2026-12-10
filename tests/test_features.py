@@ -968,3 +968,64 @@ def test_budget_alert_hysteresis_holds_in_5_point_rearm_gap(tmp_path, monkeypatc
     assert run(94.0) == []
     assert [n["threshold"] for n in run(101.0)] == [100]
 
+
+def test_token_summary_emits_cost_month_to_date():
+    from accounting.buckets import token_summary
+
+    summary = token_summary(
+        today_tokens=500,
+        month_tokens=2000,
+        source="claude-logs",
+        today_cost=1.25,
+        month_cost=12.5,
+        monthly=[
+            {"date": "2026-03-31", "inMonth": False, "tokens": 800, "cost": 4.5, "models": []},
+            {"date": "2026-04-01", "inMonth": True, "tokens": 600, "cost": 3.25, "models": []},
+            {"date": "2026-04-02", "inMonth": True, "tokens": 600, "cost": 4.75, "models": []},
+        ],
+    )
+    assert summary is not None
+    assert summary["costMonthToDate"] == 8.0
+
+
+def test_all_ai_month_to_date_cost_matches_scalar_and_legacy_buckets():
+    legacy_providers = {
+        "claude": {
+            "costSummary": {
+                "monthlyTokenUsage": [
+                    {"inMonth": False, "cost": 99.0},
+                    {"inMonth": True, "cost": 12.25},
+                    {"inMonth": True, "cost": 7.75},
+                ]
+            }
+        },
+        "codex": {
+            "costSummary": {
+                "monthlyTokenUsage": [{"inMonth": True, "cost": 5.5}]
+            }
+        },
+    }
+    scalar_only_providers = {
+        "claude": {"costSummary": {"costMonthToDate": 20.0}},
+        "codex": {"costSummary": {"costMonthToDate": 5.5}},
+    }
+    assert backend.all_ai_month_to_date_cost(scalar_only_providers) == backend.all_ai_month_to_date_cost(legacy_providers)
+    assert backend.all_ai_month_to_date_cost(scalar_only_providers) == 25.5
+    # Non-finite or boolean costMonthToDate falls back to monthlyTokenUsage.
+    fallback_providers = {
+        "claude": {
+            "costSummary": {
+                "costMonthToDate": float("nan"),
+                "monthlyTokenUsage": [{"inMonth": True, "cost": 11.0}],
+            }
+        },
+        "codex": {
+            "costSummary": {
+                "costMonthToDate": True,
+                "monthlyTokenUsage": [{"inMonth": True, "cost": 4.0}],
+            }
+        },
+    }
+    assert backend.all_ai_month_to_date_cost(fallback_providers) == 15.0
+
+
