@@ -205,12 +205,11 @@ PlasmaCore.PopupPlasmaWindow {
         }
     }
 
-    component SectionHeader: Text {
+    component SectionHeader: AccessibleHeading {
         color: settingsPopout.root.mutedTextColor(0.55)
         font.family: settingsPopout.root.uiFont
         font.pixelSize: 10
         font.weight: Font.DemiBold
-        textFormat: Text.PlainText
     }
 
     component OptionChip: Rectangle {
@@ -371,7 +370,7 @@ PlasmaCore.PopupPlasmaWindow {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 24
 
-                Text {
+                AccessibleHeading {
                     Layout.fillWidth: true
                     color: root.primaryTextColor()
                     font.family: root.displayFont
@@ -482,11 +481,7 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Quota display mode --------------------------------------------
-            Text {
-                color: root.mutedTextColor(0.55)
-                font.family: root.uiFont
-                font.pixelSize: 10
-                font.weight: Font.DemiBold
+            SectionHeader {
                 text: i18n("QUOTA DISPLAY")
             }
 
@@ -1020,11 +1015,7 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Browser profiles (per-provider pinning) -------------------------
-            Text {
-                color: root.mutedTextColor(0.55)
-                font.family: root.uiFont
-                font.pixelSize: 10
-                font.weight: Font.DemiBold
+            SectionHeader {
                 text: i18n("BROWSER PROFILES")
             }
 

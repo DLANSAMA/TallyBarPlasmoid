@@ -129,7 +129,7 @@ ColumnLayout {
                 }
             }
 
-            Rectangle {
+            UsageProgressBar {
                 id: budgetTrack
 
                 visible: allAiRow.hasBudget
@@ -137,20 +137,15 @@ ColumnLayout {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 6
-                height: 4
-                radius: 2
-                color: root.neutralUsageColor(0.2)
-
-                Rectangle {
-                    property real fillRatio: allAiRow.hasBudget ? Math.max(0, Math.min(1, allAiRow.totals.mtd / allAiRow.budget)) : 0
-
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    height: parent.height
-                    width: fillRatio > 0 ? Math.max(parent.height, parent.width * fillRatio) : 0
-                    radius: parent.radius
-                    color: allAiRow.isOverrun ? "#ff665d" : (allAiRow.isWarning ? "#e0a23c" : root.accentColor())
-                }
+                barHeight: 4
+                root: actionFooter.root
+                pct: Math.max(0, Math.min(100, allAiRow.budgetPercent))
+                barPct: Math.max(0, Math.min(100, allAiRow.budgetPercent))
+                pulseEnabled: false
+                fillColor: allAiRow.isOverrun ? "#ff665d" : (allAiRow.isWarning ? "#e0a23c" : root.accentColor())
+                fillOpacity: 1.0
+                accessibleName: i18n("Monthly AI budget")
+                accessibleDescription: allAiRow.spendText
             }
 
             PlainToolTip {
