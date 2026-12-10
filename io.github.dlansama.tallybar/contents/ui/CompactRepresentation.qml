@@ -16,6 +16,7 @@ Item {
     property var telemetry: ({
     })
     property string selectedProvider: "gemini"
+    property var activeProviders: []
     readonly property real primaryPercent: percentAt(0)
     readonly property real secondaryPercent: percentAt(1)
     readonly property real primaryDisplayPercent: displayPercentAt(0)
@@ -37,10 +38,35 @@ Item {
     readonly property real barGap: 4
     property bool hovered: false
 
+    function enabledProviders() {
+        if (root.activeProviders && root.activeProviders.length > 0)
+            return root.activeProviders;
+        const cfg = root.telemetry && root.telemetry.config;
+        if (cfg && Array.isArray(cfg.providers) && cfg.providers.length > 0)
+            return cfg.providers;
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        const keys = Object.keys(providers);
+        return keys.length > 0 ? keys : ["codex", "claude", "gemini", "antigravity", "grok"];
+    }
+
+    function mutedProviders() {
+        const cfg = root.telemetry && root.telemetry.config;
+        return cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
+    }
+
+    function effectiveProviderKey() {
+        if (root.selectedProvider !== "all")
+            return root.selectedProvider;
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        const enabled = root.enabledProviders();
+        const best = UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProviders());
+        return best || (enabled.length > 0 ? enabled[0] : "claude");
+    }
+
     function providerData() {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({
         });
-        return providers[root.selectedProvider] || {
+        return providers[root.effectiveProviderKey()] || {
             "label": "TallyBar",
             "limits": []
         };
@@ -107,8 +133,17 @@ Item {
     }
     // A muted provider is dropped from the badge/dim logic (still visible in popup).
     function isMuted() {
-        const cfg = root.telemetry && root.telemetry.config;
-        const muted = cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
+        const muted = root.mutedProviders();
+        if (root.selectedProvider === "all") {
+            const enabled = root.enabledProviders();
+            if (enabled.length === 0)
+                return false;
+            for (let i = 0; i < enabled.length; ++i) {
+                if (muted.indexOf(enabled[i]) < 0)
+                    return false;
+            }
+            return true;
+        }
         return muted.indexOf(root.selectedProvider) >= 0;
     }
     function warningPulseEnabled() {
@@ -117,17 +152,21 @@ Item {
     }
     // A provider that has never returned a live reading on this machine does not raise
     // the panel bad-status badge on first run (matching backend.compute_notifications).
-    function isNeverWorked() {
+    function neverWorkedProviders() {
         const d = root.telemetry && root.telemetry.diagnostics;
         const list = d && d.neverWorked;
-        if (!list)
-            return false;
-        for (let i = 0; i < list.length; ++i)
-            if (list[i] === root.selectedProvider)
-                return true;
-        return false;
+        const out = [];
+        if (list)
+            for (let i = 0; i < list.length; ++i)
+                out.push(list[i]);
+        return out;
     }
-    readonly property bool statusBad: root.statusIsBad(root.providerStatus()) && !root.isMuted() && !root.isNeverWorked()
+    function isNeverWorked() {
+        return root.neverWorkedProviders().indexOf(root.selectedProvider) >= 0;
+    }
+    readonly property bool statusBad: root.selectedProvider === "all"
+        ? UIHelpers.anyStatusBad(root.telemetry && root.telemetry.providers, root.enabledProviders(), root.mutedProviders(), root.neverWorkedProviders())
+        : (root.statusIsBad(root.providerStatus()) && !root.isMuted() && !root.isNeverWorked())
     // The shown reading is a carried-forward / logged one, not a fresh fetch: a hollow amber
     // ring in the badge's corner, so an old number never reads as live.
     readonly property bool readingStale: root.providerData().stale === true && !root.statusBad
@@ -159,7 +198,7 @@ Item {
     }
 
     function accentColor() {
-        return root.providerData().accentColor || Fmt.providerAccent(root.selectedProvider);
+        return root.providerData().accentColor || Fmt.providerAccent(root.effectiveProviderKey());
     }
 
     function accentTextColor() {
@@ -206,8 +245,19 @@ Item {
     }
 
     function panelCostText() {
-        const cs = root.providerData().costSummary || root.providerData().cost || ({});
-        const v = Number(cs.costToday || 0);
+        let v = 0;
+        if (root.selectedProvider === "all") {
+            const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+            const enabled = root.enabledProviders();
+            for (let i = 0; i < enabled.length; ++i) {
+                const p = providers[enabled[i]];
+                const cs = p ? (p.costSummary || p.cost || ({})) : ({});
+                v += Number(cs.costToday || 0);
+            }
+        } else {
+            const cs = root.providerData().costSummary || root.providerData().cost || ({});
+            v = Number(cs.costToday || 0);
+        }
         if (!(v > 0))
             return "$0";
         if (v >= 1000)
@@ -428,7 +478,9 @@ Item {
         keyboardOnlyRing: true
 
         Accessible.role: Accessible.Button
-        Accessible.name: i18n("%1 usage monitor", root.providerData().label)
+        Accessible.name: root.selectedProvider === "all"
+            ? i18n("All providers usage monitor")
+            : i18n("%1 usage monitor", root.providerData().label)
         Accessible.description: root.statusBad
             ? i18n("%1 — %2, display mode: %3", root.providerData().label, root.statusText(), root.panelModeLabel())
             : i18n("%1 %2, display mode: %3", root.providerData().label, root.usageSummary() + (root.readingStale ? i18n(" (cached)") : ""), root.panelModeLabel())

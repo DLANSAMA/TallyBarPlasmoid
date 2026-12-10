@@ -40,6 +40,7 @@ def _run_js_fn(fn_name: str, *args):
 
 
 def test_tab_label():
+    assert _run_js_fn("tabLabel", "all") == "All"
     assert _run_js_fn("tabLabel", "gemini") == "Gemini"
     assert _run_js_fn("tabLabel", "antigravity") == "Antigravity"
     assert _run_js_fn("tabLabel", "codex") == "Codex"
@@ -49,6 +50,7 @@ def test_tab_label():
 
 
 def test_provider_short_label():
+    assert _run_js_fn("providerShortLabel", "all") == "All"
     assert _run_js_fn("providerShortLabel", "antigravity") == "Antigr."
     assert _run_js_fn("providerShortLabel", "codex") == "Codex"
     assert _run_js_fn("providerShortLabel", "custom") == "custom"
@@ -257,3 +259,59 @@ def test_iso_day_number(iso, expected):
 ])
 def test_month_cell_temporal_state(cell, today_iso, expected):
     assert _run_js_fn("monthCellTemporalState", cell, today_iso) == expected
+
+
+def test_provider_primary_limit_and_worst_percent():
+    prov = {
+        "limits": [
+            {"label": "Weekly", "percent": 40},
+            {"label": "Session", "percent": 68},
+            {"label": "Credits", "percent": 99, "isExtraUsage": True},
+        ]
+    }
+    assert _run_js_fn("providerPrimaryLimit", prov)["label"] == "Session"
+    assert _run_js_fn("providerWorstPercent", prov) == 68
+    weekly_only = {"limits": [{"label": "Weekly", "percent": 19}]}
+    assert _run_js_fn("providerPrimaryLimit", weekly_only)["label"] == "Weekly"
+    assert _run_js_fn("providerPrimaryLimit", {"limits": []}) is None
+
+
+def test_highest_pressure_provider_key_respects_mute_and_custom_order():
+    providers = {
+        "claude": {"status": "ok", "limits": [{"label": "Session", "percent": 68}]},
+        "codex": {"status": "ok", "limits": [{"label": "Session", "percent": 84}]},
+        "gemini": {"status": "ok", "limits": [{"label": "Session", "percent": 84}]},
+        "grok": {"status": "ok", "limits": [{"label": "Weekly", "percent": 95}]},
+    }
+    # Highest non-muted wins.
+    assert _run_js_fn("highestPressureProviderKey", providers, ["claude", "codex", "gemini", "grok"], []) == "grok"
+    # Muted provider is skipped; ties break by custom enabled order.
+    assert _run_js_fn("highestPressureProviderKey", providers, ["claude", "gemini", "codex", "grok"], ["grok"]) == "gemini"
+    assert _run_js_fn("highestPressureProviderKey", providers, ["claude", "codex", "gemini", "grok"], ["grok"]) == "codex"
+    # All muted falls back to first enabled provider.
+    assert _run_js_fn("highestPressureProviderKey", providers, ["claude", "codex"], ["claude", "codex"]) == "claude"
+
+
+def test_any_needs_attention_and_any_status_bad():
+    providers = {
+        "claude": {"status": "ok", "limits": [{"label": "Session", "percent": 50}]},
+        "codex": {"status": "ok", "limits": [{"label": "Session", "percent": 92}]},
+        "gemini": {"status": "unauthorized", "limits": []},
+        "grok": {"status": "timeout", "limits": []},
+    }
+    assert _run_js_fn("anyNeedsAttention", providers, ["claude", "codex"], []) is True
+    assert _run_js_fn("anyNeedsAttention", providers, ["claude", "codex"], ["codex"]) is False
+    assert _run_js_fn("anyNeedsAttention", providers, ["claude", "gemini"], []) is True
+    assert _run_js_fn("anyNeedsAttention", providers, ["claude", "grok"], []) is False
+    assert _run_js_fn("anyStatusBad", providers, ["claude", "grok"], []) is True
+    assert _run_js_fn("anyStatusBad", providers, ["claude", "grok"], ["grok"]) is False
+    assert _run_js_fn("anyStatusBad", providers, ["claude", "codex"], []) is False
+
+
+def test_all_tab_ignores_never_worked_providers():
+    providers = {
+        "claude": {"status": "ok", "limits": [{"label": "Session", "percent": 50}]},
+        "gemini": {"status": "unauthorized", "limits": []},
+    }
+    assert _run_js_fn("anyNeedsAttention", providers, ["claude", "gemini"], [], False, ["gemini"]) is False
+    assert _run_js_fn("anyStatusBad", providers, ["claude", "gemini"], [], ["gemini"]) is False

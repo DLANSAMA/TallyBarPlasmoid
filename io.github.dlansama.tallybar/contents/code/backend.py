@@ -297,11 +297,11 @@ def _is_active_provider(provider: Any) -> bool:
 
 
 def _enabled_providers(config: dict[str, Any], providers: dict[str, Any] | None = None) -> list[str]:
-    """The enabled provider tabs, in canonical order.
+    """The enabled provider tabs, in the user's saved order.
 
     A saved ``providers`` list is the enabled set as of the catalog it was saved under
     (``providerCatalog``; absent = the five pre-catalog keys). A provider that catalog did
-    not know is NEW, not switched off, so it is enabled; one the catalog knew and the list
+    not know is NEW, not switched off, so it is appended; one the catalog knew and the list
     omits stays off. Without a saved list, auto-detect active providers (live reading or
     local costSummary) when ``providers`` is supplied, falling back to every provider
     when none are active."""
@@ -315,17 +315,29 @@ def _enabled_providers(config: dict[str, Any], providers: dict[str, Any] | None 
     catalog = config.get("providerCatalog")
     if not isinstance(catalog, list):
         catalog = list(_LEGACY_PROVIDER_CATALOG)
+    known = set(PROVIDER_ORDER)
+    seen: set[str] = set()
+    enabled: list[str] = []
     # Grok Bot was its own tab before all Grok usage shared one limit; keeping it on keeps Grok on.
-    if "grokbot" in saved and "grok" not in saved:
-        saved = [*saved, "grok"]
-    enabled = [p for p in PROVIDER_ORDER if p in saved or p not in catalog]
+    for raw in saved:
+        p = "grok" if raw == "grokbot" else raw
+        if isinstance(p, str) and p in known and p not in seen:
+            seen.add(p)
+            enabled.append(p)
+    for p in PROVIDER_ORDER:
+        if p not in catalog and p not in seen:
+            seen.add(p)
+            enabled.append(p)
     return enabled or list(PROVIDER_ORDER)
 
 
 def _effective_default_provider(config: dict[str, Any], enabled: list[str]) -> str:
     """The tab the widget opens on: the saved choice, or the first enabled tab when the saved
-    one is hidden. The stored value is untouched, so re-enabling its provider restores it."""
+    one is hidden (or 'all' when fewer than two providers are enabled). The stored value is
+    untouched, so re-enabling providers restores it."""
     saved = config.get("defaultProvider")
+    if saved == "all":
+        return "all" if len(enabled) >= 2 else enabled[0]
     if saved not in PROVIDER_ORDER:
         return ""
     return saved if saved in enabled else enabled[0]
@@ -1078,8 +1090,14 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
             if "providers" in updates:
                 raw = updates["providers"]
                 if isinstance(raw, list):
-                    # Canonical order, unknowns/dupes dropped; non-empty (else no tabs).
-                    chosen = [p for p in PROVIDER_ORDER if p in raw]
+                    # Preserve user order, unknowns/dupes dropped; non-empty (else no tabs).
+                    known = set(PROVIDER_ORDER)
+                    seen: set[str] = set()
+                    chosen: list[str] = []
+                    for p in raw:
+                        if isinstance(p, str) and p in known and p not in seen:
+                            seen.add(p)
+                            chosen.append(p)
                     if chosen:
                         config["providers"] = chosen
             if "mutedProviders" in updates:
@@ -1087,9 +1105,9 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
                 if isinstance(raw, list):
                     config["mutedProviders"] = [p for p in PROVIDER_ORDER if p in raw]
             if "defaultProvider" in updates:
-                # "" clears it (the widget then opens on Claude).
+                # "" clears it (the widget then opens on Claude); "all" opens on the merged overview.
                 key = updates["defaultProvider"]
-                if key == "" or key in PROVIDER_ORDER:
+                if key == "" or key == "all" or key in PROVIDER_ORDER:
                     config["defaultProvider"] = key
             if "claudeSignInFallback" in updates:
                 config["claudeSignInFallback"] = updates["claudeSignInFallback"] is True

@@ -21,6 +21,8 @@ Notable changes to TallyBar. Format follows
 - Warning pulse animations on the panel icon and usage bars now stop automatically when
   KDE Plasma disables animations (`Kirigami.Units.longDuration === 0`), and a new
   **Warning pulse animation** toggle in Settings lets you pause or resume pulsing at any time.
+- A merged **All** overview tab (shown first whenever two or more providers are enabled) displays one compact row per enabled provider in your custom order, with provider-accent bars, pace ticks, live reset countdowns, and status cues. Clicking or pressing Enter on a row opens that provider's tab. When **All** is active, the panel indicator tracks the highest-pressure non-muted provider, Plasma attention watches all enabled non-muted providers, and the hover tooltip lists every enabled provider.
+- Custom provider tab order is now preserved across restarts and config saves, with keyboard-accessible Move left/right controls under **SHOW PROVIDERS** and an **All** option under **OPENS ON** in Settings.
 - A new **Quota display** setting (**Used** / **Remaining**) switches usage cards, provider
   tab preview bars, panel bars/pace text, and tooltips between consumed usage (`% used`) and
   remaining capacity (`% left`), inverting bar fills and pace markers while keeping warning

@@ -354,6 +354,25 @@ def test_cost_section_collapses_hidden_week_line_spacing():
     assert "anchors.topMargin: (costSection.hasBreakdown ? 89 : 69) - (weekText.visible ? 0 : 21)" in src
 
 
+def test_overview_provider_row_uses_provider_accent_and_emits_provider_requested():
+    row = (UI / "components" / "OverviewProviderRow.qml").read_text(encoding="utf-8")
+    assert "root.tabAccentColor(row.providerKey)" in row
+    assert "root.providerRequested(row.providerKey)" in row
+    assert "root.overviewRowHeight" in row
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "readonly property int overviewRowHeight:" in full
+    assert "count * root.overviewRowHeight + (count - 1) * 8" in full
+
+
+def test_settings_has_reorder_controls_and_all_opens_on_chip():
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert "root.moveProvider(" in settings
+    assert 'i18n("Move %1 left"' in settings
+    assert 'i18n("Move %1 right"' in settings
+    assert '["all"].concat(' in settings
+    assert 'i18n("Open on All")' in settings
+
+
 def test_accessible_text_field_and_budget_field_semantics():
     field = (UI / "components" / "AccessibleTextField.qml").read_text(encoding="utf-8")
     assert "Accessible.role: Accessible.EditableText" in field

@@ -221,11 +221,11 @@ def test_update_config_values_whitelist_and_validate(tmp_path, monkeypatch):
     out_used = backend.update_config_values({"usageDisplayMode": "used"})
     assert out_used["usageDisplayMode"] == "used"
 
-    # providers: canonical order, unknowns dropped, empty list ignored (never 0 tabs).
+    # providers: user order preserved, unknowns dropped, empty list ignored (never 0 tabs).
     out3 = backend.update_config_values({"providers": ["claude", "codex", "bogus"]})
-    assert out3["providers"] == ["codex", "claude"]
+    assert out3["providers"] == ["claude", "codex"]
     out4 = backend.update_config_values({"providers": []})
-    assert out4["providers"] == ["codex", "claude"]
+    assert out4["providers"] == ["claude", "codex"]
 
     # public_config surfaces the new keys with defaults when absent.
     pub = backend.public_config({})
