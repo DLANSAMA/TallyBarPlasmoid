@@ -542,7 +542,7 @@ def _status_notification(pkey: str, plabel: str, status: str, provider: dict[str
     else:  # api-error
         title = f"{plabel}: usage error"
         body = msg or f"Couldn't load {plabel} usage."
-    return {
+    notif: dict[str, Any] = {
         "kind": "status",
         "provider": pkey,
         "providerLabel": plabel,
@@ -553,6 +553,10 @@ def _status_notification(pkey: str, plabel: str, status: str, provider: dict[str
         "title": title,
         "body": body,
     }
+    message_key = str(provider.get("messageKey") or "").strip()
+    if message_key:
+        notif["messageKey"] = message_key
+    return notif
 
 
 def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
@@ -691,7 +695,7 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                     if not enabled:
                         continue  # state still tracks the crossing
                     at_limit = top >= 100
-                    notifications.append({
+                    notif_item: dict[str, Any] = {
                         "kind": "usage-threshold",
                         "provider": pkey,
                         "providerLabel": plabel,
@@ -702,7 +706,11 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                         "title": f"{plabel}: {label} {'limit reached' if at_limit else f'{top}% used'}",
                         "body": (f"{label} is at {pct:.0f}% — limit reached." if at_limit
                                  else f"{label} usage has passed {top}% ({pct:.0f}%)."),
-                    })
+                    }
+                    label_key = str(limit.get("labelKey") or "").strip()
+                    if label_key:
+                        notif_item["labelKey"] = label_key
+                    notifications.append(notif_item)
             # Monthly-budget crossings: total month-to-date spend vs the user's optional budget.
             # Shares the same armed-set + de-dup as the usage crossings above — its keys are
             # namespaced "budget|all|<pct>", disjoint from the "<provider>|<label>|<pct>" usage

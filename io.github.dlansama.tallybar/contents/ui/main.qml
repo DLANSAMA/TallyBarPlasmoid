@@ -391,7 +391,113 @@ PlasmoidItem {
         return i18n("%1d ago", age.n);
     }
 
+    function localizedLimitLabel(limitOrKey, fallbackLabel) {
+        const key = UIHelpers.canonicalLabelKey(limitOrKey, fallbackLabel);
+        switch (key) {
+        case "session": return i18n("Session");
+        case "weekly": return i18n("Weekly");
+        case "plan": return i18n("Plan");
+        case "credits": return i18n("Credits");
+        case "on-demand": return i18n("On-demand");
+        default:
+            if (limitOrKey && typeof limitOrKey === "object")
+                return String(limitOrKey.label || "").trim();
+            return String(fallbackLabel !== undefined ? fallbackLabel : (limitOrKey || "")).trim();
+        }
+    }
+
+    function localizedStatusKey(providerKey, messageKey, plabel) {
+        const key = String(messageKey || "").trim();
+        if (key.length === 0)
+            return "";
+        const label = String(plabel || UIHelpers.tabLabel(providerKey));
+        switch (key) {
+        case "no-usage-data":
+            return i18n("No usage data");
+        case "missing-cookies":
+            return i18n("No matching browser cookies");
+        case "timeout":
+            return i18n("%1 request timed out", label);
+        case "unreachable":
+            return i18n("Couldn't reach %1", label);
+        case "unauthorized":
+            return i18n("%1 session expired — sign in to %2 in your browser", label, UIHelpers.providerLoginSite(providerKey));
+        case "google-signed-out":
+            return i18n("Google session signed out — sign in to %1 in your browser", UIHelpers.providerLoginSite(providerKey));
+        case "service-unavailable":
+            return i18n("%1 usage service is temporarily unavailable", label);
+        case "page-empty":
+            return i18n("Couldn't read %1 usage from the page", label);
+        case "parse-error":
+            return i18n("Couldn't read %1 usage response", label);
+        case "no-usage-limits":
+            return i18n("%1 didn't return any usage limits", label);
+        case "request-rejected":
+            return i18n("%1 usage service rejected the request", label);
+        case "wallet-locked":
+            return i18n("KWallet is locked — unlock it to read the Grok Bot sign-in");
+        case "wallet-state-unknown":
+            return i18n("KWallet couldn't be checked, so the Grok Bot sign-in is unreadable");
+        case "grok-bot-not-signed-in":
+            return i18n("Open Grok Bot and sign in to see its weekly usage");
+        case "grok-bot-sign-in-again":
+            return i18n("Grok Bot rejected its saved sign-in — open Grok Bot and sign in again");
+        case "grok-bot-undecryptable":
+            return i18n("Couldn't decrypt the Grok Bot sign-in");
+        case "grok-bot-store-error":
+            return i18n("Couldn't read Grok Bot's sign-in store");
+        case "grok-bot-pooled-allowance":
+            return i18n("This account uses your team's pooled Grok Bot allowance");
+        case "grok-bot-no-weekly":
+            return i18n("Grok Bot reported no weekly usage figure for this account");
+        default:
+            return "";
+        }
+    }
+
+    function providerStatusText(providerKey, p) {
+        if (!p)
+            return i18n("No usage data");
+        const keyMsg = root.localizedStatusKey(providerKey, p.messageKey, p.label);
+        if (keyMsg.length > 0)
+            return keyMsg;
+        const s = String(p.status || "");
+        switch (s) {
+        case "missing-cookies":
+        case "unauthorized":
+        case "missing-oauth":
+        case "oauth-expired":
+        case "oauth-unavailable":
+            return i18n("Sign-in needed");
+        case "wallet-locked":
+        case "wallet-state-unknown":
+            return i18n("KWallet locked");
+        case "missing-dependency":
+            return i18n("PyGObject missing");
+        case "cookie-decrypt-failed":
+            return i18n("Cookie error");
+        case "not-running":
+        case "no-port":
+            return i18n("Not running");
+        case "missing-cli":
+            return i18n("Not installed");
+        case "timeout":
+            return i18n("Timed out");
+        case "api-error":
+        case "error":
+        case "partial":
+            return i18n("Unavailable");
+        case "api-empty":
+        case "idle":
+            return i18n("No usage data");
+        default:
+            return String(p.message || "") || s || i18n("No usage data");
+        }
+    }
+
     function formatResetText(limit) {
+        if (limit && String(limit.resetKey || "") === "monthly-credit-pool")
+            return i18n("Monthly credit pool");
         const p = UIHelpers.resetParts(limit, Date.now());
         if (p.kind === "due")
             return i18n("Reset due");
@@ -401,6 +507,8 @@ PlasmoidItem {
             return i18n("Resets in %1h %2m", p.hours, p.minutes);
         if (p.kind === "m")
             return i18n("Resets in %1m", p.minutes);
+        if (p.kind === "raw" && p.text.trim() === "Monthly credit pool")
+            return i18n("Monthly credit pool");
         return p.text;
     }
 
@@ -422,7 +530,7 @@ PlasmoidItem {
                 const p = root.providerData(key);
                 const primary = UIHelpers.providerPrimaryLimit(p);
                 if (!primary) {
-                    lines.push((p.label || key) + ": " + (p.message || p.status || i18n("No usage data")));
+                    lines.push((p.label || key) + ": " + root.providerStatusText(key, p));
                     continue;
                 }
                 const pct = Math.max(0, Math.min(100, Number(primary.percent || 0)));
@@ -445,7 +553,7 @@ PlasmoidItem {
             return i18n("Refreshing %1 usage", provider.label);
 
         if (limits.length === 0)
-            return provider.label + ": " + (provider.message || provider.status || i18n("No usage data"));
+            return provider.label + ": " + root.providerStatusText(root.selectedProvider, provider);
 
         // One line per usage window — "<label> <pct>% · <reset>" — so the tooltip
         // shows the pace/reset breakdown for the selected provider without opening the popup.
@@ -454,7 +562,7 @@ PlasmoidItem {
         for (let i = 0; i < limits.length; ++i) {
             const limit = limits[i];
             const pct = Math.max(0, Math.min(100, Number(limit.percent || 0)));
-            const label = String(limit.label || "").trim();
+            const label = root.localizedLimitLabel(limit);
             const metric = limit.idle
                 ? i18n("Not started")
                 : (showRemaining
@@ -814,13 +922,13 @@ PlasmoidItem {
             return null;
         const kind = String(n.kind || "");
         const plabel = String(n.providerLabel || "");
-        const label = String(n.label || "");
+        const label = root.localizedLimitLabel(n.labelKey, n.label);
         const pct = UIHelpers.displayPercent(n.percent);
         const threshold = Math.round(Number(n.threshold || 0));
 
         if (kind === "status") {
             const status = String(n.status || "");
-            const msg = String(n.message || "").trim();
+            const keyMsg = root.localizedStatusKey(String(n.provider || ""), n.messageKey, plabel);
             if (status === "wallet-locked")
                 return {
                     "title": i18n("%1: KWallet locked", plabel),
@@ -839,7 +947,7 @@ PlasmoidItem {
             if (status === "unauthorized")
                 return {
                     "title": i18n("%1: sign-in needed", plabel),
-                    "body": msg.length > 0 ? msg : i18n("%1 rejected the saved session — sign in again to restore usage.", plabel)
+                    "body": keyMsg.length > 0 ? keyMsg : i18n("%1 rejected the saved session — sign in again to restore usage.", plabel)
                 };
             if (status === "timeout")
                 return {
@@ -848,7 +956,7 @@ PlasmoidItem {
                 };
             return {
                 "title": i18n("%1: usage error", plabel),
-                "body": msg.length > 0 ? msg : i18n("Couldn't load %1 usage.", plabel)
+                "body": keyMsg.length > 0 ? keyMsg : i18n("Couldn't load %1 usage.", plabel)
             };
         }
         if (kind === "weekly-threshold") {
