@@ -376,7 +376,6 @@ ColumnLayout {
                         anchors.fill: parent
                         busy: quickAction.isBusy
                         hoverEnabled: true
-                        stepWithArrows: false
                         focusOnPress: false
                         keyboardOnlyRing: true
                         onActivated: root.triggerAction(quickAction.action, quickActionMouse.lastActivatedByKeyboard)

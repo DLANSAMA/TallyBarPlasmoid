@@ -1582,7 +1582,16 @@ def update_cost_archive(summaries: dict[str, Any] | None,
         # thereafter for that month (a mid-month install never becomes "complete").
         if not months or (isinstance(existing, dict) and existing.get("partial")):
             target["partial"] = True
-        if existing == target and archive.get("version") == COST_ARCHIVE_VERSION:
+        # Seal completed, non-partial past months once recorded after month rollover so
+        # read-only historical queries can trust them without re-scanning parse caches.
+        sealed_changed = False
+        for past_key, past_rec in months.items():
+            if (isinstance(past_key, str) and len(past_key) == 7 and past_key < month_key
+                    and isinstance(past_rec, dict) and not past_rec.get("partial")
+                    and not past_rec.get("sealed")):
+                past_rec["sealed"] = True
+                sealed_changed = True
+        if existing == target and archive.get("version") == COST_ARCHIVE_VERSION and not sealed_changed:
             return
         archive["version"] = COST_ARCHIVE_VERSION
         months[month_key] = target
