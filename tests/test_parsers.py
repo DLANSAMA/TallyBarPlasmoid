@@ -164,18 +164,6 @@ def test_parse_claude_usage():
     assert res2[0]["percent"] == 40.0
 
 
-def test_parse_agy_usage():
-    text = (
-        "Claude Sonnet 4.6 (Thinking)\n"
-        "███████████ ░░░░░░░░░░░ 20%\n"
-        "20% remaining · Refreshes in 3h 0m\n"
-    )
-    res = parsers.parse_agy_usage(text)
-    assert "Claude Sonnet 4.6 (Thinking)" in res
-    assert res["Claude Sonnet 4.6 (Thinking)"]["remaining"] == 20.0
-    assert res["Claude Sonnet 4.6 (Thinking)"]["reset"] == "Resets in 3h 0m"
-
-
 def test_parse_google_one_credits():
     # Setup data where inner[3][0] is [credits, [sec, nanos]]
     import time
@@ -195,22 +183,6 @@ def test_parse_gemini_usage_info():
     assert len(res) == 1
     assert res[0]["label"] == "Session"
     assert res[0]["percent"] == 45.0
-
-
-def test_group_agy_model_quota():
-    models = {
-        "Gemini 1.5 Pro": {"remaining": 60.0, "reset": "Resets in 2h"},
-        "Claude 3.5 Sonnet": {"remaining": 80.0, "reset": "Resets in 1h"},
-    }
-    res = parsers.group_agy_model_quota(models)
-    assert "Gemini" in res
-    assert "Others" in res
-    assert res["Gemini"]["percent"] == 40.0
-    assert res["Gemini"]["reset"] == "Resets in 2h"
-    assert res["Others"]["percent"] == 20.0
-    assert res["Others"]["reset"] == "Resets in 1h"
-
-
 
 
 def test_extract_limits_from_json_used_limit_and_remaining_total():

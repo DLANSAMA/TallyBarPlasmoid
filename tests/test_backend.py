@@ -1201,6 +1201,8 @@ async def test_build_snapshot_cost_only_skips_non_cost_fetches(monkeypatch):
         "run_gemini_web",
         "run_grok_local",
         "run_grok_bot",
+        "run_copilot_api",
+        "run_cursor_api",
         "run_google_one_credits",
         "load_claude_statusline",
         "enrich_ui_formatting",
@@ -1228,7 +1230,7 @@ async def test_build_snapshot_cost_only_skips_non_cost_fetches(monkeypatch):
     args = argparse.Namespace(cost=True, timeout=2.0, no_network=False, background=False)
     snap = await backend.build_snapshot(args)
 
-    assert set(snap["providers"]) == {"antigravity", "gemini", "codex", "claude", "grok"}
+    assert set(snap["providers"]) == set(backend.PROVIDER_ORDER)
     assert "grokbot" not in snap["providers"]
     for name, expected in summaries.items():
         assert snap["providers"][name]["costSummary"] == expected
@@ -1953,7 +1955,9 @@ def test_public_config_pre_catalog_list_gains_a_provider_added_since_but_keeps_r
     monkeypatch.setattr(backend, "PROVIDER_ORDER", (*backend.PROVIDER_ORDER, "newprov"))
     # Saved before the catalog existed, with Grok switched off by the user.
     old = {"providers": ["codex", "claude", "gemini", "antigravity"]}
-    assert backend.public_config(old)["providers"] == ["codex", "claude", "gemini", "antigravity", "newprov"]
+    assert backend.public_config(old)["providers"] == [
+        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "newprov",
+    ]
 
 
 def test_public_config_respects_a_provider_turned_off_after_the_catalog_knew_it():
@@ -1979,7 +1983,9 @@ def test_update_config_values_settles_the_old_list_before_stamping_the_catalog(t
     # An unrelated save must not turn a provider added since (absent from the old list) into "off".
     out = backend.update_config_values({"notificationsEnabled": False})
     assert out["providerCatalog"] == list(backend.PROVIDER_ORDER)
-    assert out["providers"] == ["codex", "claude", "gemini", "antigravity", "newprov"]
+    assert out["providers"] == [
+        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "newprov",
+    ]
     # Now the user turns it off: it stays off.
     out = backend.update_config_values({"providers": ["codex", "claude", "gemini", "antigravity"]})
     assert backend.public_config(out)["providers"] == ["codex", "claude", "gemini", "antigravity"]
@@ -2471,6 +2477,117 @@ async def test_snapshot_reports_old_cache_after_the_cost_scan_loaded_it():
     pricing_data.invalidate_cache()
 
 
+def test_cookie_sources_round_trip_and_ignores_invalid_keys(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "CONFIG_PATH", tmp_path / "config.json")
+    assert backend.public_config({})["cookieSources"] == {
+        "claude": "auto",
+        "gemini": "auto",
+        "codex": "auto",
+    }
+
+    saved = backend.update_config_values({
+        "cookieSources": {
+            "claude": {"browser": "Chrome", "profile": "Profile 1"},
+            "gemini": {"browser": "Zen", "profile": "abc.default"},
+            "antigravity": {"browser": "Chrome", "profile": "Default"},  # invalid provider key
+            "codex": {"browser": "", "profile": "Default"},              # empty browser ignored
+        }
+    })
+    pub = backend.public_config(saved)
+    assert pub["cookieSources"] == {
+        "claude": {"browser": "Chrome", "profile": "Profile 1"},
+        "gemini": {"browser": "Zen", "profile": "abc.default"},
+        "codex": "auto",
+    }
+
+    # Partial update preserves other providers and can reset one back to "auto".
+    saved2 = backend.update_config_values({
+        "cookieSources": {
+            "claude": "auto",
+            "codex": {"browser": "Vivaldi", "profile": "Default"},
+        }
+    })
+    pub2 = backend.public_config(saved2)
+    assert pub2["cookieSources"] == {
+        "claude": "auto",
+        "gemini": {"browser": "Zen", "profile": "abc.default"},
+        "codex": {"browser": "Vivaldi", "profile": "Default"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_routes_google_one_via_gemini_pin_and_skips_unpinned():
+    args = MagicMock()
+    args.no_network = False
+    args.background = True
+    args.timeout = 1.0
+    args.cost = False
+    args.provider = None
+
+    cfg = {
+        "providers": ["claude", "gemini", "codex", "antigravity"],
+        "cookieSources": {
+            "claude": {"browser": "Chrome", "profile": "Profile 1"},
+            "gemini": {"browser": "Zen", "profile": "zen.default"},
+            "codex": {"browser": "Vivaldi", "profile": "Default"},
+        },
+    }
+
+    seen_only_stores = []
+    seen_pins = {}
+
+    async def fake_collect(timeout, background=False, only_stores=None):
+        seen_only_stores.append(only_stores)
+        return [], {"kwallet": {"status": "ok"}, "stores": [], "availableStores": []}
+
+    async def fake_claude(cookies, timeout, prev=None, pinned_store=None):
+        seen_pins["claude"] = pinned_store
+        return {"label": "Claude", "status": "ok", "source": "browser-api", "limits": []}
+
+    def fake_gemini(cookies, timeout, pinned_store=None):
+        seen_pins["gemini"] = pinned_store
+        return {"label": "Gemini", "status": "ok", "source": "gemini-web", "limits": []}
+
+    def fake_google_one(cookies, timeout, pinned_store=None):
+        seen_pins["google_one"] = pinned_store
+        return {"status": "ok", "creditBalance": None}
+
+    async def fake_codex_rpc(timeout):
+        return {"label": "Codex", "status": "not-running", "source": "json-rpc", "limits": []}
+
+    async def fake_codex_cookie(cookies, timeout, pinned_store=None):
+        seen_pins["codex"] = pinned_store
+        return {"label": "Codex", "status": "ok", "source": "browser-api", "limits": []}
+
+    with patch("backend.load_config", return_value=cfg), \
+         patch("backend.load_snapshot", return_value=None), \
+         patch("backend.collect_browser_sessions", side_effect=fake_collect), \
+         patch("backend.run_claude_api", side_effect=fake_claude), \
+         patch("backend.run_gemini_web", side_effect=fake_gemini), \
+         patch("backend.run_google_one_credits", side_effect=fake_google_one), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex_rpc), \
+         patch("backend.run_openai_cookie_api", side_effect=fake_codex_cookie), \
+         patch("backend.run_antigravity_local", return_value={"label": "Antigravity", "status": "ok", "limits": []}), \
+         patch("backend.run_antigravity_remote", return_value={"label": "Antigravity", "status": "ok", "limits": []}), \
+         patch("backend.run_grok_local", return_value={"label": "Grok", "status": "ok", "limits": []}), \
+         patch("backend.run_grok_bot", return_value={"label": "Grok Bot", "status": "ok", "limits": []}), \
+         patch("backend.compute_local_cost_summaries", return_value={}):
+        snap = await backend.build_snapshot(args)
+
+    assert seen_only_stores == [{
+        ("Chrome", "Profile 1"),
+        ("Zen", "zen.default"),
+        ("Vivaldi", "Default"),
+    }]
+    assert seen_pins == {
+        "claude": ("Chrome", "Profile 1"),
+        "gemini": ("Zen", "zen.default"),
+        "google_one": ("Zen", "zen.default"),
+        "codex": ("Vivaldi", "Default"),
+    }
+    assert snap["config"]["cookieSources"] == cfg["cookieSources"]
+
+
 # ---------------------------------------------------------------------------
 # Per-provider refresh (--provider) and hidden-provider skipping
 # ---------------------------------------------------------------------------
@@ -2789,6 +2906,8 @@ async def test_non_cookie_providers_start_before_cookies_resolve():
         "_run_grok",
         "run_antigravity_remote",
         "_run_grok_bot",
+        "run_copilot_api",
+        "run_cursor_api",
         "refresh_pricing",
     }
 
@@ -2894,13 +3013,21 @@ async def test_cookie_timeout_isolates_non_cookie_providers():
 
     assert snap["diagnostics"]["browser"]["status"] == "timeout"
     assert set(non_cookie_done_at) == {
-        "run_antigravity_local", "run_antigravity_remote", "_run_grok", "_run_grok_bot", "run_codex_rpc",
+        "run_antigravity_local",
+        "run_antigravity_remote",
+        "_run_grok",
+        "_run_grok_bot",
+        "run_copilot_api",
+        "run_cursor_api",
+        "run_codex_rpc",
     }
     for name, elapsed in non_cookie_done_at.items():
         assert elapsed < args.timeout, f"{name} waited {elapsed:.3f}s (expected < {args.timeout}s)"
     assert snap["providers"]["antigravity"]["status"] == "ok"
     assert snap["providers"]["codex"]["status"] == "ok"
     assert snap["providers"]["grok"]["status"] == "ok"
+    assert snap["providers"]["copilot"]["status"] == "ok"
+    assert snap["providers"]["cursor"]["status"] == "ok"
     assert received_cookies == {"gemini": [], "claude": [], "google_one": []}
     assert snap["providers"]["gemini"]["status"] == "timeout"
     assert snap["providers"]["claude"]["status"] == "timeout"
@@ -3056,7 +3183,6 @@ async def test_branch_base_exception_propagates_while_exception_leaves_record():
     if isinstance(exc_info.value, BaseExceptionGroup):
         _, rest = exc_info.value.split(_StopSignal)
         assert rest is None
-
 
 # --- Ageing from the entry's own fetchedAt, and the save gate over fetched providers ---
 
