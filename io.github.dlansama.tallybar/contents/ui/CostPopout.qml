@@ -354,6 +354,164 @@ PlasmaCore.PopupPlasmaWindow {
 
                 }
 
+                // Period navigation (Previous / Current / Next) and Copy CSV controls,
+                // mirrored deterministically in FullRepresentation.drawerHeightFor().
+                RowLayout {
+                    id: periodControlRow
+
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root.costPeriodControlHeight
+                    spacing: 6
+
+                    Rectangle {
+                        id: prevPeriodButton
+
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        color: prevPeriodMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.14)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.88)
+                            font.family: root.uiFont
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            text: "‹"
+                        }
+
+                        ActivateArea {
+                            id: prevPeriodMouse
+
+                            anchors.fill: parent
+                            ringRadius: 6
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Previous period")
+                            Accessible.description: i18n("View the previous day, week, or month")
+                            onActivated: root.stepCostPeriod(-1)
+                        }
+                    }
+
+                    Rectangle {
+                        id: currentPeriodButton
+
+                        Layout.preferredWidth: Math.max(54, Math.ceil(currentPeriodLabel.implicitWidth) + 14)
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        opacity: root.isViewingHistory() ? 1.0 : 0.45
+                        color: currentPeriodMouse.containsMouse && root.isViewingHistory()
+                            ? Qt.rgba(1, 1, 1, 0.14)
+                            : Qt.rgba(1, 1, 1, 0.06)
+                        border.width: 1
+                        border.color: root.isViewingHistory() ? Qt.rgba(1, 1, 1, 0.2) : Qt.rgba(1, 1, 1, 0.1)
+
+                        Text {
+                            id: currentPeriodLabel
+
+                            anchors.centerIn: parent
+                            color: root.isViewingHistory() ? root.primaryTextColor(0.92) : root.mutedTextColor(0.7)
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            text: i18n("Current")
+                        }
+
+                        ActivateArea {
+                            id: currentPeriodMouse
+
+                            anchors.fill: parent
+                            ringRadius: 6
+                            enabled: root.isViewingHistory()
+                            hoverEnabled: true
+                            cursorShape: root.isViewingHistory() ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Current period")
+                            Accessible.description: i18n("Return to the current day, week, or month")
+                            onActivated: root.resetCostPeriod()
+                        }
+                    }
+
+                    Rectangle {
+                        id: nextPeriodButton
+
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        opacity: root.isViewingHistory() ? 1.0 : 0.45
+                        color: nextPeriodMouse.containsMouse && root.isViewingHistory()
+                            ? Qt.rgba(1, 1, 1, 0.14)
+                            : Qt.rgba(1, 1, 1, 0.06)
+                        border.width: 1
+                        border.color: root.isViewingHistory() ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.08)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: root.isViewingHistory() ? root.primaryTextColor(0.88) : root.mutedTextColor(0.6)
+                            font.family: root.uiFont
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            text: "›"
+                        }
+
+                        ActivateArea {
+                            id: nextPeriodMouse
+
+                            anchors.fill: parent
+                            ringRadius: 6
+                            enabled: root.isViewingHistory()
+                            hoverEnabled: true
+                            cursorShape: root.isViewingHistory() ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Next period")
+                            Accessible.description: i18n("View the next day, week, or month")
+                            onActivated: root.stepCostPeriod(1)
+                        }
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                    }
+
+                    Rectangle {
+                        id: copyCsvButton
+
+                        Layout.preferredWidth: Math.max(66, Math.ceil(copyCsvLabel.implicitWidth) + 14)
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        color: copyCsvMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.14)
+
+                        Text {
+                            id: copyCsvLabel
+
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.88)
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            text: i18n("Copy CSV")
+                        }
+
+                        ActivateArea {
+                            id: copyCsvMouse
+
+                            anchors.fill: parent
+                            ringRadius: 6
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Copy CSV")
+                            Accessible.description: i18n("Copy the displayed period usage as CSV")
+                            onActivated: tokenCard.copyBucketText(root.costCsvForCurrentPeriod())
+                        }
+                    }
+                }
+
                 Item {
                     id: chartArea
 
@@ -433,6 +591,14 @@ PlasmaCore.PopupPlasmaWindow {
                             chartArea.selectedHourIndex = chartArea.defaultHourIndex();
                         }
                         function onSelectedProviderChanged() {
+                            chartArea.clearTip();
+                            chartArea.selectedHourIndex = chartArea.defaultHourIndex();
+                        }
+                        function onCostHistoryDateChanged() {
+                            chartArea.clearTip();
+                            chartArea.selectedHourIndex = chartArea.defaultHourIndex();
+                        }
+                        function onCostHistoryDataChanged() {
                             chartArea.clearTip();
                             chartArea.selectedHourIndex = chartArea.defaultHourIndex();
                         }
@@ -924,6 +1090,10 @@ epsilon: 0.01
                                         readonly property var bucket: chartArea.monthHistory[index] || ({})
                                         readonly property string baseTip: index < chartArea.monthHistory.length ? root.monthCellTooltipText(bucket) : ""
                                         readonly property bool isToday: root.monthCellIsToday(bucket)
+                                        // Hover lift: brighten the in-month cell a touch so it reads
+                                        // as clickable. Out-of-month padding cells stay at 0 opacity
+                                        // (transparent colour) — the bump can't reveal them.
+                                        readonly property real fillOpacity: Math.min(1, root.monthCellOpacity(bucket, chartArea.monthMaxTokens) + (monthCellMouse.containsMouse && monthCell.bucket.inMonth === true ? 0.12 : 0))
                                         onBaseTipChanged: {
                                             if (chartArea.hoverKey === monthCellMouse.tipKey() || chartArea.focusKey === monthCellMouse.tipKey())
                                                 monthCellMouse.updateTipContent();
@@ -936,16 +1106,13 @@ epsilon: 0.01
                                             anchors.fill: parent
                                             radius: 3
                                             color: root.monthCellColor(monthCell.bucket)
-                                            // Hover lift: brighten the in-month cell a touch so it reads
-                                            // as clickable. Out-of-month padding cells stay at 0 opacity
-                                            // (transparent colour) — the bump can't reveal them.
-                                            opacity: Math.min(1, root.monthCellOpacity(bucket, chartArea.monthMaxTokens) + (monthCellMouse.containsMouse && monthCell.bucket.inMonth === true ? 0.12 : 0))
+                                            opacity: monthCell.fillOpacity
                                         }
 
                                         Text {
                                             anchors.centerIn: parent
                                             visible: monthCell.bucket.inMonth === true
-                                            color: root.monthCellTextColor(monthCell.bucket)
+                                            color: root.monthCellTextColor(monthCell.bucket, monthCell.fillOpacity)
                                             font.family: root.uiFont
                                             font.pixelSize: 10
                                             font.weight: monthCell.isToday ? Font.Medium : Font.Normal
@@ -1568,7 +1735,7 @@ epsilon: 0.01
                 NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
             }
 
-            Text {
+            AccessibleAlertText {
                 id: copiedLabel
 
                 anchors.centerIn: parent
@@ -1577,6 +1744,7 @@ epsilon: 0.01
                 font.pixelSize: 11
                 font.weight: Font.Medium
                 text: i18n("Copied")
+                active: tokenCard.copiedVisible
             }
         }
 
