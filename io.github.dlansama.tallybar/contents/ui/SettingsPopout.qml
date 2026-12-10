@@ -464,7 +464,7 @@ PlasmaCore.PopupPlasmaWindow {
                 text: i18n("SHOW PROVIDERS")
             }
 
-            Row {
+            Flow {
                 Layout.fillWidth: true
                 spacing: 6
 
@@ -475,9 +475,8 @@ PlasmaCore.PopupPlasmaWindow {
                         id: provChip
                         required property var modelData
 
-                        // Share the row with the Row's real gaps (spacing 6 × n-1), so an
-                        // added provider doesn't push the last chip past the card edge.
-                        width: (root.settingsWidth - 28 - 6 * (root.allProviderKeys.length - 1)) / root.allProviderKeys.length
+                        // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
+                        width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
                         label: root.providerShortLabel(modelData)
                         selected: root.providerEnabled(modelData)
@@ -545,9 +544,9 @@ PlasmaCore.PopupPlasmaWindow {
                 text: i18n("OPENS ON")
             }
 
-            Row {
+            Flow {
                 Layout.fillWidth: true
-                spacing: 4
+                spacing: 6
 
                 Repeater {
                     model: ["all"].concat(root.orderedProviderKeys())
@@ -556,9 +555,8 @@ PlasmaCore.PopupPlasmaWindow {
                         id: openChip
                         required property var modelData
 
-                        readonly property int chipCount: root.allProviderKeys.length + 1
-
-                        width: (root.settingsWidth - 28 - 4 * (chipCount - 1)) / chipCount
+                        // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
+                        width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
                         labelPixelSize: 10
                         elideLabel: true
@@ -581,7 +579,7 @@ PlasmaCore.PopupPlasmaWindow {
                 text: i18n("MUTE ALERTS")
             }
 
-            Row {
+            Flow {
                 Layout.fillWidth: true
                 spacing: 6
 
@@ -591,9 +589,8 @@ PlasmaCore.PopupPlasmaWindow {
                     delegate: OptionChip {
                         required property var modelData
 
-                        // Share the row with the Row's real gaps (spacing 6 × n-1), so an
-                        // added provider doesn't push the last chip past the card edge.
-                        width: (root.settingsWidth - 28 - 6 * (root.allProviderKeys.length - 1)) / root.allProviderKeys.length
+                        // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
+                        width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
                         label: root.providerShortLabel(modelData)
                         // Muted reads as the "active" (highlighted) chip here.

@@ -1201,6 +1201,8 @@ async def test_build_snapshot_cost_only_skips_non_cost_fetches(monkeypatch):
         "run_gemini_web",
         "run_grok_local",
         "run_grok_bot",
+        "run_copilot_api",
+        "run_cursor_api",
         "run_google_one_credits",
         "load_claude_statusline",
         "enrich_ui_formatting",
@@ -1228,7 +1230,7 @@ async def test_build_snapshot_cost_only_skips_non_cost_fetches(monkeypatch):
     args = argparse.Namespace(cost=True, timeout=2.0, no_network=False, background=False)
     snap = await backend.build_snapshot(args)
 
-    assert set(snap["providers"]) == {"antigravity", "gemini", "codex", "claude", "grok"}
+    assert set(snap["providers"]) == set(backend.PROVIDER_ORDER)
     assert "grokbot" not in snap["providers"]
     for name, expected in summaries.items():
         assert snap["providers"][name]["costSummary"] == expected
@@ -1953,7 +1955,9 @@ def test_public_config_pre_catalog_list_gains_a_provider_added_since_but_keeps_r
     monkeypatch.setattr(backend, "PROVIDER_ORDER", (*backend.PROVIDER_ORDER, "newprov"))
     # Saved before the catalog existed, with Grok switched off by the user.
     old = {"providers": ["codex", "claude", "gemini", "antigravity"]}
-    assert backend.public_config(old)["providers"] == ["codex", "claude", "gemini", "antigravity", "newprov"]
+    assert backend.public_config(old)["providers"] == [
+        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "newprov",
+    ]
 
 
 def test_public_config_respects_a_provider_turned_off_after_the_catalog_knew_it():
@@ -1979,7 +1983,9 @@ def test_update_config_values_settles_the_old_list_before_stamping_the_catalog(t
     # An unrelated save must not turn a provider added since (absent from the old list) into "off".
     out = backend.update_config_values({"notificationsEnabled": False})
     assert out["providerCatalog"] == list(backend.PROVIDER_ORDER)
-    assert out["providers"] == ["codex", "claude", "gemini", "antigravity", "newprov"]
+    assert out["providers"] == [
+        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "newprov",
+    ]
     # Now the user turns it off: it stays off.
     out = backend.update_config_values({"providers": ["codex", "claude", "gemini", "antigravity"]})
     assert backend.public_config(out)["providers"] == ["codex", "claude", "gemini", "antigravity"]
@@ -2749,6 +2755,8 @@ async def test_non_cookie_providers_start_before_cookies_resolve():
         "_run_grok",
         "run_antigravity_remote",
         "_run_grok_bot",
+        "run_copilot_api",
+        "run_cursor_api",
         "refresh_pricing",
     }
 
@@ -2854,13 +2862,21 @@ async def test_cookie_timeout_isolates_non_cookie_providers():
 
     assert snap["diagnostics"]["browser"]["status"] == "timeout"
     assert set(non_cookie_done_at) == {
-        "run_antigravity_local", "run_antigravity_remote", "_run_grok", "_run_grok_bot", "run_codex_rpc",
+        "run_antigravity_local",
+        "run_antigravity_remote",
+        "_run_grok",
+        "_run_grok_bot",
+        "run_copilot_api",
+        "run_cursor_api",
+        "run_codex_rpc",
     }
     for name, elapsed in non_cookie_done_at.items():
         assert elapsed < args.timeout, f"{name} waited {elapsed:.3f}s (expected < {args.timeout}s)"
     assert snap["providers"]["antigravity"]["status"] == "ok"
     assert snap["providers"]["codex"]["status"] == "ok"
     assert snap["providers"]["grok"]["status"] == "ok"
+    assert snap["providers"]["copilot"]["status"] == "ok"
+    assert snap["providers"]["cursor"]["status"] == "ok"
     assert received_cookies == {"gemini": [], "claude": [], "google_one": []}
     assert snap["providers"]["gemini"]["status"] == "timeout"
     assert snap["providers"]["claude"]["status"] == "timeout"

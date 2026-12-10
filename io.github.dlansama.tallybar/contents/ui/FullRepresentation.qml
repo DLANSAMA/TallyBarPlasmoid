@@ -45,7 +45,7 @@ Item {
                 root.settingsDrawerOpen = true;
         }
     }
-    property var tabs: ["codex", "claude", "gemini", "antigravity", "grok"]
+    property var tabs: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
     property var screenGeometry: null
     property bool hostExpanded: true
     property bool costDrawerOpen: false
@@ -323,10 +323,9 @@ Item {
         return root.tabAccentTintColor(root.selectedProvider, alpha);
     }
 
-    // Six tabs (54+56+56+66+54+54 = 340) must fit the popup's padded dock width (~347);
-    // wider, the row runs past the 16px side padding toward the card edge.
+    // Tab widths sized for legible labels inside the adaptive scrollable dock.
     function switcherTabWidth(provider) {
-        if (provider === "claude" || provider === "gemini") return 56;
+        if (provider === "claude" || provider === "gemini" || provider === "copilot") return 56;
         if (provider === "antigravity") return 66;
         return 54;
     }
@@ -363,13 +362,12 @@ Item {
         const count = root.switcherTabs().length + (root.switcherShowsAddButton() ? 1 : 0);
         if (count <= 1) return 0;
         const available = Math.max(0, containerWidth - root.switcherOuterPadding() * 2);
-        // Cap the inter-tab gap. The dock Row is horizontalCenter-anchored, so with providers
-        // hidden via the visibility feature the raw fill gap balloons (~190px at 2 tabs) and
-        // pins the tabs to opposite dock edges; clamping it clusters few-tab layouts centered.
-        // The 4- and 5-tab defaults sit below the cap (~23px / ~4px), so the row still
-        // spans the full padded width there.
+        // When all tabs fit, distribute space up to a 24px cap so few-tab layouts stay
+        // centered. When tabs exceed the dock width, use a fixed 4px gap inside the
+        // horizontally scrollable Flickable strip instead of cramping tabs together.
         const raw = (available - root.switcherContentWidth()) / (count - 1);
-        return Math.max(1, Math.min(24, raw));
+        if (raw < 1) return 4;
+        return Math.min(24, raw);
     }
 
     function providerTabFontSize(provider) {
@@ -749,6 +747,8 @@ Item {
         case "codex": return i18n("Codex isn't running — start the Codex app to read usage.");
         case "antigravity": return i18n("Antigravity isn't running — open it to read live session usage.");
         case "grok": return i18n("No Grok usage found — use the grok CLI or sign in to the Grok Bot app to see the shared weekly limit.");
+        case "copilot": return i18n("No GitHub Copilot credentials found — sign in to Copilot in VS Code or your editor, then refresh.");
+        case "cursor": return i18n("No Cursor credentials found — open Cursor and sign in, then refresh.");
         default: return i18n("%1 isn't running.", root.tabLabel(providerKey));
         }
     }
@@ -1495,7 +1495,7 @@ Item {
         });
     }
 
-    readonly property var allProviderKeys: ["codex", "claude", "gemini", "antigravity", "grok"]
+    readonly property var allProviderKeys: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
     function providersValue() {
         const p = root.configValue("providers", root.allProviderKeys);
         return Array.isArray(p) && p.length > 0 ? p : root.allProviderKeys;
