@@ -563,8 +563,8 @@ def test_disclosure_toggles_expose_checkable_and_checked_state():
     assert "Accessible.checked: root.allAiExpanded" in all_ai
 
     quick_action = _object_block_for_id(footer, "quickActionMouse")
-    assert 'Accessible.checkable: quickAction.modelData.command === "settings"' in quick_action
-    assert 'Accessible.checked: quickAction.modelData.command === "settings" && root.settingsDrawerOpen' in quick_action
+    assert 'Accessible.checkable: quickAction.action.command === "settings"' in quick_action
+    assert 'Accessible.checked: quickAction.action.command === "settings" && root.settingsDrawerOpen' in quick_action
 
     cost_section = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
     cost_mouse = _object_block_for_id(cost_section, "costMouse")
@@ -1356,7 +1356,7 @@ def test_popout_keyboard_modality_propagation_and_pointer_open_ring_suppression(
     assert "root.toggleSettingsPopout(addMouse.lastActivatedByKeyboard)" in tab_bar
 
     footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
-    assert "root.triggerAction(quickAction.modelData, quickActionMouse.lastActivatedByKeyboard)" in footer
+    assert "root.triggerAction(quickAction.action, quickActionMouse.lastActivatedByKeyboard)" in footer
 
 
 def test_activate_area_soft_busy_and_settings_save_focus_continuity():
@@ -1384,8 +1384,8 @@ def test_settings_provider_repeaters_use_stable_count_models_and_reorder_focus()
     assert "model: root.providerReorderButtons()" not in settings
     assert 'model: ["all"].concat(root.orderedProviderKeys())' not in settings
 
-    assert "model: root.allProviderKeys.length" in settings
-    assert "model: root.allProviderKeys.length + 1" in settings
+    assert "model: settingsCard.orderedKeys.length" in settings
+    assert "model: settingsCard.openOnKeys.length" in settings
     assert "function focusMovedProviderButton()" in settings
     assert "showProvidersRepeater.itemAt(i)" in settings
     assert "function onTelemetryChanged()" in settings

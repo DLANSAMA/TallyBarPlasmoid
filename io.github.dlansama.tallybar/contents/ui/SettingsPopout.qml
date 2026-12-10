@@ -355,6 +355,8 @@ PlasmaCore.PopupPlasmaWindow {
         Layout.minimumHeight: settingsPopout.root.minPointerTargetSize
         radius: 12
         color: toggle.checked ? settingsPopout.root.accentTintColor(0.55) : Qt.rgba(1, 1, 1, 0.12)
+        border.width: toggle.checked ? 0 : 1
+        border.color: toggle.checked ? "transparent" : settingsPopout.root.controlBorderColor()
 
         Behavior on color {
             ColorAnimation { duration: 140 }
@@ -429,6 +431,11 @@ PlasmaCore.PopupPlasmaWindow {
 
     mainItem: Item {
         id: settingsCard
+
+        // Empty while the popout is hidden so background refreshes and config writes
+        // instantiate no provider delegates.
+        readonly property var orderedKeys: settingsPopout.visible ? root.orderedProviderKeys() : []
+        readonly property var openOnKeys: settingsPopout.visible ? ["all"].concat(root.orderedProviderKeys()) : []
 
         implicitWidth: root.settingsWidth
         // Content-sized (+ 14px top/bottom margins), CAPPED to the screen: a popout taller
@@ -652,13 +659,12 @@ PlasmaCore.PopupPlasmaWindow {
 
                 Repeater {
                     id: showProvidersRepeater
-                    model: root.allProviderKeys.length
+                    model: settingsCard.orderedKeys.length
 
                     delegate: Column {
                         id: provTile
                         required property int index
-                        readonly property var orderedKeys: root.orderedProviderKeys()
-                        readonly property string providerKey: index < orderedKeys.length ? orderedKeys[index] : ""
+                        readonly property string providerKey: String(settingsCard.orderedKeys[index] || "")
                         readonly property var enabledKeys: root.providersValue()
                         readonly property int enabledIndex: enabledKeys.indexOf(providerKey)
                         readonly property bool isEnabled: enabledIndex >= 0
@@ -763,13 +769,12 @@ PlasmaCore.PopupPlasmaWindow {
 
                 Repeater {
                     id: openOnRepeater
-                    model: root.allProviderKeys.length + 1
+                    model: settingsCard.openOnKeys.length
 
                     delegate: OptionChip {
                         id: openChip
                         required property int index
-                        readonly property var openKeys: ["all"].concat(root.orderedProviderKeys())
-                        readonly property string targetKey: index < openKeys.length ? openKeys[index] : "all"
+                        readonly property string targetKey: String(settingsCard.openOnKeys[index] || "all")
 
                         // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
@@ -1011,8 +1016,8 @@ PlasmaCore.PopupPlasmaWindow {
                         fontFamily: root.uiFont
                         fontPixelSize: 12
                         placeholderText: i18n("0–1,000,000")
-                        placeholderColor: root.mutedTextColor(0.55)
-                        borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : Qt.rgba(1, 1, 1, 0.14)
+                        placeholderColor: root.mutedTextColor(0.60)
+                        borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : root.controlBorderColor()
                         accessibleName: i18n("Custom monthly budget")
                         accessibleDescription: i18n("Enter a monthly budget in US dollars between 0 and 1,000,000")
                         errorText: settingsPopout.budgetError

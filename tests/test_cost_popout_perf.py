@@ -12,6 +12,8 @@ import pytest
 REPO = Path(__file__).parent.parent
 UI = REPO / "io.github.dlansama.tallybar" / "contents" / "ui"
 COST_POPOUT = UI / "CostPopout.qml"
+SETTINGS_POPOUT = UI / "SettingsPopout.qml"
+ACTION_FOOTER = UI / "components" / "ActionFooter.qml"
 FULL_REP = UI / "FullRepresentation.qml"
 MOCK = REPO / "tools" / "preview" / "mock-telemetry.json"
 
@@ -220,3 +222,198 @@ def test_cost_popout_runtime_probe_hidden_repeaters_delegate_reuse_and_tip_updat
     assert res["openCount"] == 7
     assert res["delegateReused"] is True
     assert res["moveKeptText"] is True
+
+
+def test_settings_popout_gates_hidden_repeaters_and_uses_indexed_delegates():
+    code = _strip_comments(SETTINGS_POPOUT.read_text(encoding="utf-8"))
+
+    for prop, gate in (
+        ("orderedKeys", r"settingsPopout\.visible\s*\?\s*root\.orderedProviderKeys\(\)\s*:\s*\[\]"),
+        ("openOnKeys", r'settingsPopout\.visible\s*\?\s*\["all"\]\.concat\(root\.orderedProviderKeys\(\)\)\s*:\s*\[\]'),
+    ):
+        assert re.search(rf"readonly\s+property\s+var\s+{prop}\s*:\s*{gate}", code), (
+            f"SettingsPopout.qml missing visibility-gated property `{prop}`"
+        )
+
+    for model_expr in (
+        "settingsCard.orderedKeys.length",
+        "settingsCard.openOnKeys.length",
+    ):
+        m = re.search(r"Repeater\s*\{(?:\s*id:\s*\w+\s*)?\s*model:\s*" + re.escape(model_expr) + r"\b", code)
+        assert m, f"Repeater with `model: {model_expr}` not found in SettingsPopout.qml"
+        brace = code.index("{", m.start())
+        body = _extract_block(code, brace)
+        assert "required property int index" in body, (
+            f"Repeater `{model_expr}` delegate must declare `required property int index`"
+        )
+        assert "required property var modelData" not in body, (
+            f"Repeater `{model_expr}` delegate must index into its list instead of using `modelData`"
+        )
+
+    assert not re.search(r"model:\s*root\.orderedProviderKeys\(\)", code)
+    assert not re.search(r"model:\s*root\.providerReorderButtons\(\)", code)
+    assert not re.search(r'model:\s*\["all"\]\.concat\(', code)
+
+
+def test_action_footer_gates_breakdown_and_reuses_quick_action_delegates():
+    code = _strip_comments(ACTION_FOOTER.read_text(encoding="utf-8"))
+
+    assert re.search(
+        r"readonly\s+property\s+var\s+entries\s*:\s*allAiBreakdown\.visible\s*\?\s*\(allAiRow\.totals\.entries\s*\|\|\s*\[\]\)\s*:\s*\[\]",
+        code,
+    ), "ActionFooter.qml missing visibility-gated `entries` on allAiBreakdown"
+    assert re.search(
+        r"readonly\s+property\s+var\s+actionRows\s*:\s*root\.quickActionRows\(\)",
+        code,
+    ), "ActionFooter.qml missing hoisted `actionRows` on quickActionStrip"
+
+    for model_expr in (
+        "allAiBreakdown.entries.length",
+        "quickActionStrip.actionRows.length",
+    ):
+        m = re.search(r"Repeater\s*\{\s*model:\s*" + re.escape(model_expr) + r"\b", code)
+        assert m, f"Repeater with `model: {model_expr}` not found in ActionFooter.qml"
+        brace = code.index("{", m.start())
+        body = _extract_block(code, brace)
+        assert "required property int index" in body, (
+            f"Repeater `{model_expr}` delegate must declare `required property int index`"
+        )
+        assert "required property var modelData" not in body, (
+            f"Repeater `{model_expr}` delegate must index into its list instead of using `modelData`"
+        )
+
+    assert not re.search(r"model:\s*allAiRow\.totals\.entries", code)
+    assert not re.search(r"model:\s*root\.quickActionRows\(\)", code)
+
+
+def test_cost_popout_and_full_rep_gate_hidden_height_summary_contrast_and_pace():
+    full = _strip_comments(FULL_REP.read_text(encoding="utf-8"))
+    popout = _strip_comments(COST_POPOUT.read_text(encoding="utf-8"))
+
+    assert re.search(
+        r"readonly\s+property\s+real\s+drawerHeight\s*:\s*root\.drawerExpanded\s*\?\s*root\.drawerHeightFor\(\)\s*:\s*root\.costDrawerBaseHeight\b",
+        full,
+    ), "FullRepresentation.qml must guard drawerHeight on root.drawerExpanded"
+
+    assert re.search(
+        r"readonly\s+property\s+var\s+activeCostSummary\s*:\s*costPopout\.visible\s*\?\s*\(root\.costSummary\(\)\s*\|\|\s*\(\{\}\)\)\s*:\s*\(\{\}\)",
+        popout,
+    ), "CostPopout.qml must hoist visibility-gated activeCostSummary on tokenCard"
+    assert popout.count("root.costSummary(") == 1, (
+        "CostPopout.qml should call root.costSummary() only once inside tokenCard.activeCostSummary"
+    )
+
+    for label, pattern in (
+        ("costGraphSubtitle", r'text:\s*costPopout\.visible\s*\?\s*root\.costGraphSubtitle\(\)\s*:\s*""'),
+        ("todayCostValue", r'text:\s*costPopout\.visible\s*\?\s*root\.todayCostValue\(tokenCard\.activeCostSummary\)\s*:\s*""'),
+        ("weekCostValue", r'text:\s*costPopout\.visible\s*\?\s*root\.weekCostValue\(tokenCard\.activeCostSummary\)\s*:\s*""'),
+        ("monthCostValue", r'text:\s*costPopout\.visible\s*\?\s*root\.monthCostValue\(tokenCard\.activeCostSummary\)\s*:\s*""'),
+        ("burnRate visible", r"visible:\s*costPopout\.visible\s*&&\s*Number\(tokenCard\.activeCostSummary\.burnRatePerDay\s*\|\|\s*0\)\s*>\s*0"),
+        ("accentTextColor", r"color:\s*costPopout\.visible\s*\?\s*root\.accentTextColor\(\)\s*:"),
+        ("burnRate text", r"if\s*\(\s*!costPopout\.visible\s*\)\s*return\s*\"\"\s*;\s*const\s+c\s*=\s*tokenCard\.activeCostSummary\s*;"),
+        ("budgetPaceStatus", r"if\s*\(\s*!costPopout\.visible\s*\)\s*return\s+root\.primaryTextColor\(0\.86\)\s*;\s*const\s+status\s*=\s*root\.budgetPaceStatus\(\)\s*;"),
+        ("budgetPaceText", r'text:\s*costPopout\.visible\s*\?\s*root\.budgetPaceText\(\)\s*:\s*""'),
+    ):
+        assert re.search(pattern, popout, re.S), f"CostPopout.qml missing visibility gate for {label}"
+
+
+def test_settings_and_action_footer_runtime_probe_hidden_repeaters_and_delegate_reuse(tmp_path):
+    """Runtime probe verifying hidden SettingsPopout/ActionFooter delegate counts and quick-action reuse."""
+    qml6 = shutil.which("qml6")
+    if qml6 is None or os.environ.get("CI"):
+        pytest.skip("qml6/QtQuick not available; runtime probe skipped")
+
+    snap_path = tmp_path / "snap.json"
+    snap_path.write_text(MOCK.read_text(encoding="utf-8"), encoding="utf-8")
+
+    mk = (REPO / "Makefile").read_text(encoding="utf-8")
+    shot = re.search(r"^SHOT_ENV := ((?:.*\\\n)*.*)$", mk, re.M).group(1)
+    qml_env = re.search(r"^QML_ENV := (.+)$", mk, re.M).group(1)
+    shot = shot.replace("\\\n", " ").replace("$(QML_ENV)", qml_env).replace("$(CURDIR)", str(REPO))
+    env = dict(os.environ, **dict(t.split("=", 1) for t in shot.split()))
+
+    probe_expr = """(function(root) {
+        function findAll(obj, pred, out) {
+            if (!obj) return out;
+            if (pred(obj)) out.push(obj);
+            const kids = obj.data || obj.children || [];
+            for (let i = 0; i < kids.length; ++i) findAll(kids[i], pred, out);
+            if (obj.mainItem) findAll(obj.mainItem, pred, out);
+            return out;
+        }
+
+        const settingsPops = findAll(root, (o) => o.popupDirection !== undefined && o.mainItem !== undefined && o.mainItem.orderedKeys !== undefined, []);
+        if (settingsPops.length !== 1) return { error: "settingsPopout not found: " + settingsPops.length };
+        const spop = settingsPops[0];
+        const spRepeaters = findAll(spop.mainItem, (o) => o.count !== undefined && o.itemAt !== undefined, []);
+        // Repeaters 3 and 4 are SHOW PROVIDERS (with paired reorder buttons) and OPENS ON.
+        const gatedSettingsRepeaters = spRepeaters.slice(3, 5);
+        const spCounts = () => gatedSettingsRepeaters.map((r) => r.count);
+
+        const breakdowns = findAll(root, (o) => o.entries !== undefined && o.spacing === 0 && o.visible !== undefined, []);
+        if (breakdowns.length !== 1) return { error: "allAiBreakdown not found: " + breakdowns.length };
+        const bdRepeater = findAll(breakdowns[0], (o) => o.count !== undefined && o.itemAt !== undefined, [])[0];
+
+        const strips = findAll(root, (o) => o.actionRows !== undefined, []);
+        if (strips.length !== 1) return { error: "quickActionStrip not found: " + strips.length };
+        const qaRepeater = findAll(strips[0], (o) => o.count !== undefined && o.itemAt !== undefined, [])[0];
+
+        // 1. Hidden SettingsPopout and collapsed allAiBreakdown stay at 0 delegates across refresh.
+        const settingsHiddenInit = spCounts();
+        const breakdownHiddenInit = bdRepeater.count;
+        root.telemetry = JSON.parse(JSON.stringify(root.telemetry));
+        const settingsHiddenAfterRefresh = spCounts();
+        const breakdownHiddenAfterRefresh = bdRepeater.count;
+
+        // 2. Quick-action delegates reuse object identity across provider tab switches.
+        const qaCountBefore = qaRepeater.count;
+        const qaBefore = [];
+        for (let i = 0; i < qaCountBefore; ++i) qaBefore.push(qaRepeater.itemAt(i));
+        root.selectedProvider = "codex";
+        const qaAfterSwitch = [];
+        for (let i = 0; i < qaRepeater.count; ++i) qaAfterSwitch.push(qaRepeater.itemAt(i));
+        const qaReused = qaBefore.length === 4 && qaAfterSwitch.length === 4
+            && qaBefore.every((item, idx) => item !== null && item === qaAfterSwitch[idx]);
+        root.selectedProvider = "claude";
+
+        // 3. Opening SettingsPopout populates delegates and reuses them across refresh.
+        root.settingsDrawerOpen = true;
+        const settingsOpenCounts = spCounts();
+        const openBefore = gatedSettingsRepeaters.map((r) => r.itemAt(0));
+        root.telemetry = JSON.parse(JSON.stringify(root.telemetry));
+        const openAfter = gatedSettingsRepeaters.map((r) => r.itemAt(0));
+        const settingsReused = openBefore.every((item, idx) => item !== null && item === openAfter[idx]);
+        root.settingsDrawerOpen = false;
+
+        return {
+            settingsHiddenInit: settingsHiddenInit,
+            settingsHiddenAfterRefresh: settingsHiddenAfterRefresh,
+            breakdownHiddenInit: breakdownHiddenInit,
+            breakdownHiddenAfterRefresh: breakdownHiddenAfterRefresh,
+            qaReused: qaReused,
+            settingsOpenCounts: settingsOpenCounts,
+            settingsReused: settingsReused
+        };
+    })(item)"""
+
+    proc = subprocess.run(
+        [qml6, "tools/preview/probe.qml", "--", f"snapshot={snap_path}", "provider=claude",
+         f"expr={json.dumps([probe_expr])}"],
+        cwd=REPO, env=env, capture_output=True, text=True, timeout=120,
+    )
+    lines = [ln for ln in proc.stderr.splitlines() + proc.stdout.splitlines() if "PROBE " in ln]
+    if "probe: expression failed" in proc.stderr:
+        pytest.fail(proc.stderr[-600:])
+    if not lines:
+        pytest.skip(f"probe unavailable here: {proc.stderr[-200:]}")
+    assert "TypeError" not in proc.stderr and "ReferenceError" not in proc.stderr, proc.stderr[-600:]
+    res = json.loads(lines[-1].split("PROBE ", 1)[1])[0]
+    assert "error" not in res, res
+    assert res["settingsHiddenInit"] == [0, 0]
+    assert res["settingsHiddenAfterRefresh"] == [0, 0]
+    assert res["breakdownHiddenInit"] == 0
+    assert res["breakdownHiddenAfterRefresh"] == 0
+    assert res["qaReused"] is True
+    assert all(c > 0 for c in res["settingsOpenCounts"])
+    assert res["settingsReused"] is True
+
