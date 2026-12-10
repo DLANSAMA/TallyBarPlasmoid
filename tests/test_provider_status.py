@@ -1,0 +1,492 @@
+"""Unit, integration, security, and QML tests for provider_status.py and incident banners."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import stat
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+REPO = Path(__file__).parent.parent
+CODE_DIR = REPO / "io.github.dlansama.tallybar" / "contents" / "code"
+UI = REPO / "io.github.dlansama.tallybar" / "contents" / "ui"
+sys.path.insert(0, str(CODE_DIR))
+
+import backend  # noqa: E402
+import provider_status  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Feed parsers
+# ---------------------------------------------------------------------------
+
+def test_parse_statuspage_summary_active_incident_and_severity_ranking():
+    payload = {
+        "page": {"url": "https://status.claude.com", "updated_at": "2026-12-09T12:00:00Z"},
+        "status": {"indicator": "major", "description": "Partial System Outage"},
+        "incidents": [
+            {
+                "name": "Resolved older issue",
+                "status": "resolved",
+                "impact": "critical",
+                "updated_at": "2026-12-09T11:00:00Z",
+                "resolved_at": "2026-12-09T11:30:00Z",
+                "shortlink": "https://stspg.io/old",
+            },
+            {
+                "name": "Minor latency",
+                "status": "monitoring",
+                "impact": "minor",
+                "updated_at": "2026-12-09T12:01:00Z",
+                "shortlink": "https://stspg.io/minor",
+            },
+            {
+                "name": "Elevated API errors on Claude",
+                "status": "investigating",
+                "impact": "major",
+                "updated_at": "2026-12-09T12:05:00Z",
+                "shortlink": "https://stspg.io/claude-outage",
+            },
+        ],
+    }
+    inc = provider_status.parse_statuspage_summary(payload, "https://status.claude.com/")
+    assert inc == {
+        "level": "major",
+        "title": "Elevated API errors on Claude",
+        "updatedAt": "2026-12-09T12:05:00Z",
+        "url": "https://stspg.io/claude-outage",
+    }
+
+
+def test_parse_statuspage_summary_operational_returns_none():
+    payload = {
+        "page": {"url": "https://status.openai.com", "updated_at": "2026-12-09T12:00:00Z"},
+        "status": {"indicator": "none", "description": "All Systems Operational"},
+        "incidents": [],
+    }
+    assert provider_status.parse_statuspage_summary(payload, "https://status.openai.com/") is None
+
+
+def test_parse_statuspage_summary_indicator_fallback_and_non_https_shortlink():
+    payload = {
+        "page": {"url": "https://status.x.ai/", "updated_at": "2026-12-09T12:10:00Z"},
+        "status": {"indicator": "minor", "description": "Degraded Performance"},
+        "incidents": [],
+    }
+    inc = provider_status.parse_statuspage_summary(payload, "https://status.x.ai/")
+    assert inc == {
+        "level": "minor",
+        "title": "Degraded Performance",
+        "updatedAt": "2026-12-09T12:10:00Z",
+        "url": "https://status.x.ai/",
+    }
+
+    bad_link_payload = {
+        "page": {"url": "https://status.claude.com/"},
+        "status": {"indicator": "major"},
+        "incidents": [{
+            "name": "API issue",
+            "status": "investigating",
+            "impact": "major",
+            "updated_at": "2026-12-09T12:10:00Z",
+            "shortlink": "http://insecure.example/123",
+        }],
+    }
+    inc2 = provider_status.parse_statuspage_summary(bad_link_payload, "https://status.claude.com/")
+    assert inc2 is not None and inc2["url"] == "https://status.claude.com/"
+
+
+def test_parse_google_apps_incidents_filters_product_and_active_state():
+    fallback = "https://www.google.com/appsstatus/dashboard/products/npdyhgECDJ6tB66MxXyo/history"
+    payload = [
+        {
+            "id": "resolved-1",
+            "external_desc": "Old Gemini issue",
+            "end": "2026-12-08T10:00:00Z",
+            "modified": "2026-12-08T10:00:00Z",
+            "status_impact": "SERVICE_OUTAGE",
+            "affected_products": [{"id": "npdyhgECDJ6tB66MxXyo", "title": "Gemini"}],
+        },
+        {
+            "id": "other-product",
+            "external_desc": "Gmail outage",
+            "end": None,
+            "modified": "2026-12-09T12:00:00Z",
+            "status_impact": "SERVICE_OUTAGE",
+            "affected_products": [{"id": "differentProductId", "title": "Gmail"}],
+        },
+        {
+            "id": "active-gemini",
+            "external_desc": "Elevated error rates in Gemini",
+            "end": None,
+            "modified": "2026-12-09T12:15:00Z",
+            "uri": "incidents/abc123",
+            "status_impact": "SERVICE_DISRUPTION",
+            "affected_products": [{"id": "npdyhgECDJ6tB66MxXyo", "title": "Gemini"}],
+            "most_recent_update": {
+                "modified": "2026-12-09T12:20:00Z",
+                "status": "SERVICE_DISRUPTION",
+            },
+        },
+    ]
+    inc = provider_status.parse_google_apps_incidents(payload, fallback)
+    assert inc == {
+        "level": "major",
+        "title": "Elevated error rates in Gemini",
+        "updatedAt": "2026-12-09T12:20:00Z",
+        "url": "https://www.google.com/appsstatus/dashboard/incidents/abc123",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Security: HTTPS-only, zero cookies, zero Authorization headers
+# ---------------------------------------------------------------------------
+
+def test_fetch_public_json_refuses_non_https_and_sends_no_credentials():
+    with pytest.raises(ValueError, match="non-https"):
+        provider_status._fetch_public_json("http://status.claude.com/api/v2/summary.json", 1.0)
+    with pytest.raises(ValueError, match="non-https"):
+        provider_status._fetch_public_json("file:///etc/passwd", 1.0)
+
+    captured_requests: list[urllib.request.Request] = []
+    captured_handlers: list[tuple] = []
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n=-1):
+            return b'{"status":{"indicator":"none"},"incidents":[]}'
+
+    class _FakeOpener:
+        def open(self, req, timeout=None):
+            captured_requests.append(req)
+            return _FakeResp()
+
+    def _fake_build_opener(*handlers):
+        captured_handlers.append(handlers)
+        return _FakeOpener()
+
+    with patch("urllib.request.build_opener", side_effect=_fake_build_opener):
+        data = provider_status._fetch_public_json("https://status.claude.com/api/v2/summary.json", 3.0)
+
+    assert data["status"]["indicator"] == "none"
+    assert len(captured_requests) == 1
+    header_keys = {k.lower() for k in captured_requests[0].header_items() for k in (k[0],)}
+    assert "cookie" not in header_keys
+    assert "authorization" not in header_keys
+    # No HTTPCookieProcessor attached to the opener
+    assert all(
+        not isinstance(h, urllib.request.HTTPCookieProcessor)
+        for group in captured_handlers
+        for h in group
+    )
+
+
+# ---------------------------------------------------------------------------
+# Concurrent polling, 5-minute atomic disk cache, timeout, and offline mode
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_poll_provider_statuses_maps_all_five_providers_and_caches_atomically():
+    calls: list[str] = []
+
+    def _fake_fetch(url: str, timeout: float):
+        calls.append(url)
+        if "status.claude.com" in url:
+            return {
+                "status": {"indicator": "major"},
+                "incidents": [{
+                    "name": "Elevated API errors on Claude",
+                    "status": "investigating",
+                    "impact": "major",
+                    "updated_at": "2026-12-09T12:00:00Z",
+                    "shortlink": "https://stspg.io/claude1",
+                }],
+            }
+        if "www.google.com" in url:
+            return [{
+                "external_desc": "Gemini API degraded",
+                "end": None,
+                "modified": "2026-12-09T12:05:00Z",
+                "uri": "incidents/gem1",
+                "status_impact": "SERVICE_DISRUPTION",
+                "affected_products": [{"id": "npdyhgECDJ6tB66MxXyo"}],
+            }]
+        return {"status": {"indicator": "none"}, "incidents": []}
+
+    with patch.object(provider_status, "_fetch_public_json", side_effect=_fake_fetch):
+        incidents, err = await provider_status.poll_provider_statuses(timeout=3.0)
+
+    assert err is None
+    # Four hosts fetched (Google shared between gemini & antigravity)
+    assert len(calls) == 4
+    assert incidents["claude"]["title"] == "Elevated API errors on Claude"
+    assert incidents["gemini"]["title"] == "Gemini API degraded"
+    assert incidents["antigravity"]["title"] == "Gemini API degraded"
+    assert "codex" not in incidents
+    assert "grok" not in incidents
+
+    # Cache file written atomically at 0600
+    assert provider_status.STATUS_CACHE_PATH.is_file()
+    mode = stat.S_IMODE(os.stat(provider_status.STATUS_CACHE_PATH).st_mode)
+    assert mode == 0o600
+
+    # Second call within 5-minute TTL makes ZERO HTTP calls
+    calls.clear()
+    with patch.object(provider_status, "_fetch_public_json", side_effect=_fake_fetch):
+        cached_incidents, err2 = await provider_status.poll_provider_statuses(timeout=3.0)
+    assert err2 is None
+    assert calls == []
+    assert cached_incidents == incidents
+
+
+@pytest.mark.asyncio
+async def test_poll_provider_statuses_no_network_skips_http_and_clears_expired_cache():
+    # Write an expired cache entry (6 minutes old)
+    stale_ts = time.time() - (provider_status.STATUS_CACHE_TTL + 60.0)
+    provider_status._save_cache({
+        "status.claude.com": {
+            "fetchedAt": stale_ts,
+            "incident": {
+                "level": "major",
+                "title": "Old outage",
+                "updatedAt": "2026-12-09T11:00:00Z",
+                "url": "https://status.claude.com/",
+            },
+        }
+    })
+
+    calls: list[str] = []
+    with patch.object(provider_status, "_fetch_public_json", side_effect=lambda u, t: calls.append(u)):
+        incidents, err = await provider_status.poll_provider_statuses(no_network=True)
+
+    assert calls == []
+    assert err is None
+    assert incidents == {}
+
+
+@pytest.mark.asyncio
+async def test_hanging_status_host_times_out_on_daemon_thread_without_blocking_siblings():
+    unblock = threading.Event()
+    worker_daemon: list[bool] = []
+
+    def _fake_fetch(url: str, timeout: float):
+        if "status.x.ai" in url:
+            worker_daemon.append(threading.current_thread().daemon)
+            unblock.wait(timeout=5.0)
+            return {"status": {"indicator": "none"}, "incidents": []}
+        if "status.claude.com" in url:
+            return {
+                "status": {"indicator": "minor"},
+                "incidents": [{
+                    "name": "Claude slowness",
+                    "status": "investigating",
+                    "impact": "minor",
+                    "updated_at": "2026-12-09T12:00:00Z",
+                }],
+            }
+        return {"status": {"indicator": "none"}, "incidents": []}
+
+    t0 = time.monotonic()
+    try:
+        with patch.object(provider_status, "_fetch_public_json", side_effect=_fake_fetch):
+            incidents, err = await provider_status.poll_provider_statuses(timeout=0.15)
+    finally:
+        unblock.set()
+    elapsed = time.monotonic() - t0
+
+    assert elapsed < 1.5
+    assert worker_daemon == [True]
+    assert incidents["claude"]["title"] == "Claude slowness"
+    assert err is not None and "status.x.ai" in err and "timed out" in err
+
+
+# ---------------------------------------------------------------------------
+# backend.py build_snapshot & main() integration
+# ---------------------------------------------------------------------------
+
+def _make_args(*, no_network: bool = False, timeout: float = 2.0, background: bool = False):
+    args = MagicMock()
+    args.no_network = no_network
+    args.timeout = timeout
+    args.background = background
+    return args
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_attaches_incident_on_carried_forward_reading(monkeypatch):
+    monkeypatch.setattr(backend, "poll_provider_statuses", provider_status.poll_provider_statuses)
+
+    fresh_ts = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    cached_snapshot = {
+        "ok": True,
+        "timestamp": fresh_ts,
+        "providers": {
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "source": "browser-api",
+                "limits": [{"label": "Session", "percent": 42, "reset": "2h"}],
+                "fetchedAt": fresh_ts,
+            }
+        },
+    }
+
+    async def _claude_503(*a, **k):
+        return {"label": "Claude", "status": "api-error", "source": "browser-api", "limits": [], "message": "HTTP 503"}
+
+    async def _ok_rpc(*a, **k):
+        return {"label": "Codex", "status": "ok", "source": "json-rpc", "limits": []}
+
+    async def _benign_threaded(func, *a, **k):
+        return {"label": "OK", "status": "ok", "limits": []}
+
+    async def _noop_pricing(*a, **k):
+        return True
+
+    def _fake_status_fetch(url: str, timeout: float):
+        if "status.claude.com" in url:
+            return {
+                "status": {"indicator": "major"},
+                "incidents": [{
+                    "name": "Elevated API errors on Claude",
+                    "status": "investigating",
+                    "impact": "major",
+                    "updated_at": "2026-12-09T12:00:00Z",
+                    "shortlink": "https://stspg.io/claude-503",
+                }],
+            }
+        return {"status": {"indicator": "none"}, "incidents": []}
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value=cached_snapshot), \
+         patch("backend.collect_browser_sessions", return_value=([], {})), \
+         patch("backend.run_claude_api", side_effect=_claude_503), \
+         patch("backend.run_codex_rpc", side_effect=_ok_rpc), \
+         patch("backend.run_threaded_provider", side_effect=_benign_threaded), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}), \
+         patch("pricing_data.refresh_pricing", _noop_pricing), \
+         patch.object(provider_status, "_fetch_public_json", side_effect=_fake_status_fetch):
+        snap = await backend.build_snapshot(_make_args())
+
+    claude = snap["providers"]["claude"]
+    # Carried forward cached reading still surfaces the live outage incident
+    assert claude["status"] == "ok"
+    assert claude["stale"] is True
+    assert claude["incident"] == {
+        "level": "major",
+        "title": "Elevated API errors on Claude",
+        "updatedAt": "2026-12-09T12:00:00Z",
+        "url": "https://stspg.io/claude-503",
+    }
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_no_network_skips_status_http(monkeypatch):
+    monkeypatch.setattr(backend, "poll_provider_statuses", provider_status.poll_provider_statuses)
+    http_calls: list[str] = []
+
+    async def _ok_rpc(*a, **k):
+        return {"label": "Codex", "status": "ok", "source": "json-rpc", "limits": []}
+
+    async def _benign_threaded(func, *a, **k):
+        return {"label": "OK", "status": "ok", "limits": []}
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value=None), \
+         patch("backend.collect_browser_sessions", return_value=([], {})), \
+         patch("backend.run_codex_rpc", side_effect=_ok_rpc), \
+         patch("backend.run_threaded_provider", side_effect=_benign_threaded), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}), \
+         patch.object(provider_status, "_fetch_public_json", side_effect=lambda u, t: http_calls.append(u)):
+        snap = await backend.build_snapshot(_make_args(no_network=True))
+
+    assert http_calls == []
+    for key in backend.PROVIDER_ORDER:
+        assert "incident" not in snap["providers"][key]
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_status_poll_error_is_scrubbed_and_never_cancels_siblings(monkeypatch):
+    async def _boom_poll(timeout: float = 3.0, *, no_network: bool = False):
+        raise RuntimeError("boom with Bearer ya29.SECRETTOKEN123456 " + "x" * 300)
+
+    monkeypatch.setattr(backend, "poll_provider_statuses", _boom_poll)
+
+    async def _ok_rpc(*a, **k):
+        return {"label": "Codex", "status": "ok", "source": "json-rpc", "limits": [{"label": "Session", "percent": 10}]}
+
+    async def _benign_threaded(func, *a, **k):
+        return {"label": "OK", "status": "ok", "limits": []}
+
+    async def _noop_pricing(*a, **k):
+        return True
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value=None), \
+         patch("backend.collect_browser_sessions", return_value=([], {})), \
+         patch("backend.run_codex_rpc", side_effect=_ok_rpc), \
+         patch("backend.run_threaded_provider", side_effect=_benign_threaded), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}), \
+         patch("pricing_data.refresh_pricing", _noop_pricing):
+        snap = await backend.build_snapshot(_make_args())
+
+    assert snap["providers"]["codex"]["status"] == "ok"
+    err = snap["diagnostics"]["status_poll_error"]
+    assert "ya29." not in err
+    assert "[REDACTED]" in err
+    assert len(err) <= 160
+
+
+def test_screen_locked_background_refresh_skips_status_http(capsys):
+    http_calls: list[str] = []
+    with patch("backend._screen_locked", return_value=True), \
+         patch.object(provider_status, "_fetch_public_json", side_effect=lambda u, t: http_calls.append(u)), \
+         patch.object(sys, "argv", ["backend.py", "--once", "--background"]):
+        rc = backend.main()
+    assert rc == 0
+    assert http_calls == []
+    out = json.loads(capsys.readouterr().out)
+    assert out["diagnostics"]["refresh_skipped"] == "screen-locked"
+
+
+# ---------------------------------------------------------------------------
+# QML & README static contract checks (always run in CI without qml6)
+# ---------------------------------------------------------------------------
+
+def test_full_representation_incident_strip_contracts():
+    src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "id: incidentBanner" in src
+    assert "incidentBannerHeight" in src
+    assert "root.incidentBannerText().length > 0 ? root.incidentBannerHeight : 0" in src
+    # Placed below ProviderHeader and above degraded banner
+    degraded_pos = src.index("visible: root.degradedText().length > 0")
+    assert src.index("ProviderHeader {") < src.index("id: incidentBanner") < degraded_pos
+    # Click opens via openExternalUrlSafe, accessible with i18n
+    banner_block = src[src.index("id: incidentBanner"):degraded_pos]
+    assert "import org.kde.kirigami as Kirigami" in src
+    assert "textFormat: Text.PlainText" in banner_block
+    assert "root.openExternalUrlSafe(root.incidentBannerUrl())" in banner_block
+    assert "Accessible.role: Accessible.Link" in banner_block
+    assert re.search(r"Accessible\.name:\s*i18n\(", banner_block)
+
+
+def test_readme_documents_all_four_status_hosts():
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    section = readme[readme.index("### Hosts contacted"):readme.index("## Development")]
+    for host in ("status.claude.com", "status.openai.com", "status.x.ai", "www.google.com"):
+        assert f"`{host}`" in section, f"{host} missing from README Hosts contacted table"
+        line = next(ln for ln in section.splitlines() if f"`{host}`" in ln)
+        assert "no credentials sent" in line.lower(), f"{host} row must note no credentials sent: {line}"

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
 import "lib/format.js" as Fmt
 import "lib/ui_helpers.js" as UIHelpers
 import "components"
@@ -16,6 +17,7 @@ Item {
     })
     property string selectedProvider: "claude"
     property bool loading: false
+    property string refreshingProvider: ""
     property string lastError: ""
     // True once a live fetch has painted (mirrors main.qml's liveLoaded). When false the
     // body is showing the cold-start cache, so the subtitle prefixes "Cached · ".
@@ -126,6 +128,7 @@ Item {
 
     signal providerRequested(string provider)
     signal refreshRequested()
+    signal providerRefreshRequested(string provider)
     signal settingsRequestHandled()
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
@@ -882,8 +885,32 @@ Item {
         return UIHelpers.statusIsBad(status);
     }
 
-    // A provider tab whose live status is bad while it may still show cached limits — the
-    // message is otherwise invisible, so the tab gets a warning glyph + tooltip.
+    function providerIncident(providerKey) {
+        const key = providerKey !== undefined ? providerKey : root.selectedProvider;
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        const p = providers[key];
+        if (!p || !p.incident || typeof p.incident !== "object")
+            return null;
+        const title = String(p.incident.title || "").trim();
+        return title.length > 0 ? p.incident : null;
+    }
+
+    function incidentBannerText() {
+        const inc = root.providerIncident(root.selectedProvider);
+        return inc ? String(inc.title || "").trim() : "";
+    }
+
+    function incidentBannerUrl() {
+        const inc = root.providerIncident(root.selectedProvider);
+        const url = inc ? String(inc.url || "").trim() : "";
+        if (url.indexOf("https://") === 0)
+            return url;
+        return UIHelpers.statusUrl(root.selectedProvider);
+    }
+
+    // A provider tab whose live status is bad or that has an active service incident while
+    // it may still show cached limits — the message is otherwise invisible, so the tab gets
+    // a warning glyph + tooltip.
     function tabStatusBad(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         if (providerKey === "all")
@@ -895,6 +922,8 @@ Item {
         // A muted or never-worked provider never shows the amber warning glyph / bad-status badge.
         if (root.providerMuted(providerKey) || root.providerNeverWorked(providerKey))
             return false;
+        if (root.providerIncident(providerKey) !== null)
+            return true;
         return root.statusIsBad(String(p.status || ""));
     }
 
@@ -913,7 +942,18 @@ Item {
             return msgs.join("\n");
         }
         const p = providers[providerKey];
-        return p ? (String(p.message || "") || String(p.status || "")) : "";
+        if (!p)
+            return "";
+        const inc = root.providerIncident(providerKey);
+        const incTitle = inc ? String(inc.title || "").trim() : "";
+        const statusBad = root.statusIsBad(String(p.status || ""));
+        if (incTitle.length > 0 && statusBad) {
+            const msg = String(p.message || "") || String(p.status || "");
+            return msg ? (incTitle + " · " + msg) : incTitle;
+        }
+        if (incTitle.length > 0)
+            return incTitle;
+        return String(p.message || "") || String(p.status || "");
     }
 
     // The cost block's title, marked "as of" when the backend kept previous totals because
@@ -1585,11 +1625,15 @@ Item {
         return UIHelpers.readingAgeSeconds(p, root.telemetry ? root.telemetry.timestamp : "", Date.now());
     }
 
+    function isSelectedProviderRefreshing() {
+        return root.loading && (root.refreshingProvider === "" || root.refreshingProvider === root.selectedProvider);
+    }
+
     // 0 = fresh, 1 = stale (older than ~2× the refresh interval). Keyed off nowTick so it
     // advances while the popup is open. While loading we treat data as fresh (a refresh is
     // already in flight). Cache paints keep their original timestamp, so age is honest.
     function stalenessLevel() {
-        if (root.loading)
+        if (root.isSelectedProviderRefreshing())
             return 0;
         const secs = root.snapshotAgeSeconds();
         if (secs < 0)
@@ -1607,7 +1651,7 @@ Item {
     }
 
     function updatedText() {
-        if (root.loading)
+        if (root.isSelectedProviderRefreshing())
             return i18n("Refreshing");
 
         if (root.telemetry && root.telemetry.timestamp) {
@@ -1857,9 +1901,11 @@ Item {
 
     // Chrome around the scrollable body, excluding the footer (actionFooterHeight()).
     readonly property int popupChromeFixedHeight: 6 + 58 + 8 + 50 + 8 + 10 + 8 + 10
+    // Inline service incident strip, when shown: its own strip plus one ColumnLayout gap.
+    readonly property int incidentBannerHeight: 28 + 8
     // The degraded banner, when shown: its own strip plus one ColumnLayout gap above the body.
     readonly property int degradedBannerHeight: 28 + 8
-    readonly property real popupChromeHeight: root.popupChromeFixedHeight + root.actionFooterHeight() + (root.degradedText().length > 0 ? root.degradedBannerHeight : 0)
+    readonly property real popupChromeHeight: root.popupChromeFixedHeight + root.actionFooterHeight() + (root.incidentBannerText().length > 0 ? root.incidentBannerHeight : 0) + (root.degradedText().length > 0 ? root.degradedBannerHeight : 0)
     readonly property real popupScreenCap: Math.max(440, root.availableScreenHeight - 96)
     readonly property real popupFitHeight: Math.max(360, Math.min(root.popupScreenCap, root.popupChromeHeight + root.metricsBodyHeight() + 6))
 
@@ -1944,6 +1990,77 @@ Item {
         ProviderHeader {
             id: heroPanel
             root: host
+        }
+
+        // Inline service incident strip: surfaces an active status-page outage directly
+        // below the provider header without pushing metricsScroller into a scrollbar.
+        // Its height (28) + one ColumnLayout gap (8) is mirrored in popupChromeHeight.
+        Rectangle {
+            id: incidentBanner
+
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible ? 28 : 0
+            visible: root.incidentBannerText().length > 0
+            radius: 6
+            color: incidentMouse.containsMouse ? Qt.rgba(0.92, 0.6, 0.2, 0.24) : Qt.rgba(0.92, 0.6, 0.2, 0.16)
+            border.width: 1
+            border.color: incidentMouse.activeFocus ? root.accentColor() : Qt.rgba(0.96, 0.7, 0.3, 0.36)
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 9
+                anchors.rightMargin: 9
+                spacing: 6
+
+                Kirigami.Icon {
+                    Layout.preferredWidth: 12
+                    Layout.preferredHeight: 12
+                    Layout.alignment: Qt.AlignVCenter
+                    source: "data-warning"
+                    isMask: true
+                    color: "#e0a23c"
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    verticalAlignment: Text.AlignVCenter
+                    horizontalAlignment: Text.AlignLeft
+                    elide: Text.ElideRight
+                    color: Qt.rgba(1, 0.92, 0.78, 0.96)
+                    font.family: root.uiFont
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                    textFormat: Text.PlainText
+                    text: root.incidentBannerText()
+                }
+
+                Text {
+                    Layout.alignment: Qt.AlignVCenter
+                    color: Qt.rgba(1, 0.88, 0.68, 0.8)
+                    font.family: root.uiFont
+                    font.pixelSize: 11
+                    text: "↗"
+                }
+            }
+
+            MouseArea {
+                id: incidentMouse
+
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Link
+                Accessible.name: i18n("Service incident: %1. Open status page.", root.incidentBannerText())
+                onClicked: root.openExternalUrlSafe(root.incidentBannerUrl())
+                Keys.onPressed: (event) => {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                        event.accepted = true;
+                        root.openExternalUrlSafe(root.incidentBannerUrl());
+                    }
+                }
+            }
         }
 
         // Degraded-state banner: first UI consumer of telemetry.diagnostics (cost-scan

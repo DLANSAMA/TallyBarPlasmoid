@@ -384,10 +384,13 @@ function staleAsOfMs(provider) {
     return isNaN(carried) ? parseIsoMs(provider.fetchedAt) : carried;
 }
 
-// Age in seconds of the reading a provider shows: a stale provider from its own fetch time,
-// everything else from the snapshot timestamp. -1 when no usable timestamp exists.
+// Age in seconds of the reading a provider shows: a stale provider from its staleAsOf/fetchedAt,
+// a fresh provider from its own fetchedAt when present (e.g. after a single-provider refresh),
+// otherwise from the snapshot timestamp. -1 when no usable timestamp exists.
 function readingAgeSeconds(provider, snapshotTimestamp, nowMs) {
     let at = staleAsOfMs(provider);
+    if (isNaN(at) && provider)
+        at = parseIsoMs(provider.fetchedAt);
     if (isNaN(at))
         at = parseIsoMs(snapshotTimestamp);
     if (isNaN(at))

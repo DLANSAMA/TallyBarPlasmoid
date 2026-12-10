@@ -373,6 +373,15 @@ def test_settings_has_reorder_controls_and_all_opens_on_chip():
     assert 'i18n("Open on All")' in settings
 
 
+def test_provider_header_refresh_button_is_accessible_and_elides_text():
+    header = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
+    assert "anchors.right: refreshProviderButton.left" in header
+    assert "activeFocusOnTab: true" in header
+    assert "Qt.Key_Space" in header
+    assert "Accessible.role: Accessible.Button" in header
+    assert "PlainToolTip" in header
+
+
 def test_accessible_text_field_and_budget_field_semantics():
     field = (UI / "components" / "AccessibleTextField.qml").read_text(encoding="utf-8")
     assert "Accessible.role: Accessible.EditableText" in field
