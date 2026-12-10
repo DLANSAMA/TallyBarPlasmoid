@@ -20,6 +20,7 @@ from .pricing import (
     UsageSplit,
     has_catalog_price,
     slim_usage,
+    slim_usage_if_nonzero,
     usage_split,
     usage_token_total,
 )
@@ -244,9 +245,14 @@ def _epoch_seconds(value: Any) -> int | None:
     """parse_timestamp's instant as whole seconds since the epoch, rounded down. Every
     window and day boundary the summary compares against is a whole second, so the
     rounded value lands on the same side of each as the exact instant."""
-    parsed = parse_timestamp(value)
-    if parsed is None:
+    if not isinstance(value, str) or not value:
         return None
+    try:
+        parsed = dt.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.UTC)
     delta = parsed - _EPOCH
     return delta.days * 86400 + delta.seconds
 
@@ -897,10 +903,11 @@ def _advisor_usages(usage: Any) -> list[list[Any]]:
     for entry in iterations:
         if not isinstance(entry, dict) or entry.get("type") != "advisor_message":
             continue
-        if usage_token_total(entry) <= 0:
+        slim = slim_usage_if_nonzero(entry)
+        if slim is None:
             continue
         model = entry.get("model")
-        out.append([model if isinstance(model, str) and model else None, slim_usage(entry)])
+        out.append([model if isinstance(model, str) and model else None, slim])
     return out
 
 
@@ -925,8 +932,9 @@ def _parse_claude_file(path: Path, start: int = 0,
     why only this one is parsed incrementally (``_cached_claude_states``).
 
     Opened in binary so ``start`` is a real byte offset: text-mode ``seek()`` only accepts
-    opaque cookies from ``tell()``. ``json.loads`` takes bytes directly, and decoding a
-    mangled line raises UnicodeDecodeError, which is skipped alongside JSONDecodeError.
+    opaque cookies from ``tell()``. Candidate lines are decoded as UTF-8 (stripping any
+    leading BOM) before ``json.loads``; a mangled line raises UnicodeDecodeError, which is
+    skipped alongside JSONDecodeError.
 
     The dedup key ``r`` is the API message id, falling back to ``requestId`` and then the
     line uuid. Every line of one message (one per content block, each carrying the full
@@ -964,10 +972,16 @@ def _parse_claude_file(path: Path, start: int = 0,
                 remaining -= len(line)
                 if remaining < 0:
                     break
-            if (b'"assistant"' not in line or b'"usage"' not in line) and b"\\u" not in line:
+            if (
+                (b'"assistant"' not in line or b'"usage"' not in line)
+                and b"\\u006" not in line
+                and b"\\u007" not in line
+            ):
                 continue
+            if line.startswith(b"\xef\xbb\xbf"):
+                line = line[3:]
             try:
-                record = json.loads(line)
+                record = json.loads(line.decode("utf-8"))
             except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
             if not isinstance(record, dict):
@@ -976,9 +990,9 @@ def _parse_claude_file(path: Path, start: int = 0,
                 continue
             message = as_dict(record.get("message"))
             usage = message.get("usage") or record.get("usage")
-            if usage_token_total(usage) <= 0:
+            slim = slim_usage_if_nonzero(usage)
+            if slim is None:
                 continue
-            slim = slim_usage(usage)
             advisor = _advisor_usages(usage)
             if advisor:
                 slim["advisor"] = advisor
