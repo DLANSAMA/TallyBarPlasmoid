@@ -19,9 +19,10 @@ import stat
 import tempfile
 import time
 import urllib.parse
+from collections.abc import Callable
 from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from crypto import GCM_TAG_LEN, LINUX_IV, SALT, KWalletClient, OpenSslEvp
 

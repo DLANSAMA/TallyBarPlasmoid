@@ -24,9 +24,10 @@ import math
 import re
 import time
 import urllib.error
+from collections.abc import Callable
 from http.cookiejar import CookieJar
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from accounting import default_provider, now_iso
 from cookies import decrypt_chromium_value

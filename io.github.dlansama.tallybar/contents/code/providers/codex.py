@@ -137,7 +137,7 @@ class JsonRpcChild:
         self.stderr_task = asyncio.create_task(self._read_stderr())
 
     @classmethod
-    async def start(cls, executable: str, arguments: list[str]) -> "JsonRpcChild":
+    async def start(cls, executable: str, arguments: list[str]) -> JsonRpcChild:
         process = await asyncio.create_subprocess_exec(
             executable,
             *arguments,
