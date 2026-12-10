@@ -10,7 +10,9 @@ zero direct test coverage (test_backend.py only ever patches collect_browser_ses
 wholesale).
 """
 
+import ctypes
 import hashlib
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -64,7 +66,7 @@ def test_decrypt_chromium_value_empty_bytes_returns_empty_string():
 
 
 def test_decrypt_chromium_value_unversioned_falls_back_to_plaintext_decode():
-    # No v10/v11 prefix -> decode_plaintext(host, encrypted) path, not the crypto path at all.
+    # No v10/v11 prefix -> _decode_plaintext_with_digest(encrypted, host_digest) path, not the crypto path at all.
     result = decrypt_chromium_value(MagicMock(), "example.com", b"already-plaintext", "chrome", {})
     assert result == "already-plaintext"
 
@@ -468,4 +470,248 @@ def test_read_chromium_cookies_falls_back_to_decrypt_chromium_value_for_mock_cry
     assert found[0].value == "mock-decrypted-value"
     assert stats["decrypted"] == 1
     assert mock_crypto.decrypt_aes_128_cbc.called
+
+
+# --- Per-prefix key/cipher hoisting regression tests --------------------------------
+
+def _encrypt_chromium_cbc(password: bytes, plaintext: bytes, prefix: bytes = b"v10") -> bytes:
+    key = hashlib.pbkdf2_hmac("sha1", password, SALT, 1, 16)
+    ct = subprocess.run(
+        [_OPENSSL, "enc", "-aes-128-cbc", "-K", key.hex(), "-iv", LINUX_IV.hex()],
+        input=plaintext, capture_output=True, check=True,
+    ).stdout
+    return prefix + ct
+
+
+def _encrypt_chromium_gcm(
+    evp: OpenSslEvp,
+    password: bytes,
+    plaintext: bytes,
+    *,
+    digest: str = "sha1",
+    prefix: bytes = b"v11",
+) -> bytes:
+    """Encrypt a real Chromium-shaped AES-256-GCM cookie value via libcrypto."""
+    lib = evp.lib
+    lib.EVP_EncryptInit_ex.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    lib.EVP_EncryptInit_ex.restype = ctypes.c_int
+    lib.EVP_EncryptUpdate.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.c_void_p, ctypes.c_int,
+    ]
+    lib.EVP_EncryptUpdate.restype = ctypes.c_int
+    lib.EVP_EncryptFinal_ex.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
+    ]
+    lib.EVP_EncryptFinal_ex.restype = ctypes.c_int
+
+    key = hashlib.pbkdf2_hmac(digest, password, SALT, 1, 32)
+    nonce = os.urandom(12)
+    ctx = lib.EVP_CIPHER_CTX_new()
+    assert ctx
+    try:
+        cipher = lib.EVP_aes_256_gcm()
+        assert lib.EVP_EncryptInit_ex(ctx, cipher, None, None, None) == 1
+        assert lib.EVP_CIPHER_CTX_ctrl(ctx, evp.EVP_CTRL_GCM_SET_IVLEN, len(nonce), None) == 1
+        assert lib.EVP_EncryptInit_ex(ctx, None, None, ctypes.create_string_buffer(key), ctypes.create_string_buffer(nonce)) == 1
+
+        out = ctypes.create_string_buffer(len(plaintext) + 16)
+        out_len = ctypes.c_int(0)
+        assert lib.EVP_EncryptUpdate(ctx, out, ctypes.byref(out_len), ctypes.create_string_buffer(plaintext), len(plaintext)) == 1
+        total = out_len.value
+
+        final_len = ctypes.c_int(0)
+        assert lib.EVP_EncryptFinal_ex(ctx, ctypes.byref(out, total), ctypes.byref(final_len)) == 1
+        total += final_len.value
+
+        tag = ctypes.create_string_buffer(16)
+        # EVP_CTRL_GCM_GET_TAG == 0x10
+        assert lib.EVP_CIPHER_CTX_ctrl(ctx, 0x10, 16, tag) == 1
+        return prefix + nonce + out.raw[:total] + tag.raw[:16]
+    finally:
+        lib.EVP_CIPHER_CTX_free(ctx)
+
+
+def _count_evp_calls(evp: OpenSslEvp, monkeypatch) -> dict[str, int]:
+    counts = {"cbc": 0, "gcm": 0, "total": 0}
+    orig_cbc = evp._decrypt_with_ctx
+    orig_gcm = evp._decrypt_gcm_with_ctx
+
+    def wrapped_cbc(*args, **kwargs):
+        counts["cbc"] += 1
+        counts["total"] += 1
+        return orig_cbc(*args, **kwargs)
+
+    def wrapped_gcm(*args, **kwargs):
+        counts["gcm"] += 1
+        counts["total"] += 1
+        return orig_gcm(*args, **kwargs)
+
+    monkeypatch.setattr(evp, "_decrypt_with_ctx", wrapped_cbc)
+    monkeypatch.setattr(evp, "_decrypt_gcm_with_ctx", wrapped_gcm)
+    return counts
+
+
+def _write_chromium_cookie_rows(db_path: Path, rows: list[tuple[str, str, bytes]]) -> None:
+    con = sqlite3.connect(str(db_path))
+    con.execute(
+        "create table cookies (host_key text, name text, path text, value text, "
+        "encrypted_value blob, is_secure integer, expires_utc integer, last_access_utc integer)"
+    )
+    con.executemany(
+        "insert into cookies values (?, ?, '/', '', ?, 1, 0, 0)",
+        rows,
+    )
+    con.commit()
+    con.close()
+
+
+@pytest.mark.skipif(_OPENSSL is None, reason="openssl CLI not available")
+def test_read_chromium_cookies_hoists_non_first_key_per_store(tmp_path, evp, monkeypatch):
+    # Winning password sits at index 4 (4 wrong keys before it, plus peanuts at index 5).
+    real_pw = b"winning-key-at-index-4"
+    passwords = {
+        "chrome": [b"wrong-0", b"wrong-1", b"wrong-2", b"wrong-3", real_pw],
+    }
+    rows = [
+        (".claude.ai", f"sid{i}", _encrypt_chromium_cbc(real_pw, f"session-token-value-{i:03d}".encode(), prefix=b"v11"))
+        for i in range(50)
+    ]
+    c_db = tmp_path / "Cookies"
+    _write_chromium_cookie_rows(c_db, rows)
+
+    evp_counts = _count_evp_calls(evp, monkeypatch)
+    store = cookies.CookieStore("Chrome", "chrome", "Default", c_db)
+    found, stats = cookies.read_chromium_cookies(store, evp, passwords, ("claude.ai",))
+
+    assert len(found) == 50
+    assert stats["decrypted"] == 50
+    assert stats["errors"] == 0
+    assert {c.value for c in found} == {f"session-token-value-{i:03d}" for i in range(50)}
+    # Row 0 tries 4 wrong keys * 3 modes (12 calls) + 1 winning CBC call = 13;
+    # Rows 1..49 hit the hoisted (4, "cbc") hint in 1 call each = 49 -> 62 total (vs 650 unhoisted).
+    assert evp_counts["total"] == 62
+    assert evp_counts["cbc"] == 54
+    assert evp_counts["gcm"] == 8
+
+
+@pytest.mark.skipif(_OPENSSL is None, reason="openssl CLI not available")
+def test_read_chromium_cookies_hoists_v10_and_v11_hints_independently(tmp_path, evp, monkeypatch):
+    # Interleaved v10 (peanuts, index 2) and v11 (kwallet key, index 1) rows must not
+    # overwrite each other's preferred hint.
+    kwallet_pw = b"kwallet-v11-secret"
+    passwords = {"chrome": [b"wrong-first", kwallet_pw]}
+    rows: list[tuple[str, str, bytes]] = []
+    expected: set[str] = set()
+    for i in range(10):
+        v10_val = f"peanuts-v10-cookie-{i:02d}"
+        v11_val = f"kwallet-v11-cookie-{i:02d}"
+        expected.add(v10_val)
+        expected.add(v11_val)
+        rows.append((".claude.ai", f"v10_{i}", _encrypt_chromium_cbc(b"peanuts", v10_val.encode(), prefix=b"v10")))
+        rows.append((".claude.ai", f"v11_{i}", _encrypt_chromium_cbc(kwallet_pw, v11_val.encode(), prefix=b"v11")))
+
+    c_db = tmp_path / "Cookies"
+    _write_chromium_cookie_rows(c_db, rows)
+
+    evp_counts = _count_evp_calls(evp, monkeypatch)
+    store = cookies.CookieStore("Chrome", "chrome", "Default", c_db)
+    found, stats = cookies.read_chromium_cookies(store, evp, passwords, ("claude.ai",))
+
+    assert len(found) == 20
+    assert stats["decrypted"] == 20
+    assert stats["errors"] == 0
+    assert {c.value for c in found} == expected
+    # First v10 row: 2 wrong keys * 3 + 1 = 7; first v11 row: 1 wrong key * 3 + 1 = 4;
+    # remaining 18 interleaved rows each succeed on the first try = 18 -> 29 total.
+    assert evp_counts["total"] == 29
+
+
+@pytest.mark.skipif(_OPENSSL is None, reason="openssl CLI not available")
+def test_read_chromium_cookies_handles_mixed_cbc_and_gcm_and_skips_non_block_cbc(tmp_path, evp, monkeypatch):
+    # Mix of AES-256-GCM (sha256, non-16-byte-multiple body) and AES-128-CBC rows under v11.
+    real_pw = b"mixed-cipher-key"
+    passwords = {"chrome": [b"wrong-0", b"wrong-1", real_pw]}
+    rows: list[tuple[str, str, bytes]] = []
+    expected: set[str] = set()
+    for i in range(10):
+        # 17-byte plaintext -> 12 + 17 + 16 = 45-byte body (not a multiple of 16 -> CBC skipped)
+        val = f"gcm-cookie-val-{i:02d}"
+        assert len(val) == 17
+        expected.add(val)
+        rows.append((
+            ".claude.ai",
+            f"gcm_{i}",
+            _encrypt_chromium_gcm(evp, real_pw, val.encode(), digest="sha256", prefix=b"v11"),
+        ))
+    for i in range(10):
+        val = f"cbc-cookie-value-{i:02d}"
+        expected.add(val)
+        rows.append((
+            ".claude.ai",
+            f"cbc_{i}",
+            _encrypt_chromium_cbc(real_pw, val.encode(), prefix=b"v11"),
+        ))
+
+    c_db = tmp_path / "Cookies"
+    _write_chromium_cookie_rows(c_db, rows)
+
+    evp_counts = _count_evp_calls(evp, monkeypatch)
+    store = cookies.CookieStore("Chrome", "chrome", "Default", c_db)
+    found, stats = cookies.read_chromium_cookies(store, evp, passwords, ("claude.ai",))
+
+    assert len(found) == 20
+    assert stats["decrypted"] == 20
+    assert stats["errors"] == 0
+    assert {c.value for c in found} == expected
+    # GCM rows (len(body) == 45): 0 CBC calls; row 0 tries 2 wrong keys * 2 GCM + gcm_sha1 + gcm_sha256 = 6;
+    # rows 1..9 hit hoisted (2, "gcm_sha256") = 9 GCM calls.
+    # First CBC row: preferred (2, "gcm_sha256") fails (1 GCM), then fallback scans keys 0,1 (6 calls) + (2, "cbc") = 8;
+    # remaining 9 CBC rows hit hoisted (2, "cbc") = 9 CBC calls.
+    # Total: 12 CBC calls + 20 GCM calls = 32 calls.
+    assert evp_counts["cbc"] == 12
+    assert evp_counts["gcm"] == 20
+    assert evp_counts["total"] == 32
+
+
+@pytest.mark.skipif(_OPENSSL is None, reason="openssl CLI not available")
+def test_read_chromium_cookies_rotated_keys_and_undecryptable_row_preserve_parity(tmp_path, evp, monkeypatch):
+    # Store rotates from key_old (index 1) to key_new (index 3), with a corrupt row in between.
+    key_old = b"old-rotated-key"
+    key_new = b"new-rotated-key"
+    passwords = {"chrome": [b"wrong-0", key_old, b"wrong-2", key_new]}
+    rows: list[tuple[str, str, bytes]] = []
+    expected: set[str] = set()
+    for i in range(10):
+        val = f"old-key-cookie-{i:02d}"
+        expected.add(val)
+        rows.append((".claude.ai", f"old_{i}", _encrypt_chromium_cbc(key_old, val.encode(), prefix=b"v11")))
+
+    # Corrupt/undecryptable row must be reported accurately without breaking subsequent rows.
+    rows.append((".corrupt.claude.ai", "bad", b"v11" + b"\x00" * 32))
+
+    for i in range(10):
+        val = f"new-key-cookie-{i:02d}"
+        expected.add(val)
+        rows.append((".claude.ai", f"new_{i}", _encrypt_chromium_cbc(key_new, val.encode(), prefix=b"v11")))
+
+    c_db = tmp_path / "Cookies"
+    _write_chromium_cookie_rows(c_db, rows)
+
+    evp_counts = _count_evp_calls(evp, monkeypatch)
+    store = cookies.CookieStore("Chrome", "chrome", "Default", c_db)
+    found, stats = cookies.read_chromium_cookies(store, evp, passwords, ("claude.ai",))
+
+    assert len(found) == 20
+    assert stats["matched"] == 21
+    assert stats["decrypted"] == 20
+    assert stats["errors"] == 1
+    assert stats["undecryptedHosts"] == [".corrupt.claude.ai"]
+    assert {c.value for c in found} == expected
+    # First old row: 4 calls; next 9 old rows: 9 calls;
+    # Corrupt row: tries preferred (1,"cbc") + remaining 14 combinations across 5 keys = 15 calls (keeps old hint);
+    # First new row: tries preferred (1,"cbc") + scans keys 0,1(gcm),2 + (3,"cbc") = 10 calls (updates hint to (3,"cbc"));
+    # Remaining 9 new rows: 9 calls -> 47 total.
+    assert evp_counts["total"] == 47
 

@@ -7,11 +7,22 @@ from .formatting import compact_token_count, exact_usd
 from .pricing import USAGE_TYPES, UsageSplit, cost_breakdown_line
 
 
-def empty_weekly_token_buckets(current: dt.datetime) -> dict[str, dict[str, Any]]:
-    today = current.date()
+def _resolve_target_date(current: dt.datetime | dt.date, target_date: dt.date | None = None) -> dt.date:
+    if target_date is not None:
+        return target_date
+    if isinstance(current, dt.datetime):
+        return current.date()
+    return current
+
+
+def empty_weekly_token_buckets(
+    current: dt.datetime | dt.date,
+    target_date: dt.date | None = None,
+) -> dict[str, dict[str, Any]]:
+    end_day = _resolve_target_date(current, target_date)
     buckets: dict[str, dict[str, Any]] = {}
     for offset in range(6, -1, -1):
-        day = today - dt.timedelta(days=offset)
+        day = end_day - dt.timedelta(days=offset)
         buckets[day.isoformat()] = {
             "date": day.isoformat(),
             "day": day.strftime("%a"),
@@ -22,7 +33,11 @@ def empty_weekly_token_buckets(current: dt.datetime) -> dict[str, dict[str, Any]
     return buckets
 
 
-def empty_hourly_token_buckets(current: dt.datetime) -> dict[int, dict[str, Any]]:
+def empty_hourly_token_buckets(
+    current: dt.datetime | dt.date,
+    target_date: dt.date | None = None,
+) -> dict[int, dict[str, Any]]:
+    _resolve_target_date(current, target_date)
     buckets: dict[int, dict[str, Any]] = {}
     for hour in range(24):
         h12 = hour % 12 or 12
@@ -36,8 +51,11 @@ def empty_hourly_token_buckets(current: dt.datetime) -> dict[int, dict[str, Any]
     return buckets
 
 
-def empty_monthly_token_buckets(current: dt.datetime) -> dict[str, dict[str, Any]]:
-    month_start = current.date().replace(day=1)
+def empty_monthly_token_buckets(
+    current: dt.datetime | dt.date,
+    target_date: dt.date | None = None,
+) -> dict[str, dict[str, Any]]:
+    month_start = _resolve_target_date(current, target_date).replace(day=1)
     next_month = (month_start.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
     days_in_month = (next_month - month_start).days
     leading_blanks = (month_start.weekday() + 1) % 7

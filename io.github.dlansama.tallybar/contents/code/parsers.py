@@ -325,76 +325,6 @@ def parse_batchexecute_payload(text: str, rpc_id: str) -> Any:
     return None
 
 
-def parse_agy_usage(text: str) -> dict[str, dict[str, Any]]:
-    """Parse the agy ``/usage`` "Model Quota" panel into per-model remaining quota.
-
-    The panel renders one block per model::
-
-          Claude Sonnet 4.6 (Thinking)
-          ███████████ ░░░░░░░░░░░ ░░░░░░░░░░░ ░░░░░░░░░░░ ░░░░░░░░░░░ 20%
-          20% remaining · Refreshes in 3h 0m
-
-    where the bar/percent is the quota *remaining* ("Quota available" == 100%).
-    Returns ``{model_label: {"remaining": float, "reset": str}}`` (reset already
-    phrased as "Resets in …", empty when the quota is full).
-    """
-    lines = [ln.rstrip() for ln in (text or "").splitlines()]
-    n = len(lines)
-    models: dict[str, dict[str, Any]] = {}
-    i = 0
-    while i < n:
-        name = lines[i].strip()
-        bar = lines[i + 1] if i + 1 < n else ""
-        if name and ("█" in bar or "░" in bar):
-            status = lines[i + 2].strip() if i + 2 < n else ""
-            remaining: float | None = None
-            reset = ""
-            if "Quota available" in status:
-                remaining = 100.0
-            else:
-                m = re.search(r"(\d+(?:\.\d+)?)%\s*remaining", status)
-                if m:
-                    remaining = float(m.group(1))
-                r = re.search(r"Refreshes in\s+(.+?)\s*$", status)
-                if r:
-                    reset = "Resets in " + r.group(1).strip()
-            if remaining is None:
-                bm = re.search(r"(\d+(?:\.\d+)?)%", bar)
-                if bm:
-                    remaining = float(bm.group(1))
-            if remaining is not None:
-                models[name] = {"remaining": max(0.0, min(100.0, remaining)), "reset": reset}
-                i += 3
-                continue
-        i += 1
-    return models
-
-
-def group_agy_model_quota(models: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Collapse per-model agy quota into the plasmoid's two lanes (Gemini / Others).
-
-    Each lane reports the *tightest* member (lowest remaining → highest used), since
-    the underlying quotas reset together. Returns ``{lane: {"percent": used%, "reset": str}}``.
-    """
-    groups: dict[str, list[dict[str, Any]]] = {"Gemini": [], "Others": []}
-    for label, info in models.items():
-        low = label.lower()
-        if "gemini" in low:
-            groups["Gemini"].append(info)
-        elif "claude" in low or "gpt" in low:
-            groups["Others"].append(info)
-    out: dict[str, dict[str, Any]] = {}
-    for lane, members in groups.items():
-        if not members:
-            continue
-        tightest = min(members, key=lambda m: m["remaining"])
-        out[lane] = {
-            "percent": max(0.0, min(100.0, 100.0 - tightest["remaining"])),
-            "reset": tightest["reset"],
-        }
-    return out
-
-
 def parse_google_one_credits(data: Any) -> dict[str, Any] | None:
     """Parse the Google One AI credit balance from the DrWK4 RPC response.
 
@@ -476,83 +406,91 @@ def parse_gemini_usage_info(data: Any) -> list[dict[str, Any]]:
     return [limit for _, limit in sorted(windows, key=lambda item: item[0])]
 
 
+def _build_claude_limit_row(
+    label: str,
+    percent: float,
+    window: dict[str, Any],
+    window_minutes: int,
+    *,
+    reset_fallback: Any = None,
+) -> dict[str, Any]:
+    reset = str(
+        window.get("resets_at")
+        or window.get("reset_at")
+        or window.get("resetAt")
+        or reset_fallback
+        or ""
+    )
+    return add_pace_detail(
+        {
+            "label": label,
+            "percent": max(0.0, min(100.0, float(percent))),
+            "reset": relative_reset(reset),
+            "unit": "%",
+        },
+        normalize_reset_iso(reset),
+        window_minutes,
+    )
+
+
+def _parse_claude_window_limit(
+    window: Any,
+    label: str,
+    window_minutes: int,
+    *,
+    allow_remaining: bool = False,
+    reset_fallback: Any = None,
+) -> dict[str, Any] | None:
+    if not isinstance(window, dict):
+        return None
+    percent: float | None = None
+    if allow_remaining:
+        remaining = first_number(window, ("remaining_fraction", "remainingFraction"))
+        if remaining is not None:
+            percent = (1.0 - remaining) * 100.0
+    if percent is None:
+        utilization = first_number(window, ("utilization",))
+        if utilization is not None:
+            percent = utilization
+        else:
+            consumed = first_number(window, ("consumed", "used"))
+            limit = first_number(window, ("limit", "total"))
+            if consumed is not None and limit is not None and limit > 0:
+                percent = consumed / limit * 100.0
+    if percent is None:
+        return None
+    return _build_claude_limit_row(
+        label,
+        percent,
+        window,
+        window_minutes,
+        reset_fallback=reset_fallback,
+    )
+
+
 def parse_claude_usage(data: Any, session_window: bool = True) -> list[dict[str, Any]]:
     """session_window=False for a plan with no 5-hour limit: no idle Session row."""
     if not isinstance(data, dict):
         return []
     limits: list[dict[str, Any]] = []
 
-    five_hour = data.get("five_hour") or data.get("fiveHour") or {}
-    if isinstance(five_hour, dict):
-        remaining = first_number(five_hour, ("remaining_fraction", "remainingFraction"))
-        utilization = first_number(five_hour, ("utilization",))
-        consumed = first_number(five_hour, ("consumed", "used"))
-        limit = first_number(five_hour, ("limit", "total"))
-        reset = str(five_hour.get("resets_at") or five_hour.get("reset_at") or five_hour.get("resetAt") or data.get("sessionResetsAt") or "")
-        reset_iso = normalize_reset_iso(reset)
-        if remaining is not None:
-            limits.append(add_pace_detail(
-                {
-                    "label": "Session",
-                    "percent": max(0.0, min(100.0, (1.0 - remaining) * 100.0)),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                reset_iso,
-                300,
-            ))
-        elif utilization is not None:
-            limits.append(add_pace_detail(
-                {
-                    "label": "Session",
-                    "percent": max(0.0, min(100.0, utilization)),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                reset_iso,
-                300,
-            ))
-        elif consumed is not None and limit and limit > 0:
-            limits.append(add_pace_detail(
-                {
-                    "label": "Session",
-                    "percent": max(0.0, min(100.0, consumed / limit * 100.0)),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                reset_iso,
-                300,
-            ))
+    session_row = _parse_claude_window_limit(
+        data.get("five_hour") or data.get("fiveHour"),
+        "Session",
+        300,
+        allow_remaining=True,
+        reset_fallback=data.get("sessionResetsAt"),
+    )
+    if session_row is not None:
+        limits.append(session_row)
 
-    seven_day = data.get("seven_day") or data.get("sevenDay") or {}
-    if isinstance(seven_day, dict):
-        utilization = first_number(seven_day, ("utilization",))
-        consumed = first_number(seven_day, ("consumed", "used"))
-        limit = first_number(seven_day, ("limit", "total"))
-        reset = str(seven_day.get("resets_at") or seven_day.get("reset_at") or seven_day.get("resetAt") or "")
-        reset_iso = normalize_reset_iso(reset)
-        if utilization is not None:
-            limits.append(add_pace_detail(
-                {
-                    "label": "Weekly",
-                    "percent": max(0.0, min(100.0, utilization)),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                reset_iso,
-                10080,
-            ))
-        elif consumed is not None and limit and limit > 0:
-            limits.append(add_pace_detail(
-                {
-                    "label": "Weekly",
-                    "percent": max(0.0, min(100.0, consumed / limit * 100.0)),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                reset_iso,
-                10080,
-            ))
+    weekly_row = _parse_claude_window_limit(
+        data.get("seven_day") or data.get("sevenDay"),
+        "Weekly",
+        10080,
+    )
+    if weekly_row is not None:
+        limits.append(weekly_row)
 
     # Per-model 7-day windows: Anthropic keys these "seven_day_<model>" (snake_case)
     # or "sevenDay<Model>" (camelCase) — seven_day_sonnet/seven_day_opus are the
@@ -582,33 +520,9 @@ def parse_claude_usage(data: Any, session_window: bool = True) -> list[dict[str,
     # A match for one model's window must not short-circuit another's, since a
     # payload can carry several simultaneously (independent per-model caps).
     for model_label, model_window in model_windows:
-        utilization = first_number(model_window, ("utilization",))
-        consumed = first_number(model_window, ("consumed", "used"))
-        limit = first_number(model_window, ("limit", "total"))
-        reset = str(model_window.get("resets_at") or model_window.get("reset_at") or model_window.get("resetAt") or "")
-        reset_iso = normalize_reset_iso(reset)
-        if utilization is not None:
-            limits.append(add_pace_detail(
-                {
-                    "label": model_label,
-                    "percent": max(0.0, min(100.0, utilization)),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                reset_iso,
-                10080,
-            ))
-        elif consumed is not None and limit and limit > 0:
-            limits.append(add_pace_detail(
-                {
-                    "label": model_label,
-                    "percent": max(0.0, min(100.0, consumed / limit * 100.0)),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                reset_iso,
-                10080,
-            ))
+        model_row = _parse_claude_window_limit(model_window, model_label, 10080)
+        if model_row is not None:
+            limits.append(model_row)
 
     # Newer payloads carry a "limits" ARRAY of window objects (kind/group, percent,
     # resets_at, scope) alongside — and eventually instead of — the flat five_hour /
@@ -648,17 +562,14 @@ def parse_claude_usage(data: Any, session_window: bool = True) -> list[dict[str,
             if label.lower() in emitted:
                 continue
             emitted.add(label.lower())
-            reset = str(entry.get("resets_at") or entry.get("reset_at") or entry.get("resetAt") or "")
-            limits.append(add_pace_detail(
-                {
-                    "label": label,
-                    "percent": max(0.0, min(100.0, float(percent))),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                normalize_reset_iso(reset),
-                300 if session_like else 10080,
-            ))
+            limits.append(
+                _build_claude_limit_row(
+                    label,
+                    percent,
+                    entry,
+                    300 if session_like else 10080,
+                )
+            )
 
     _apply_claude_limit_severity(limits, array_limits)
     _apply_claude_weekly_breakdown(limits, data.get("seven_day_breakdown"))
@@ -1235,3 +1146,270 @@ def fresh_credit_balance(
     if age < 0 or age >= max_age_seconds:
         return None
     return cb
+
+
+_CURSOR_UNLIMITED_CENTS = 2_147_483_647
+_MONTH_MINUTES = 30 * 24 * 60
+
+
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def connect_timestamp_iso(value: Any) -> str:
+    """A Connect JSON timestamp — RFC 3339 string, ``{seconds, nanos}`` object, or a number /
+    numeric string (milliseconds above 1e12, else seconds) — as a UTC ISO string; "" when unusable."""
+    stamp: dt.datetime | None = None
+    try:
+        if isinstance(value, str) and value.strip():
+            raw = value.strip()
+            if raw.isdigit():
+                number = float(raw)
+                if number > 0:
+                    stamp = dt.datetime.fromtimestamp(
+                        number / 1000.0 if number > 1e12 else number, dt.UTC
+                    )
+            else:
+                stamp = dt.datetime.fromisoformat(raw)
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=dt.UTC)
+        elif isinstance(value, dict):
+            seconds = float(value.get("seconds") or 0)
+            nanos = float(value.get("nanos") or 0)
+            if seconds > 0:
+                stamp = dt.datetime.fromtimestamp(seconds + nanos / 1e9, dt.UTC)
+        else:
+            num = _finite_number(value)
+            if num is not None and num > 0:
+                stamp = dt.datetime.fromtimestamp(
+                    num / 1000.0 if num > 1e12 else num, dt.UTC
+                )
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+    return stamp.astimezone(dt.UTC).isoformat() if stamp is not None else ""
+
+
+def parse_cursor_spend_limit_usage(period: Any) -> dict[str, Any] | None:
+    """The On-demand row from ``GetCurrentPeriodUsage.spendLimitUsage``: only when both cent
+    fields are numbers and the individual limit is a real one (above 0, below the int32
+    "unlimited" sentinel). Amounts are converted from cents to dollars."""
+    if not isinstance(period, dict):
+        return None
+    spend = period.get("spendLimitUsage")
+    if not isinstance(spend, dict):
+        return None
+    limit_cents = _finite_number(spend.get("individualLimit"))
+    used_cents = _finite_number(spend.get("individualUsed"))
+    if limit_cents is None or used_cents is None or not (0 < limit_cents < _CURSOR_UNLIMITED_CENTS):
+        return None
+    return {
+        "label": "On-demand",
+        "percent": max(0.0, min(100.0, used_cents / limit_cents * 100.0)),
+        "used": used_cents / 100.0,
+        "limit": limit_cents / 100.0,
+        "unit": "usd",
+    }
+
+
+_COPILOT_PLAN_NAMES = {
+    "free": "Free",
+    "limited_user": "Free",
+    "individual": "Pro",
+    "individual_pro": "Pro",
+    "pro": "Pro",
+    "pro_plus": "Pro+",
+    "individual_pro_plus": "Pro+",
+    "business": "Business",
+    "enterprise": "Enterprise",
+    "student": "Student",
+}
+
+
+def copilot_plan_name(value: Any) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    key = value.strip().lower().replace("-", "_").replace(" ", "_")
+    if key in _COPILOT_PLAN_NAMES:
+        return _COPILOT_PLAN_NAMES[key]
+    tier = normalize_tier(value)
+    if tier:
+        return tier
+    return value.strip().replace("_", " ").replace("-", " ").title()
+
+
+def _iso_date_or_datetime(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    raw = value.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        raw = f"{raw}T00:00:00+00:00"
+    return connect_timestamp_iso(raw)
+
+
+def parse_copilot_usage(payload: Any) -> dict[str, Any]:
+    """Parse ``GET https://api.github.com/copilot_internal/user`` into standard limit rows."""
+    if not isinstance(payload, dict):
+        return {"limits": [], "tier": None, "unlimitedOnly": False}
+
+    tier = copilot_plan_name(payload.get("copilot_plan") or payload.get("access_type_sku"))
+    reset_iso = ""
+    for key in ("quota_reset_date_utc", "quota_reset_date", "limited_user_reset_date"):
+        reset_iso = _iso_date_or_datetime(payload.get(key))
+        if reset_iso:
+            break
+
+    limits: list[dict[str, Any]] = []
+    saw_unlimited = False
+
+    def _make_row(label: str, percent: float) -> dict[str, Any]:
+        row: dict[str, Any] = {
+            "label": label,
+            "percent": max(0.0, min(100.0, percent)),
+            "reset": relative_reset(reset_iso) if reset_iso else "",
+            "unit": "percent",
+            "windowMinutes": _MONTH_MINUTES,
+        }
+        if reset_iso:
+            row["resetAt"] = reset_iso
+            add_pace_detail(row, reset_iso, _MONTH_MINUTES)
+        return row
+
+    snapshots = payload.get("quota_snapshots")
+    if isinstance(snapshots, dict):
+        for key, label in (
+            ("premium_interactions", "Premium requests"),
+            ("chat", "Chat"),
+            ("completions", "Completions"),
+        ):
+            snap = snapshots.get(key)
+            if not isinstance(snap, dict):
+                continue
+            if snap.get("unlimited") is True:
+                saw_unlimited = True
+                continue
+            pct_remaining = _finite_number(snap.get("percent_remaining"))
+            if pct_remaining is not None:
+                used_pct = 100.0 - pct_remaining
+            else:
+                entitlement = _finite_number(snap.get("entitlement"))
+                remaining = _finite_number(snap.get("remaining"))
+                if remaining is None:
+                    remaining = _finite_number(snap.get("quota_remaining"))
+                if entitlement is None or entitlement <= 0 or remaining is None:
+                    continue
+                used_pct = (entitlement - remaining) / entitlement * 100.0
+            limits.append(_make_row(label, used_pct))
+
+    if not limits:
+        monthly = payload.get("monthly_quotas")
+        remaining_map = payload.get("limited_user_quotas")
+        if isinstance(monthly, dict) and isinstance(remaining_map, dict):
+            for key, label in (
+                ("premium_interactions", "Premium requests"),
+                ("chat", "Chat"),
+                ("completions", "Completions"),
+            ):
+                cap = _finite_number(monthly.get(key))
+                rem = _finite_number(remaining_map.get(key))
+                if cap is None or cap <= 0 or rem is None:
+                    continue
+                used_pct = (cap - rem) / cap * 100.0
+                limits.append(_make_row(label, used_pct))
+
+    return {
+        "limits": limits,
+        "tier": tier,
+        "unlimitedOnly": bool(saw_unlimited and not limits),
+    }
+
+
+_CURSOR_PLAN_NAMES = {
+    "free": "Hobby",
+    "hobby": "Hobby",
+    "pro": "Pro",
+    "pro_plus": "Pro+",
+    "ultra": "Ultra",
+    "business": "Business",
+    "team": "Team",
+    "enterprise": "Enterprise",
+}
+
+
+def cursor_plan_name(value: Any) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    key = value.strip().lower().replace("-", "_").replace(" ", "_")
+    if key in _CURSOR_PLAN_NAMES:
+        return _CURSOR_PLAN_NAMES[key]
+    tier = normalize_tier(value)
+    if tier:
+        return tier
+    return value.strip().replace("_", " ").replace("-", " ").title()
+
+
+def _format_cents_usd(cents: float) -> str:
+    dollars = cents / 100.0
+    if abs(dollars - round(dollars)) < 0.005:
+        return f"${dollars:,.0f}"
+    return f"${dollars:,.2f}"
+
+
+def parse_cursor_period_usage(payload: Any) -> dict[str, Any]:
+    """Parse ``POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage``
+    into standard limit rows: ``Plan`` from ``planUsage`` and ``On-demand`` from
+    ``spendLimitUsage``."""
+    if not isinstance(payload, dict):
+        return {"limits": [], "tier": None}
+
+    tier = None
+    for key in ("membershipType", "planName", "cursorPlanName", "subscriptionTier"):
+        tier = cursor_plan_name(payload.get(key))
+        if tier:
+            break
+
+    start_iso = connect_timestamp_iso(payload.get("billingCycleStart"))
+    end_iso = connect_timestamp_iso(payload.get("billingCycleEnd"))
+    window_minutes = _MONTH_MINUTES
+    if start_iso and end_iso:
+        try:
+            start_dt = dt.datetime.fromisoformat(start_iso)
+            end_dt = dt.datetime.fromisoformat(end_iso)
+            span = int((end_dt - start_dt).total_seconds() // 60)
+            if span > 0:
+                window_minutes = span
+        except ValueError:
+            pass
+
+    limits: list[dict[str, Any]] = []
+    plan = payload.get("planUsage")
+    if isinstance(plan, dict):
+        percent = _finite_number(plan.get("totalPercentUsed"))
+        included_cents = _finite_number(plan.get("includedSpend"))
+        limit_cents = _finite_number(plan.get("limit"))
+        if percent is None and included_cents is not None and limit_cents is not None and limit_cents > 0:
+            percent = included_cents / limit_cents * 100.0
+        if percent is not None:
+            row: dict[str, Any] = {
+                "label": "Plan",
+                "percent": max(0.0, min(100.0, percent)),
+                "reset": relative_reset(end_iso) if end_iso else "",
+                "unit": "percent",
+                "windowMinutes": window_minutes,
+            }
+            if end_iso:
+                row["resetAt"] = end_iso
+                add_pace_detail(row, end_iso, window_minutes)
+            if included_cents is not None and limit_cents is not None and limit_cents > 0:
+                row["detailText"] = (
+                    f"{_format_cents_usd(included_cents)} / {_format_cents_usd(limit_cents)} included"
+                )
+            limits.append(row)
+
+    on_demand = parse_cursor_spend_limit_usage(payload)
+    if on_demand is not None:
+        limits.append(on_demand)
+
+    return {"limits": limits, "tier": tier}
