@@ -388,6 +388,13 @@ Item {
         return Qt.rgba(0.86, 0.9, 1, isFinite(a) ? Math.max(0.55, a) : 0.55);
     }
 
+    function controlBorderColor(alpha) {
+        // 0.48 alpha floor keeps control boundaries >= 3.0:1 on #232629, #1c1c1e, #141416,
+        // and adjoining ToggleSwitch / AccessibleTextField fills (WCAG 2.2 SC 1.4.11).
+        const a = Number(alpha);
+        return Qt.rgba(1, 1, 1, isFinite(a) ? Math.max(0.48, a) : 0.48);
+    }
+
     function separatorColor(alpha) {
         return Qt.rgba(1, 1, 1, alpha);
     }
@@ -2153,7 +2160,7 @@ Item {
             radius: 6
             color: incidentMouse.containsMouse ? Qt.rgba(0.92, 0.6, 0.2, 0.24) : Qt.rgba(0.92, 0.6, 0.2, 0.16)
             border.width: 1
-            border.color: incidentMouse.activeFocus ? root.accentColor() : Qt.rgba(0.96, 0.7, 0.3, 0.36)
+            border.color: Qt.rgba(0.96, 0.7, 0.3, 0.36)
 
             RowLayout {
                 anchors.fill: parent
@@ -2193,22 +2200,17 @@ Item {
                 }
             }
 
-            MouseArea {
+            ActivateArea {
                 id: incidentMouse
 
                 anchors.fill: parent
+                ringRadius: incidentBanner.radius
+                stepWithArrows: false
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                activeFocusOnTab: true
                 Accessible.role: Accessible.Link
                 Accessible.name: i18n("Service incident: %1. Open status page.", root.incidentBannerText())
-                onClicked: root.openExternalUrlSafe(root.incidentBannerUrl())
-                Keys.onPressed: (event) => {
-                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                        event.accepted = true;
-                        root.openExternalUrlSafe(root.incidentBannerUrl());
-                    }
-                }
+                onActivated: root.openExternalUrlSafe(root.incidentBannerUrl())
             }
         }
 
@@ -2285,34 +2287,21 @@ Item {
                         font.weight: Font.DemiBold
                     }
 
-                    MouseArea {
+                    ActivateArea {
                         id: degradedActionMouse
+                        anchors.fill: parent
+                        ringRadius: degradedActionButton.radius
+                        stepWithArrows: false
+                        enabled: !root.loading
+                        activeFocusOnTab: !root.loading
+                        cursorShape: root.loading ? Qt.ArrowCursor : Qt.PointingHandCursor
+                        hoverEnabled: true
                         Accessible.role: Accessible.Button
                         Accessible.name: degradedActionButton.actionKind === "unlock" ? i18n("Unlock KWallet") : i18n("Retry refresh")
                         Accessible.description: degradedActionButton.actionKind === "unlock"
                             ? i18n("Run a foreground refresh that prompts for the KWallet password")
                             : i18n("Refresh usage data now")
-                        anchors.fill: parent
-                        enabled: !root.loading
-                        cursorShape: root.loading ? Qt.ArrowCursor : Qt.PointingHandCursor
-                        hoverEnabled: true
-                        activeFocusOnTab: !root.loading
-                        onClicked: root.triggerDegradedAction()
-                        Keys.onPressed: (event) => {
-                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                                event.accepted = true;
-                                root.triggerDegradedAction();
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: degradedActionButton.radius
-                        color: "transparent"
-                        border.width: 2
-                        border.color: root.accentColor()
-                        visible: degradedActionMouse.activeFocus
+                        onActivated: root.triggerDegradedAction()
                     }
                 }
             }

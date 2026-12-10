@@ -187,6 +187,8 @@ PlasmaCore.PopupPlasmaWindow {
 
         radius: 12
         color: toggle.checked ? settingsPopout.root.accentTintColor(0.55) : Qt.rgba(1, 1, 1, 0.12)
+        border.width: toggle.checked ? 0 : 1
+        border.color: toggle.checked ? "transparent" : settingsPopout.root.controlBorderColor()
 
         Behavior on color {
             ColorAnimation { duration: 140 }
@@ -832,8 +834,8 @@ PlasmaCore.PopupPlasmaWindow {
                         fontFamily: root.uiFont
                         fontPixelSize: 12
                         placeholderText: i18n("0–1,000,000")
-                        placeholderColor: root.mutedTextColor(0.55)
-                        borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : Qt.rgba(1, 1, 1, 0.14)
+                        placeholderColor: root.mutedTextColor(0.60)
+                        borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : root.controlBorderColor()
                         accessibleName: i18n("Custom monthly budget")
                         accessibleDescription: i18n("Enter a monthly budget in US dollars between 0 and 1,000,000")
                         inputMethodHints: Qt.ImhFormattedNumbersOnly

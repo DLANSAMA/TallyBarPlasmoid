@@ -900,7 +900,7 @@ def test_empty_state_disables_unlock_button_while_loading():
 
 def test_degraded_banner_action_chip_disabled_while_loading():
     src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    chip = re.search(r"MouseArea\s*\{\s*id:\s*degradedActionMouse\b(.*?)\n                    \}", src, re.S)
+    chip = re.search(r"ActivateArea\s*\{\s*id:\s*degradedActionMouse\b(.*?)\n                    \}", src, re.S)
     assert chip, "degradedActionMouse block not found"
     assert "enabled: !root.loading" in chip.group(1)
     assert "activeFocusOnTab: !root.loading" in chip.group(1)
