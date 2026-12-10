@@ -257,7 +257,9 @@ def test_every_settings_control_is_keyboard_reachable():
         + body_without_defs.count("OptionChip {")
         + body_without_defs.count("ToggleSwitch {")
     )
-    assert controls >= 12
+    assert controls >= 14
+    assert 'i18n("BROWSER PROFILES")' in src
+    assert "root.setCookieSource(" in src
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "activeFocusOnTab: true" in area and "Qt.Key_Space" in area and "border.width: 2" in area
 

@@ -788,28 +788,21 @@ Item {
             && root.providerLoginUrl(root.selectedProvider).length > 0;
     }
 
-    // Actionable hint for a missing-cookies state: name the browser/profile to log into,
-    // or say no profiles were found. Reads the per-store stats the backend already ships in
-    // diagnostics.browser.stores ({browser, profile, rows, decrypted, matched}).
+    // True when the empty state should offer a "Change profile" button next to Sign in.
+    function emptyStateShowsChangeProfile() {
+        return root.emptyStateShowsSignIn();
+    }
+
+    // Actionable hint for a missing-cookies state: name the pinned browser profile when set,
+    // or the most recently active Chromium/Gecko profile in Auto mode.
     function cookieHint() {
-        const d = root.telemetry && root.telemetry.diagnostics;
-        const browser = d && d.browser ? d.browser : null;
-        const stores = browser && browser.stores ? browser.stores : [];
         const site = root.providerLoginSite(root.selectedProvider);
+        const target = UIHelpers.resolveCookieHintTarget(root.telemetry, root.selectedProvider);
         let hint = "";
-        if (!stores || stores.length === 0) {
+        if (!target)
             hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser.", site);
-        } else {
-            // Pick the store with the most decrypted rows — the one most likely to be the user's
-            // active profile — and tell them to sign in there.
-            let best = stores[0];
-            for (let i = 1; i < stores.length; ++i) {
-                if (Number(stores[i].decrypted || 0) > Number(best.decrypted || 0))
-                    best = stores[i];
-            }
-            const where = best.profile ? best.browser + " (" + best.profile + ")" : best.browser;
-            hint = i18n("Sign in to %1 in %2, then refresh.", site, where);
-        }
+        else
+            hint = i18n("Sign in to %1 in %2, then refresh.", site, target.label);
         if (root.selectedProvider === "codex")
             return hint + " " + i18n("Or install the Codex CLI and run codex login.");
         return hint;
@@ -1431,6 +1424,13 @@ Item {
         root.settingsDrawerOpen = !root.settingsDrawerOpen;
     }
 
+    function openProfileSettings(opener) {
+        root.costDrawerOpen = false;
+        const win = root.Window.window;
+        root.settingsOpener = opener || (win ? win.activeFocusItem : null);
+        root.settingsDrawerOpen = true;
+    }
+
     function openRequestedSettings() {
         if (!root.settingsRequested || !root.hostExpanded)
             return;
@@ -1471,6 +1471,27 @@ Item {
     }
     function claudeSignInFallbackValue() {
         return root.configValue("claudeSignInFallback", false) === true;
+    }
+    readonly property var cookieSourceProviderKeys: ["claude", "gemini", "codex"]
+    function cookieSourcesValue() {
+        return {
+            "claude": UIHelpers.cookieSourceForProvider(root.telemetry, "claude"),
+            "gemini": UIHelpers.cookieSourceForProvider(root.telemetry, "gemini"),
+            "codex": UIHelpers.cookieSourceForProvider(root.telemetry, "codex")
+        };
+    }
+    function cookieSourceFor(providerKey) {
+        return UIHelpers.cookieSourceForProvider(root.telemetry, providerKey);
+    }
+    function setCookieSource(providerKey, source) {
+        const next = root.cookieSourcesValue();
+        next[providerKey] = source;
+        root.configChangeRequested({
+            "cookieSources": next
+        });
+    }
+    function availableBrowserStores() {
+        return UIHelpers.availableBrowserStores(root.telemetry);
     }
     function thresholdsValue() {
         const t = root.configValue("notificationThresholds", [90, 100]);
