@@ -603,6 +603,7 @@ PlasmaCore.PopupPlasmaWindow {
                         id: moveButton
                         required property var modelData
 
+                        // 4 providers (8 buttons) per row across the 300px settings card, matching SHOW PROVIDERS above.
                         readonly property int slotCount: Math.min(root.allProviderKeys.length, 4) * 2
                         width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
                         height: root.minPointerTargetSize
