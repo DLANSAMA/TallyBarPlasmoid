@@ -635,9 +635,17 @@ def _layout_int(block: str, prop: str) -> int:
 
 
 def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
-    """WCAG 2.2 SC 2.5.8: popout close buttons and toggles must be at least 24x24 px."""
+    """WCAG 2.2 SC 2.5.8: interactive pointer targets must be at least 24x24 px with synced height mirrors."""
     cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+
+    # Shared minimum pointer target constant in FullRepresentation.qml.
+    min_target_m = re.search(r"readonly\s+property\s+int\s+minPointerTargetSize\s*:\s*(\d+)", full)
+    assert min_target_m, "FullRepresentation.qml must define readonly property int minPointerTargetSize"
+    min_target = int(min_target_m.group(1))
+    assert min_target >= 24, f"minPointerTargetSize ({min_target}) < 24"
 
     # Close buttons: the Text parent of closeCostDrawerMouse / closeSettingsMouse owns the size.
     for name, src, mouse_id in [
@@ -656,14 +664,79 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
             depth += {"{": 1, "}": -1}.get(src[i], 0)
             i += 1
         block = src[start:i - 1]
-        assert _layout_int(block, "preferredWidth") >= 24, f"{name} width < 24"
-        assert _layout_int(block, "preferredHeight") >= 24, f"{name} height < 24"
+        assert _layout_int(block, "preferredWidth") >= min_target, f"{name} width < {min_target}"
+        assert _layout_int(block, "preferredHeight") >= min_target, f"{name} height < {min_target}"
 
-    # SettingsPopout toggles: notifToggle and signInToggle must be at least 24 px tall & wide.
-    for toggle_id in ("notifToggle", "signInToggle"):
+    # Shared ToggleSwitch component enforces 24 px defaults and Layout minimums.
+    toggle_comp = _qml_block(settings, r"component\s+ToggleSwitch\s*:\s*Rectangle")
+    impl_w = re.search(r"\bimplicitWidth\s*:\s*(\d+)\b", toggle_comp)
+    assert impl_w and int(impl_w.group(1)) >= min_target, "ToggleSwitch implicitWidth must be >= 24"
+    assert re.search(r"\bimplicitHeight\s*:\s*settingsPopout\.root\.minPointerTargetSize\b", toggle_comp)
+    assert re.search(r"\bLayout\.minimumWidth\s*:\s*settingsPopout\.root\.minPointerTargetSize\b", toggle_comp)
+    assert re.search(r"\bLayout\.minimumHeight\s*:\s*settingsPopout\.root\.minPointerTargetSize\b", toggle_comp)
+
+    # SettingsPopout toggles: notifToggle, pulseToggle, and signInToggle must all be at least 24 px tall & wide.
+    for toggle_id in ("notifToggle", "pulseToggle", "signInToggle"):
         block = _object_block_for_id(settings, toggle_id)
-        assert _layout_int(block, "preferredWidth") >= 24, f"{toggle_id} width < 24"
-        assert _layout_int(block, "preferredHeight") >= 24, f"{toggle_id} height < 24"
+        assert _layout_int(block, "preferredWidth") >= min_target, f"{toggle_id} width < {min_target}"
+        assert _layout_int(block, "preferredHeight") >= min_target, f"{toggle_id} height < {min_target}"
+
+    # Provider reorder buttons in SettingsPopout.qml: 24 px height and >= 24 px computed width.
+    reorder_m = re.search(r"model\s*:\s*root\.providerReorderButtons\(\)", settings)
+    assert reorder_m, "providerReorderButtons() Repeater not found in SettingsPopout.qml"
+    reorder_delegate = _qml_block(settings[reorder_m.start():], r"delegate\s*:\s*Rectangle")
+    assert re.search(r"\bheight\s*:\s*root\.minPointerTargetSize\b", reorder_delegate), (
+        "provider reorder button height must bind root.minPointerTargetSize"
+    )
+    settings_w_m = re.search(r"readonly\s+property\s+real\s+settingsWidth\s*:\s*(\d+)", full)
+    providers_m = re.search(r"readonly\s+property\s+var\s+allProviderKeys\s*:\s*\[([^\]]+)\]", full)
+    assert settings_w_m and providers_m
+    settings_w = int(settings_w_m.group(1))
+    provider_count = len(re.findall(r'"[^"]+"', providers_m.group(1)))
+    slot_count = provider_count * 2
+    reorder_w = (settings_w - 28 - 2 * (slot_count - 1)) / slot_count
+    assert reorder_w >= min_target, f"provider reorder button width ({reorder_w:.2f}) < {min_target}"
+
+    # Degraded banner strip + degradedActionButton target size and popupChromeHeight mirror.
+    strip_m = re.search(r"readonly\s+property\s+int\s+degradedBannerStripHeight\s*:\s*(\d+)", full)
+    assert strip_m and int(strip_m.group(1)) >= min_target + 8, (
+        "degradedBannerStripHeight must be >= 32 px to pad the 24 px action pill"
+    )
+    assert re.search(
+        r"readonly\s+property\s+int\s+degradedBannerHeight\s*:\s*root\.degradedBannerStripHeight\s*\+\s*8\b",
+        full,
+    ), "degradedBannerHeight must be root.degradedBannerStripHeight + 8"
+    assert re.search(
+        r"readonly\s+property\s+real\s+popupChromeHeight\s*:[^\n]*root\.actionFooterHeight\(\)[^\n]*root\.degradedText\(\)\.length\s*>\s*0\s*\?\s*root\.degradedBannerHeight\s*:\s*0",
+        full,
+    ), "popupChromeHeight must mirror actionFooterHeight() and degradedBannerHeight"
+    degraded_banner = _object_block_for_id(full, "degradedBanner")
+    assert re.search(
+        r"Layout\.preferredHeight\s*:\s*visible\s*\?\s*root\.degradedBannerStripHeight\s*:\s*0\b",
+        degraded_banner,
+    ), "degradedBanner Layout.preferredHeight must bind root.degradedBannerStripHeight"
+    degraded_btn = _object_block_for_id(full, "degradedActionButton")
+    assert re.search(r"Layout\.preferredHeight\s*:\s*root\.minPointerTargetSize\b", degraded_btn)
+    assert re.search(
+        r"Layout\.preferredWidth\s*:\s*Math\.max\(\s*root\.minPointerTargetSize\s*,\s*degradedActionText\.implicitWidth\s*\+\s*16\s*\)",
+        degraded_btn,
+    )
+    assert re.search(r"\bradius\s*:\s*12\b", degraded_btn)
+
+    # All-AI breakdown rows: >= 24 px height mirrored through allAiBreakdownHeight() and actionFooterHeight().
+    row_h_m = re.search(
+        r"readonly\s+property\s+int\s+allAiBreakdownRowHeight\s*:\s*(root\.minPointerTargetSize|\d+)\b",
+        full,
+    )
+    assert row_h_m, "allAiBreakdownRowHeight not found in FullRepresentation.qml"
+    row_h = min_target if row_h_m.group(1) == "root.minPointerTargetSize" else int(row_h_m.group(1))
+    assert row_h >= min_target, f"allAiBreakdownRowHeight ({row_h}) < {min_target}"
+    entry_row = _object_block_for_id(footer, "entryRow")
+    assert re.search(r"\bheight\s*:\s*actionFooter\.root\.allAiBreakdownRowHeight\b", entry_row)
+    breakdown_fn = re.search(r"function\s+allAiBreakdownHeight\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert breakdown_fn and "entries.length * root.allAiBreakdownRowHeight + root.allAiBreakdownPadding" in breakdown_fn.group(1)
+    footer_fn = re.search(r"function\s+actionFooterHeight\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert footer_fn and "root.allAiSectionHeight()" in footer_fn.group(1)
 
 
 def test_day_mode_hour_stepper_targets_and_height_mirror():
