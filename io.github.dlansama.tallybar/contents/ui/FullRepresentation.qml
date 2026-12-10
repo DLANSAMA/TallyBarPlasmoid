@@ -1073,7 +1073,9 @@ Item {
     }
 
     function costWindowValue(cost, costKey, tokensKey, fallbackLine, fallbackLabel) {
-        if (!cost)
+        // The baked line decides whether the window shows; the numbers only format it.
+        // → tests/test_frontend_display_state.py::test_cost_section_height_collapses_without_week_line
+        if (!cost || String(fallbackLine || "").length === 0)
             return "";
         if (cost[costKey] !== undefined || cost[tokensKey] !== undefined) {
             const hasCost = Number(cost.costToday || 0) > 0 || Number(cost.cost30d || 0) > 0 || Number(cost[costKey] || 0) > 0;

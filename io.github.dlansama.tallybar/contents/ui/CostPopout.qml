@@ -196,7 +196,10 @@ PlasmaCore.PopupPlasmaWindow {
                     Layout.preferredHeight: 26
 
                     RowLayout {
-                        anchors.fill: parent
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: Math.min(parent.width, implicitWidth)
                         spacing: 6
 
                         Repeater {
@@ -231,7 +234,6 @@ PlasmaCore.PopupPlasmaWindow {
                                     }
                                 }
 
-                                Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 Layout.minimumWidth: Math.min(96, Math.max(56, Math.ceil(graphModeLabel.implicitWidth) + 16))
                                 Layout.preferredWidth: Math.max(84, Math.ceil(graphModeLabel.implicitWidth) + 16)
@@ -242,11 +244,8 @@ PlasmaCore.PopupPlasmaWindow {
 
                                 Text {
                                     id: graphModeLabel
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.leftMargin: 8
-                                    anchors.rightMargin: 8
-                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.centerIn: parent
+                                    width: Math.min(implicitWidth, parent.width - 16)
                                     color: parent.selected ? root.primaryTextColor(0.96) : root.mutedTextColor(0.72)
                                     elide: Text.ElideRight
                                     font.family: root.uiFont

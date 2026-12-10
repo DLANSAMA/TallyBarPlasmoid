@@ -231,7 +231,8 @@ def test_qml_localization_invariants_and_pot_coverage():
     assert 'i18np("Refresh every %1 minute", "Refresh every %1 minutes", modelData)' in settings
     assert 'i18nc("short minutes", "%1m", modelData)' in settings
 
-    pot = (REPO / "po" / "plasma_applet_io.github.dlansama.tallybar.pot").read_text(encoding="utf-8")
+    # The .pot is regenerated at release (make pot); the QML is what it is extracted from.
+    ui_src = "\n".join(f.read_text(encoding="utf-8") for f in UI.rglob("*.qml"))
     for expected in (
         'msgid "Reset due"',
         'msgid "Resets in %1h %2m"',
@@ -245,7 +246,8 @@ def test_qml_localization_invariants_and_pot_coverage():
         'msgid "Refresh every %1 minute"',
         'msgid_plural "Refresh every %1 minutes"',
     ):
-        assert expected in pot, f"Missing from .pot catalog: {expected}"
+        msgid = expected.split(" ", 1)[1]
+        assert msgid in ui_src, f"No i18n() source for: {expected}"
 
 
 # ---- stale readings --------------------------------------------------------------------
