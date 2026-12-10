@@ -813,6 +813,80 @@ function allAiProjectedMonthCost(mtd, nowDate) {
     return val / dayOfMonth * daysInMonth;
 }
 
+// Step an ISO date ("YYYY-MM-DD") by `delta` periods in day, week, or month mode.
+// Month steps anchor to day 1 so stepping from Jan 31 never skips February.
+function stepPeriodDate(baseIso, mode, delta) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(baseIso || ""));
+    if (!m)
+        return "";
+    const step = Number(delta || 0);
+    const y = Number(m[1]);
+    const mo = Number(m[2]) - 1;
+    const d = Number(m[3]);
+    let target;
+    if (mode === "month")
+        target = new Date(y, mo + step, 1);
+    else if (mode === "week")
+        target = new Date(y, mo, d + step * 7);
+    else
+        target = new Date(y, mo, d + step);
+    const pad = function(n) { return n < 10 ? "0" + n : String(n); };
+    return target.getFullYear() + "-" + pad(target.getMonth() + 1) + "-" + pad(target.getDate());
+}
+
+// True when `targetIso` is empty or represents the current (or a future) period relative
+// to `todayIso` in the given mode.
+function isPeriodCurrent(targetIso, todayIso, mode) {
+    const t = String(targetIso || "").slice(0, 10);
+    const today = String(todayIso || "").slice(0, 10);
+    if (t.length === 0 || today.length === 0)
+        return true;
+    if (mode === "month")
+        return t.slice(0, 7) >= today.slice(0, 7);
+    return t >= today;
+}
+
+function csvEscapeField(value) {
+    const s = String(value === undefined || value === null ? "" : value);
+    if (s.indexOf(",") >= 0 || s.indexOf("\"") >= 0 || s.indexOf("\n") >= 0 || s.indexOf("\r") >= 0)
+        return "\"" + s.replace(/\"/g, "\"\"") + "\"";
+    return s;
+}
+
+// Serialize the displayed CostPopout period buckets as RFC 4180 CSV with header
+// `date,provider,tokens,cost_usd`.
+function formatPeriodCsv(providerKey, mode, buckets, dateIso) {
+    const prov = String(providerKey || "");
+    const list = buckets || [];
+    const lines = ["date,provider,tokens,cost_usd"];
+    const dayPrefix = String(dateIso || "").slice(0, 10);
+    const pad = function(n) { return n < 10 ? "0" + n : String(n); };
+    for (let i = 0; i < list.length; ++i) {
+        const b = list[i];
+        if (!b)
+            continue;
+        if (mode === "month" && b.inMonth !== true)
+            continue;
+        let dateVal = "";
+        if (mode === "day") {
+            const h = Math.max(0, Math.min(23, Number(b.hour || 0)));
+            dateVal = (dayPrefix.length === 10 ? dayPrefix + "T" : "") + pad(h) + ":00";
+        } else {
+            dateVal = String(b.date || "");
+        }
+        const tokens = Math.round(Number(b.tokens || 0));
+        const cost = Number(b.cost || 0);
+        const costText = isFinite(cost) ? cost.toFixed(6) : "0.000000";
+        lines.push([
+            csvEscapeField(dateVal),
+            csvEscapeField(prov),
+            String(isFinite(tokens) ? tokens : 0),
+            costText
+        ].join(","));
+    }
+    return lines.join("\r\n") + "\r\n";
+}
+
 if (typeof module !== 'undefined') {
     module.exports = {
         tabLabel: tabLabel,
@@ -861,6 +935,10 @@ if (typeof module !== 'undefined') {
         providerInBudgetScope: providerInBudgetScope,
         allAiTotals: allAiTotals,
         allAiBudgetStatus: allAiBudgetStatus,
-        allAiProjectedMonthCost: allAiProjectedMonthCost
+        allAiProjectedMonthCost: allAiProjectedMonthCost,
+        stepPeriodDate: stepPeriodDate,
+        isPeriodCurrent: isPeriodCurrent,
+        csvEscapeField: csvEscapeField,
+        formatPeriodCsv: formatPeriodCsv
     };
 }

@@ -559,11 +559,18 @@ async def test_failed_status_host_is_negatively_cached_but_still_reported():
 # backend.py build_snapshot & main() integration
 # ---------------------------------------------------------------------------
 
-def _make_args(*, no_network: bool = False, timeout: float = 2.0, background: bool = False):
+def _make_args(
+    *,
+    no_network: bool = False,
+    timeout: float = 2.0,
+    background: bool = False,
+    provider: str | None = None,
+):
     args = MagicMock()
     args.no_network = no_network
     args.timeout = timeout
     args.background = background
+    args.provider = provider
     return args
 
 
@@ -662,7 +669,7 @@ async def test_build_snapshot_no_network_skips_status_http(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_build_snapshot_status_poll_error_is_scrubbed_and_never_cancels_siblings(monkeypatch):
-    async def _boom_poll(timeout: float = 3.0, *, no_network: bool = False):
+    async def _boom_poll(timeout: float = 3.0, *, no_network: bool = False, providers=None):
         raise RuntimeError("boom with Bearer ya29.SECRETTOKEN123456 " + "x" * 300)
 
     monkeypatch.setattr(backend, "poll_provider_statuses", _boom_poll)
@@ -690,6 +697,207 @@ async def test_build_snapshot_status_poll_error_is_scrubbed_and_never_cancels_si
     assert "ya29." not in err
     assert "[REDACTED]" in err
     assert len(err) <= 160
+
+
+@pytest.mark.asyncio
+async def test_poll_provider_statuses_offloads_cache_io_and_fsync_off_event_loop():
+    loop_thread_id = threading.get_ident()
+    fsync_threads: list[int] = []
+    load_threads: list[int] = []
+
+    real_fsync = os.fsync
+    real_load = provider_status._load_cache_raw
+
+    def _spy_fsync(fd: int) -> None:
+        fsync_threads.append(threading.get_ident())
+        real_fsync(fd)
+
+    def _spy_load():
+        load_threads.append(threading.get_ident())
+        return real_load()
+
+    def _fake_fetch(url: str, timeout: float):
+        return {"status": {"indicator": "none"}, "incidents": []}
+
+    with patch("os.fsync", side_effect=_spy_fsync), \
+         patch.object(provider_status, "_load_cache_raw", side_effect=_spy_load), \
+         patch.object(provider_status, "_fetch_public_json", side_effect=_fake_fetch):
+        incidents, err = await provider_status.poll_provider_statuses(timeout=3.0)
+
+    assert err is None
+    assert incidents == {}
+    assert load_threads and all(tid != loop_thread_id for tid in load_threads)
+    # atomic_write_text still performs durable fsyncs, but never on the asyncio loop thread
+    assert len(fsync_threads) >= 2
+    assert all(tid != loop_thread_id for tid in fsync_threads)
+    mode = stat.S_IMODE(os.stat(provider_status.STATUS_CACHE_PATH).st_mode)
+    assert mode == 0o600
+
+
+@pytest.mark.asyncio
+async def test_poll_provider_statuses_filters_feeds_and_preserves_untargeted_cache_entries():
+    assert provider_status.has_status_feeds({"grok"}) is False
+    assert provider_status.has_status_feeds(set()) is False
+    assert provider_status.has_status_feeds({"claude"}) is True
+    assert provider_status.has_status_feeds(None) is True
+
+    now = time.time()
+    openai_inc = {
+        "level": "minor",
+        "title": "Codex latency",
+        "updatedAt": "2026-12-09T12:00:00Z",
+        "url": "https://status.openai.com/",
+    }
+    provider_status._save_cache({
+        "status.openai.com": {"fetchedAt": now, "incident": openai_inc},
+        "www.google.com": {"failedAt": now, "error": "www.google.com: HTTP 503"},
+    })
+
+    calls: list[str] = []
+
+    def _fake_fetch(url: str, timeout: float):
+        calls.append(url)
+        return {
+            "status": {"indicator": "major"},
+            "incidents": [{
+                "name": "Claude API outage",
+                "status": "investigating",
+                "impact": "major",
+                "updated_at": "2026-12-09T12:05:00Z",
+                "shortlink": "https://stspg.io/claude-out",
+            }],
+        }
+
+    # Polling a provider with no feed makes zero HTTP calls and returns early.
+    with patch.object(provider_status, "_fetch_public_json", side_effect=_fake_fetch):
+        grok_inc, grok_err = await provider_status.poll_provider_statuses(providers={"grok"})
+    assert grok_inc == {}
+    assert grok_err is None
+    assert calls == []
+
+    # Scoped poll for claude only fetches status.claude.com, ignores untargeted held errors,
+    # and preserves untargeted fresh positive and negative cache entries on disk.
+    with patch.object(provider_status, "_fetch_public_json", side_effect=_fake_fetch):
+        claude_inc, claude_err = await provider_status.poll_provider_statuses(providers={"claude"})
+
+    assert claude_err is None
+    assert calls == ["https://status.claude.com/api/v2/summary.json"]
+    assert set(claude_inc.keys()) == {"claude"}
+    assert claude_inc["claude"]["title"] == "Claude API outage"
+
+    saved = provider_status._load_cache_raw()
+    assert "status.claude.com" in saved
+    assert saved["status.openai.com"]["incident"] == openai_inc
+    assert saved["www.google.com"]["error"] == "www.google.com: HTTP 503"
+    assert saved["www.google.com"]["failedAt"] == now
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_grok_single_provider_skips_status_http_and_preserves_incidents(monkeypatch):
+    monkeypatch.setattr(backend, "poll_provider_statuses", provider_status.poll_provider_statuses)
+
+    fresh_ts = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    claude_inc = {
+        "level": "major",
+        "title": "Carried Claude outage",
+        "updatedAt": fresh_ts,
+        "url": "https://status.claude.com/",
+    }
+    cached_snapshot = {
+        "ok": True,
+        "timestamp": fresh_ts,
+        "providers": {
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "source": "browser-api",
+                "limits": [{"label": "Session", "percent": 30}],
+                "fetchedAt": fresh_ts,
+                "incident": claude_inc,
+            },
+        },
+    }
+
+    http_calls: list[str] = []
+
+    async def _benign_threaded(func, *a, **k):
+        return {"label": "Grok", "status": "ok", "limits": []}
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value=cached_snapshot), \
+         patch("backend.run_threaded_provider", side_effect=_benign_threaded), \
+         patch.object(provider_status, "_fetch_public_json", side_effect=lambda u, t: http_calls.append(u)):
+        snap = await backend.build_snapshot(_make_args(provider="grok"))
+
+    assert http_calls == []
+    assert snap["providers"]["claude"]["incident"] == claude_inc
+    assert "incident" not in snap["providers"]["grok"]
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_scoped_provider_preserves_untargeted_carried_incidents(monkeypatch):
+    monkeypatch.setattr(backend, "poll_provider_statuses", provider_status.poll_provider_statuses)
+
+    fresh_ts = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    codex_inc = {
+        "level": "minor",
+        "title": "Carried Codex issue",
+        "updatedAt": fresh_ts,
+        "url": "https://status.openai.com/",
+    }
+    old_claude_inc = {
+        "level": "major",
+        "title": "Resolved Claude outage",
+        "updatedAt": fresh_ts,
+        "url": "https://status.claude.com/",
+    }
+    cached_snapshot = {
+        "ok": True,
+        "timestamp": fresh_ts,
+        "providers": {
+            "codex": {
+                "label": "Codex",
+                "status": "ok",
+                "source": "json-rpc",
+                "limits": [],
+                "fetchedAt": fresh_ts,
+                "incident": codex_inc,
+            },
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "source": "browser-api",
+                "limits": [{"label": "Session", "percent": 20}],
+                "fetchedAt": fresh_ts,
+                "incident": old_claude_inc,
+            },
+        },
+    }
+
+    http_calls: list[str] = []
+
+    def _fake_status_fetch(url: str, timeout: float):
+        http_calls.append(url)
+        return {"status": {"indicator": "none"}, "incidents": []}
+
+    async def _ok_claude(*a, **k):
+        return {
+            "label": "Claude",
+            "status": "ok",
+            "source": "browser-api",
+            "limits": [{"label": "Session", "percent": 25}],
+        }
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value=cached_snapshot), \
+         patch("backend.collect_browser_sessions", return_value=([], {})), \
+         patch("backend.run_claude_api", side_effect=_ok_claude), \
+         patch.object(provider_status, "_fetch_public_json", side_effect=_fake_status_fetch):
+        snap = await backend.build_snapshot(_make_args(provider="claude"))
+
+    assert http_calls == ["https://status.claude.com/api/v2/summary.json"]
+    assert "incident" not in snap["providers"]["claude"]
+    assert snap["providers"]["codex"]["incident"] == codex_inc
 
 
 def test_screen_locked_background_refresh_skips_status_http(capsys):
