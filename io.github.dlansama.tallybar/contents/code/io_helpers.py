@@ -121,13 +121,14 @@ def fsync_dir(path: Path | str) -> None:
         pass
 
 
-def atomic_write_text(path: Path | str, text: str, mode: int = 0o600) -> None:
+def atomic_write_text(path: Path | str, text: str, mode: int = 0o600, *, fsync: bool = True) -> None:
     """Atomically write ``text`` to ``path`` at ``mode`` perms — the project's standard
     ~/.tallybar write recipe: a unique 0600 temp file (``mkstemp``, so no shared-.tmp
-    corruption race) in the same dir, fsync'd, then ``os.replace``'d over the target, with
-    the parent dir fsync'd so the rename is crash-durable on POSIX. The parent dir is created
-    0700. Raises on an unrecoverable error (after cleaning up the temp file); callers that
-    treat the write as best-effort should catch OSError."""
+    corruption race) in the same dir, fsync'd when ``fsync`` is True, then ``os.replace``'d
+    over the target, with the parent dir fsync'd when ``fsync`` is True so the rename is
+    crash-durable on POSIX. The parent dir is created 0700. Raises on an unrecoverable error
+    (after cleaning up the temp file); callers that treat the write as best-effort should
+    catch OSError."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Lock down the immediate parent — and the ~/.tallybar root if we write into a subdir of it
@@ -149,9 +150,11 @@ def atomic_write_text(path: Path | str, text: str, mode: int = 0o600) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
             handle.flush()
-            os.fsync(handle.fileno())
+            if fsync:
+                os.fsync(handle.fileno())
         os.replace(tmp, path)
-        fsync_dir(path.parent)
+        if fsync:
+            fsync_dir(path.parent)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -249,6 +252,10 @@ def to_daemon_thread(func: Any, *args: Any) -> asyncio.Future[Any]:
             result, exc = func(*args), None
         except BaseException as err:
             result, exc = None, err
+        # Skip waking the loop when the awaiter is already gone: under SIG_DFL SIGPIPE, writing
+        # to a closing loop's self-pipe kills the process → tests/test_io_durability.py::test_to_daemon_thread_cancelled_future_skips_loop_wakeup
+        if fut.cancelled() or fut.done() or loop.is_closed():
+            return
         try:
             loop.call_soon_threadsafe(_deliver, result, exc)
         except RuntimeError:

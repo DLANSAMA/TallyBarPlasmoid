@@ -16,12 +16,13 @@ PlasmaCore.PopupPlasmaWindow {
     property var root
     property Item anchorItem
 
-    // Free-entry monthly budget. The presets row stays; a "Custom…" chip reveals a
-    // numeric field. budgetIsCustom is true when the saved value isn't one of the presets.
+    // Free-entry monthly budget. The presets row stays; a "Custom…" chip morphs into a
+    // full-width inline editor. budgetIsCustom is true when the saved value isn't a preset.
     readonly property var budgetPresets: [0, 50, 100, 250, 500]
     readonly property bool budgetIsCustom: root.monthlyBudgetValue() > 0
                                            && budgetPresets.indexOf(root.monthlyBudgetValue()) < 0
     property bool budgetEditing: false
+    property string budgetError: ""
 
     visualParent: anchorItem
     popupDirection: Qt.LeftEdge
@@ -46,6 +47,8 @@ PlasmaCore.PopupPlasmaWindow {
             settingsPopout.keyNavigating = false;
             Qt.callLater(settingsPopout.focusFirstControl);
         } else {
+            settingsPopout.budgetEditing = false;
+            settingsPopout.budgetError = "";
             // Hand focus back to the control that opened Settings (the footer button when
             // opened from the keyboard) so the next Tab continues from there.
             const opener = root.settingsOpener;
@@ -53,6 +56,21 @@ PlasmaCore.PopupPlasmaWindow {
             if (opener)
                 opener.forceActiveFocus(Qt.OtherFocusReason);
         }
+    }
+
+    function startBudgetEdit() {
+        settingsPopout.budgetError = "";
+        settingsPopout.budgetEditing = true;
+        budgetField.text = settingsPopout.budgetIsCustom ? String(root.monthlyBudgetValue()) : "";
+        budgetField.forceActiveFocus(Qt.OtherFocusReason);
+        budgetField.selectAll();
+    }
+
+    function cancelBudgetEdit() {
+        settingsPopout.budgetEditing = false;
+        settingsPopout.budgetError = "";
+        if (settingsPopout.visible)
+            customBudgetChip.takeFocus();
     }
 
     function focusFirstControl() {
@@ -72,6 +90,10 @@ PlasmaCore.PopupPlasmaWindow {
     // Scroll the card so the focused control is on screen (the card is height-capped).
     function reveal(item) {
         const view = settingsScroller;
+        // Focus lands on open before the window has sized the card; a 0-high view would
+        // scroll everything past the header.
+        if (view.height <= 0)
+            return;
         const top = item.mapToItem(view.contentItem, 0, 0).y;
         if (top < view.contentY)
             view.contentY = Math.max(0, top - 8);
@@ -83,6 +105,114 @@ PlasmaCore.PopupPlasmaWindow {
         const item = settingsPopout.activeFocusItem;
         if (item && settingsPopout.inColumn(item)) {
             settingsPopout.reveal(item);
+        }
+    }
+
+    component SectionHeader: Text {
+        color: settingsPopout.root.mutedTextColor(0.55)
+        font.family: settingsPopout.root.uiFont
+        font.pixelSize: 10
+        font.weight: Font.DemiBold
+        textFormat: Text.PlainText
+    }
+
+    component OptionChip: Rectangle {
+        id: chip
+
+        property string label: ""
+        property bool selected: false
+        property bool highlightedBorder: chip.selected
+        property int chipHeight: 30
+        property int labelPixelSize: 11
+        property bool elideLabel: false
+        property color activeColor: settingsPopout.root.accentTintColor(0.22)
+        property color activeBorderColor: settingsPopout.root.accentTintColor(0.4)
+        property real inactiveTextAlpha: 0.7
+        property bool controlEnabled: true
+        property int controlCursorShape: Qt.PointingHandCursor
+        property int accessibleRole: Accessible.RadioButton
+        property string accessibleName: ""
+        property bool accessibleChecked: chip.selected
+        property string accessibleDescription: ""
+
+        signal activated()
+
+        function takeFocus() {
+            chipArea.forceActiveFocus(Qt.OtherFocusReason);
+        }
+
+        height: chip.chipHeight
+        radius: 7
+        color: chip.selected
+               ? chip.activeColor
+               : (chipArea.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+        border.width: chip.highlightedBorder ? 1 : 0
+        border.color: chip.activeBorderColor
+
+        Text {
+            anchors.centerIn: parent
+            width: chip.elideLabel ? Math.max(0, parent.width - 4) : implicitWidth
+            horizontalAlignment: Text.AlignHCenter
+            elide: chip.elideLabel ? Text.ElideRight : Text.ElideNone
+            color: chip.selected
+                   ? settingsPopout.root.primaryTextColor()
+                   : settingsPopout.root.primaryTextColor(chip.inactiveTextAlpha)
+            font.family: settingsPopout.root.uiFont
+            font.pixelSize: chip.labelPixelSize
+            textFormat: Text.PlainText
+            text: chip.label
+        }
+
+        ActivateArea {
+            id: chipArea
+            anchors.fill: parent
+            enabled: chip.controlEnabled
+            cursorShape: chip.controlCursorShape
+            hoverEnabled: true
+            onActivated: chip.activated()
+            Accessible.role: chip.accessibleRole
+            Accessible.name: chip.accessibleName
+            Accessible.checked: chip.accessibleChecked
+            Accessible.description: chip.accessibleDescription
+        }
+    }
+
+    component ToggleSwitch: Rectangle {
+        id: toggle
+
+        property bool checked: false
+        property string accessibleName: ""
+
+        signal activated()
+
+        radius: 12
+        color: toggle.checked ? settingsPopout.root.accentTintColor(0.55) : Qt.rgba(1, 1, 1, 0.12)
+
+        Behavior on color {
+            ColorAnimation { duration: 140 }
+        }
+
+        Rectangle {
+            width: 20
+            height: 20
+            radius: 10
+            y: 2
+            x: toggle.checked ? parent.width - width - 2 : 2
+            color: "#f5f6f8"
+
+            Behavior on x {
+                NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+            }
+        }
+
+        ActivateArea {
+            anchors.fill: parent
+            ringRadius: 12
+            cursorShape: Qt.PointingHandCursor
+            onActivated: toggle.activated()
+            Accessible.role: Accessible.CheckBox
+            Accessible.name: toggle.accessibleName
+            Accessible.checked: toggle.checked
         }
     }
 
@@ -112,6 +242,10 @@ PlasmaCore.PopupPlasmaWindow {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
 
+            HoverHandler {
+                id: settingsHover
+            }
+
         ColumnLayout {
             id: settingsColumn
 
@@ -130,7 +264,7 @@ PlasmaCore.PopupPlasmaWindow {
             // --- Header: title + saving/error status + close --------------------
             RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 22
+                Layout.preferredHeight: 24
 
                 Text {
                     Layout.fillWidth: true
@@ -150,16 +284,28 @@ PlasmaCore.PopupPlasmaWindow {
                 }
 
                 Text {
+                    id: saveFailedLabel
                     visible: !root.configSaving && root.configError.length > 0
                     color: "#ff665d"
                     font.family: root.uiFont
                     font.pixelSize: 11
                     text: i18n("Save failed")
+
+                    HoverHandler {
+                        id: saveFailedHover
+                    }
+
+                    PlainToolTip {
+                        parent: saveFailedLabel
+                        delay: 300
+                        text: root.configError
+                        visible: saveFailedHover.hovered && root.configError.length > 0
+                    }
                 }
 
                 Text {
-                    Layout.preferredWidth: 22
-                    Layout.preferredHeight: 22
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
                     color: closeSettingsMouse.containsMouse ? root.primaryTextColor() : root.mutedTextColor(0.7)
                     font.family: root.uiFont
                     font.pixelSize: 21
@@ -180,12 +326,24 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            // --- Panel icon shows ----------------------------------------------
             Text {
-                color: root.mutedTextColor(0.55)
+                id: configErrorDetail
+                Layout.fillWidth: true
+                visible: !root.configSaving && root.configError.length > 0
+                color: "#ff8a82"
                 font.family: root.uiFont
-                font.pixelSize: 10
-                font.weight: Font.DemiBold
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: root.configError
+                Accessible.role: Accessible.StaticText
+                Accessible.name: i18n("Save failed: %1", root.configError)
+            }
+
+            // --- Panel icon shows ----------------------------------------------
+            SectionHeader {
                 text: i18n("PANEL ICON SHOWS")
             }
 
@@ -204,15 +362,50 @@ PlasmaCore.PopupPlasmaWindow {
                         "m": "pace", "l": i18n("Pace")
                     }]
 
+                    delegate: OptionChip {
+                        required property var modelData
+
+                        width: (root.settingsWidth - 28 - 18) / 4
+                        label: modelData.l
+                        selected: root.panelModeValue() === modelData.m
+                        accessibleRole: Accessible.RadioButton
+                        accessibleName: i18n("Panel icon shows %1", modelData.l)
+                        onActivated: root.configChangeRequested({
+                            "panelDisplayMode": modelData.m
+                        })
+                    }
+                }
+            }
+
+            // --- Quota display mode --------------------------------------------
+            Text {
+                color: root.mutedTextColor(0.55)
+                font.family: root.uiFont
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                text: i18n("QUOTA DISPLAY")
+            }
+
+            Row {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Repeater {
+                    model: [{
+                        "m": "used", "l": i18n("Used")
+                    }, {
+                        "m": "remaining", "l": i18n("Remaining")
+                    }]
+
                     delegate: Rectangle {
                         required property var modelData
 
-                        property bool sel: root.panelModeValue() === modelData.m
+                        property bool sel: root.usageDisplayModeValue() === modelData.m
 
-                        width: (root.settingsWidth - 28 - 18) / 4
+                        width: (root.settingsWidth - 28 - 6) / 2
                         height: 30
                         radius: 7
-                        color: sel ? root.accentTintColor(0.22) : (pmMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+                        color: sel ? root.accentTintColor(0.22) : (udMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
                         border.width: sel ? 1 : 0
                         border.color: root.accentTintColor(0.4)
 
@@ -226,15 +419,15 @@ PlasmaCore.PopupPlasmaWindow {
                         }
 
                         ActivateArea {
-                            id: pmMouse
+                            id: udMouse
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             hoverEnabled: true
                             onActivated: root.configChangeRequested({
-                                "panelDisplayMode": modelData.m
+                                "usageDisplayMode": modelData.m
                             })
                             Accessible.role: Accessible.RadioButton
-                            Accessible.name: i18n("Panel icon shows %1", modelData.l)
+                            Accessible.name: i18n("Quota display %1", modelData.l)
                             Accessible.checked: parent.sel
                         }
                     }
@@ -242,11 +435,7 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Refresh interval (moved here from the main footer) -------------
-            Text {
-                color: root.mutedTextColor(0.55)
-                font.family: root.uiFont
-                font.pixelSize: 10
-                font.weight: Font.DemiBold
+            SectionHeader {
                 text: i18n("REFRESH EVERY")
             }
 
@@ -257,47 +446,21 @@ PlasmaCore.PopupPlasmaWindow {
                 Repeater {
                     model: root.refreshIntervalOptions
 
-                    delegate: Rectangle {
+                    delegate: OptionChip {
                         required property var modelData
 
-                        property bool sel: Number(modelData) === root.effectiveRefreshInterval()
-
                         width: (root.settingsWidth - 28 - 20) / 5
-                        height: 30
-                        radius: 7
-                        color: sel ? root.accentTintColor(0.22) : (riMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
-                        border.width: sel ? 1 : 0
-                        border.color: root.accentTintColor(0.4)
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
-                            font.family: root.uiFont
-                            font.pixelSize: 11
-                            textFormat: Text.PlainText
-                            text: modelData + "m"
-                        }
-
-                        ActivateArea {
-                            id: riMouse
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            hoverEnabled: true
-                            onActivated: root.selectRefreshInterval(Number(modelData))
-                            Accessible.role: Accessible.RadioButton
-                            Accessible.name: i18n("Refresh every %1 minutes", modelData)
-                            Accessible.checked: parent.sel
-                        }
+                        label: modelData + "m"
+                        selected: Number(modelData) === root.effectiveRefreshInterval()
+                        accessibleRole: Accessible.RadioButton
+                        accessibleName: i18n("Refresh every %1 minutes", modelData)
+                        onActivated: root.selectRefreshInterval(Number(modelData))
                     }
                 }
             }
 
-            // --- Provider visibility -------------------------------------------
-            Text {
-                color: root.mutedTextColor(0.55)
-                font.family: root.uiFont
-                font.pixelSize: 10
-                font.weight: Font.DemiBold
+            // --- Provider visibility and order ---------------------------------
+            SectionHeader {
                 text: i18n("SHOW PROVIDERS")
             }
 
@@ -306,106 +469,115 @@ PlasmaCore.PopupPlasmaWindow {
                 spacing: 6
 
                 Repeater {
-                    model: root.allProviderKeys
+                    model: root.orderedProviderKeys()
 
-                    delegate: Rectangle {
+                    delegate: OptionChip {
+                        id: provChip
                         required property var modelData
-
-                        property bool act: root.providerEnabled(modelData)
 
                         // Share the row with the Row's real gaps (spacing 6 × n-1), so an
                         // added provider doesn't push the last chip past the card edge.
                         width: (root.settingsWidth - 28 - 6 * (root.allProviderKeys.length - 1)) / root.allProviderKeys.length
-                        height: 28
-                        radius: 7
-                        color: act ? root.tabAccentTintColor(modelData, 0.24) : (provMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
-                        border.width: act ? 1 : 0
-                        border.color: root.tabAccentTintColor(modelData, 0.45)
+                        chipHeight: 28
+                        label: root.providerShortLabel(modelData)
+                        selected: root.providerEnabled(modelData)
+                        activeColor: root.tabAccentTintColor(modelData, 0.24)
+                        activeBorderColor: root.tabAccentTintColor(modelData, 0.45)
+                        inactiveTextAlpha: 0.55
+                        // The protected last-on provider reads as non-deselectable.
+                        controlCursorShape: (provChip.selected && root.providersValue().length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
+                        accessibleRole: Accessible.CheckBox
+                        accessibleName: i18n("Show %1", root.providerShortLabel(modelData))
+                        onActivated: root.toggleProvider(modelData)
+                    }
+                }
+            }
+
+            // Reorder enabled providers left/right; flat Row so ActivateArea Left/Right
+            // arrow keys step across every move button in the row.
+            Row {
+                Layout.fillWidth: true
+                Layout.topMargin: -5
+                visible: root.providersValue().length >= 2
+                spacing: 2
+
+                Repeater {
+                    model: root.providerReorderButtons()
+
+                    delegate: Rectangle {
+                        required property var modelData
+
+                        readonly property int slotCount: root.allProviderKeys.length * 2
+                        width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
+                        height: 20
+                        radius: 5
+                        opacity: modelData.enabled ? 1.0 : 0.28
+                        color: (modelData.enabled && moveMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.04)
 
                         Text {
                             anchors.centerIn: parent
-                            color: parent.act ? root.primaryTextColor() : root.primaryTextColor(0.55)
+                            color: root.primaryTextColor(0.82)
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: 12
                             textFormat: Text.PlainText
-                            text: root.providerShortLabel(modelData)
+                            text: modelData.delta < 0 ? "‹" : "›"
                         }
 
                         ActivateArea {
-                            id: provMouse
+                            id: moveMouse
                             anchors.fill: parent
+                            ringRadius: 5
                             hoverEnabled: true
-                            // The protected last-on provider reads as non-deselectable.
-                            cursorShape: (parent.act && root.providersValue().length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
-                            onActivated: root.toggleProvider(modelData)
-                            Accessible.role: Accessible.CheckBox
-                            Accessible.name: i18n("Show %1", root.providerShortLabel(modelData))
-                            Accessible.checked: parent.act
+                            enabled: modelData.enabled
+                            cursorShape: modelData.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: root.moveProvider(modelData.key, modelData.delta)
+                            Accessible.role: Accessible.Button
+                            Accessible.name: modelData.delta < 0
+                                ? i18n("Move %1 left", root.providerShortLabel(modelData.key))
+                                : i18n("Move %1 right", root.providerShortLabel(modelData.key))
                         }
                     }
                 }
             }
 
             // --- Tab the widget opens on ---------------------------------------
-            Text {
-                color: root.mutedTextColor(0.55)
-                font.family: root.uiFont
-                font.pixelSize: 10
-                font.weight: Font.DemiBold
+            SectionHeader {
                 text: i18n("OPENS ON")
             }
 
             Row {
                 Layout.fillWidth: true
-                spacing: 6
+                spacing: 4
 
                 Repeater {
-                    model: root.allProviderKeys
+                    model: ["all"].concat(root.orderedProviderKeys())
 
-                    delegate: Rectangle {
+                    delegate: OptionChip {
+                        id: openChip
                         required property var modelData
 
-                        property bool act: root.defaultProviderValue() === modelData
+                        readonly property int chipCount: root.allProviderKeys.length + 1
 
-                        width: (root.settingsWidth - 28 - 6 * (root.allProviderKeys.length - 1)) / root.allProviderKeys.length
-                        height: 28
-                        radius: 7
-                        color: act ? root.accentTintColor(0.22) : (openMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
-                        border.width: act ? 1 : 0
-                        border.color: root.accentTintColor(0.4)
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: parent.act ? root.primaryTextColor() : root.primaryTextColor(0.7)
-                            font.family: root.uiFont
-                            font.pixelSize: 11
-                            textFormat: Text.PlainText
-                            text: root.providerShortLabel(modelData)
-                        }
-
-                        ActivateArea {
-                            id: openMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            // Clicking the chosen one again clears it.
-                            onActivated: root.configChangeRequested({
-                                "defaultProvider": parent.act ? "" : modelData
-                            })
-                            Accessible.role: Accessible.RadioButton
-                            Accessible.name: i18n("Open on %1", root.providerShortLabel(modelData))
-                            Accessible.checked: parent.act
-                        }
+                        width: (root.settingsWidth - 28 - 4 * (chipCount - 1)) / chipCount
+                        chipHeight: 28
+                        labelPixelSize: 10
+                        elideLabel: true
+                        label: modelData === "all" ? i18n("All") : root.providerShortLabel(modelData)
+                        selected: root.defaultProviderValue() === modelData
+                        accessibleRole: Accessible.RadioButton
+                        accessibleName: modelData === "all"
+                            ? i18n("Open on All")
+                            : i18n("Open on %1", root.providerShortLabel(modelData))
+                        // Clicking the chosen one again clears it.
+                        onActivated: root.configChangeRequested({
+                            "defaultProvider": openChip.selected ? "" : modelData
+                        })
                     }
                 }
             }
 
             // --- Mute alerts per provider --------------------------
-            Text {
-                color: root.mutedTextColor(0.55)
-                font.family: root.uiFont
-                font.pixelSize: 10
-                font.weight: Font.DemiBold
+            SectionHeader {
                 text: i18n("MUTE ALERTS")
             }
 
@@ -416,40 +588,22 @@ PlasmaCore.PopupPlasmaWindow {
                 Repeater {
                     model: root.allProviderKeys
 
-                    delegate: Rectangle {
+                    delegate: OptionChip {
                         required property var modelData
-
-                        // Muted reads as the "active" (highlighted) chip here.
-                        property bool act: root.providerMuted(modelData)
 
                         // Share the row with the Row's real gaps (spacing 6 × n-1), so an
                         // added provider doesn't push the last chip past the card edge.
                         width: (root.settingsWidth - 28 - 6 * (root.allProviderKeys.length - 1)) / root.allProviderKeys.length
-                        height: 28
-                        radius: 7
-                        color: act ? root.accentTintColor(0.24) : (muteMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
-                        border.width: act ? 1 : 0
-                        border.color: root.accentTintColor(0.45)
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: parent.act ? root.primaryTextColor() : root.primaryTextColor(0.55)
-                            font.family: root.uiFont
-                            font.pixelSize: 11
-                            textFormat: Text.PlainText
-                            text: root.providerShortLabel(modelData)
-                        }
-
-                        ActivateArea {
-                            id: muteMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onActivated: root.toggleMuted(modelData)
-                            Accessible.role: Accessible.CheckBox
-                            Accessible.name: i18n("Mute %1 alerts", root.providerShortLabel(modelData))
-                            Accessible.checked: parent.act
-                        }
+                        chipHeight: 28
+                        label: root.providerShortLabel(modelData)
+                        // Muted reads as the "active" (highlighted) chip here.
+                        selected: root.providerMuted(modelData)
+                        activeColor: root.accentTintColor(0.24)
+                        activeBorderColor: root.accentTintColor(0.45)
+                        inactiveTextAlpha: 0.55
+                        accessibleRole: Accessible.CheckBox
+                        accessibleName: i18n("Mute %1 alerts", root.providerShortLabel(modelData))
+                        onActivated: root.toggleMuted(modelData)
                     }
                 }
             }
@@ -504,58 +658,37 @@ PlasmaCore.PopupPlasmaWindow {
                     }
                 }
 
-                Rectangle {
+                ToggleSwitch {
                     id: notifToggle
 
-                    property bool on: root.notificationsEnabledValue()
-
-                    // Layout.preferred*, not width/height: this Rectangle is a direct child of
+                    // Layout.preferred*, not width/height: this ToggleSwitch is a direct child of
                     // the RowLayout above, which owns its geometry — setting width/height on a
                     // layout-managed item is undefined behaviour (Quick.layout-positioning).
-                    // Matches the sibling toggle at the "50 x 24" pill above. The knob below
+                    // Matches the sibling toggle at the "50 x 24" pill above. The knob inside
                     // reads parent.width, which the layout still resolves to 40 at runtime.
                     Layout.preferredWidth: 40
-                    Layout.preferredHeight: 22
-                    radius: 11
-                    color: notifToggle.on ? root.accentTintColor(0.55) : Qt.rgba(1, 1, 1, 0.12)
-
-                    Behavior on color {
-                        ColorAnimation { duration: 140 }
-                    }
-
-                    Rectangle {
-                        width: 18
-                        height: 18
-                        radius: 9
-                        y: 2
-                        x: notifToggle.on ? parent.width - width - 2 : 2
-                        color: "#f5f6f8"
-
-                        Behavior on x {
-                            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
-                        }
-                    }
-
-                    ActivateArea {
-                        anchors.fill: parent
-                        ringRadius: 11
-                        cursorShape: Qt.PointingHandCursor
-                        onActivated: root.configChangeRequested({
-                            "notificationsEnabled": !notifToggle.on
-                        })
-                        Accessible.role: Accessible.CheckBox
-                        Accessible.name: i18n("Usage notifications")
-                        Accessible.checked: notifToggle.on
-                    }
+                    Layout.preferredHeight: 24
+                    checked: root.notificationsEnabledValue()
+                    accessibleName: i18n("Usage notifications")
+                    onActivated: root.configChangeRequested({
+                        "notificationsEnabled": !notifToggle.checked
+                    })
                 }
             }
 
-            // --- Alert thresholds ----------------------------------------------
             Text {
-                color: root.mutedTextColor(0.55)
+                Layout.fillWidth: true
+                visible: root.notifyError.length > 0
+                color: "#ff665d"
                 font.family: root.uiFont
-                font.pixelSize: 10
-                font.weight: Font.DemiBold
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: root.notifyError
+            }
+
+            // --- Alert thresholds ----------------------------------------------
+            SectionHeader {
                 opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
                 text: i18n("ALERT WHEN USAGE PASSES")
             }
@@ -568,49 +701,55 @@ PlasmaCore.PopupPlasmaWindow {
                 Repeater {
                     model: [80, 90, 95, 100]
 
-                    delegate: Rectangle {
+                    delegate: OptionChip {
+                        id: thChip
                         required property int modelData
 
-                        property bool act: root.thresholdActive(modelData)
-
                         width: (root.settingsWidth - 28 - 18) / 4  // fill the row like the segmented controls above
-                        height: 28
-                        radius: 7
-                        color: act ? root.accentTintColor(0.22) : (thMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
-                        border.width: act ? 1 : 0
-                        border.color: root.accentTintColor(0.4)
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: parent.act ? root.primaryTextColor() : root.primaryTextColor(0.6)
-                            font.family: root.uiFont
-                            font.pixelSize: 11
-                            textFormat: Text.PlainText
-                            text: modelData + "%"
-                        }
-
-                        ActivateArea {
-                            id: thMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: root.notificationsEnabledValue()
-                            // The protected last-on threshold reads as non-deselectable.
-                            cursorShape: (parent.act && root.thresholdsValue().length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
-                            onActivated: root.toggleThreshold(modelData)
-                            Accessible.role: Accessible.CheckBox
-                            Accessible.name: i18n("Alert at %1 percent usage", modelData)
-                            Accessible.checked: parent.act
-                        }
+                        chipHeight: 28
+                        label: modelData + "%"
+                        selected: root.thresholdActive(modelData)
+                        inactiveTextAlpha: 0.6
+                        controlEnabled: root.notificationsEnabledValue()
+                        // The protected last-on threshold reads as non-deselectable.
+                        controlCursorShape: (thChip.selected && root.thresholdsValue().length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
+                        accessibleRole: Accessible.CheckBox
+                        accessibleName: i18n("Alert at %1 percent usage", modelData)
+                        onActivated: root.toggleThreshold(modelData)
                     }
                 }
             }
 
+            // --- Warning pulse animation on/off --------------------------------
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 24
+                spacing: 10
+
+                Text {
+                    Layout.fillWidth: true
+                    color: root.primaryTextColor(0.92)
+                    elide: Text.ElideRight
+                    font.family: root.uiFont
+                    font.pixelSize: 13
+                    text: i18n("Warning pulse animation")
+                }
+
+                ToggleSwitch {
+                    id: pulseToggle
+
+                    Layout.preferredWidth: 40
+                    Layout.preferredHeight: 22
+                    checked: root.warningPulseEnabledValue()
+                    accessibleName: i18n("Warning pulse animation")
+                    onActivated: root.configChangeRequested({
+                        "warningPulseEnabled": !pulseToggle.checked
+                    })
+                }
+            }
+
             // --- Monthly cost budget -------------------------------------------
-            Text {
-                color: root.mutedTextColor(0.55)
-                font.family: root.uiFont
-                font.pixelSize: 10
-                font.weight: Font.DemiBold
+            SectionHeader {
                 text: i18n("MONTHLY BUDGET")
             }
 
@@ -623,139 +762,134 @@ PlasmaCore.PopupPlasmaWindow {
                             { "v": 100, "l": "$100" }, { "v": 250, "l": "$250" },
                             { "v": 500, "l": "$500" }]
 
-                    delegate: Rectangle {
+                    delegate: OptionChip {
                         required property var modelData
 
-                        property bool sel: root.monthlyBudgetValue() === modelData.v
-
                         width: (root.settingsWidth - 28 - 20) / 5
-                        height: 30
-                        radius: 7
-                        color: sel ? root.accentTintColor(0.22) : (budgetMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
-                        border.width: sel ? 1 : 0
-                        border.color: root.accentTintColor(0.4)
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
-                            font.family: root.uiFont
-                            font.pixelSize: 11
-                            textFormat: Text.PlainText
-                            text: modelData.l
-                        }
-
-                        ActivateArea {
-                            id: budgetMouse
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            hoverEnabled: true
-                            onActivated: {
-                                settingsPopout.budgetEditing = false;
-                                root.configChangeRequested({ "monthlyBudget": modelData.v });
-                            }
-                            Accessible.role: Accessible.RadioButton
-                            Accessible.name: modelData.v === 0 ? i18n("No monthly budget") : i18n("Monthly budget %1", modelData.l)
-                            Accessible.checked: parent.sel
+                        label: modelData.l
+                        selected: root.monthlyBudgetValue() === modelData.v
+                        accessibleRole: Accessible.RadioButton
+                        accessibleName: modelData.v === 0 ? i18n("No monthly budget") : i18n("Monthly budget %1", modelData.l)
+                        onActivated: {
+                            settingsPopout.budgetEditing = false;
+                            settingsPopout.budgetError = "";
+                            root.configChangeRequested({ "monthlyBudget": modelData.v });
                         }
                     }
                 }
             }
 
-            // Custom… chip + inline numeric field. The chip reads selected when a
-            // non-preset value is saved (and shows it).
-            Row {
+            // Custom… chip that morphs in place into a full-width editor with Apply/Cancel
+            // and inline validation. The chip reads selected (and shows the value) when a
+            // non-preset budget is saved.
+            ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 8
+                spacing: 4
 
-                Rectangle {
+                OptionChip {
                     id: customBudgetChip
 
-                    property bool sel: settingsPopout.budgetIsCustom
+                    visible: !settingsPopout.budgetEditing
+                    Layout.preferredWidth: 84
+                    Layout.preferredHeight: 30
+                    label: settingsPopout.budgetIsCustom ? ("$" + root.monthlyBudgetValue()) : i18n("Custom…")
+                    selected: settingsPopout.budgetIsCustom
+                    accessibleRole: Accessible.Button
+                    accessibleName: i18n("Set a custom monthly budget")
+                    accessibleChecked: false
+                    onActivated: settingsPopout.startBudgetEdit()
+                }
 
-                    width: 84
-                    height: 30
-                    radius: 7
-                    color: sel ? root.accentTintColor(0.22) : (customChipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
-                    border.width: (sel || settingsPopout.budgetEditing) ? 1 : 0
-                    border.color: root.accentTintColor(0.4)
+                RowLayout {
+                    id: budgetEditorRow
 
-                    Text {
-                        anchors.centerIn: parent
-                        color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
-                        font.family: root.uiFont
-                        font.pixelSize: 11
-                        textFormat: Text.PlainText
-                        text: settingsPopout.budgetIsCustom ? ("$" + root.monthlyBudgetValue()) : i18n("Custom…")
+                    visible: settingsPopout.budgetEditing
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Keys.onEscapePressed: (event) => {
+                        settingsPopout.cancelBudgetEdit();
+                        event.accepted = true;
                     }
 
-                    ActivateArea {
-                        id: customChipMouse
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        hoverEnabled: true
-                        onActivated: {
-                            settingsPopout.budgetEditing = true;
-                            budgetField.text = settingsPopout.budgetIsCustom ? String(root.monthlyBudgetValue()) : "";
-                            budgetField.forceActiveFocus();
+                    AccessibleTextField {
+                        id: budgetField
+
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 30
+                        prefixText: "$"
+                        prefixColor: root.primaryTextColor(0.6)
+                        textColor: root.primaryTextColor()
+                        fontFamily: root.uiFont
+                        fontPixelSize: 12
+                        placeholderText: i18n("0–1,000,000")
+                        placeholderColor: root.mutedTextColor(0.55)
+                        borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : Qt.rgba(1, 1, 1, 0.14)
+                        accessibleName: i18n("Custom monthly budget")
+                        accessibleDescription: i18n("Enter a monthly budget in US dollars between 0 and 1,000,000")
+                        inputMethodHints: Qt.ImhFormattedNumbersOnly
+
+                        function commit() {
+                            // Parse with the RUNTIME locale's separators, the ones the user types.
+                            const loc = Qt.locale();
+                            const v = UIHelpers.parseLocaleAmount(budgetField.text, loc.decimalPoint, loc.groupSeparator);
+                            if (isNaN(v) || v < 0 || v > 1000000) {
+                                settingsPopout.budgetError = i18n("Enter a number between 0 and 1,000,000");
+                                return;
+                            }
+                            settingsPopout.budgetError = "";
+                            settingsPopout.budgetEditing = false;
+                            root.configChangeRequested({ "monthlyBudget": v });
+                            if (settingsPopout.visible)
+                                customBudgetChip.takeFocus();
                         }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: i18n("Set a custom monthly budget")
+
+                        onTextEdited: settingsPopout.budgetError = ""
+                        onAccepted: budgetField.commit()
+                        Keys.onEscapePressed: (event) => {
+                            settingsPopout.cancelBudgetEdit();
+                            event.accepted = true;
+                        }
+                    }
+
+                    OptionChip {
+                        id: budgetApplyButton
+
+                        Layout.preferredWidth: 30
+                        Layout.preferredHeight: 30
+                        label: "✓"
+                        selected: true
+                        accessibleRole: Accessible.Button
+                        accessibleName: i18n("Apply custom monthly budget")
+                        accessibleDescription: i18n("Save the entered monthly budget")
+                        accessibleChecked: false
+                        onActivated: budgetField.commit()
+                    }
+
+                    OptionChip {
+                        id: budgetCancelButton
+
+                        Layout.preferredWidth: 30
+                        Layout.preferredHeight: 30
+                        label: "×"
+                        accessibleRole: Accessible.Button
+                        accessibleName: i18n("Cancel custom monthly budget")
+                        accessibleDescription: i18n("Discard changes and keep the current monthly budget")
+                        accessibleChecked: false
+                        onActivated: settingsPopout.cancelBudgetEdit()
                     }
                 }
 
-                Rectangle {
-                    // The editor: visible while editing or when a custom value is already set.
-                    width: root.settingsWidth - 28 - 84 - 8
-                    height: 30
-                    radius: 7
-                    visible: settingsPopout.budgetEditing || settingsPopout.budgetIsCustom
-                    color: Qt.rgba(1, 1, 1, 0.06)
-                    border.width: budgetField.activeFocus ? 1 : 0
-                    border.color: root.accentTintColor(0.4)
-
-                    Text {
-                        id: dollarSign
-                        anchors.left: parent.left
-                        anchors.leftMargin: 9
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: "$"
-                        color: root.primaryTextColor(0.6)
-                        font.family: root.uiFont
-                        font.pixelSize: 12
-                    }
-
-                    TextInput {
-                        id: budgetField
-                        anchors.left: dollarSign.right
-                        anchors.leftMargin: 3
-                        anchors.right: parent.right
-                        anchors.rightMargin: 9
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: root.primaryTextColor()
-                        font.family: root.uiFont
-                        font.pixelSize: 12
-                        selectByMouse: true
-                        clip: true
-                        inputMethodHints: Qt.ImhFormattedNumbersOnly
-                        validator: DoubleValidator { bottom: 0; top: 1000000; decimals: 2; notation: DoubleValidator.StandardNotation }
-                        text: settingsPopout.budgetIsCustom ? String(root.monthlyBudgetValue()) : ""
-
-                        function commit() {
-                            // Parse with the RUNTIME locale's separators — the same locale the
-                            // DoubleValidator accepted the text under.
-                            const loc = Qt.locale();
-                            const v = UIHelpers.parseLocaleAmount(budgetField.text, loc.decimalPoint, loc.groupSeparator);
-                            if (!isNaN(v) && v >= 0 && v <= 1000000)
-                                root.configChangeRequested({ "monthlyBudget": v });
-                            settingsPopout.budgetEditing = false;
-                        }
-
-                        onAccepted: budgetField.commit()
-                        onActiveFocusChanged: {
-                            if (!activeFocus && settingsPopout.budgetEditing)
-                                budgetField.commit();
-                        }
-                    }
+                Text {
+                    id: budgetErrorText
+                    visible: settingsPopout.budgetEditing && settingsPopout.budgetError.length > 0
+                    Layout.fillWidth: true
+                    color: "#ff665d"
+                    font.family: root.uiFont
+                    font.pixelSize: 10
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: settingsPopout.budgetError
                 }
             }
 
@@ -781,44 +915,16 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("Claude Code sign-in fallback")
                 }
 
-                Rectangle {
+                ToggleSwitch {
                     id: signInToggle
 
-                    property bool on: root.claudeSignInFallbackValue()
-
                     Layout.preferredWidth: 40
-                    Layout.preferredHeight: 22
-                    radius: 11
-                    color: signInToggle.on ? root.accentTintColor(0.55) : Qt.rgba(1, 1, 1, 0.12)
-
-                    Behavior on color {
-                        ColorAnimation { duration: 140 }
-                    }
-
-                    Rectangle {
-                        width: 18
-                        height: 18
-                        radius: 9
-                        y: 2
-                        x: signInToggle.on ? parent.width - width - 2 : 2
-                        color: "#f5f6f8"
-
-                        Behavior on x {
-                            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
-                        }
-                    }
-
-                    ActivateArea {
-                        anchors.fill: parent
-                        ringRadius: 11
-                        cursorShape: Qt.PointingHandCursor
-                        onActivated: root.configChangeRequested({
-                            "claudeSignInFallback": !signInToggle.on
-                        })
-                        Accessible.role: Accessible.CheckBox
-                        Accessible.name: i18n("Claude Code sign-in fallback")
-                        Accessible.checked: signInToggle.on
-                    }
+                    Layout.preferredHeight: 24
+                    checked: root.claudeSignInFallbackValue()
+                    accessibleName: i18n("Claude Code sign-in fallback")
+                    onActivated: root.configChangeRequested({
+                        "claudeSignInFallback": !signInToggle.checked
+                    })
                 }
             }
 
@@ -831,6 +937,35 @@ PlasmaCore.PopupPlasmaWindow {
                 text: i18n("When the browser route has no Claude reading, ask Anthropic's usage endpoint with the access token Claude Code keeps on this computer. Anthropic's terms limit plan sign-in to its own apps, so this is off unless you turn it on.")
             }
         }
+        }
+
+        Rectangle {
+            // A sibling of the Flickable, not a child: children land in its contentItem and
+            // would scroll away with the content.
+            anchors.right: settingsScroller.right
+            anchors.rightMargin: 1
+            y: settingsScroller.y + Math.max(0, Math.min(settingsScroller.height - height, settingsScroller.visibleArea.yPosition * settingsScroller.height))
+            width: 3
+            height: Math.max(28, settingsScroller.visibleArea.heightRatio * settingsScroller.height)
+            radius: width / 2
+            visible: settingsScroller.interactive
+            color: Qt.rgba(1, 1, 1, (settingsScroller.moving || settingsHover.hovered) ? 0.32 : 0.24)
+            // macOS overlay scrollbar: hidden at rest, fades in on scroll or hover.
+            opacity: (settingsScroller.moving || settingsHover.hovered) ? 0.85 : 0
+
+            Behavior on opacity {
+                NumberAnimation {
+                    duration: settingsScroller.moving ? 120 : 450
+                    easing.type: Easing.OutCubic
+                }
+            }
+
+            Behavior on color {
+                ColorAnimation {
+                    duration: 160
+                    easing.type: Easing.OutCubic
+                }
+            }
         }
     }
 }

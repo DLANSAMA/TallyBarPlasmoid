@@ -1,5 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import "components"
 import "lib/format.js" as Fmt
 import "lib/ui_helpers.js" as UIHelpers
 
@@ -14,13 +16,21 @@ Item {
     property var telemetry: ({
     })
     property string selectedProvider: "gemini"
+    property var activeProviders: []
     readonly property real primaryPercent: percentAt(0)
     readonly property real secondaryPercent: percentAt(1)
+    readonly property real primaryDisplayPercent: displayPercentAt(0)
+    readonly property real secondaryDisplayPercent: displayPercentAt(1)
+    readonly property bool showRemaining: {
+        const cfg = root.telemetry && root.telemetry.config;
+        return cfg && String(cfg.usageDisplayMode || "used") === "remaining";
+    }
     // Worst of EVERY capacity window, not just the two drawn: Antigravity's Claude · GPT lanes
     // and Claude's per-model caps sit at index 2+, and a near-exhausted one must still pulse.
     readonly property real worstPercent: worstUsagePercent()
     readonly property bool warning: worstPercent >= 72 && !root.isMuted()
     readonly property bool critical: worstPercent >= 90 && !root.isMuted()
+    readonly property bool pulseActive: root.warning && Kirigami.Units.longDuration > 0 && root.warningPulseEnabled()
     property real warningPulse: 1.0
     property bool vertical: false
     readonly property real indicatorWidth: root.vertical ? 16 : Math.max(24, Math.min(root.width > 0 ? root.width - 8 : 30, 30))
@@ -28,10 +38,35 @@ Item {
     readonly property real barGap: 4
     property bool hovered: false
 
+    function enabledProviders() {
+        if (root.activeProviders && root.activeProviders.length > 0)
+            return root.activeProviders;
+        const cfg = root.telemetry && root.telemetry.config;
+        if (cfg && Array.isArray(cfg.providers) && cfg.providers.length > 0)
+            return cfg.providers;
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        const keys = Object.keys(providers);
+        return keys.length > 0 ? keys : ["codex", "claude", "gemini", "antigravity", "grok"];
+    }
+
+    function mutedProviders() {
+        const cfg = root.telemetry && root.telemetry.config;
+        return cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
+    }
+
+    function effectiveProviderKey() {
+        if (root.selectedProvider !== "all")
+            return root.selectedProvider;
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        const enabled = root.enabledProviders();
+        const best = UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProviders());
+        return best || (enabled.length > 0 ? enabled[0] : "claude");
+    }
+
     function providerData() {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({
         });
-        return providers[root.selectedProvider] || {
+        return providers[root.effectiveProviderKey()] || {
             "label": "TallyBar",
             "limits": []
         };
@@ -52,6 +87,15 @@ Item {
         return Math.max(0, Math.min(100, Number(limits[index].percent || 0)));
     }
 
+    function displayPercentAt(index) {
+        const limits = root.usageRows();
+        if (limits.length <= index)
+            return 0;
+
+        const used = Math.max(0, Math.min(100, Number(limits[index].percent || 0)));
+        return root.showRemaining ? Math.max(0, 100 - used) : used;
+    }
+
     function worstUsagePercent() {
         const limits = root.usageRows();
         let worst = 0;
@@ -69,7 +113,7 @@ Item {
         const count = Math.min(2, limits.length);
         for (let i = 0; i < count; ++i) {
             const pct = Math.max(0, Math.min(100, Number(limits[i].percent || 0)));
-            parts.push(UIHelpers.displayPercent(pct) + "%");
+            parts.push(UIHelpers.displayQuotaPercent(pct, root.showRemaining) + "%");
         }
         return parts.join("/");
     }
@@ -89,11 +133,40 @@ Item {
     }
     // A muted provider is dropped from the badge/dim logic (still visible in popup).
     function isMuted() {
-        const cfg = root.telemetry && root.telemetry.config;
-        const muted = cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
+        const muted = root.mutedProviders();
+        if (root.selectedProvider === "all") {
+            const enabled = root.enabledProviders();
+            if (enabled.length === 0)
+                return false;
+            for (let i = 0; i < enabled.length; ++i) {
+                if (muted.indexOf(enabled[i]) < 0)
+                    return false;
+            }
+            return true;
+        }
         return muted.indexOf(root.selectedProvider) >= 0;
     }
-    readonly property bool statusBad: root.statusIsBad(root.providerStatus()) && !root.isMuted()
+    function warningPulseEnabled() {
+        const cfg = root.telemetry && root.telemetry.config;
+        return !cfg || cfg.warningPulseEnabled !== false;
+    }
+    // A provider that has never returned a live reading on this machine does not raise
+    // the panel bad-status badge on first run (matching backend.compute_notifications).
+    function neverWorkedProviders() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const list = d && d.neverWorked;
+        const out = [];
+        if (list)
+            for (let i = 0; i < list.length; ++i)
+                out.push(list[i]);
+        return out;
+    }
+    function isNeverWorked() {
+        return root.neverWorkedProviders().indexOf(root.selectedProvider) >= 0;
+    }
+    readonly property bool statusBad: root.selectedProvider === "all"
+        ? UIHelpers.anyStatusBad(root.telemetry && root.telemetry.providers, root.enabledProviders(), root.mutedProviders(), root.neverWorkedProviders())
+        : (root.statusIsBad(root.providerStatus()) && !root.isMuted() && !root.isNeverWorked())
     // The shown reading is a carried-forward / logged one, not a fresh fetch: a hollow amber
     // ring in the badge's corner, so an old number never reads as live.
     readonly property bool readingStale: root.providerData().stale === true && !root.statusBad
@@ -106,6 +179,8 @@ Item {
         case "missing-cookies":
         case "unauthorized":
             return i18n("sign-in needed");
+        case "cookie-decrypt-failed":
+            return i18n("cookie error");
         case "missing-dependency":
             return i18n("PyGObject missing");
         case "wallet-locked":
@@ -123,7 +198,11 @@ Item {
     }
 
     function accentColor() {
-        return root.providerData().accentColor || Fmt.providerAccent(root.selectedProvider);
+        return root.providerData().accentColor || Fmt.providerAccent(root.effectiveProviderKey());
+    }
+
+    function accentTextColor() {
+        return Fmt.accentTextColor(root.accentColor());
     }
 
     function compactFillColor() {
@@ -166,8 +245,19 @@ Item {
     }
 
     function panelCostText() {
-        const cs = root.providerData().costSummary || root.providerData().cost || ({});
-        const v = Number(cs.costToday || 0);
+        let v = 0;
+        if (root.selectedProvider === "all") {
+            const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+            const enabled = root.enabledProviders();
+            for (let i = 0; i < enabled.length; ++i) {
+                const p = providers[enabled[i]];
+                const cs = p ? (p.costSummary || p.cost || ({})) : ({});
+                v += Number(cs.costToday || 0);
+            }
+        } else {
+            const cs = root.providerData().costSummary || root.providerData().cost || ({});
+            v = Number(cs.costToday || 0);
+        }
         if (!(v > 0))
             return "$0";
         if (v >= 1000)
@@ -183,7 +273,7 @@ Item {
         const l = root.primaryLimit();
         if (!l)
             return "--";
-        const session = UIHelpers.displayPercent(Number(l.percent || 0));
+        const session = UIHelpers.displayQuotaPercent(Number(l.percent || 0), root.showRemaining);
         const limits = root.usageRows();
         const lane = String(l.label || "");
         for (let i = 1; i < limits.length; i++) {
@@ -194,7 +284,7 @@ Item {
             // Antigravity carries two lanes (Gemini / Claude·GPT) — pair the
             // primary limit with its own lane's weekly, not another lane's.
             if (weekly && (String(w.label || "") === lane || /^week/i.test(String(w.label || ""))))
-                return session + "/" + UIHelpers.displayPercent(Number(w.percent || 0)) + "%";
+                return session + "/" + UIHelpers.displayQuotaPercent(Number(w.percent || 0), root.showRemaining) + "%";
         }
         return session + "%";
     }
@@ -209,11 +299,19 @@ Item {
         return "";
     }
 
-    Accessible.role: Accessible.Button
-    Accessible.name: i18n("%1 usage monitor", providerData().label)
-    Accessible.description: root.statusBad
-        ? i18n("%1 — %2", providerData().label, root.statusText())
-        : providerData().label + " " + usageSummary() + (root.readingStale ? i18n(" (cached)") : "")
+    function panelModeLabel() {
+        switch (root.panelMode) {
+        case "reset":
+            return i18n("Reset");
+        case "cost":
+            return i18n("Cost");
+        case "pace":
+            return i18n("Pace");
+        default:
+            return i18n("Bars");
+        }
+    }
+
     // In text mode the icon sizes to the value (e.g. "$1.2k" / "3d 18h"); in percent
     // mode it keeps the original compact bar-glyph width.
     Layout.minimumWidth: root.textMode ? (panelLabel.implicitWidth + 8) : (vertical ? 24 : 32)
@@ -226,13 +324,13 @@ Item {
 
     SequentialAnimation {
         id: pulseAnim
-        running: root.visible && root.warning
+        running: root.visible && root.pulseActive
         loops: Animation.Infinite
         NumberAnimation { target: root; property: "warningPulse"; to: 0.62; duration: root.critical ? 450 : 1250; easing.type: Easing.InOutSine }
         NumberAnimation { target: root; property: "warningPulse"; to: 1.0; duration: root.critical ? 450 : 1250; easing.type: Easing.InOutSine }
     }
-    onWarningChanged: {
-        if (!warning) {
+    onPulseActiveChanged: {
+        if (!pulseActive) {
             pulseAnim.stop();
             warningPulse = 1.0;
         }
@@ -247,9 +345,9 @@ Item {
         anchors.centerIn: parent
         textFormat: Text.PlainText
         text: root.panelText()
-        color: root.compactFillColor()
-        // Dim (not recolour) on a bad status.
-        opacity: (root.warning ? root.warningPulse : 0.95) * (root.statusBad ? 0.5 : 1.0)
+        color: root.accentTextColor()
+        // Dim (not recolour) on a bad status; bounded to [0.82, 1.0] for WCAG AA contrast.
+        opacity: root.statusBad ? 0.82 : (root.warning ? (0.82 + (root.warningPulse - 0.62) / 0.38 * 0.18) : 1.0)
         font.pixelSize: root.vertical ? 11 : 12
         font.weight: Font.DemiBold
         font.family: root.uiFont
@@ -283,7 +381,7 @@ Item {
                 anchors.left: parent.left
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
-                width: root.primaryPercent > 0 ? Math.max(parent.height, parent.width * root.primaryPercent / 100) : 0
+                width: root.primaryDisplayPercent > 0 ? Math.max(parent.height, parent.width * root.primaryDisplayPercent / 100) : 0
                 radius: parent.radius
                 color: root.compactFillColor()
                 opacity: root.warning ? root.warningPulse : 0.95
@@ -318,7 +416,7 @@ Item {
                 anchors.left: parent.left
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
-                width: root.secondaryPercent > 0 ? Math.max(parent.height, parent.width * root.secondaryPercent / 100) : 0
+                width: root.secondaryDisplayPercent > 0 ? Math.max(parent.height, parent.width * root.secondaryDisplayPercent / 100) : 0
                 radius: parent.radius
                 color: root.compactFillColor()
                 opacity: root.warning ? Math.max(0.62, root.warningPulse) : 0.72
@@ -368,26 +466,49 @@ Item {
         anchors.rightMargin: 1
     }
 
-    MouseArea {
+    ActivateArea {
+        id: compactArea
+
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+        stepWithArrows: false
+        focusOnPress: false
+        keyboardOnlyRing: true
+
+        Accessible.role: Accessible.Button
+        Accessible.name: root.selectedProvider === "all"
+            ? i18n("All providers usage monitor")
+            : i18n("%1 usage monitor", root.providerData().label)
+        Accessible.description: root.statusBad
+            ? i18n("%1 — %2, display mode: %3", root.providerData().label, root.statusText(), root.panelModeLabel())
+            : i18n("%1 %2, display mode: %3", root.providerData().label, root.usageSummary() + (root.readingStale ? i18n(" (cached)") : ""), root.panelModeLabel())
+
         onEntered: () => {
             root.hovered = true;
         }
         onExited: () => {
             root.hovered = false;
         }
-        onPressed: (mouse) => {
-            mouse.accepted = true;
-        }
+        onActivated: root.toggleRequested()
         onClicked: (mouse) => {
-            // Middle-click cycles the panel display mode; left-click keeps expand/collapse.
+            // Middle-click cycles the panel display mode; left-click is handled via onActivated.
             if (mouse.button === Qt.MiddleButton)
                 root.cycleModeRequested(1);
-            else
-                root.toggleRequested();
+        }
+        Keys.onPressed: (event) => {
+            // Cycle display mode with Up/Down in horizontal panels and PageUp/PageDown in any
+            // panel; leave Left/Right (and Up/Down in vertical panels) unconsumed for Plasma.
+            if (event.key === Qt.Key_PageUp || (!root.vertical && event.key === Qt.Key_Up)) {
+                event.accepted = true;
+                if (!event.isAutoRepeat)
+                    root.cycleModeRequested(1);
+            } else if (event.key === Qt.Key_PageDown || (!root.vertical && event.key === Qt.Key_Down)) {
+                event.accepted = true;
+                if (!event.isAutoRepeat)
+                    root.cycleModeRequested(-1);
+            }
         }
         onWheel: (wheel) => {
             root.wheelAccumulator += wheel.angleDelta.y;

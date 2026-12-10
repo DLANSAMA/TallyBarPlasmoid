@@ -7,6 +7,7 @@
 import QtQuick
 import QtQuick.Layouts
 import org.kde.plasma.core as PlasmaCore
+import "components"
 import "lib/format.js" as Fmt
 
 PlasmaCore.PopupPlasmaWindow {
@@ -28,6 +29,10 @@ PlasmaCore.PopupPlasmaWindow {
     // starts false, so binding visible here can't flash before placement.
     visible: root.drawerExpanded
 
+    // False until a key is used in this window: ActivateArea hides its focus ring until then,
+    // so the tab focused on open doesn't show a focus ring to a mouse user.
+    property bool keyNavigating: false
+
     // Close when the popout loses focus (click on the body/elsewhere) so it
     // behaves like a normal flyout. costDrawerOpen is the single source of truth.
     onActiveChanged: {
@@ -36,8 +41,10 @@ PlasmaCore.PopupPlasmaWindow {
     }
 
     // Inline components use their own scope in Qt 6, so chartArea is passed in explicitly.
-    component ChartBucketMouse: MouseArea {
+    component ChartBucketMouse: ActivateArea {
         id: bucketMouse
+
+        signal focusIndexUpdated()
 
         required property var chartHost
         required property string bucketKey
@@ -47,37 +54,126 @@ PlasmaCore.PopupPlasmaWindow {
         property bool interactive: true
 
         anchors.fill: parent
-        hoverEnabled: true
-        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        enabled: bucketMouse.interactive
+        hoverEnabled: bucketMouse.interactive
         cursorShape: bucketMouse.interactive ? Qt.PointingHandCursor : Qt.ArrowCursor
-        Accessible.role: Accessible.Button
-        Accessible.name: bucketMouse.baseText.replace(/\n/g, ", ")
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        Accessible.ignored: !bucketMouse.interactive
+        Accessible.role: bucketMouse.interactive ? Accessible.Button : Accessible.NoRole
+        Accessible.name: bucketMouse.interactive ? bucketMouse.baseText.replace(/\n/g, ", ") : ""
+        Accessible.checkable: bucketMouse.interactive
+        Accessible.checked: bucketMouse.interactive && bucketMouse.chartHost.expandedKey === bucketMouse.bucketKey
+        Accessible.description: (bucketMouse.interactive && bucketMouse.chartHost.expandedKey === bucketMouse.bucketKey)
+            ? bucketMouse.chartHost.expandedBucketText(bucketMouse.baseText, bucketMouse.bucketData, bucketMouse.totalLabel).replace(/\n/g, ", ")
+            : ""
+
+        function tipKey() {
+            return bucketMouse.bucketKey;
+        }
+
+        function updateTipPosition(fromCenter) {
+            bucketMouse.chartHost.updateBucketTipPosition(
+                bucketMouse,
+                fromCenter ? bucketMouse.width / 2 : bucketMouse.mouseX,
+                fromCenter ? bucketMouse.height / 2 : bucketMouse.mouseY);
+        }
+
+        function updateTipContent() {
+            bucketMouse.chartHost.updateBucketTipContent(
+                bucketMouse.bucketKey, bucketMouse.bucketData,
+                bucketMouse.baseText, bucketMouse.totalLabel);
+        }
 
         onEntered: bucketMouse.chartHost.enterBucket(
             bucketMouse, bucketMouse.mouseX, bucketMouse.mouseY,
             bucketMouse.bucketKey, bucketMouse.bucketData,
             bucketMouse.baseText, bucketMouse.totalLabel)
-        onPositionChanged: bucketMouse.chartHost.updateBucketTip(
-            bucketMouse, bucketMouse.mouseX, bucketMouse.mouseY,
-            bucketMouse.bucketKey, bucketMouse.bucketData,
-            bucketMouse.baseText, bucketMouse.totalLabel)
+        onPositionChanged: bucketMouse.updateTipPosition()
         onExited: bucketMouse.chartHost.exitBucket(bucketMouse.bucketKey)
-        onClicked: (mouse) => bucketMouse.chartHost.clickBucket(
-            bucketMouse, bucketMouse.mouseX, bucketMouse.mouseY, mouse.button,
+        onActiveFocusChanged: {
+            if (bucketMouse.activeFocus) {
+                if (!bucketMouse.interactive)
+                    return;
+                bucketMouse.focusIndexUpdated();
+                bucketMouse.chartHost.focusBucket(
+                    bucketMouse, bucketMouse.width / 2, bucketMouse.height / 2,
+                    bucketMouse.bucketKey, bucketMouse.bucketData,
+                    bucketMouse.baseText, bucketMouse.totalLabel);
+            } else {
+                bucketMouse.chartHost.blurBucket(bucketMouse.bucketKey);
+            }
+        }
+        onActivated: bucketMouse.chartHost.activateBucket(
+            bucketMouse, bucketMouse.mouseX, bucketMouse.mouseY,
+            bucketMouse.width / 2, bucketMouse.height / 2,
             bucketMouse.bucketKey, bucketMouse.bucketData,
             bucketMouse.baseText, bucketMouse.totalLabel)
+        onCopyRequested: bucketMouse.chartHost.copyBucket(
+            bucketMouse.bucketData, bucketMouse.baseText, bucketMouse.totalLabel)
+    }
+
+    onVisibleChanged: {
+        if (visible) {
+            costPopout.keyNavigating = false;
+            chartArea.weekFocusIndex = 0;
+            chartArea.hourFocusIndex = 0;
+            chartArea.monthFocusIndex = -1;
+            Qt.callLater(costPopout.focusSelectedTab);
+        } else {
+            chartArea.clearTip();
+            tokenCard.copiedVisible = false;
+            copiedTimer.stop();
+            // Hand focus back to the control that opened the popout (CostSection when opened
+            // from the keyboard) so the next Tab continues from there.
+            const opener = root.costOpener;
+            root.costOpener = null;
+            if (opener)
+                opener.forceActiveFocus(Qt.OtherFocusReason);
+        }
+    }
+
+    signal selectedTabFocusRequested()
+
+    function focusSelectedTab() {
+        if (costPopout.visible)
+            costPopout.selectedTabFocusRequested();
     }
 
     mainItem: Item {
         id: tokenCard
+
+        // Empty while the popout is hidden so background refreshes and tab switches
+        // instantiate no footer rows.
+        readonly property var typeRows: costPopout.visible ? root.costTypeRows(root.costTypePeriod()) : []
+        readonly property var modelRows: costPopout.visible ? root.costModelBreakdown(4) : []
 
         implicitWidth: root.drawerWidth
         implicitHeight: root.drawerHeight
         focus: true
 
         Keys.onEscapePressed: (event) => {
+            if (chartArea.tipShown || chartTipTimer.running || chartArea.expandedKey.length > 0) {
+                chartTipTimer.stop();
+                chartTipHideTimer.stop();
+                chartArea.expandedKey = "";
+                chartArea.hoverKey = "";
+                chartArea.focusKey = "";
+                chartArea.pendingTip = "";
+                chartArea.tipShown = false;
+                event.accepted = true;
+                return;
+            }
             root.costDrawerOpen = false;
             event.accepted = true;
+        }
+
+        property bool copiedVisible: false
+
+        Timer {
+            id: copiedTimer
+            interval: 1200
+            repeat: false
+            onTriggered: tokenCard.copiedVisible = false
         }
 
         // Copy a bucket's full breakdown (date + total + per-model rows) to the
@@ -97,6 +193,8 @@ PlasmaCore.PopupPlasmaWindow {
             clipboardHelper.selectAll();
             clipboardHelper.copy();
             clipboardHelper.deselect();
+            copiedVisible = true;
+            copiedTimer.restart();
         }
 
         ColumnLayout {
@@ -139,8 +237,8 @@ PlasmaCore.PopupPlasmaWindow {
                 }
 
                 Text {
-                    Layout.preferredWidth: 22
-                    Layout.preferredHeight: 22
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
                     color: closeCostDrawerMouse.containsMouse ? root.primaryTextColor() : root.mutedTextColor(0.7)
                     font.family: root.uiFont
                     font.pixelSize: 21
@@ -148,8 +246,9 @@ PlasmaCore.PopupPlasmaWindow {
                     verticalAlignment: Text.AlignVCenter
                     text: "×"
 
-                    MouseArea {
+                    ActivateArea {
                         id: closeCostDrawerMouse
+                        ringRadius: 5
                         Accessible.role: Accessible.Button
                         Accessible.name: i18n("Close token usage")
                         Accessible.description: i18n("Close the token usage graph")
@@ -157,7 +256,7 @@ PlasmaCore.PopupPlasmaWindow {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         hoverEnabled: true
-                        onClicked: root.costDrawerOpen = false
+                        onActivated: root.costDrawerOpen = false
                     }
 
                 }
@@ -175,6 +274,7 @@ PlasmaCore.PopupPlasmaWindow {
                         spacing: 6
 
                         Repeater {
+                            id: modeRepeater
                             model: [{
                                 "mode": "day",
                                 "label": i18n("Day")
@@ -187,9 +287,23 @@ PlasmaCore.PopupPlasmaWindow {
                             }]
 
                             delegate: Rectangle {
+                                id: modeTab
+
                                 required property var modelData
 
                                 property bool selected: root.costGraphMode === modelData.mode
+                                required property int index
+                                // Repeater.itemAt() is typed QQuickItem, so the popout asks the delegates instead.
+                                readonly property bool isFocusTarget: selected
+                                    || (index === 0 && !["day", "week", "month"].includes(root.costGraphMode))
+
+                                Connections {
+                                    target: costPopout
+                                    function onSelectedTabFocusRequested() {
+                                        if (modeTab.isFocusTarget)
+                                            graphModeMouse.forceActiveFocus(Qt.TabFocusReason);
+                                    }
+                                }
 
                                 width: 84
                                 height: parent.height
@@ -209,16 +323,15 @@ PlasmaCore.PopupPlasmaWindow {
                                     text: modelData.label
                                 }
 
-                                MouseArea {
+                                AccessibleTabButton {
                                     id: graphModeMouse
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: modelData.label
-                                    Accessible.description: i18n("Show %1 token usage", modelData.label)
 
                                     anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    hoverEnabled: true
-                                    onClicked: root.costGraphMode = modelData.mode
+                                    ringRadius: 7
+                                    selected: parent.selected
+                                    accessibleName: modelData.label
+                                    accessibleDescription: i18n("Show %1 token usage", modelData.label)
+                                    onActivated: root.costGraphMode = modelData.mode
                                 }
 
                                 Behavior on color {
@@ -239,11 +352,13 @@ PlasmaCore.PopupPlasmaWindow {
                 Item {
                     id: chartArea
 
+                    readonly property int chartHeight: 150 + (root.costGraphMode === "month" ? root.costMonthHeaderHeight : 0)
+
                     Layout.fillWidth: true
                     Layout.fillHeight: false
-                    Layout.minimumHeight: 150
-                    Layout.preferredHeight: 150
-                    Layout.maximumHeight: 150
+                    Layout.minimumHeight: chartHeight
+                    Layout.preferredHeight: chartHeight
+                    Layout.maximumHeight: chartHeight
 
                     // Hover tooltip shared by the weekly bars and the month calendar.
                     // The per-cell MouseAreas set pendingTip + the pointer position (mapped
@@ -251,6 +366,15 @@ PlasmaCore.PopupPlasmaWindow {
                     // (tipShown) once the timer fires — i.e. after the pointer rests ~0.7s, so
                     // it doesn't flash on pass-over — then fades/scales in. tipText latches the
                     // displayed string (kept during fade-out so the box doesn't collapse).
+                    // Gated by visibility and tab so hidden charts instantiate nothing; peaks are
+                    // scanned once per list instead of once per delegate.
+                    readonly property var weekHistory: (costPopout.visible && root.costGraphMode === "week") ? root.costWeekHistory() : []
+                    readonly property var hourHistory: (costPopout.visible && root.costGraphMode === "day") ? root.costHourHistory() : []
+                    readonly property var monthHistory: (costPopout.visible && root.costGraphMode === "month") ? root.costMonthHistory() : []
+                    readonly property real weekMaxTokens: weekHistory.length > 0 ? root.maxCostTokens(weekHistory, false) : 1
+                    readonly property real hourMaxTokens: hourHistory.length > 0 ? root.maxCostTokens(hourHistory, false) : 1
+                    readonly property real monthMaxTokens: monthHistory.length > 0 ? root.maxCostTokens(monthHistory, true) : 1
+
                     property string tipText: ""
                     property string pendingTip: ""
                     property bool tipShown: false
@@ -267,6 +391,98 @@ PlasmaCore.PopupPlasmaWindow {
                     // while its bucket still owns it, else it stops the timer the new bar just
                     // started and the tip never shows. Entering a bucket starts it collapsed.
                     property string hoverKey: ""
+                    // The bucket currently showing a keyboard-driven tooltip (same keys as hoverKey,
+                    // guarding focus-out teardown when focus moves directly between buckets).
+                    property string focusKey: ""
+                    // Roving Tab-stop indices: each chart contributes a single Tab stop.
+                    property int weekFocusIndex: 0
+                    property int hourFocusIndex: 0
+                    property int monthFocusIndex: -1
+                    readonly property int resolvedMonthFocusIndex: {
+                        const cells = chartArea.monthHistory;
+                        if (chartArea.monthFocusIndex >= 0 && chartArea.monthFocusIndex < cells.length
+                                && cells[chartArea.monthFocusIndex]
+                                && cells[chartArea.monthFocusIndex].inMonth === true)
+                            return chartArea.monthFocusIndex;
+                        for (let i = 0; i < cells.length; ++i) {
+                            if (cells[i] && cells[i].inMonth === true)
+                                return i;
+                        }
+                        return -1;
+                    }
+
+                    function clearTip() {
+                        chartArea.expandedKey = "";
+                        chartArea.hoverKey = "";
+                        chartArea.focusKey = "";
+                        chartArea.pendingTip = "";
+                        chartArea.tipShown = false;
+                        chartTipTimer.stop();
+                        chartTipHideTimer.stop();
+                    }
+
+                    Connections {
+                        target: root
+                        function onCostGraphModeChanged() {
+                            chartArea.clearTip();
+                            chartArea.selectedHourIndex = chartArea.defaultHourIndex();
+                        }
+                        function onSelectedProviderChanged() {
+                            chartArea.clearTip();
+                            chartArea.selectedHourIndex = chartArea.defaultHourIndex();
+                        }
+                    }
+
+                    // Day mode's stepper below the chart: the hour bars are too thin for a 24 px
+                    // pointer target, so the stepper offers the same reading at full size.
+                    property int selectedHourIndex: defaultHourIndex()
+                    // Bucket text lives in the hour delegates, so the stepper asks the one at idx.
+                    signal hourTipRequested(int idx, bool toggleExpanded)
+                    signal hourCopyRequested(int idx)
+
+                    // The busiest hour, else the current one.
+                    function defaultHourIndex() {
+                        const history = chartArea.hourHistory;
+                        if (history.length === 0)
+                            return -1;
+                        let best = -1;
+                        let bestTokens = 0;
+                        for (let i = 0; i < history.length; ++i) {
+                            const t = Number(history[i].tokens || 0);
+                            if (t > bestTokens) {
+                                bestTokens = t;
+                                best = i;
+                            }
+                        }
+                        if (best >= 0)
+                            return best;
+                        const nowHour = new Date().getHours();
+                        for (let i = 0; i < history.length; ++i) {
+                            if (Number(history[i].hour) === nowHour)
+                                return i;
+                        }
+                        return Math.max(0, Math.min(history.length - 1, nowHour));
+                    }
+
+                    function effectiveHourIndex() {
+                        if (chartArea.selectedHourIndex >= 0 && chartArea.selectedHourIndex < chartArea.hourHistory.length)
+                            return chartArea.selectedHourIndex;
+                        return chartArea.defaultHourIndex();
+                    }
+
+                    function selectedHourBucket() {
+                        const idx = chartArea.effectiveHourIndex();
+                        return idx >= 0 ? chartArea.hourHistory[idx] : null;
+                    }
+
+                    function stepHour(delta) {
+                        const count = chartArea.hourHistory.length;
+                        if (count <= 0)
+                            return;
+                        const next = ((chartArea.effectiveHourIndex() + delta) % count + count) % count;
+                        chartArea.selectedHourIndex = next;
+                        chartArea.hourTipRequested(next, false);
+                    }
 
                     Timer {
                         id: chartTipTimer
@@ -279,14 +495,27 @@ PlasmaCore.PopupPlasmaWindow {
                     }
                     Timer {
                         id: chartTipHideTimer
-                        interval: 50
-                        onTriggered: chartArea.tipShown = false
+                        interval: 120
+                        onTriggered: {
+                            if (!chartTipHover.hovered && chartArea.hoverKey.length === 0 && chartArea.focusKey.length === 0) {
+                                chartArea.expandedKey = "";
+                                chartArea.tipShown = false;
+                            }
+                        }
                     }
 
-                    function updateBucketTip(sourceItem, localX, localY, key, data, baseText, totalLabel) {
+                    function expandedBucketText(baseText, data, totalLabel) {
+                        const base = String(baseText || "");
+                        return base.length > 0 ? root.withModelLines(base, data, totalLabel) : "";
+                    }
+
+                    function updateBucketTipPosition(sourceItem, localX, localY) {
                         const p = sourceItem.mapToItem(chartArea, localX, localY);
                         chartArea.tipX = p.x;
                         chartArea.tipY = p.y;
+                    }
+
+                    function updateBucketTipContent(key, data, baseText, totalLabel) {
                         const base = String(baseText || "");
                         chartArea.pendingTip = (base.length > 0 && chartArea.expandedKey === key)
                             ? root.withModelLines(base, data, totalLabel) : base;
@@ -296,8 +525,10 @@ PlasmaCore.PopupPlasmaWindow {
 
                     function enterBucket(sourceItem, localX, localY, key, data, baseText, totalLabel) {
                         chartArea.hoverKey = key;
+                        chartArea.focusKey = "";
                         chartArea.expandedKey = "";
-                        updateBucketTip(sourceItem, localX, localY, key, data, baseText, totalLabel);
+                        updateBucketTipPosition(sourceItem, localX, localY);
+                        updateBucketTipContent(key, data, baseText, totalLabel);
                         chartTipHideTimer.stop();
                         chartTipTimer.restart();
                     }
@@ -306,36 +537,65 @@ PlasmaCore.PopupPlasmaWindow {
                         if (chartArea.hoverKey !== key)
                             return;
                         chartArea.hoverKey = "";
-                        chartArea.expandedKey = "";
-                        chartTipTimer.stop();
-                        chartTipHideTimer.restart();
+                        if (chartArea.focusKey !== key) {
+                            chartTipTimer.stop();
+                            chartTipHideTimer.restart();
+                        }
                     }
 
-                    function clickBucket(sourceItem, localX, localY, button, key, data, baseText, totalLabel) {
-                        const base = String(baseText || "");
-                        if (button === Qt.RightButton) {
-                            if (base.length > 0)
-                                tokenCard.copyBucketText(root.withModelLines(base, data, totalLabel));
+                    function focusBucket(sourceItem, centerX, centerY, key, data, baseText, totalLabel) {
+                        if (!costPopout.keyNavigating)
                             return;
-                        }
-                        if (base.length === 0)
-                            return;
-                        chartArea.expandedKey = (chartArea.expandedKey === key) ? "" : key;
-                        updateBucketTip(sourceItem, localX, localY, key, data, base, totalLabel);
-                        // Reveal immediately on click — no 700ms hover-rest wait.
+                        chartArea.focusKey = key;
+                        chartArea.hoverKey = "";
+                        chartArea.expandedKey = "";
+                        updateBucketTipPosition(sourceItem, centerX, centerY);
+                        updateBucketTipContent(key, data, baseText, totalLabel);
+                        chartTipHideTimer.stop();
                         chartTipTimer.stop();
                         chartArea.tipText = chartArea.pendingTip;
                         chartArea.tipShown = chartArea.pendingTip.length > 0;
                     }
 
+                    function blurBucket(key) {
+                        if (chartArea.focusKey !== key)
+                            return;
+                        chartArea.focusKey = "";
+                        if (chartArea.hoverKey.length === 0 && !chartTipHover.hovered) {
+                            chartArea.expandedKey = "";
+                            chartTipTimer.stop();
+                            chartTipHideTimer.restart();
+                        }
+                    }
+
+                    function activateBucket(sourceItem, localX, localY, centerX, centerY, key, data, baseText, totalLabel) {
+                        const base = String(baseText || "");
+                        if (base.length === 0)
+                            return;
+                        chartArea.expandedKey = (chartArea.expandedKey === key) ? "" : key;
+                        const fromCenter = costPopout.keyNavigating;
+                        updateBucketTipPosition(sourceItem, fromCenter ? centerX : localX, fromCenter ? centerY : localY);
+                        updateBucketTipContent(key, data, base, totalLabel);
+                        // Reveal immediately on click or keyboard activation — no 700ms hover-rest wait.
+                        chartTipTimer.stop();
+                        chartTipHideTimer.stop();
+                        chartArea.tipText = chartArea.pendingTip;
+                        chartArea.tipShown = chartArea.pendingTip.length > 0;
+                    }
+
+                    function copyBucket(data, baseText, totalLabel) {
+                        const base = String(baseText || "");
+                        if (base.length > 0)
+                            tokenCard.copyBucketText(root.withModelLines(base, data, totalLabel));
+                    }
+
                     Rectangle {
                         anchors.left: parent.left
                         anchors.right: parent.right
-                        anchors.bottom: barBase.top
-                        anchors.bottomMargin: -1
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: root.costGraphMode === "day" ? 19 : 21
                         height: 1
-                        // Bars share a baseline in both Day and Week mode (barBase keeps its
-                        // geometry while hidden, so anchoring to barBase.top is valid in Day too).
+                        // Sits at the bar baseline above dayLabel (Week) and hourLabel (Day).
                         visible: root.costGraphMode !== "month"
                         color: root.separatorColor(0.11)
                     }
@@ -351,14 +611,21 @@ PlasmaCore.PopupPlasmaWindow {
                         spacing: 9
 
                         Repeater {
-                            model: root.costGraphMode === "week" ? root.costWeekHistory() : []
+                            model: chartArea.weekHistory.length
+                            id: weekRepeater
 
                             delegate: Item {
                                 id: dayColumn
 
-                                required property var modelData
-                                property real tokens: Number(modelData.tokens || 0)
-                                property real usageRatio: tokens > 0 ? Math.max(0, Math.min(1, tokens / root.maxWeekTokens())) : 0
+                                required property int index
+                                readonly property var bucket: chartArea.weekHistory[index] || ({})
+                                readonly property string baseTip: index < chartArea.weekHistory.length ? root.weekDayTooltipText(bucket) : ""
+                                onBaseTipChanged: {
+                                    if (chartArea.hoverKey === weekBarMouse.tipKey() || chartArea.focusKey === weekBarMouse.tipKey())
+                                        weekBarMouse.updateTipContent();
+                                }
+                                property real tokens: Number(dayColumn.bucket.tokens || 0)
+                                property real usageRatio: tokens > 0 ? Math.max(0, Math.min(1, tokens / chartArea.weekMaxTokens)) : 0
                                 property real barRatio: Math.max(0.025, usageRatio)
 
                                 width: (barBase.width - barBase.spacing * 6) / 7
@@ -429,16 +696,19 @@ epsilon: 0.01
                                     font.weight: Font.Medium
                                     horizontalAlignment: Text.AlignHCenter
                                     textFormat: Text.PlainText
-                                    text: String(modelData.day || "").slice(0, 3)
+                                    text: String(dayColumn.bucket.day || "").slice(0, 3)
                                 }
 
                                 ChartBucketMouse {
                                     id: weekBarMouse
                                     chartHost: chartArea
-                                    bucketKey: "w:" + String(dayColumn.modelData.date)
-                                    bucketData: dayColumn.modelData
-                                    baseText: root.weekDayTooltipText(dayColumn.modelData)
+                                    ringRadius: 4
+                                    activeFocusOnTab: dayColumn.index === Math.min(chartArea.weekFocusIndex, Math.max(0, weekRepeater.count - 1))
+                                    bucketKey: "w:" + String(dayColumn.bucket.date)
+                                    bucketData: dayColumn.bucket
+                                    baseText: dayColumn.baseTip
                                     totalLabel: i18n("Daily total")
+                                    onFocusIndexUpdated: chartArea.weekFocusIndex = dayColumn.index
                                 }
 
                             }
@@ -462,15 +732,22 @@ epsilon: 0.01
                         spacing: 2
 
                         Repeater {
-                            model: root.costGraphMode === "day" ? root.costHourHistory() : []
+                            model: chartArea.hourHistory.length
+                            id: hourRepeater
 
                             delegate: Item {
                                 id: hourColumn
 
-                                required property var modelData
-                                property real tokens: Number(modelData.tokens || 0)
-                                property int hour: Number(modelData.hour || 0)
-                                property real usageRatio: tokens > 0 ? Math.max(0, Math.min(1, tokens / root.maxHourTokens())) : 0
+                                required property int index
+                                readonly property var bucket: chartArea.hourHistory[index] || ({})
+                                readonly property string baseTip: index < chartArea.hourHistory.length ? root.hourTooltipText(bucket) : ""
+                                onBaseTipChanged: {
+                                    if (chartArea.hoverKey === hourBarMouse.tipKey() || chartArea.focusKey === hourBarMouse.tipKey())
+                                        hourBarMouse.updateTipContent();
+                                }
+                                property real tokens: Number(hourColumn.bucket.tokens || 0)
+                                property int hour: Number(hourColumn.bucket.hour || 0)
+                                property real usageRatio: tokens > 0 ? Math.max(0, Math.min(1, tokens / chartArea.hourMaxTokens)) : 0
                                 property real barRatio: Math.max(0.02, usageRatio)
                                 property bool tick: (hour % 6) === 0
 
@@ -522,16 +799,42 @@ epsilon: 0.01
                                     // Unconstrained width centred on the column so the label can
                                     // overflow into the (blank) neighbouring columns without eliding.
                                     textFormat: Text.PlainText
-                                    text: hourColumn.tick ? String(modelData.label || "") : ""
+                                    text: hourColumn.tick ? String(hourColumn.bucket.label || "") : ""
                                 }
 
                                 ChartBucketMouse {
                                     id: hourBarMouse
                                     chartHost: chartArea
-                                    bucketKey: "h:" + String(hourColumn.modelData.hour)
-                                    bucketData: hourColumn.modelData
-                                    baseText: root.hourTooltipText(hourColumn.modelData)
+                                    ringRadius: 3
+                                    activeFocusOnTab: hourColumn.index === Math.min(chartArea.hourFocusIndex, Math.max(0, hourRepeater.count - 1))
+                                    bucketKey: "h:" + String(hourColumn.bucket.hour)
+                                    bucketData: hourColumn.bucket
+                                    baseText: hourColumn.baseTip
                                     totalLabel: i18n("Hourly total")
+                                    onFocusIndexUpdated: chartArea.hourFocusIndex = hourColumn.index
+                                    onActivated: chartArea.selectedHourIndex = hourColumn.index
+                                    onCopyRequested: chartArea.selectedHourIndex = hourColumn.index
+                                }
+
+                                Connections {
+                                    target: chartArea
+                                    function onHourTipRequested(idx, toggleExpanded) {
+                                        if (idx !== hourColumn.index)
+                                            return;
+                                        const key = hourBarMouse.tipKey();
+                                        chartArea.expandedKey = (toggleExpanded && chartArea.expandedKey !== key) ? key : "";
+                                        chartArea.hoverKey = "";
+                                        hourBarMouse.updateTipPosition(true);
+                                        hourBarMouse.updateTipContent();
+                                        chartTipHideTimer.stop();
+                                        chartTipTimer.stop();
+                                        chartArea.tipText = chartArea.pendingTip;
+                                        chartArea.tipShown = chartArea.pendingTip.length > 0;
+                                    }
+                                    function onHourCopyRequested(idx) {
+                                        if (idx === hourColumn.index)
+                                            hourBarMouse.copyRequested();
+                                    }
                                 }
 
                             }
@@ -546,12 +849,41 @@ epsilon: 0.01
                         visible: root.costGraphMode === "month"
                         anchors.fill: parent
 
+                        Row {
+                            id: monthWeekdayHeader
+
+                            anchors.top: parent.top
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: monthCalendar.width
+                            height: root.costMonthHeaderHeight
+                            spacing: monthCalendar.columnSpacing
+
+                            Repeater {
+                                model: (costPopout.visible && root.costGraphMode === "month") ? [Locale.Sunday, Locale.Monday, Locale.Tuesday, Locale.Wednesday, Locale.Thursday, Locale.Friday, Locale.Saturday] : []
+
+                                delegate: Text {
+                                    required property int modelData
+
+                                    width: monthCalendar.cellW
+                                    height: monthWeekdayHeader.height
+                                    color: root.mutedTextColor(0.56)
+                                    font.family: root.uiFont
+                                    font.pixelSize: 10
+                                    font.weight: Font.Medium
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    textFormat: Text.PlainText
+                                    text: Qt.locale().dayName(modelData, Locale.NarrowFormat)
+                                }
+                            }
+                        }
+
                         Item {
                             id: monthGridHolder
 
                             anchors.left: parent.left
                             anchors.right: parent.right
-                            anchors.top: parent.top
+                            anchors.top: monthWeekdayHeader.bottom
                             anchors.bottom: parent.bottom
                             anchors.topMargin: 5
                             anchors.bottomMargin: 5
@@ -578,28 +910,70 @@ epsilon: 0.01
                                 rowSpacing: 5
 
                                 Repeater {
-                                    model: root.costGraphMode === "month" ? root.costMonthHistory() : []
+                                    model: chartArea.monthHistory.length
 
-                                    delegate: Rectangle {
-                                        required property var modelData
+                                    delegate: Item {
+                                        id: monthCell
+
+                                        required property int index
+                                        readonly property var bucket: chartArea.monthHistory[index] || ({})
+                                        readonly property string baseTip: index < chartArea.monthHistory.length ? root.monthCellTooltipText(bucket) : ""
+                                        readonly property bool isToday: root.monthCellIsToday(bucket)
+                                        onBaseTipChanged: {
+                                            if (chartArea.hoverKey === monthCellMouse.tipKey() || chartArea.focusKey === monthCellMouse.tipKey())
+                                                monthCellMouse.updateTipContent();
+                                        }
 
                                         width: monthCalendar.cellW
                                         height: monthCalendar.cellH
-                                        radius: 3
-                                        color: root.monthCellColor(modelData)
-                                        // Hover lift: brighten the in-month cell a touch so it reads
-                                        // as clickable. Out-of-month padding cells stay at 0 opacity
-                                        // (transparent colour) — the bump can't reveal them.
-                                        opacity: Math.min(1, root.monthCellOpacity(modelData) + (monthCellMouse.containsMouse && modelData.inMonth === true ? 0.12 : 0))
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: 3
+                                            color: root.monthCellColor(monthCell.bucket)
+                                            // Hover lift: brighten the in-month cell a touch so it reads
+                                            // as clickable. Out-of-month padding cells stay at 0 opacity
+                                            // (transparent colour) — the bump can't reveal them.
+                                            opacity: Math.min(1, root.monthCellOpacity(bucket, chartArea.monthMaxTokens) + (monthCellMouse.containsMouse && monthCell.bucket.inMonth === true ? 0.12 : 0))
+                                        }
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            visible: monthCell.bucket.inMonth === true
+                                            color: root.monthCellTextColor(monthCell.bucket)
+                                            font.family: root.uiFont
+                                            font.pixelSize: 10
+                                            font.weight: monthCell.isToday ? Font.Medium : Font.Normal
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            textFormat: Text.PlainText
+                                            text: root.monthCellDayText(monthCell.bucket)
+                                        }
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: 3
+                                            visible: monthCell.isToday
+                                            color: "transparent"
+                                            border.width: 1.5
+                                            border.color: root.primaryTextColor(0.92)
+                                        }
 
                                         ChartBucketMouse {
                                             id: monthCellMouse
+                                            readonly property bool inMonthCell: Boolean(monthCell.bucket && monthCell.bucket.inMonth === true)
                                             chartHost: chartArea
-                                            bucketKey: "m:" + String(modelData ? modelData.date : "")
-                                            bucketData: modelData
-                                            baseText: root.monthCellTooltipText(modelData)
+                                            gridColumns: 7
+                                            ringRadius: 3
+                                            // Only the real month days are interactive; blank padding
+                                            // cells stay disabled and out of keyboard/screen-reader reach.
+                                            interactive: inMonthCell
+                                            activeFocusOnTab: inMonthCell && monthCell.index === chartArea.resolvedMonthFocusIndex
+                                            bucketKey: "m:" + String(monthCell.bucket.date)
+                                            bucketData: monthCell.bucket
+                                            baseText: monthCell.baseTip
                                             totalLabel: i18n("Daily total")
-                                            interactive: Boolean(modelData && modelData.inMonth === true)
+                                            onFocusIndexUpdated: chartArea.monthFocusIndex = monthCell.index
                                         }
                                     }
 
@@ -609,6 +983,19 @@ epsilon: 0.01
 
                         }
 
+                    }
+
+                    // Measures unwrapped tip width so chartTip can cap width and wrap
+                    // chartTipLabel without a width <-> implicitWidth binding loop.
+                    Text {
+                        id: chartTipMeasure
+
+                        visible: false
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        lineHeight: 1.25
+                        textFormat: Text.PlainText
+                        text: chartArea.tipText
                     }
 
                     Rectangle {
@@ -624,7 +1011,7 @@ epsilon: 0.01
                         color: Qt.rgba(0.1, 0.11, 0.13, 0.96)
                         border.width: 1
                         border.color: root.separatorColor(0.18)
-                        width: chartTipLabel.implicitWidth + 16
+                        width: Math.min(Math.max(0, chartArea.width + 20), chartTipMeasure.implicitWidth + 16)
                         height: chartTipLabel.implicitHeight + 10
                         // Follow the pointer (right-of-cursor on the chart's left half,
                         // left-of-cursor on the right half, so the edge days stay visible),
@@ -654,10 +1041,24 @@ epsilon: 0.01
                             NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
                         }
 
+                        HoverHandler {
+                            id: chartTipHover
+                            enabled: chartArea.tipShown
+                            onHoveredChanged: {
+                                if (hovered) {
+                                    chartTipHideTimer.stop();
+                                } else if (chartArea.hoverKey.length === 0 && chartArea.focusKey.length === 0) {
+                                    chartTipHideTimer.restart();
+                                }
+                            }
+                        }
+
                         Text {
                             id: chartTipLabel
 
                             anchors.centerIn: parent
+                            width: Math.max(0, chartTip.width - 16)
+                            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                             color: root.primaryTextColor(0.95)
                             font.family: root.uiFont
                             font.pixelSize: 11
@@ -672,6 +1073,165 @@ epsilon: 0.01
 
                     }
 
+                }
+
+                // 24 px targets for Day mode's thin hour bars (WCAG 2.5.8).
+                RowLayout {
+                    id: hourStepperRow
+
+                    readonly property bool hasHours: chartArea.hourHistory.length > 0
+                    readonly property var activeBucket: chartArea.selectedHourBucket()
+                    readonly property string activeHourLabel: activeBucket
+                        ? root.formatHourLong(activeBucket.hour)
+                        : i18n("No hourly data")
+
+                    visible: root.costGraphMode === "day"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root.costHourControlHeight  // mirrored in drawerHeightFor()
+                    spacing: 6
+
+                    Rectangle {
+                        id: prevHourButton
+
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        opacity: hourStepperRow.hasHours ? 1.0 : 0.4
+                        color: prevHourMouse.containsMouse && hourStepperRow.hasHours
+                            ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.1)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.86)
+                            font.family: root.uiFont
+                            font.pixelSize: 13
+                            text: "‹"
+                        }
+
+                        ActivateArea {
+                            id: prevHourMouse
+                            anchors.fill: parent
+                            ringRadius: 6
+                            enabled: hourStepperRow.hasHours
+                            hoverEnabled: true
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: chartArea.stepHour(-1)
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Previous hour")
+                        }
+                    }
+
+                    Rectangle {
+                        id: inspectHourButton
+
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 24
+                        Layout.preferredWidth: 120
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        opacity: hourStepperRow.hasHours ? 1.0 : 0.4
+                        color: inspectHourMouse.containsMouse && hourStepperRow.hasHours
+                            ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.1)
+
+                        Text {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            color: root.primaryTextColor(0.9)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            textFormat: Text.PlainText
+                            text: hourStepperRow.activeHourLabel
+                        }
+
+                        ActivateArea {
+                            id: inspectHourMouse
+                            anchors.fill: parent
+                            ringRadius: 6
+                            enabled: hourStepperRow.hasHours
+                            hoverEnabled: true
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: chartArea.hourTipRequested(chartArea.effectiveHourIndex(), true)
+                            Accessible.role: Accessible.Button
+                            Accessible.name: hourStepperRow.hasHours
+                                ? i18n("Inspect %1 breakdown", hourStepperRow.activeHourLabel)
+                                : i18n("No hourly data")
+                        }
+                    }
+
+                    Rectangle {
+                        id: nextHourButton
+
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        opacity: hourStepperRow.hasHours ? 1.0 : 0.4
+                        color: nextHourMouse.containsMouse && hourStepperRow.hasHours
+                            ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.1)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.86)
+                            font.family: root.uiFont
+                            font.pixelSize: 13
+                            text: "›"
+                        }
+
+                        ActivateArea {
+                            id: nextHourMouse
+                            anchors.fill: parent
+                            ringRadius: 6
+                            enabled: hourStepperRow.hasHours
+                            hoverEnabled: true
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: chartArea.stepHour(1)
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Next hour")
+                        }
+                    }
+
+                    Rectangle {
+                        id: copyHourButton
+
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        opacity: hourStepperRow.hasHours ? 1.0 : 0.4
+                        color: copyHourMouse.containsMouse && hourStepperRow.hasHours
+                            ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.1)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.86)
+                            font.family: root.uiFont
+                            font.pixelSize: 12
+                            text: "⧉"
+                        }
+
+                        ActivateArea {
+                            id: copyHourMouse
+                            anchors.fill: parent
+                            ringRadius: 6
+                            enabled: hourStepperRow.hasHours
+                            hoverEnabled: true
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: chartArea.hourCopyRequested(chartArea.effectiveHourIndex())
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Copy hourly breakdown")
+                        }
+                    }
                 }
 
             Rectangle {
@@ -786,7 +1346,7 @@ epsilon: 0.01
 
                     Text {
                         Layout.fillWidth: true
-                        color: root.accentColor()
+                        color: root.accentTextColor()
                         elide: Text.ElideRight
                         font.family: root.uiFont
                         font.pixelSize: 13
@@ -802,6 +1362,42 @@ epsilon: 0.01
 
                 }
 
+                // Budget pace: active provider's projected share + scoped All-AI calendar pace vs budget.
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root.costBudgetPaceRowHeight  // mirrored in drawerHeightFor()
+                    spacing: 10
+                    visible: root.monthlyBudgetValue() > 0
+
+                    Text {
+                        Layout.preferredWidth: 82
+                        color: root.mutedTextColor(0.68)
+                        elide: Text.ElideRight
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        text: i18n("Budget pace")
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: {
+                            const status = root.budgetPaceStatus();
+                            if (status === "over")
+                                return "#e88358";
+                            if (status === "near")
+                                return "#e0a23c";
+                            return root.primaryTextColor(0.86);
+                        }
+                        elide: Text.ElideRight
+                        font.family: root.uiFont
+                        font.pixelSize: 12
+                        horizontalAlignment: Text.AlignRight
+                        textFormat: Text.PlainText
+                        text: root.budgetPaceText()
+                    }
+
+                }
+
                 // Usage by type (uncached input, output, cache reads, cache writes) for the
                 // window the Day / Week / Month switch shows.
                 Rectangle {
@@ -809,7 +1405,7 @@ epsilon: 0.01
                     Layout.topMargin: 3
                     Layout.preferredHeight: 1
                     color: root.separatorColor(0.1)
-                    visible: root.costTypeRows(root.costTypePeriod()).length > 0
+                    visible: tokenCard.typeRows.length > 0
                 }
 
                 Text {
@@ -824,14 +1420,17 @@ epsilon: 0.01
                         : (root.costTypePeriod() === "7d"
                             ? i18n("BY TYPE · 7 DAYS")
                             : i18n("BY TYPE · 30 DAYS"))
-                    visible: root.costTypeRows(root.costTypePeriod()).length > 0
+                    visible: tokenCard.typeRows.length > 0
                 }
 
                 Repeater {
-                    model: root.costTypeRows(root.costTypePeriod())
+                    model: tokenCard.typeRows.length
 
                     delegate: RowLayout {
-                        required property var modelData
+                        id: typeRow
+
+                        required property int index
+                        readonly property var row: tokenCard.typeRows[index] || ({})
 
                         Layout.fillWidth: true
                         Layout.preferredHeight: root.costTypeRowHeight  // mirrored in drawerHeightFor()
@@ -844,7 +1443,7 @@ epsilon: 0.01
                             font.family: root.uiFont
                             font.pixelSize: 11
                             textFormat: Text.PlainText
-                            text: root.costTypeLabel(modelData.kind)
+                            text: root.costTypeLabel(typeRow.row.kind)
                         }
 
                         Text {
@@ -853,8 +1452,8 @@ epsilon: 0.01
                             font.pixelSize: 11
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
-                            text: root.compactUsd(Number(modelData.cost || 0)) + " · "
-                                + i18n("%1 tok", Fmt.compactCount(Number(modelData.tokens || 0)))
+                            text: root.compactUsd(Number(typeRow.row.cost || 0)) + " · "
+                                + i18n("%1 tok", Fmt.compactCount(Number(typeRow.row.tokens || 0)))
                         }
                     }
                 }
@@ -865,7 +1464,7 @@ epsilon: 0.01
                     Layout.topMargin: 3
                     Layout.preferredHeight: 1
                     color: root.separatorColor(0.1)
-                    visible: root.costModelBreakdown().length > 0
+                    visible: tokenCard.modelRows.length > 0
                 }
 
                 Text {
@@ -880,14 +1479,17 @@ epsilon: 0.01
                         : (root.costModelBreakdownPeriod() === "week"
                             ? i18n("TOP MODELS · 7 DAYS")
                             : i18n("TOP MODELS · 30 DAYS"))
-                    visible: root.costModelBreakdown().length > 0
+                    visible: tokenCard.modelRows.length > 0
                 }
 
                 Repeater {
-                    model: root.costModelBreakdown(4)
+                    model: tokenCard.modelRows.length
 
                     delegate: RowLayout {
-                        required property var modelData
+                        id: modelRow
+
+                        required property int index
+                        readonly property var row: tokenCard.modelRows[index] || ({})
 
                         Layout.fillWidth: true
                         Layout.preferredHeight: root.costModelRowHeight  // mirrored in drawerHeightFor()
@@ -900,7 +1502,7 @@ epsilon: 0.01
                             font.family: root.uiFont
                             font.pixelSize: 11
                             textFormat: Text.PlainText
-                            text: root.prettyModelName(modelData.model)
+                            text: root.prettyModelName(modelRow.row.model)
                         }
 
                         Text {
@@ -909,8 +1511,8 @@ epsilon: 0.01
                             font.pixelSize: 11
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
-                            text: root.compactUsd(Number(modelData.cost || 0)) + " · "
-                                + i18n("%1 tok", Fmt.compactCount(Number(modelData.tokens || 0)))
+                            text: root.compactUsd(Number(modelRow.row.cost || 0)) + " · "
+                                + i18n("%1 tok", Fmt.compactCount(Number(modelRow.row.tokens || 0)))
                         }
                     }
                 }
@@ -920,7 +1522,7 @@ epsilon: 0.01
             Text {
                 Layout.fillWidth: true
                 Layout.preferredHeight: root.costEstimateNoteHeight  // mirrored in drawerHeightFor()
-                color: root.mutedTextColor(0.5)
+                color: root.mutedTextColor(0.55)
                 elide: Text.ElideRight
                 font.family: root.uiFont
                 font.pixelSize: 10
@@ -928,6 +1530,40 @@ epsilon: 0.01
                 text: i18n("Estimates at list prices, not a bill")
             }
 
+        }
+
+        // Transient confirmation badge for right-click bucket copy. Lives outside
+        // ColumnLayout so it never affects drawerHeightFor() or chartTipTimer.
+        Rectangle {
+            id: copiedBadge
+
+            visible: opacity > 0
+            opacity: tokenCard.copiedVisible ? 1 : 0
+            z: 60
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            anchors.topMargin: 12
+            width: copiedLabel.implicitWidth + 16
+            height: copiedLabel.implicitHeight + 8
+            radius: 5
+            color: Qt.rgba(0.1, 0.11, 0.13, 0.96)
+            border.width: 1
+            border.color: root.separatorColor(0.22)
+
+            Behavior on opacity {
+                NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+            }
+
+            Text {
+                id: copiedLabel
+
+                anchors.centerIn: parent
+                color: root.primaryTextColor(0.95)
+                font.family: root.uiFont
+                font.pixelSize: 11
+                font.weight: Font.Medium
+                text: i18n("Copied")
+            }
         }
 
     }

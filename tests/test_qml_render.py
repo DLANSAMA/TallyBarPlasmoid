@@ -228,12 +228,36 @@ def test_settings_escape_closes_the_flyout(tmp_path):
     assert not out.exists()
 
 
+def _inline_component_block(src: str, name: str):
+    """Return (start, end, body) for ``component <name>: Type { ... }`` in ``src``."""
+    m = re.search(rf"\bcomponent\s+{re.escape(name)}\s*:\s*[A-Za-z_][\w.]*\s*\{{", src)
+    assert m, f"inline component {name} not found"
+    depth, i = 1, m.end()
+    while i < len(src) and depth:
+        depth += {"{": 1, "}": -1}.get(src[i], 0)
+        i += 1
+    return m.start(), i, src[m.end():i - 1]
+
+
 def test_every_settings_control_is_keyboard_reachable():
     # A bare MouseArea takes no Tab focus and has no focus ring; ActivateArea has both.
     # Static, so it runs in CI.
     src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", src)
-    assert src.count("ActivateArea {") >= 12
+    spans = []
+    for comp in ("OptionChip", "ToggleSwitch"):
+        start, end, body = _inline_component_block(src, comp)
+        assert "ActivateArea {" in body, f"{comp} must wrap ActivateArea"
+        spans.append((start, end))
+    body_without_defs = src
+    for start, end in sorted(spans, reverse=True):
+        body_without_defs = body_without_defs[:start] + body_without_defs[end:]
+    controls = (
+        body_without_defs.count("ActivateArea {")
+        + body_without_defs.count("OptionChip {")
+        + body_without_defs.count("ToggleSwitch {")
+    )
+    assert controls >= 12
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "activeFocusOnTab: true" in area and "Qt.Key_Space" in area and "border.width: 2" in area
 
@@ -282,31 +306,39 @@ def test_activate_area_takes_focus_on_press():
 
 def test_cost_popout_chart_views_share_bucket_mouse_and_hover_key_guard():
     # Static, so it runs in CI without QtQuick: all three chart views (Week, Day, Month)
-    # must route hover/exit/click through ChartBucketMouse and chartArea's shared helpers,
-    # keeping the hoverKey exit guard and non-empty baseText click guard in one place.
+    # must route hover/exit/focus/activate/copy through ChartBucketMouse (inheriting
+    # ActivateArea) and chartArea's shared helpers, keeping the hoverKey exit guard,
+    # split tip position/content updates, and non-empty baseText guards in one place.
     src = (UI / "CostPopout.qml").read_text(encoding="utf-8")
 
-    inline_comp = re.search(r"component\s+ChartBucketMouse\s*:\s*MouseArea\s*\{(.*?)\n    \}", src, re.S)
+    inline_comp = re.search(r"component\s+ChartBucketMouse\s*:\s*ActivateArea\s*\{(.*?)\n    \}", src, re.S)
     assert inline_comp, "ChartBucketMouse inline component not found in CostPopout.qml"
     comp_body = inline_comp.group(1)
     assert "chartHost.exitBucket(" in comp_body
     assert "chartHost.enterBucket(" in comp_body
-    assert "chartHost.updateBucketTip(" in comp_body
-    assert "chartHost.clickBucket(" in comp_body
-    assert "Accessible.role: Accessible.Button" in comp_body
+    assert "chartHost.updateBucketTipPosition(" in comp_body
+    assert "chartHost.updateBucketTipContent(" in comp_body
+    assert "chartHost.focusBucket(" in comp_body
+    assert "chartHost.blurBucket(" in comp_body
+    assert "chartHost.activateBucket(" in comp_body
+    assert "chartHost.copyBucket(" in comp_body
+    assert "Accessible.role: bucketMouse.interactive ? Accessible.Button : Accessible.NoRole" in comp_body
     assert "Accessible.name:" in comp_body
 
-    exit_fn = re.search(r"function\s+exitBucket\s*\(\s*(\w+)\s*\)\s*\{([^}]*)\}", src, re.S)
+    exit_fn = re.search(r"function\s+exitBucket\s*\(\s*(\w+)\s*\)\s*\{(.*?)\n                    \}", src, re.S)
     assert exit_fn, "chartArea.exitBucket helper not found"
     key_param, exit_body = exit_fn.group(1), exit_fn.group(2)
     assert re.search(rf"if\s*\(\s*chartArea\.hoverKey\s*!==\s*{re.escape(key_param)}\s*\)\s*return\s*;", exit_body), (
         "exitBucket must guard teardown on chartArea.hoverKey !== key"
     )
 
-    click_fn = re.search(r"function\s+clickBucket\s*\([^)]*\)\s*\{(.*?)\n                    \}", src, re.S)
-    assert click_fn, "chartArea.clickBucket helper not found"
-    click_body = click_fn.group(1)
-    assert "base.length > 0" in click_body and "base.length === 0" in click_body
+    activate_fn = re.search(r"function\s+activateBucket\s*\([^)]*\)\s*\{(.*?)\n                    \}", src, re.S)
+    assert activate_fn, "chartArea.activateBucket helper not found"
+    assert "base.length === 0" in activate_fn.group(1)
+
+    copy_fn = re.search(r"function\s+copyBucket\s*\([^)]*\)\s*\{(.*?)\n                    \}", src, re.S)
+    assert copy_fn, "chartArea.copyBucket helper not found"
+    assert "base.length > 0" in copy_fn.group(1)
 
     for mouse_id in ("weekBarMouse", "hourBarMouse", "monthCellMouse"):
         m = re.search(rf"ChartBucketMouse\s*\{{[^{{}}]*\bid\s*:\s*{mouse_id}\b([^{{}}]*)\}}", src, re.S)
@@ -314,4 +346,687 @@ def test_cost_popout_chart_views_share_bucket_mouse_and_hover_key_guard():
         assert "chartHost: chartArea" in m.group(1), f"{mouse_id} must pass chartHost: chartArea"
         if mouse_id == "monthCellMouse":
             assert "inMonth === true" in m.group(1), "monthCellMouse must gate interactive on inMonth === true"
+            assert "interactive: inMonthCell" in m.group(1)
+
+
+def test_cost_popout_tooltip_wrapping_copy_feedback_and_baseline_rule():
+    src = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    # Tooltip caps width to chartArea.width + 20 without a chartTip <-> chartTipLabel width loop.
+    assert "chartArea.width + 20" in src
+    assert "width: chartTipLabel.implicitWidth + 16" not in src
+    assert "wrapMode: Text.WrapAtWordBoundaryOrAnywhere" in src
+    assert "width: Math.max(0, chartTip.width - 16)" in src
+    assert "y: Math.max(-6, Math.min(chartArea.height - height + 10," in src
+    # Right-click copy drives a transient i18n("Copied") overlay badge.
+    assert 'text: i18n("Copied")' in src
+    assert "copiedTimer.restart()" in src
+    # Chart baseline rule anchors to parent.bottom (not barBase.top) and month fillFraction stays 0.96.
+    assert "anchors.bottom: barBase.top" not in src
+    assert 'anchors.bottomMargin: root.costGraphMode === "day" ? 19 : 21' in src
+    assert "readonly property real fillFraction: 0.96" in src
+
+
+def test_settings_popout_has_overlay_scrollbar_and_clamped_anchor():
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert "HoverHandler {" in settings
+    assert "visible: settingsScroller.interactive" in settings
+    assert "settingsScroller.visibleArea.yPosition" in settings
+    assert "settingsScroller.visibleArea.heightRatio" in settings
+    assert not re.search(r"\bMouseArea\s*\{", settings)
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    flyout = re.search(r"id:\s*flyoutAnchor(.*?)\n    \}", full, re.S)
+    anchor = re.search(r"id:\s*settingsAnchor(.*?)\n    \}", full, re.S)
+    assert flyout and "anchors.verticalCenterOffset: 160" in flyout.group(1)
+    assert anchor and "Math.min(240, Math.max(0, parent.height / 2 - 24))" in anchor.group(1)
+
+
+def test_usage_limit_card_elision_priority():
+    src = (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
+    label = re.search(r"id:\s*label\b(.*?)\n    \}", src, re.S)
+    reset = re.search(r"id:\s*resetText\b(.*?)\n    \}", src, re.S)
+    detail_right = re.search(r"id:\s*detailRightText\b(.*?)\n    \}", src, re.S)
+    assert label and "width: Math.min(implicitWidth, parent.width)" in label.group(1)
+    assert "sublabel.implicitWidth" not in label.group(1)
+    assert reset and "parent.width / 2" in reset.group(1) and "elide: Text.ElideRight" in reset.group(1)
+    assert detail_right and "parent.width / 2" in detail_right.group(1) and "elide: Text.ElideRight" in detail_right.group(1)
+
+
+def test_cost_section_collapses_hidden_week_line_spacing():
+    src = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
+    assert "anchors.topMargin: weekText.visible ? 48 : 27" in src
+    assert "anchors.topMargin: weekText.visible ? 69 : 48" in src
+    assert "anchors.topMargin: (costSection.hasBreakdown ? 89 : 69) - (weekText.visible ? 0 : 21)" in src
+
+
+def test_overview_provider_row_uses_provider_accent_and_emits_provider_requested():
+    row = (UI / "components" / "OverviewProviderRow.qml").read_text(encoding="utf-8")
+    assert "root.tabAccentColor(row.providerKey)" in row
+    assert "root.providerRequested(row.providerKey)" in row
+    assert "root.overviewRowHeight" in row
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "readonly property int overviewRowHeight:" in full
+    assert "count * root.overviewRowHeight + (count - 1) * 8" in full
+
+
+def test_settings_has_reorder_controls_and_all_opens_on_chip():
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert "root.moveProvider(" in settings
+    assert 'i18n("Move %1 left"' in settings
+    assert 'i18n("Move %1 right"' in settings
+    assert '["all"].concat(' in settings
+    assert 'i18n("Open on All")' in settings
+
+
+def test_provider_header_refresh_button_is_accessible_and_elides_text():
+    header = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
+    assert "anchors.right: refreshProviderButton.left" in header
+    assert "activeFocusOnTab: true" in header
+    assert "Qt.Key_Space" in header
+    assert "Accessible.role: Accessible.Button" in header
+    assert "PlainToolTip" in header
+
+
+def test_accessible_text_field_and_budget_field_semantics():
+    field = (UI / "components" / "AccessibleTextField.qml").read_text(encoding="utf-8")
+    assert "Accessible.role: Accessible.EditableText" in field
+    assert "Accessible.name: field.accessibleName" in field
+    assert "Accessible.description: field.accessibleDescription" in field
+    assert "border.width: 2" in field
+    assert "Qt.rgba(1, 1, 1, 0.9)" in field
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    budget = re.search(r"AccessibleTextField\s*\{\s*id:\s*budgetField\b(.*?)\n                \}", settings, re.S)
+    assert budget, "budgetField must use AccessibleTextField"
+    body = budget.group(1)
+    assert re.search(r"accessibleName:\s*i18n\(", body)
+    assert re.search(r"accessibleDescription:\s*i18n\(", body)
+
+
+def test_accessible_tab_buttons_expose_page_tab_and_checked_state():
+    tab = (UI / "components" / "AccessibleTabButton.qml").read_text(encoding="utf-8")
+    assert re.search(r"\bActivateArea\s*\{", tab)
+    assert "Accessible.role: Accessible.PageTab" in tab
+    assert "Accessible.checkable: true" in tab
+    assert re.search(r"Accessible\.checked:\s*\w+\.selected\b", tab)
+
+    provider_tabs = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", provider_tabs)
+    pt_block = re.search(r"AccessibleTabButton\s*\{\s*id:\s*tabMouse\b(.*?)\n                \}", provider_tabs, re.S)
+    assert pt_block and "selected: providerTab.selected" in pt_block.group(1)
+
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    gm_block = re.search(r"AccessibleTabButton\s*\{\s*id:\s*graphModeMouse\b(.*?)\n                                \}", cost, re.S)
+    assert gm_block and "selected: parent.selected" in gm_block.group(1)
+
+
+def test_month_calendar_padding_cells_are_ignored_for_accessibility():
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    comp = re.search(r"component\s+ChartBucketMouse\s*:\s*ActivateArea\s*\{(.*?)\n    \}", cost, re.S)
+    assert comp, "ChartBucketMouse inline component not found"
+    comp_body = comp.group(1)
+    assert "enabled: bucketMouse.interactive" in comp_body
+    assert "Accessible.ignored: !bucketMouse.interactive" in comp_body
+    assert "Accessible.role: bucketMouse.interactive ? Accessible.Button : Accessible.NoRole" in comp_body
+
+    cell = re.search(r"ChartBucketMouse\s*\{\s*id:\s*monthCellMouse\b(.*?)\n                                        \}", cost, re.S)
+    assert cell, "monthCellMouse block not found"
+    body = cell.group(1)
+    assert "monthCell.bucket.inMonth === true" in body
+    assert "interactive: inMonthCell" in body
+
+
+def test_warning_pulses_respect_reduced_motion_and_settings_toggle():
+    # Static checks (run in CI as well as locally): both infinite pulse animations must gate
+    # on Plasma's animation speed (Kirigami.Units.longDuration > 0) and warningPulseEnabled,
+    # and reset opacity to 1.0 immediately when pulsing stops.
+    card = (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
+    assert "import org.kde.kirigami as Kirigami" in card
+    assert re.search(
+        r"readonly property bool pulseActive:.*row\.warning.*Kirigami\.Units\.longDuration\s*>\s*0.*warningPulseEnabledValue",
+        card,
+        re.S,
+    )
+    assert re.search(
+        r"id:\s*rowPulseAnim\b.*?running:\s*!!\(root && root\.visible && root\.hostExpanded && row\.pulseActive\)",
+        card,
+        re.S,
+    )
+    assert re.search(
+        r"id:\s*rowPulseAnim\b.*?onRunningChanged:\s*\{\s*if\s*\(\s*!running\s*\)\s*row\.pulse\s*=\s*1\.0\s*;",
+        card,
+        re.S,
+    )
+
+    compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert "import org.kde.kirigami as Kirigami" in compact
+    assert re.search(r"function warningPulseEnabled\(\)\s*\{.*?warningPulseEnabled\s*!==\s*false", compact, re.S)
+    assert re.search(
+        r"readonly property bool pulseActive:\s*root\.warning\s*&&\s*Kirigami\.Units\.longDuration\s*>\s*0\s*&&\s*root\.warningPulseEnabled\(\)",
+        compact,
+    )
+    assert re.search(r"id:\s*pulseAnim\b.*?running:\s*root\.visible\s*&&\s*root\.pulseActive", compact, re.S)
+    assert re.search(r"onPulseActiveChanged:\s*\{\s*if \(!pulseActive\)\s*\{\s*pulseAnim\.stop\(\);\s*warningPulse = 1\.0;", compact, re.S)
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert re.search(
+        r'function warningPulseEnabledValue\(\)\s*\{\s*return root\.configValue\("warningPulseEnabled",\s*true\)\s*!==\s*false;',
+        full,
+        re.S,
+    )
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    toggle = re.search(r"ToggleSwitch\s*\{\s*id:\s*pulseToggle\b(.*?)\n                \}", settings, re.S)
+    assert toggle, "pulseToggle must use the shared ToggleSwitch"
+    body = toggle.group(1)
+    assert "checked: root.warningPulseEnabledValue()" in body
+    assert 'accessibleName: i18n("Warning pulse animation")' in body
+    assert '"warningPulseEnabled": !pulseToggle.checked' in body
+
+
+def test_usage_limit_card_gates_pulse_animation_on_host_expanded():
+    # Static, so it runs in CI (which has no QtQuick modules).
+    # In Plasma 6, closing the popup leaves root.visible true while hostExpanded goes false;
+    # gating rowPulseAnim on hostExpanded prevents 60 FPS background animation while closed.
+    card = (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
+    anim = re.search(r"SequentialAnimation\s*\{\s*id:\s*rowPulseAnim\b(.*?)\n    \}", card, re.S)
+    assert anim, "rowPulseAnim SequentialAnimation not found in UsageLimitCard.qml"
+    body = anim.group(1)
+    assert re.search(r"running\s*:[^\n]*root\.visible[^\n]*root\.hostExpanded[^\n]*row\.pulseActive", body), body
+    assert re.search(r"onRunningChanged\s*:\s*\{\s*if\s*\(\s*!running\s*\)\s*row\.pulse\s*=\s*1\.0\s*;", body, re.S), body
+    assert "rowPulseAnim.stop()" not in card
+
+
+def test_every_cost_popout_control_is_keyboard_reachable():
+    # Mirrors test_every_settings_control_is_keyboard_reachable: zero bare MouseArea in
+    # CostPopout, ActivateArea extended with gridColumns + StandardKey.Copy, roving Tab stop
+    # per chart, padding cells disabled, and opener focus restoration in FullRepresentation.
+    src = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", src), "bare MouseArea found in CostPopout.qml"
+    assert src.count("ActivateArea {") + src.count("AccessibleTabButton {") >= 5
+    assert "property bool keyNavigating: false" in src
+    assert "Qt.callLater(costPopout.focusSelectedTab)" in src
+    assert "AccessibleTabButton {" in src
+    assert "gridColumns: 7" in src
+    assert "Accessible.ignored: !bucketMouse.interactive" in src
+    assert "component ChartBucketMouse: ActivateArea" in src
+    assert "onCopyRequested:" in src
+    assert src.count("ChartBucketMouse {") == 3
+    assert src.count("activeFocusOnTab:") == 3
+
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    assert "property int gridColumns: 0" in area
+    assert "signal copyRequested()" in area
+    assert "StandardKey.Copy" in area
+    assert "Qt.Key_Up" in area and "Qt.Key_Down" in area
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "property Item costOpener: null" in full
+    assert "root.costOpener = win ? win.activeFocusItem : null" in full
+
+
+def test_cost_popout_keyboard_navigation_and_copy(tmp_path):
+    # Opens on Week tab -> Tab to Month tab -> Tab once into week chart (single roving Tab stop) ->
+    # Right to next bar -> Space expands breakdown -> Copy populates clipboard -> Tab leaves chart
+    # straight to the close button.
+    _, err = _render(
+        tmp_path,
+        "cost-keys",
+        "component=CostPopout",
+        "graphMode=week",
+        "keys=Tab,Tab,ReportCost,Right,Space,Copy,ReportCost,Tab,ReportCost",
+        strict=True,
+    )
+    states = [line.split(" ", 2)[2] for line in err.splitlines() if line.startswith("qml: costState ")]
+    clips = [line.split(" ", 2)[2] for line in err.splitlines() if line.startswith("qml: clipboard ")]
+    focus = [line.rsplit(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: focus ")]
+    assert len(states) == 3 and len(focus) == 3, err[-600:]
+    # First ReportCost: landed on first week bar (collapsed, tipShown=true, keyNavigating=true).
+    assert states[0] == "week||true|true", err[-600:]
+    # Second ReportCost: moved right, Space expanded breakdown, Copy filled clipboardHelper.
+    mode, expanded, tip_shown, key_nav = states[1].split("|")
+    assert mode == "week" and expanded.startswith("w:") and tip_shown == "true" and key_nav == "true", err[-600:]
+    assert len(clips) >= 2 and len(clips[1].strip()) > 0, err[-600:]
+    # Third ReportCost: single Tab exited the 7-bar chart directly to the close button (different row).
+    assert focus[2] != focus[1], err[-600:]
+
+
+def test_cost_popout_month_grid_keyboard_navigation(tmp_path):
+    # Month tab: Tab from selected Month tab enters first in-month cell, arrows move in 2D
+    # across in-month cells skipping padding cells, Return toggles breakdown.
+    _, err = _render(
+        tmp_path,
+        "cost-month-keys",
+        "component=CostPopout",
+        "graphMode=month",
+        "keys=Tab,ReportCost,Right,Down,Return,ReportCost",
+        strict=True,
+    )
+    states = [line.split(" ", 2)[2] for line in err.splitlines() if line.startswith("qml: costState ")]
+    focus = [line.rsplit(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: focus ")]
+    assert len(states) == 2 and len(focus) == 2, err[-600:]
+    assert states[0] == "month||true|true", err[-600:]
+    mode, expanded, tip_shown, key_nav = states[1].split("|")
+    assert mode == "month" and expanded.startswith("m:") and tip_shown == "true" and key_nav == "true", err[-600:]
+    assert focus[1] != focus[0], err[-600:]
+
+
+def test_cost_popout_escape_closes_the_flyout(tmp_path):
+    qml6 = shutil.which("qml6")
+    if qml6 is None or os.environ.get("CI"):
+        pytest.skip("qml6/QtQuick not available; offscreen render test skipped")
+    out = tmp_path / "cost-esc.png"
+    proc = subprocess.run([qml6, "tools/preview/screenshot.qml", "--", f"today={SHOT_DAY}",
+                           "component=CostPopout", "keys=Tab,Escape", f"out={out}"],
+                          cwd=REPO, env=dict(os.environ, **SHOT_ENV), capture_output=True, text=True, timeout=120)
+    if re.search(r"Could not load the Qt platform plugin|module \"QtTest\" is not installed", proc.stderr):
+        pytest.skip(f"offscreen render unavailable here: {proc.stderr[-200:]}")
+    assert "costDrawerOpen false" in proc.stderr, proc.stderr[-600:]
+    assert not out.exists()
+
+
+def test_month_calendar_labels_day_numbers_and_today_ring():
+    """Static guard for Month tab header, day numbers, today ring, future dimming, and height mirror."""
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    # Single-sourced costMonthHeaderHeight mirrored in both drawerHeightFor() and chartArea.
+    assert re.search(r"readonly property int costMonthHeaderHeight\s*:\s*\d+", full)
+    drawer_fn = re.search(r"function drawerHeightFor\(\)\s*\{.*?\n    \}", full, re.S).group(0)
+    assert 'root.costGraphMode === "month"' in drawer_fn and "root.costMonthHeaderHeight" in drawer_fn
+    assert 'root.costGraphMode === "month" ? root.costMonthHeaderHeight : 0' in cost
+
+    # Locale-aware month subtitle and nowTick-backed local today evaluation.
+    assert 'toLocaleDateString(Qt.locale(), "MMMM")' in full
+    assert 'i18n("%1 · %2 tokens", monthName, total)' in full
+    today_fn = re.search(r"function todayIsoDate\(\)\s*\{.*?\n    \}", full, re.S).group(0)
+    assert "root.nowTick" in today_fn and "UIHelpers.localIsoDate" in today_fn
+
+    # Past idle vs future differentiation in color, opacity, and tooltip text.
+    assert 'i18n("Upcoming")' in full and 'i18n("No usage")' in full
+    assert "root.neutralUsageColor(0.06)" in full and "root.neutralUsageColor(0.16)" in full
+
+    # Sunday-first narrow weekday header aligned to monthCalendar width/cellW/spacing at fillFraction 0.96.
+    assert "Locale.Sunday, Locale.Monday, Locale.Tuesday, Locale.Wednesday, Locale.Thursday, Locale.Friday, Locale.Saturday" in cost
+    assert "Qt.locale().dayName(modelData, Locale.NarrowFormat)" in cost
+    assert "readonly property real fillFraction: 0.96" in cost
+
+    # Day numbers and 1.5px light border ring for today, with 700ms tooltip timer preserved.
+    assert "root.monthCellDayText(monthCell.bucket)" in cost
+    assert "root.monthCellIsToday(bucket)" in cost
+    assert "border.width: 1.5" in cost
+    assert "interval: 700" in cost
+
+
+def _object_block_for_id(src: str, item_id: str) -> str:
+    """Return the brace-delimited QML object block declaring ``id: <item_id>``."""
+    m = re.search(rf"\bid\s*:\s*{re.escape(item_id)}\b", src)
+    assert m, f"id: {item_id} not found"
+    depth, open_brace = 0, m.start()
+    while open_brace >= 0:
+        ch = src[open_brace]
+        if ch == "}":
+            depth += 1
+        elif ch == "{":
+            if depth == 0:
+                break
+            depth -= 1
+        open_brace -= 1
+    assert open_brace >= 0, f"no enclosing block for id: {item_id}"
+    depth, i = 1, open_brace + 1
+    while i < len(src) and depth:
+        depth += {"{": 1, "}": -1}.get(src[i], 0)
+        i += 1
+    return src[open_brace + 1:i - 1]
+
+
+def _layout_int(block: str, prop: str) -> int:
+    m = re.search(rf"\bLayout\.{re.escape(prop)}\s*:\s*(\d+)\b", block)
+    assert m, f"Layout.{prop} integer binding not found in block"
+    return int(m.group(1))
+
+
+def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
+    """WCAG 2.2 SC 2.5.8: popout close buttons and toggles must be at least 24x24 px."""
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+
+    # Close buttons: the Text parent of closeCostDrawerMouse / closeSettingsMouse owns the size.
+    for name, src, mouse_id in [
+        ("CostPopout close button", cost, "closeCostDrawerMouse"),
+        ("SettingsPopout close button", settings, "closeSettingsMouse"),
+    ]:
+        # Walk one block out from the MouseArea/ActivateArea to its enclosing Text.
+        m = re.search(rf"\bid\s*:\s*{mouse_id}\b", src)
+        assert m, f"{name}: {mouse_id} missing"
+        # Find the Text { ... } enclosing this mouse area.
+        text_matches = [tm for tm in re.finditer(r"\bText\s*\{", src[:m.start()])]
+        assert text_matches, f"{name}: enclosing Text not found"
+        start = text_matches[-1].end()
+        depth, i = 1, start
+        while i < len(src) and depth:
+            depth += {"{": 1, "}": -1}.get(src[i], 0)
+            i += 1
+        block = src[start:i - 1]
+        assert _layout_int(block, "preferredWidth") >= 24, f"{name} width < 24"
+        assert _layout_int(block, "preferredHeight") >= 24, f"{name} height < 24"
+
+    # SettingsPopout toggles: notifToggle and signInToggle must be at least 24 px tall & wide.
+    for toggle_id in ("notifToggle", "signInToggle"):
+        block = _object_block_for_id(settings, toggle_id)
+        assert _layout_int(block, "preferredWidth") >= 24, f"{toggle_id} width < 24"
+        assert _layout_int(block, "preferredHeight") >= 24, f"{toggle_id} height < 24"
+
+
+def test_day_mode_hour_stepper_targets_and_height_mirror():
+    """Day mode provides 24px+ equivalent stepper controls and mirrors their height in drawerHeightFor()."""
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+
+    assert 'import "components"' in cost
+
+    stepper = _object_block_for_id(cost, "hourStepperRow")
+    assert 'visible: root.costGraphMode === "day"' in stepper
+    assert "Layout.preferredHeight: root.costHourControlHeight" in stepper
+
+    for btn_id in ("prevHourButton", "inspectHourButton", "nextHourButton", "copyHourButton"):
+        btn = _object_block_for_id(cost, btn_id)
+        assert _layout_int(btn, "preferredWidth") >= 24, f"{btn_id} width < 24"
+        assert _layout_int(btn, "preferredHeight") >= 24, f"{btn_id} height < 24"
+        assert "ActivateArea {" in btn, f"{btn_id} must use ActivateArea"
+        assert "Accessible.role: Accessible.Button" in btn, f"{btn_id} missing Accessible.role"
+        assert "Accessible.name:" in btn, f"{btn_id} missing Accessible.name"
+
+    inspect_btn = _object_block_for_id(cost, "inspectHourButton")
+    assert "Layout.fillWidth: true" in inspect_btn
+    assert "textFormat: Text.PlainText" in inspect_btn
+
+    # Tab-switch cleanup prevents a Day-mode stepper tooltip from lingering on Week/Month tabs.
+    mode_changed = re.search(r"function\s+onCostGraphModeChanged\s*\(\)\s*\{([^}]*)\}", cost, re.S)
+    assert mode_changed, "CostPopout must handle onCostGraphModeChanged"
+    assert "chartArea.clearTip()" in mode_changed.group(1)
+    clear_tip = re.search(r"function\s+clearTip\s*\(\)\s*\{([^}]*)\}", cost, re.S)
+    assert clear_tip and "chartArea.tipShown = false" in clear_tip.group(1)
+    assert 'chartArea.expandedKey = ""' in clear_tip.group(1)
+
+    # FullRepresentation height mirror must include costHourControlHeight in Day mode.
+    prop = re.search(r"readonly\s+property\s+int\s+costHourControlHeight\s*:\s*(\d+)", full)
+    assert prop and int(prop.group(1)) >= 24, "FullRepresentation must define costHourControlHeight >= 24"
+    drawer_fn = re.search(r"function\s+drawerHeightFor\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert drawer_fn, "drawerHeightFor() not found"
+    assert re.search(
+        r'if\s*\(\s*root\.costGraphMode\s*===\s*"day"\s*\)\s*h\s*\+=\s*root\.costHourControlHeight\s*\+\s*10\s*;',
+        drawer_fn.group(1),
+    ), "drawerHeightFor() must add root.costHourControlHeight + 10 in Day mode"
+
+
+
+def _qml_block(src: str, marker: str) -> str:
+    m = re.search(marker, src)
+    assert m, f"block not found for {marker}"
+    brace = src.index("{", m.start())
+    depth, i = 1, brace + 1
+    while i < len(src) and depth:
+        depth += {"{": 1, "}": -1}.get(src[i], 0)
+        i += 1
+    return src[brace:i]
+
+
+def test_custom_budget_editor_morphs_in_place_and_validates():
+    src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    chip = _qml_block(src, r"OptionChip\s*\{\s*id:\s*customBudgetChip\b")
+    editor = _qml_block(src, r"RowLayout\s*\{\s*id:\s*budgetEditorRow\b")
+    field = _qml_block(src, r"AccessibleTextField\s*\{\s*id:\s*budgetField\b")
+    err_text = _qml_block(src, r"Text\s*\{\s*id:\s*budgetErrorText\b")
+
+    assert "visible: !settingsPopout.budgetEditing" in chip
+    assert "visible: settingsPopout.budgetEditing" in editor
+    assert "budgetEditing || settingsPopout.budgetIsCustom" not in src
+
+    assert not re.search(r"^\s*text\s*:", field, re.M), "budgetField must not bind text declaratively"
+    assert "onActiveFocusChanged" not in field, "focus loss must not auto-commit partial input"
+    assert "Keys.onEscapePressed" in field and "cancelBudgetEdit()" in field and "event.accepted = true" in field
+    assert "onTextEdited: settingsPopout.budgetError = \"\"" in field
+    assert "UIHelpers.parseLocaleAmount" in field
+    assert "settingsPopout.budgetError = i18n(" in field
+
+    assert "function startBudgetEdit()" in src
+    assert "function cancelBudgetEdit()" in src
+    assert "customBudgetChip.takeFocus()" in _qml_block(src, r"function\s+cancelBudgetEdit\s*\(\)")
+    assert "settingsPopout.budgetError = \"\"" in _qml_block(src, r"onVisibleChanged\s*:")
+    assert "textFormat: Text.PlainText" in err_text and '"#ff665d"' in err_text
+
+
+def test_custom_budget_editor_controls_have_accessibility_metadata():
+    src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    field = _qml_block(src, r"AccessibleTextField\s*\{\s*id:\s*budgetField\b")
+    apply_btn = _qml_block(src, r"OptionChip\s*\{\s*id:\s*budgetApplyButton\b")
+    cancel_btn = _qml_block(src, r"OptionChip\s*\{\s*id:\s*budgetCancelButton\b")
+    chip = _qml_block(src, r"component\s+OptionChip\s*:")
+
+    assert "accessibleName: i18n(" in field
+    assert "accessibleDescription: i18n(" in field
+    assert "placeholderText: i18n(" in field
+    assert "Accessible.description: chip.accessibleDescription" in chip
+
+    for block in (apply_btn, cancel_btn):
+        assert "accessibleRole: Accessible.Button" in block
+        assert "accessibleName: i18n(" in block
+        assert "accessibleDescription: i18n(" in block
+
+
+def test_activate_area_supports_panel_safe_options():
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    assert "property bool stepWithArrows: true" in area
+    assert "property bool focusOnPress: true" in area
+    assert "property bool keyboardOnlyRing: false" in area
+    assert "if (area.focusOnPress)" in area
+    assert "area.stepWithArrows &&" in area
+    assert "mouse.button === Qt.LeftButton" in area
+
+
+def test_compact_representation_uses_activate_area_for_keyboard_and_a11y():
+    src = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert 'import "components"' in src
+    assert not re.search(r"\bMouseArea\s*\{", src)
+    assert src.count("ActivateArea {") == 1
+    assert "stepWithArrows: false" in src
+    assert "focusOnPress: false" in src
+    assert "keyboardOnlyRing: true" in src
+    assert "acceptedButtons: Qt.LeftButton | Qt.MiddleButton" in src
+    assert "onActivated: root.toggleRequested()" in src
+    assert "Qt.Key_PageUp" in src and "Qt.Key_Up" in src
+    assert "Qt.Key_PageDown" in src and "Qt.Key_Down" in src
+    assert "!root.vertical" in src
+    assert "root.cycleModeRequested(1)" in src and "root.cycleModeRequested(-1)" in src
+    # Accessible.* must live on the focusable ActivateArea, not on the non-focusable root Item.
+    before_area, after_area = src.split("ActivateArea {", 1)
+    assert "Accessible.role:" not in before_area
+    assert "Accessible.role: Accessible.Button" in after_area
+    assert "Accessible.name:" in after_area
+    assert "Accessible.description:" in after_area
+    assert "root.panelModeLabel()" in after_area
+
+
+def test_empty_state_section_uses_activate_area_for_link_and_buttons():
+    src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\b(?:HoverHandler|TapHandler)\s*\{", src)
+    for area_id in ("emptyStateLinkArea", "unlockMouse", "signInMouse"):
+        assert re.search(r"ActivateArea\s*\{\s*id:\s*%s\b" % area_id, src), area_id
+    assert "enabled: emptyStateText.isLink" in src
+    assert "visible: emptyStateText.isLink" in src
+    assert "activeFocusOnTab: emptyStateText.isLink" in src
+    assert "emptyStateLinkArea.containsMouse || emptyStateLinkArea.activeFocus" in src
+    assert "onActivated: root.openExternalUrlSafe(emptyStateText.actionUrl)" in src
+    assert "Accessible.role: Accessible.Link" in src
+    assert "Accessible.role: Accessible.StaticText" in src
+    assert "onActivated: root.openExternalUrlSafe(root.providerLoginUrl(root.selectedProvider))" in src
+    assert "Qt.openUrlExternally" not in src
+
+
+def _run_qml_probe(tmp_path, name, qml_source):
+    qml6 = shutil.which("qml6")
+    if qml6 is None or os.environ.get("CI"):
+        pytest.skip("qml6/QtQuick not available; offscreen QML test skipped")
+    script = tmp_path / f"{name}.qml"
+    script.write_text(qml_source, encoding="utf-8")
+    proc = subprocess.run([qml6, str(script)], cwd=REPO, env=dict(os.environ, **SHOT_ENV),
+                          capture_output=True, text=True, timeout=60)
+    if re.search(r"Could not load the Qt platform plugin|module \"QtTest\" is not installed", proc.stderr):
+        pytest.skip(f"offscreen QtTest unavailable here: {proc.stderr[-200:]}")
+    assert "TypeError" not in proc.stderr and "ReferenceError" not in proc.stderr, proc.stderr[-800:]
+    assert proc.returncode == 0, proc.stderr[-800:]
+    return proc.stderr
+
+
+def test_compact_representation_keyboard_activation_and_mode_cycling(tmp_path):
+    ui_url = UI.resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "compact_keys", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{ui_url}" as UI
+
+Window {{
+    id: win
+    width: 120; height: 60; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    Item {{
+        id: panelHost
+        anchors.fill: parent
+        Keys.onPressed: (event) => {{
+            console.log("parentKey " + event.key);
+            event.accepted = true;
+        }}
+        UI.CompactRepresentation {{
+            id: compact
+            anchors.centerIn: parent
+            width: 36; height: 24
+            selectedProvider: "claude"
+            telemetry: ({{
+                "config": {{ "panelDisplayMode": "percent" }},
+                "providers": {{ "claude": {{ "label": "Claude", "status": "ok", "limits": [{{ "percent": 42 }}] }} }}
+            }})
+            onToggleRequested: console.log("toggleRequested")
+            onCycleModeRequested: (dir) => console.log("cycleModeRequested " + dir)
+        }}
+    }}
+
+    Timer {{
+        interval: 200; running: true; repeat: false
+        onTriggered: {{
+            let area = null;
+            for (let i = 0; i < compact.children.length; ++i) {{
+                if (compact.children[i].ringShown !== undefined)
+                    area = compact.children[i];
+            }}
+            ev.mouseClick(compact, compact.width / 2, compact.height / 2, Qt.LeftButton, Qt.NoModifier, 0);
+            console.log("afterClick ringShown=" + area.ringShown + " focus=" + area.activeFocus);
+            area.forceActiveFocus(Qt.TabFocusReason);
+            console.log("afterTab ringShown=" + area.ringShown + " focus=" + area.activeFocus);
+            ev.keyClick(Qt.Key_Return, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Space, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Up, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_PageUp, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Down, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_PageDown, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Left, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
+            compact.vertical = true;
+            ev.keyClick(Qt.Key_Up, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Down, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_PageUp, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_PageDown, Qt.NoModifier, 0);
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "afterClick ringShown=false focus=false" in err, err
+    assert "afterTab ringShown=true focus=true" in err, err
+    assert err.count("toggleRequested") == 3, err
+    cycles = [line.rsplit(" ", 1)[1] for line in err.splitlines() if "cycleModeRequested " in line]
+    assert cycles == ["1", "1", "-1", "-1", "1", "-1"], err
+    parent_keys = [line.rsplit(" ", 1)[1] for line in err.splitlines() if "parentKey " in line]
+    assert len(parent_keys) == 4, err
+
+
+def test_empty_state_link_keyboard_activation_and_non_link_skip(tmp_path):
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "empty_state_keys", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{comp_url}" as Comp
+
+Window {{
+    id: win
+    width: 320; height: 200; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    QtObject {{
+        id: stubRoot
+        property string actionUrl: "https://example.com/signin"
+        property string uiFont: "sans-serif"
+        property string selectedProvider: "gemini"
+        function emptyStateMode() {{ return "full"; }}
+        function emptyStateCompactHeight() {{ return 50; }}
+        function providerActionUrl() {{ return actionUrl; }}
+        function accentColor() {{ return "#4285f4"; }}
+        function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function emptyStateHint() {{ return ""; }}
+        function emptyStateMessage() {{ return "Sign in to Gemini"; }}
+        function emptyStateShowsUnlock() {{ return false; }}
+        function emptyStateShowsSignIn() {{ return false; }}
+        function emptyStateShowsRetry() {{ return false; }}
+        function emptyStateShowsHide() {{ return false; }}
+        function accentTextColor() {{ return "#4285f4"; }}
+        function tabLabel(key) {{ return key; }}
+        property bool loading: false
+        function providerLoginSite() {{ return "gemini.google.com"; }}
+        function providerLoginUrl() {{ return "https://gemini.google.com"; }}
+        function openExternalUrlSafe(url) {{ console.log("openExternalUrlSafe " + url); }}
+        function unlockWalletRequested() {{}}
+    }}
+
+    Comp.EmptyStateSection {{
+        id: section
+        anchors.fill: parent
+        root: stubRoot
+        availableHeight: 180
+    }}
+
+    Timer {{
+        interval: 200; running: true; repeat: false
+        onTriggered: {{
+            const txt = section.children[0];
+            let linkArea = null;
+            for (let i = 0; i < txt.children.length; ++i) {{
+                if (txt.children[i].ringShown !== undefined)
+                    linkArea = txt.children[i];
+            }}
+            linkArea.forceActiveFocus(Qt.TabFocusReason);
+            console.log("linkFocus ring=" + linkArea.ringShown + " underline=" + txt.font.underline
+                        + " role=" + (linkArea.Accessible.role === Accessible.Link));
+            ev.keyClick(Qt.Key_Return, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Space, Qt.NoModifier, 0);
+            // Qt refuses activeFocusOnTab=false on the item that holds active focus.
+            linkArea.focus = false;
+            stubRoot.actionUrl = "";
+            console.log("noLink tab=" + linkArea.activeFocusOnTab + " visible=" + linkArea.visible
+                        + " staticRole=" + (txt.Accessible.role === Accessible.StaticText));
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "linkFocus ring=true underline=true role=true" in err, err
+    assert err.count("openExternalUrlSafe https://example.com/signin") == 2, err
+    assert "noLink tab=false visible=false staticRole=true" in err, err
 

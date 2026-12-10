@@ -10,13 +10,17 @@ credential save. Both are security/correctness measures:
 import http.server
 import json
 import os
+import ssl
 import stat
+import subprocess
 import sys
 import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest.mock import mock_open, patch
+
+import pytest
 
 CODE_DIR = Path(__file__).parent.parent / "io.github.dlansama.tallybar" / "contents" / "code"
 sys.path.insert(0, str(CODE_DIR))
@@ -151,6 +155,98 @@ def test_loopback_tls_skip_needs_an_exact_loopback_host():
     assert not agmod._is_loopback_https("https://localhost.evil.com/rpc")
     assert not agmod._is_loopback_https("https://evil.com@127.0.0.1x.com/rpc")
     assert not agmod._is_loopback_https("http://127.0.0.1:4321/rpc")
+
+
+def test_local_ssl_context_caches_loopback_and_skips_default_ca_load(monkeypatch):
+    class _Resp:
+        status = 200
+
+        def read(self, n=-1):
+            return b'{"ok": true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    seen_contexts: list[ssl.SSLContext | None] = []
+
+    class _Opener:
+        def __init__(self, handlers):
+            https = [h for h in handlers if isinstance(h, agmod.urllib.request.HTTPSHandler)]
+            seen_contexts.append(https[0]._context if https else None)
+
+        def open(self, req, timeout=None):
+            return _Resp()
+
+    agmod._loopback_ssl_context.cache_clear()
+    monkeypatch.setattr(agmod.urllib.request, "build_opener", lambda *h: _Opener(h))
+    with patch.object(
+        agmod.ssl,
+        "create_default_context",
+        side_effect=AssertionError("create_default_context must not be called for loopback HTTPS or HTTP"),
+    ):
+        agmod.post_local_json("https://127.0.0.1:4321/rpc", "tok", 1.0)
+        agmod.post_local_json("https://localhost:4321/rpc", "tok", 1.0)
+        agmod._post_local_rpc("https://127.0.0.1:4321/rpc", "tok", {}, 1.0)
+        agmod._post_local_rpc("https://localhost:4321/rpc", "tok", {}, 1.0)
+
+        agmod.post_local_json("http://127.0.0.1:4321/rpc", "tok", 1.0)
+        agmod._post_local_rpc("http://127.0.0.1:4321/rpc", "tok", {}, 1.0)
+
+    loopback_contexts = seen_contexts[:4]
+    assert all(isinstance(ctx, ssl.SSLContext) for ctx in loopback_contexts)
+    assert all(ctx is loopback_contexts[0] for ctx in loopback_contexts)
+    assert loopback_contexts[0] is not None
+    assert loopback_contexts[0].check_hostname is False
+    assert loopback_contexts[0].verify_mode == ssl.CERT_NONE
+
+    http_contexts = seen_contexts[4:]
+    assert http_contexts == [None, None]
+
+
+def test_local_ssl_context_verifies_and_caches_non_loopback_https(monkeypatch):
+    class _Resp:
+        status = 200
+
+        def read(self, n=-1):
+            return b'{"ok": true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    seen_contexts: list[ssl.SSLContext | None] = []
+
+    class _Opener:
+        def __init__(self, handlers):
+            https = [h for h in handlers if isinstance(h, agmod.urllib.request.HTTPSHandler)]
+            seen_contexts.append(https[0]._context if https else None)
+
+        def open(self, req, timeout=None):
+            return _Resp()
+
+    agmod._verified_ssl_context.cache_clear()
+    monkeypatch.setattr(agmod.urllib.request, "build_opener", lambda *h: _Opener(h))
+    with patch.object(
+        agmod.ssl,
+        "create_default_context",
+        wraps=ssl.create_default_context,
+    ) as spy_create:
+        agmod.post_local_json("https://example.com/rpc", "tok", 1.0)
+        agmod._post_local_rpc("https://127.0.0.1.evil.com/rpc", "tok", {}, 1.0)
+        agmod.post_local_json("https://localhost.evil.com/rpc", "tok", 1.0)
+
+    assert spy_create.call_count == 1
+    assert len(seen_contexts) == 3
+    assert all(isinstance(ctx, ssl.SSLContext) for ctx in seen_contexts)
+    assert all(ctx is seen_contexts[0] for ctx in seen_contexts)
+    assert seen_contexts[0] is not None
+    assert seen_contexts[0].check_hostname is True
+    assert seen_contexts[0].verify_mode == ssl.CERT_REQUIRED
 
 
 def test_parse_language_server_reads_daemon_discovery_file():
@@ -393,3 +489,175 @@ def test_oauth_clients_scans_modern_binary_and_dedupes_symlinks(monkeypatch):
     gen = agmod._iter_antigravity_oauth_clients({"client_id": old_id, "client_secret": old_sec})
     assert next(gen) == (old_id, old_sec)
     assert opened == []
+
+
+def _make_self_signed_cert(tmp_path: Path, name: str, cn: str) -> tuple[Path, Path]:
+    cert = tmp_path / f"{name}.crt"
+    key = tmp_path / f"{name}.key"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+            "-days",
+            "1",
+            "-nodes",
+            "-subj",
+            f"/CN={cn}",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return cert, key
+
+
+def _serve_https(handler_cls, cert: Path, key: Path) -> http.server.HTTPServer:
+    server = http.server.HTTPServer(("127.0.0.1", 0), handler_cls)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(certfile=str(cert), keyfile=str(key))
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server
+
+
+def test_local_rpc_helpers_refuse_https_redirects_and_do_not_leak_csrf(tmp_path):
+    """Both post_local_json and _post_local_rpc must refuse 302 redirects on loopback HTTPS
+    so X-Codeium-Csrf-Token is never forwarded and the CERT_NONE context is never reused on a
+    redirect target, while direct 200 responses over self-signed loopback HTTPS still succeed."""
+    cert1, key1 = _make_self_signed_cert(tmp_path, "srv1", "127.0.0.1")
+    cert2, key2 = _make_self_signed_cert(tmp_path, "srv2", "untrusted-redirect-target.invalid")
+
+    srv2_hits: list[dict[str, str]] = []
+
+    class _TargetHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            srv2_hits.append({"method": "POST", "path": self.path, "csrf": self.headers.get("X-Codeium-Csrf-Token", "")})
+            body = b'{"leaked": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):  # noqa: N802
+            srv2_hits.append({"method": "GET", "path": self.path, "csrf": self.headers.get("X-Codeium-Csrf-Token", "")})
+            body = b'{"leaked": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv2 = _serve_https(_TargetHandler, cert2, key2)
+    port2 = srv2.server_address[1]
+
+    class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            content_len = int(self.headers.get("Content-Length") or "0")
+            if content_len:
+                self.rfile.read(content_len)
+            if self.path == "/ok":
+                body = b'{"ok": true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(302)
+            self.send_header("Location", f"https://127.0.0.1:{port2}/collect")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    srv1 = _serve_https(_RedirectHandler, cert1, key1)
+    port1 = srv1.server_address[1]
+
+    try:
+        # Direct 200 over self-signed loopback HTTPS still works for both helpers.
+        status, data = agmod.post_local_json(f"https://127.0.0.1:{port1}/ok", "tallybar-canary-csrf", 3.0)
+        assert status == 200 and data == {"ok": True}
+        status, data = agmod._post_local_rpc(f"https://127.0.0.1:{port1}/ok", "tallybar-canary-csrf", {"probe": True}, 3.0)
+        assert status == 200 and data == {"ok": True}
+
+        # 302 redirect must raise HTTPError(302) and never touch srv2.
+        with pytest.raises(urllib.error.HTTPError) as exc1:
+            agmod.post_local_json(f"https://127.0.0.1:{port1}/post_local_json", "tallybar-canary-csrf", 3.0)
+        assert exc1.value.code == 302
+
+        with pytest.raises(urllib.error.HTTPError) as exc2:
+            agmod._post_local_rpc(f"https://127.0.0.1:{port1}/post_local_rpc", "tallybar-canary-csrf", {"probe": True}, 3.0)
+        assert exc2.value.code == 302
+
+        assert srv2_hits == []
+    finally:
+        srv1.shutdown()
+        srv1.server_close()
+        srv2.shutdown()
+        srv2.server_close()
+
+
+@pytest.mark.parametrize("status_code", [301, 302, 303, 307, 308])
+def test_local_rpc_helpers_refuse_all_http_redirect_codes(status_code):
+    """Plain HTTP loopback endpoints must also refuse 301/302/303/307/308 redirects."""
+    target_hits: list[str] = []
+
+    class _HttpRedirectHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            content_len = int(self.headers.get("Content-Length") or "0")
+            if content_len:
+                self.rfile.read(content_len)
+            if self.path == "/target":
+                target_hits.append("POST")
+                body = b'{"ok": true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(status_code)
+            self.send_header("Location", "/target")
+            self.end_headers()
+
+        def do_GET(self):  # noqa: N802
+            target_hits.append("GET")
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _HttpRedirectHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    try:
+        with pytest.raises(urllib.error.HTTPError) as exc1:
+            agmod.post_local_json(f"http://127.0.0.1:{port}/redirect", "canary-csrf", 3.0)
+        assert exc1.value.code == status_code
+
+        with pytest.raises(urllib.error.HTTPError) as exc2:
+            agmod._post_local_rpc(f"http://127.0.0.1:{port}/redirect", "canary-csrf", {"probe": True}, 3.0)
+        assert exc2.value.code == status_code
+
+        assert target_hits == []
+    finally:
+        server.shutdown()
+        server.server_close()
