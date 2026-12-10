@@ -167,20 +167,100 @@ def test_discover_firefox_cookie_stores_finds_profiles(tmp_path):
 # --- cookiejar_for_domains -----------------------------------------------------------
 
 def test_cookiejar_for_domains_filters_and_normalizes_domain():
+    import urllib.request
+
     cookies_list = [
-        BrowserCookie(browser="Chrome", profile="Default", host="claude.ai", name="sid",
+        BrowserCookie(browser="Chrome", profile="Default", host="Claude.AI", name="sid",
                       path="/", value="abc123", secure=True, expires_utc=0),
+        BrowserCookie(browser="Chrome", profile="Default", host=".CLAUDE.AI", name="wild",
+                      path="/", value="def456", secure=True, expires_utc=0),
+        BrowserCookie(browser="Chrome", profile="Default", host=".claude.ai", name="__Host-session",
+                      path="/", value="host-secret", secure=True, expires_utc=0),
         BrowserCookie(browser="Chrome", profile="Default", host="unrelated.com", name="sid",
                       path="/", value="xyz", secure=False, expires_utc=0),
     ]
     jar = cookiejar_for_domains(cookies_list, ("claude.ai",))
-    entries = list(jar)
-    assert len(entries) == 1
-    entry = entries[0]
-    assert entry.name == "sid"
-    assert entry.value == "abc123"
-    assert entry.domain == ".claude.ai"
-    assert entry.secure is True
+    by_name = {entry.name: entry for entry in jar}
+    assert set(by_name) == {"sid", "wild", "__Host-session"}
+
+    host_only = by_name["sid"]
+    assert host_only.value == "abc123"
+    assert host_only.domain == "claude.ai"
+    assert host_only.domain_specified is False
+    assert host_only.domain_initial_dot is False
+    assert host_only.secure is True
+
+    domain_cookie = by_name["wild"]
+    assert domain_cookie.value == "def456"
+    assert domain_cookie.domain == ".claude.ai"
+    assert domain_cookie.domain_specified is True
+    assert domain_cookie.domain_initial_dot is True
+
+    host_prefix = by_name["__Host-session"]
+    assert host_prefix.value == "host-secret"
+    assert host_prefix.domain == "claude.ai"
+    assert host_prefix.domain_specified is False
+    assert host_prefix.domain_initial_dot is False
+
+    exact_req = urllib.request.Request("https://claude.ai/api/organizations")
+    jar.add_cookie_header(exact_req)
+    exact_header = exact_req.get_header("Cookie") or ""
+    assert "sid=abc123" in exact_header
+    assert "wild=def456" in exact_header
+    assert "__Host-session=host-secret" in exact_header
+
+    sub_req = urllib.request.Request("https://sub.claude.ai/")
+    jar.add_cookie_header(sub_req)
+    sub_header = sub_req.get_header("Cookie") or ""
+    assert "wild=def456" in sub_header
+    assert "sid=abc123" not in sub_header
+    assert "__Host-session=host-secret" not in sub_header
+
+
+def test_cookiejar_for_domains_blocks_google_host_only_cookies_on_gemini(tmp_path):
+    import urllib.request
+
+    db_path = tmp_path / "cookies.sqlite"
+    con = sqlite3.connect(str(db_path))
+    con.execute(
+        "create table moz_cookies (host text, name text, path text, value text, "
+        "isSecure integer, expiry integer, lastAccessed integer)"
+    )
+    con.executemany(
+        "insert into moz_cookies values (?, ?, '/', ?, 1, 0, 0)",
+        [
+            ("claude.ai", "INERT_CLAUDE_HOST_ONLY", "claude-host-val"),
+            (".claude.ai", "CLAUDE_DOMAIN", "claude-domain-val"),
+            ("google.com", "INERT_GOOGLE_HOST_ONLY", "google-host-val"),
+            (".google.com", "SID", "google-domain-val"),
+        ],
+    )
+    con.commit()
+    con.close()
+
+    parsed, _ = cookies.read_firefox_cookies(db_path, ("claude.ai", "google.com"))
+
+    claude_jar = cookiejar_for_domains(parsed, ("claude.ai",))
+    claude_exact_req = urllib.request.Request("https://claude.ai/api/organizations")
+    claude_jar.add_cookie_header(claude_exact_req)
+    assert "INERT_CLAUDE_HOST_ONLY=claude-host-val" in (claude_exact_req.get_header("Cookie") or "")
+    assert "CLAUDE_DOMAIN=claude-domain-val" in (claude_exact_req.get_header("Cookie") or "")
+
+    sub_req = urllib.request.Request("https://sub.claude.ai/redirect-target")
+    claude_jar.add_cookie_header(sub_req)
+    assert "INERT_CLAUDE_HOST_ONLY" not in (sub_req.get_header("Cookie") or "")
+    assert "CLAUDE_DOMAIN=claude-domain-val" in (sub_req.get_header("Cookie") or "")
+
+    gemini_jar = cookiejar_for_domains(parsed, ("gemini.google.com", "google.com", "accounts.google.com"))
+    gemini_req = urllib.request.Request("https://gemini.google.com/usage")
+    gemini_jar.add_cookie_header(gemini_req)
+    gemini_header = gemini_req.get_header("Cookie") or ""
+    assert "INERT_GOOGLE_HOST_ONLY" not in gemini_header
+    assert "SID=google-domain-val" in gemini_header
+
+    google_exact_req = urllib.request.Request("https://google.com/")
+    gemini_jar.add_cookie_header(google_exact_req)
+    assert "INERT_GOOGLE_HOST_ONLY=google-host-val" in (google_exact_req.get_header("Cookie") or "")
 
 
 # --- _open_kwallet_and_collect_passwords --------------------------------------------
