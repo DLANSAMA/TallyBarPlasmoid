@@ -367,10 +367,11 @@ def _bucket_for_hi(hi: int | None) -> str:
 
 
 def _valid_index_row(row: Any) -> bool:
-    return (isinstance(row, list) and len(row) == 4
+    return (isinstance(row, list) and len(row) in (4, 5)
             and isinstance(row[0], str) and bool(_BUCKET_RE.match(row[0]))
             and type(row[1]) is int and type(row[2]) is int
-            and (row[3] is None or type(row[3]) is int))
+            and (row[3] is None or type(row[3]) is int)
+            and (len(row) == 4 or row[4] is None or type(row[4]) is int))
 
 
 def _estimate_hot_bytes(hot: dict[str, dict[str, Any]]) -> int:
@@ -398,8 +399,9 @@ class _ClaudeLogStore:
     entries ``{mtime, size, off, fp, s}``, partitioned by the UTC calendar month of
     ``s["hi"]``.
     ``claude_logs.idx.json`` (metadata index): maps each cold file path key to
-    ``[bucket, mtime, size, hi]`` so unchanged out-of-window transcripts are skipped
-    without opening their monthly shard.
+    ``[bucket, mtime, size, hi, lo]`` (4-element rows without ``lo`` are accepted and
+    self-heal) so unchanged out-of-window transcripts are skipped without opening their
+    monthly shard.
     ``claude_logs.hot.json``: the entries that changed since the shards were last
     written — a whole entry for a new or reparsed file, or, for a file that only grew, a
     DELTA: the state of the bytes appended since its cold entry, tagged with that entry's
@@ -493,7 +495,8 @@ class _ClaudeLogStore:
                 shard = self._load_bucket(bucket)
                 self.index_dirty = True
                 for key, entry in shard.items():
-                    self.index[key] = [bucket, entry["mtime"], entry["size"], entry["s"]["hi"]]
+                    self.index[key] = [bucket, entry["mtime"], entry["size"],
+                                       entry["s"]["hi"], entry["s"]["lo"]]
         for index in range(_CLAUDE_SHARDS):
             old_path = self._path(f"s{index:02d}")
             if not old_path.exists():
@@ -508,7 +511,8 @@ class _ClaudeLogStore:
                 shard = self._load_bucket(bucket)
                 shard[key] = entry
                 self.migrated_buckets.add(bucket)
-                self.index[key] = [bucket, entry["mtime"], entry["size"], entry["s"]["hi"]]
+                self.index[key] = [bucket, entry["mtime"], entry["size"],
+                                   entry["s"]["hi"], entry["s"]["lo"]]
 
     def load(self) -> None:
         """Load only ``claude_logs.hot.json`` and ``claude_logs.idx.json`` upfront.
@@ -561,6 +565,42 @@ class _ClaudeLogStore:
             return (idx_row[1], idx_row[2], idx_row[3])
         return None
 
+    def peek_bounds(self, key: str) -> tuple[int | None, int | None] | None:
+        """Lightweight ``(lo, hi)`` epoch bounds for ``key`` without opening any monthly shard.
+        Returns ``lo=None`` when a cold 4-element index row lacks ``lo`` so callers never
+        falsely prune by an upper window bound."""
+        hot_entry = self.hot_raw.get(key)
+        if hot_entry is not None:
+            delta_lo = hot_entry["s"]["lo"]
+            delta_hi = hot_entry["s"]["hi"]
+            if "base" not in hot_entry:
+                return (delta_lo, delta_hi)
+            idx_row = self.index.get(key)
+            if idx_row is None:
+                return None
+            cold_hi = idx_row[3]
+            if cold_hi is None:
+                hi = delta_hi
+            elif delta_hi is None:
+                hi = cold_hi
+            else:
+                hi = max(cold_hi, delta_hi)
+            if len(idx_row) < 5:
+                lo = delta_lo if cold_hi is None else None
+            else:
+                cold_lo = idx_row[4]
+                if cold_lo is None:
+                    lo = delta_lo
+                elif delta_lo is None:
+                    lo = cold_lo
+                else:
+                    lo = min(cold_lo, delta_lo)
+            return (lo, hi)
+        idx_row = self.index.get(key)
+        if idx_row is not None:
+            return (idx_row[4] if len(idx_row) >= 5 else None, idx_row[3])
+        return None
+
     def _cold_entry(self, key: str) -> dict[str, Any] | None:
         row = self.index.get(key)
         if row is None:
@@ -572,7 +612,7 @@ class _ClaudeLogStore:
             del self.index[key]
             self.index_dirty = True
             return None
-        expected = [bucket, cold["mtime"], cold["size"], cold["s"]["hi"]]
+        expected = [bucket, cold["mtime"], cold["size"], cold["s"]["hi"], cold["s"]["lo"]]
         if row != expected:
             self.index[key] = expected
             self.index_dirty = True
@@ -684,7 +724,7 @@ class _ClaudeLogStore:
                                       "s": folded["s"]}
                     dirty.add(new_bucket)
                     self.index[key] = [new_bucket, folded["mtime"], folded["size"],
-                                       folded["s"]["hi"]]
+                                       folded["s"]["hi"], folded["s"]["lo"]]
                     index_dirty = True
                 body = self._dump({})
         try:
