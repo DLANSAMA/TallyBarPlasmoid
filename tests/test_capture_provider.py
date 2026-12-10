@@ -5,12 +5,18 @@ exit, and scrubbing. The network probes themselves need a real account, which is
 the entire reason this tool exists.
 """
 import importlib.util
+import io
 import json
 import os
 import sqlite3
 import subprocess
 import sys
+import threading
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -111,3 +117,171 @@ def test_capture_output_is_scrubbed(monkeypatch, tmp_path):
     cleaned = mod.scrub_credentials(doc)
     assert "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig" not in cleaned
     assert "REDACTED" in cleaned
+
+
+class _TrackingBytesIO:
+    def __init__(self, payload: bytes):
+        self._buf = io.BytesIO(payload)
+        self.read_caps: list[int | None] = []
+
+    def read(self, n: int = -1) -> bytes:
+        self.read_caps.append(n)
+        return self._buf.read() if n is None or n < 0 else self._buf.read(n)
+
+    def close(self) -> None:
+        self._buf.close()
+
+
+class _FakeResp:
+    def __init__(self, status: int, body: bytes):
+        self.status = status
+        self._stream = _TrackingBytesIO(body)
+
+    @property
+    def read_caps(self) -> list[int | None]:
+        return self._stream.read_caps
+
+    def read(self, n: int = -1) -> bytes:
+        return self._stream.read(n)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class _FakeOpener:
+    def __init__(self, resp=None, exc=None):
+        self._resp = resp
+        self._exc = exc
+
+    def open(self, request, timeout=None):
+        if self._exc is not None:
+            raise self._exc
+        return self._resp
+
+
+@pytest.mark.parametrize("url", [
+    "http://api.github.com/copilot_internal/user",
+    "file:///etc/passwd",
+    "ftp://example.com/resource",
+    "",
+    None,
+])
+def test_request_rejects_non_https_urls_before_opening(monkeypatch, tmp_path, url):
+    mod = _load(monkeypatch, tmp_path)
+
+    def _explode(*args, **kwargs):
+        raise AssertionError("build_opener must not be called for non-HTTPS URLs")
+
+    monkeypatch.setattr(urllib.request, "build_opener", _explode)
+    result = mod._request(url, {"authorization": "Bearer tallybar-canary-token"})
+    assert "error" in result
+    assert "ValueError" in result["error"]
+    assert "tallybar-canary-token" not in result["error"]
+
+
+def test_request_installs_refuse_redirects_opener_for_https(monkeypatch, tmp_path):
+    mod = _load(monkeypatch, tmp_path)
+    seen_handlers = []
+
+    def fake_build_opener(*handlers):
+        seen_handlers.extend(handlers)
+        return _FakeOpener(_FakeResp(200, b'{"ok": true}'))
+
+    with patch.object(mod.urllib.request, "build_opener", side_effect=fake_build_opener):
+        result = mod._request(
+            "https://api.github.com/copilot_internal/user",
+            {"authorization": "token secret"},
+        )
+
+    assert result == {"httpStatus": 200, "body": {"ok": True}}
+    assert any(isinstance(h, mod._RefuseRedirects) for h in seen_handlers)
+
+
+def test_request_refuses_302_redirect_without_forwarding_authorization(monkeypatch, tmp_path):
+    mod = _load(monkeypatch, tmp_path)
+    sink_hits: list[str | None] = []
+
+    class SinkHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            sink_hits.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    sink_server = ThreadingHTTPServer(("127.0.0.1", 0), SinkHandler)
+    sink_port = sink_server.server_port
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{sink_port}/sink")
+            self.send_header("Content-Type", "application/json")
+            body = b'{"redirected": true}'
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    redirect_server = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+    redirect_port = redirect_server.server_port
+
+    threads = [
+        threading.Thread(target=srv.serve_forever, daemon=True)
+        for srv in (sink_server, redirect_server)
+    ]
+    for t in threads:
+        t.start()
+
+    try:
+        url = f"http://127.0.0.1:{redirect_port}/start"
+        headers = {"authorization": "Bearer tallybar-canary-token"}
+
+        # First: non-HTTPS is rejected before touching the network.
+        non_https_result = mod._request(url, headers)
+        assert "error" in non_https_result and "ValueError" in non_https_result["error"]
+        assert sink_hits == []
+
+        # Second: with the scheme check bypassed for loopback HTTP, _RefuseRedirects
+        # must still stop the 302 and prevent forwarding Authorization to the sink.
+        monkeypatch.setattr(mod, "_require_https", lambda _url: None)
+        redirect_result = mod._request(url, headers)
+        assert redirect_result == {"httpStatus": 302, "body": {"redirected": True}}
+        assert sink_hits == []
+    finally:
+        for srv in (redirect_server, sink_server):
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_request_bounds_success_and_error_body_reads(monkeypatch, tmp_path):
+    mod = _load(monkeypatch, tmp_path)
+
+    resp = _FakeResp(200, b'{"status": "ok"}')
+    with patch.object(mod.urllib.request, "build_opener", return_value=_FakeOpener(resp)):
+        ok_result = mod._request("https://api.github.com/copilot_internal/user", {})
+    assert ok_result == {"httpStatus": 200, "body": {"status": "ok"}}
+    assert resp.read_caps == [mod.MAX_JSON_BODY_BYTES]
+
+    err_stream = _TrackingBytesIO(b'{"message": "forbidden"}')
+    http_err = urllib.error.HTTPError(
+        "https://api.github.com/copilot_internal/user", 403, "Forbidden", {}, err_stream
+    )
+    with patch.object(mod.urllib.request, "build_opener", return_value=_FakeOpener(exc=http_err)):
+        err_result = mod._request("https://api.github.com/copilot_internal/user", {})
+    assert err_result == {"httpStatus": 403, "body": {"message": "forbidden"}}
+    assert err_stream.read_caps == [mod.MAX_JSON_ERROR_BYTES]
+
+    empty_err = urllib.error.HTTPError(
+        "https://api.github.com/copilot_internal/user", 502, "Bad Gateway", {}, None
+    )
+    with patch.object(mod.urllib.request, "build_opener", return_value=_FakeOpener(exc=empty_err)):
+        empty_result = mod._request("https://api.github.com/copilot_internal/user", {})
+    assert empty_result == {"httpStatus": 502, "body": ""}
+
