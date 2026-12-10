@@ -56,9 +56,25 @@ def test_usage_bars_never_recolour_by_percentage():
         assert target in body, f"{name} must resolve to the provider accent"
         assert not re.search(r"#[0-9a-fA-F]{3,8}\b|Qt\.rgba|\"(?:red|orange|amber|yellow)\"|\?|\bif\b|warning|critical",
                              body, re.I), f"{name} must not recolour by percentage"
+    bar = _strip_qml_comments((UI / "components" / "UsageProgressBar.qml").read_text())
+    assert re.search(r"\bcolor:\s*bar\.fillColor\b", bar), \
+        "UsageProgressBar fill must bind directly to bar.fillColor"
+    assert not re.search(r"\bcolor:.*\b(?:warning|critical)\b", bar), \
+        "UsageProgressBar must not recolour by percentage"
+    assert "root.usageOpacityFromPercent(bar.pct," in bar, \
+        "UsageProgressBar opacity must use bar.pct (not barPct)"
+
     card = _strip_qml_comments((UI / "components" / "UsageLimitCard.qml").read_text())
-    assert re.search(r"color:\s*\(root && root\.accentColor\) \? root\.accentColor\(\) : \"#[0-9a-fA-F]+\"", card), \
+    assert "UsageProgressBar {" in card, "UsageLimitCard must instantiate UsageProgressBar"
+    assert re.search(r"fillColor:\s*\(root && root\.accentColor\) \? root\.accentColor\(\) : \"#[0-9a-fA-F]+\"", card), \
         "metric bar fill must bind to root.accentColor()"
+
+    overview = _strip_qml_comments((UI / "components" / "OverviewProviderRow.qml").read_text())
+    assert "UsageProgressBar {" in overview, "OverviewProviderRow must instantiate UsageProgressBar"
+    assert re.search(
+        r"fillColor:\s*\(root && root\.tabAccentColor\) \? root\.tabAccentColor\(row\.providerKey\) : \"#[0-9a-fA-F]+\"",
+        overview,
+    ), "overview bar fill must bind to root.tabAccentColor(row.providerKey)"
 
 
 # 3 -------------------------------------------------------------------------
