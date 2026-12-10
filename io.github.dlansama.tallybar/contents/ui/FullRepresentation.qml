@@ -179,6 +179,50 @@ Item {
         return UIHelpers.providerPrimaryLimit(providers[providerKey]);
     }
 
+    function activeKeyringName() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const browser = d && d.browser ? d.browser : null;
+        if (!browser)
+            return "KWallet";
+        const kw = browser.kwallet || ({});
+        const ss = browser.secretService || ({});
+        const kwStatus = String(kw.status || "");
+        const ssStatus = String(ss.status || "");
+        if (kwStatus === "ok" && ssStatus === "ok")
+            return i18n("KWallet / Secret Service");
+        if (ssStatus === "ok" && kwStatus !== "ok")
+            return "Secret Service";
+        if (kwStatus === "ok" && ssStatus !== "ok")
+            return "KWallet";
+        const kwLocked = kwStatus === "wallet-locked" || kwStatus === "wallet-state-unknown";
+        const ssLocked = ssStatus === "wallet-locked" || ssStatus === "wallet-state-unknown";
+        if (kwLocked && ssLocked)
+            return i18n("KWallet / Secret Service");
+        if (ssLocked)
+            return "Secret Service";
+        if (kwLocked)
+            return "KWallet";
+        if (browser.activeKeyring && String(browser.activeKeyring).length > 0)
+            return String(browser.activeKeyring);
+        return "KWallet";
+    }
+
+    function keyringLockStatus() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const browser = d && d.browser ? d.browser : null;
+        if (!browser)
+            return "";
+        const kw = browser.kwallet && browser.kwallet.status ? String(browser.kwallet.status) : "";
+        const ss = browser.secretService && browser.secretService.status ? String(browser.secretService.status) : "";
+        if (kw === "ok" || ss === "ok")
+            return "";
+        if (kw === "wallet-locked" || ss === "wallet-locked")
+            return "wallet-locked";
+        if (kw === "wallet-state-unknown" || ss === "wallet-state-unknown")
+            return "wallet-state-unknown";
+        return "";
+    }
+
     function overviewStatusCue(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         const p = providers[providerKey] || ({});
@@ -191,7 +235,9 @@ Item {
             return i18n("Sign-in needed");
         case "wallet-locked":
         case "wallet-state-unknown":
-            return i18n("KWallet locked");
+            return i18n("%1 locked", root.activeKeyringName());
+        case "cookie-decrypt-failed":
+            return i18n("Cookie decrypt failed");
         case "missing-dependency":
             return i18n("PyGObject missing");
         case "not-running":
@@ -659,11 +705,11 @@ Item {
                                          : i18n("First cost scan running — totals appear when done");
         if (d.cost_summary_timeout)
             return i18n("Cost scan timed out — totals may be stale");
-        const wallet = d.browser && d.browser.kwallet ? d.browser.kwallet.status : "";
+        const wallet = root.keyringLockStatus();
         if (wallet === "wallet-locked")
-            return i18n("KWallet is locked — unlock it for full usage data");
+            return i18n("%1 is locked — unlock it for full usage data", root.activeKeyringName());
         if (wallet === "wallet-state-unknown")
-            return i18n("KWallet state couldn't be checked — some usage may be missing");
+            return i18n("%1 state couldn't be checked — some usage may be missing", root.activeKeyringName());
         if (d.cost_summary_error)
             return i18n("Cost summary error — totals may be incomplete");
         if (d.orchestrator_error)
@@ -708,7 +754,7 @@ Item {
             return "";
         if (d.cost_summary_timeout)
             return "retry";
-        const wallet = d.browser && d.browser.kwallet ? d.browser.kwallet.status : "";
+        const wallet = root.keyringLockStatus();
         if (wallet === "wallet-locked" || wallet === "wallet-state-unknown")
             return "unlock";
         if (d.cost_summary_error || d.orchestrator_error || d.pricing_refresh_error)
@@ -798,7 +844,7 @@ Item {
         const site = root.providerLoginSite(root.selectedProvider);
         let hint = "";
         if (!stores || stores.length === 0) {
-            hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser.", site);
+            hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser (native, Flatpak, or Snap).", site);
         } else {
             // Pick the store with the most decrypted rows — the one most likely to be the user's
             // active profile — and tell them to sign in there.
@@ -927,13 +973,13 @@ Item {
         if (status === "wallet-state-unknown" && root.selectedProvider === "grok")
             return i18n("KWallet state couldn't be checked. Unlock it and refresh to read your Grok Bot sign-in.");
         if (status === "wallet-locked")
-            return i18n("KWallet is locked. Unlock it to read this provider's session cookies.");
+            return i18n("%1 is locked. Unlock it to read this provider's session cookies.", root.activeKeyringName());
         if (status === "wallet-state-unknown")
-            return i18n("KWallet state couldn't be checked. Unlock it and refresh to read this provider's session cookies.");
+            return i18n("%1 state couldn't be checked. Unlock it and refresh to read this provider's session cookies.", root.activeKeyringName());
         if (status === "missing-dependency")
             return i18n("PyGObject isn't installed, so TallyBar can't decrypt your browser's cookies. Install python-gobject (Arch), python3-gi (Debian/Ubuntu) or python3-gobject (Fedora), then refresh.");
         if (status === "cookie-decrypt-failed")
-            return i18n("TallyBar found your %1 session cookies, but couldn't decrypt them. Check your keyring or browser profile, then retry.", root.providerLoginSite(root.selectedProvider));
+            return i18n("TallyBar found your %1 session cookies, but couldn't decrypt them with %2. Check your keyring or browser profile (native, Flatpak, or Snap), then retry.", root.providerLoginSite(root.selectedProvider), root.activeKeyringName());
         if (status === "missing-cookies")
             return root.cookieHint();
         // "missing-cli" carries its own install advice; "not-running" is the generic per-provider hint.

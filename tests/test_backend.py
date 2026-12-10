@@ -702,6 +702,63 @@ def test_pygobject_blocks_cookies_is_per_domain():
 
 
 @pytest.mark.asyncio
+async def test_secret_service_locked_relabels_when_kwallet_unavailable():
+    browser = {
+        "kwallet": {"status": "unavailable", "message": "No enabled KWallet service responded"},
+        "secretService": {
+            "status": "wallet-locked",
+            "message": "Secret Service locked Bearer sk-ant-secret1234567890",
+        },
+        "activeKeyring": "Secret Service",
+    }
+    res = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", browser_stats=browser)
+    assert res["providers"]["gemini"]["status"] == "wallet-locked"
+    assert res["providers"]["claude"]["status"] == "wallet-locked"
+    assert "Secret Service" in res["providers"]["claude"]["message"]
+    # Diagnostics message was scrubbed in-place.
+    ss_msg = res["diagnostics"]["browser"]["secretService"]["message"]
+    assert "sk-ant-secret1234567890" not in ss_msg
+    assert "[REDACTED]" in ss_msg
+
+
+@pytest.mark.asyncio
+async def test_secret_service_locked_does_not_relabel_when_kwallet_is_unlocked():
+    browser = {
+        "kwallet": {"status": "ok", "message": "KWallet opened"},
+        "secretService": {"status": "wallet-locked", "message": "Secret Service locked"},
+        "activeKeyring": "KWallet",
+    }
+    res = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", browser_stats=browser)
+    assert res["providers"]["gemini"]["status"] == "missing-cookies"
+    assert res["providers"]["claude"]["status"] == "missing-cookies"
+
+
+@pytest.mark.asyncio
+async def test_cookie_decrypt_failed_names_active_keyring_and_scrubs_diagnostics():
+    browser = {
+        "kwallet": {"status": "unavailable", "missingDependency": "", "message": "No KWallet"},
+        "secretService": {
+            "status": "ok",
+            "missingDependency": "",
+            "message": "Secret Service error sessionKey=sk-ant-sid01-abcdef123456",
+        },
+        "activeKeyring": "Secret Service",
+        "stores": [{
+            "browser": "Chromium (Flatpak)",
+            "profile": "Default",
+            "matched": 5,
+            "decrypted": 0,
+            "undecryptedHosts": [".claude.ai"],
+        }],
+    }
+    res = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", browser_stats=browser)
+    assert res["providers"]["claude"]["status"] == "cookie-decrypt-failed"
+    assert "Secret Service" in res["providers"]["claude"]["message"]
+    assert "Flatpak" in res["providers"]["claude"]["message"]
+    assert "sk-ant-sid01-abcdef123456" not in res["diagnostics"]["browser"]["secretService"]["message"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cookie_status", ["missing-cookies", "unauthorized"])
 async def test_codex_missing_cli_surfaces_browser_sign_in_from_cookie_fallback(cookie_status):
     """When codex CLI is absent and the browser cookie check finds no valid session, surface

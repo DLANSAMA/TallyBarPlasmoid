@@ -737,6 +737,56 @@ def test_degraded_banner_action_and_empty_state_retry_probe(tmp_path):
     assert "decrypt" in msg2.lower()
 
 
+def test_qml_has_secret_service_and_sandboxed_browser_recovery_copy():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert 'case "cookie-decrypt-failed":' in full_qml
+    assert 'i18n("Cookie decrypt failed")' in full_qml
+    assert "function activeKeyringName()" in full_qml
+    assert "function keyringLockStatus()" in full_qml
+    assert "(native, Flatpak, or Snap)" in full_qml
+
+
+def test_secret_service_and_cookie_decrypt_failed_probe(tmp_path):
+    snap = _snapshot(
+        claude={"status": "cookie-decrypt-failed", "limits": [], "message": "Long backend paragraph"},
+        gemini={"status": "wallet-locked", "limits": []},
+        codex={"status": "missing-cookies", "limits": []},
+    )
+    snap["diagnostics"] = {
+        "browser": {
+            "kwallet": {"status": "unavailable"},
+            "secretService": {"status": "wallet-locked"},
+            "activeKeyring": "Secret Service",
+            "stores": [],
+        }
+    }
+    cue_decrypt, cue_locked, degraded_act, msg_decrypt = _probe(
+        tmp_path,
+        snap,
+        [
+            'item.overviewStatusCue("claude")',
+            'item.overviewStatusCue("gemini")',
+            "item.degradedAction()",
+            "item.emptyStateMessage()",
+        ],
+        provider="claude",
+    )
+    assert cue_decrypt == "Cookie decrypt failed"
+    assert cue_locked == "Secret Service locked"
+    assert degraded_act == "unlock"
+    assert "Secret Service" in msg_decrypt
+    assert "Flatpak" in msg_decrypt
+
+    msg_locked, msg_hint = _probe(
+        tmp_path,
+        snap,
+        ["item.emptyStateMessage()", "item.cookieHint()"],
+        provider="gemini",
+    )
+    assert "Secret Service" in msg_locked
+    assert "Flatpak" in msg_hint and "Snap" in msg_hint
+
+
 # ---- scoped All-AI totals, budget emphasis & CostPopout budget pace --------------------
 
 def test_provider_in_budget_scope_excludes_hidden_and_muted():

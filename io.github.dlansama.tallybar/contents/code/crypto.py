@@ -1,4 +1,4 @@
-"""OpenSSL EVP crypto primitives and KDE KWallet D-Bus client."""
+"""OpenSSL EVP crypto primitives, KDE KWallet, and Freedesktop Secret Service D-Bus clients."""
 from __future__ import annotations
 
 import contextlib
@@ -6,6 +6,8 @@ import ctypes
 import ctypes.util
 from collections.abc import Iterator
 from typing import Any
+
+from http_helpers import scrub_credentials
 
 APP_ID = "io.github.dlansama.tallybar"
 # These constants are dictated by Chromium's Linux cookie encryption implementation.
@@ -462,4 +464,381 @@ class KWalletClient:
                     found[family].append(encoded)
                 if encoded not in found["generic"]:
                     found["generic"].append(encoded)
+        return found
+
+
+_SECRET_SERVICE_BUS = "org.freedesktop.secrets"
+_SECRET_SERVICE_PATH = "/org/freedesktop/secrets"
+_SECRET_SERVICE_IFACE = "org.freedesktop.Secret.Service"
+_SECRET_SESSION_IFACE = "org.freedesktop.Secret.Session"
+_SECRET_COLLECTION_IFACE = "org.freedesktop.Secret.Collection"
+_SECRET_ITEM_IFACE = "org.freedesktop.Secret.Item"
+_SECRET_PROMPT_IFACE = "org.freedesktop.Secret.Prompt"
+_DBUS_PROPERTIES_IFACE = "org.freedesktop.DBus.Properties"
+_DEFAULT_COLLECTION_PATH = "/org/freedesktop/secrets/aliases/default"
+_CHROME_LIBSECRET_SCHEMA = "chrome_libsecret_os_crypt_password_v2"
+
+
+def _empty_password_buckets() -> dict[str, list[bytes]]:
+    return {
+        "chrome": [],
+        "chromium": [],
+        "brave": [],
+        "antigravity": [],
+        "electron": [],
+        "generic": [],
+    }
+
+
+def _classify_secret_service_family(attributes: dict[str, str], label: str) -> str:
+    app = str(attributes.get("application") or "").strip().lower()
+    lbl = str(label or "").strip().lower()
+    combined = f"{app} {lbl}".strip()
+    if "antigravity" in combined or "ai-usage-monitor" in combined:
+        return "antigravity"
+    if "electron" in combined:
+        return "electron"
+    if "brave" in combined:
+        return "brave"
+    if "chromium" in combined:
+        return "chromium"
+    if "chrome" in combined or "edge" in combined:
+        return "chrome"
+    return "generic"
+
+
+def _secret_value_to_bytes(secret: Any) -> bytes:
+    if isinstance(secret, bytes):
+        return secret
+    if isinstance(secret, bytearray):
+        return bytes(secret)
+    if isinstance(secret, str):
+        return secret.encode("utf-8")
+    if isinstance(secret, (list, tuple)):
+        try:
+            return bytes(int(b) & 0xFF for b in secret)
+        except (TypeError, ValueError):
+            return b""
+    return b""
+
+
+class SecretServiceClient:
+    """Freedesktop Secret Service (org.freedesktop.secrets) D-Bus client via PyGObject Gio."""
+
+    def __init__(self, timeout_ms: int = 3000, background: bool = False) -> None:
+        self.timeout_ms = timeout_ms
+        self.background = background
+        self.service = _SECRET_SERVICE_BUS
+        self.session_path = ""
+        self.status = "unavailable"
+        self.message = "Secret Service unavailable"
+        self.locked = False
+        self.missing_dependency = ""
+        self._bus: Any = None
+        self._gio: Any = None
+        self._glib: Any = None
+        self._connect()
+
+    def close(self) -> None:
+        if self.session_path:
+            session_path = self.session_path
+            self.session_path = ""
+            try:
+                self._call(session_path, _SECRET_SESSION_IFACE, "Close", None, "()")
+            except Exception:
+                pass
+
+    def __enter__(self) -> "SecretServiceClient":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()
+
+    @property
+    def available(self) -> bool:
+        return bool(self.session_path) and not self.locked and self.status == "ok"
+
+    def diagnostics(self, passwords: dict[str, list[bytes]] | None = None) -> dict[str, Any]:
+        return {
+            "available": self.available,
+            "service": self.service,
+            "status": self.status,
+            "locked": self.locked,
+            "background": self.background,
+            "message": scrub_credentials(self.message),
+            "missingDependency": self.missing_dependency,
+            "safeStorageKeys": {key: len(value) for key, value in (passwords or {}).items()},
+        }
+
+    def _call(
+        self,
+        path: str,
+        interface: str,
+        method: str,
+        args: Any,
+        result_type: str,
+    ) -> tuple[Any, ...]:
+        assert self._bus is not None
+        assert self._gio is not None
+        assert self._glib is not None
+        result = self._bus.call_sync(
+            self.service,
+            path,
+            interface,
+            method,
+            args,
+            self._glib.VariantType.new(result_type),
+            self._gio.DBusCallFlags.NONE,
+            self.timeout_ms,
+            None,
+        )
+        return tuple(result.unpack()) if result is not None else ()
+
+    def _get_property(self, path: str, interface: str, prop: str) -> Any:
+        assert self._glib is not None
+        unpacked = self._call(
+            path,
+            _DBUS_PROPERTIES_IFACE,
+            "Get",
+            self._glib.Variant("(ss)", (interface, prop)),
+            "(v)",
+        )
+        return unpacked[0] if unpacked else None
+
+    def _unlock_objects(self, object_paths: list[str]) -> list[str]:
+        if not object_paths or self.background:
+            return []
+        assert self._glib is not None
+        unlocked, prompt_path = self._call(
+            _SECRET_SERVICE_PATH,
+            _SECRET_SERVICE_IFACE,
+            "Unlock",
+            self._glib.Variant("(ao)", (object_paths,)),
+            "(aoo)",
+        )
+        if prompt_path and str(prompt_path) != "/":
+            try:
+                self._call(
+                    str(prompt_path),
+                    _SECRET_PROMPT_IFACE,
+                    "Prompt",
+                    self._glib.Variant("(s)", ("",)),
+                    "()",
+                )
+            except Exception as exc:
+                self.message = f"Secret Service unlock prompt failed: {scrub_credentials(str(exc))}"
+        return [str(p) for p in (unlocked or [])]
+
+    def _check_collections(self) -> tuple[list[str], list[str]] | None:
+        """Return (unlocked_collections, locked_collections), or None if lock state could not be read."""
+        collection_paths: list[str] = []
+        try:
+            default_locked = bool(
+                self._get_property(_DEFAULT_COLLECTION_PATH, _SECRET_COLLECTION_IFACE, "Locked")
+            )
+            if not default_locked:
+                return ([_DEFAULT_COLLECTION_PATH], [])
+            collection_paths.append(_DEFAULT_COLLECTION_PATH)
+        except Exception:
+            pass
+
+        try:
+            all_collections = self._get_property(_SECRET_SERVICE_PATH, _SECRET_SERVICE_IFACE, "Collections")
+            for path in all_collections or []:
+                path_str = str(path)
+                if path_str and path_str not in collection_paths:
+                    collection_paths.append(path_str)
+        except Exception:
+            if not collection_paths:
+                return None
+
+        if not collection_paths:
+            return ([], [])
+
+        unlocked_cols: list[str] = []
+        locked_cols: list[str] = []
+        any_checked = False
+        for col_path in collection_paths:
+            try:
+                is_locked = bool(self._get_property(col_path, _SECRET_COLLECTION_IFACE, "Locked"))
+                any_checked = True
+                if is_locked:
+                    locked_cols.append(col_path)
+                else:
+                    unlocked_cols.append(col_path)
+            except Exception:
+                continue
+        if not any_checked:
+            return None
+        return (unlocked_cols, locked_cols)
+
+    def _connect(self) -> None:
+        try:
+            import gi
+
+            gi.require_version("Gio", "2.0")
+            from gi.repository import Gio, GLib
+        except Exception:
+            self.status = "unavailable"
+            self.message = "PyGObject Gio bindings unavailable"
+            self.missing_dependency = "PyGObject"
+            return
+
+        self._gio = Gio
+        self._glib = GLib
+        try:
+            self._bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            _output, session_path = self._call(
+                _SECRET_SERVICE_PATH,
+                _SECRET_SERVICE_IFACE,
+                "OpenSession",
+                GLib.Variant("(sv)", ("plain", GLib.Variant("s", ""))),
+                "(vo)",
+            )
+        except Exception as exc:
+            self.status = "unavailable"
+            self.message = f"Secret Service unavailable: {scrub_credentials(str(exc))}"
+            return
+
+        if not session_path or str(session_path) == "/":
+            self.status = "unavailable"
+            self.message = "Secret Service did not return a session path"
+            return
+
+        self.session_path = str(session_path)
+
+        collections = self._check_collections()
+        if collections is None:
+            if self.background:
+                self.status = "wallet-state-unknown"
+                self.locked = True
+                self.message = "Secret Service keyring lock state could not be checked during background refresh"
+                return
+            self.status = "ok"
+            self.locked = False
+            self.message = "Secret Service session opened"
+            return
+
+        unlocked_cols, locked_cols = collections
+        if locked_cols and not unlocked_cols:
+            if self.background:
+                self.status = "wallet-locked"
+                self.locked = True
+                self.message = "Secret Service keyring is locked; background refresh skipped credential access"
+                return
+            try:
+                newly_unlocked = self._unlock_objects(locked_cols)
+                if not newly_unlocked:
+                    still_locked = all(
+                        bool(self._get_property(p, _SECRET_COLLECTION_IFACE, "Locked"))
+                        for p in locked_cols
+                    )
+                    if still_locked:
+                        self.status = "wallet-locked"
+                        self.locked = True
+                        self.message = "Secret Service keyring remains locked"
+                        return
+            except Exception as exc:
+                self.status = "wallet-locked"
+                self.locked = True
+                self.message = f"Secret Service unlock failed: {scrub_credentials(str(exc))}"
+                return
+
+        self.status = "ok"
+        self.locked = False
+        self.message = "Secret Service session opened"
+
+    def safe_storage_passwords(self) -> dict[str, list[bytes]]:
+        found = _empty_password_buckets()
+        if not self.available or self._glib is None:
+            return found
+
+        try:
+            unlocked_items, locked_items = self._call(
+                _SECRET_SERVICE_PATH,
+                _SECRET_SERVICE_IFACE,
+                "SearchItems",
+                self._glib.Variant("(a{ss})", ({"xdg:schema": _CHROME_LIBSECRET_SCHEMA},)),
+                "(aoao)",
+            )
+        except Exception as exc:
+            self.message = f"Secret Service search failed: {scrub_credentials(str(exc))}"
+            return found
+
+        readable_paths: list[str] = []
+        locked_paths: list[str] = [str(p) for p in (locked_items or []) if p]
+
+        for raw_path in unlocked_items or []:
+            item_path = str(raw_path)
+            if not item_path:
+                continue
+            try:
+                if bool(self._get_property(item_path, _SECRET_ITEM_IFACE, "Locked")):
+                    if item_path not in locked_paths:
+                        locked_paths.append(item_path)
+                    continue
+            except Exception:
+                if self.background:
+                    if item_path not in locked_paths:
+                        locked_paths.append(item_path)
+                    continue
+            readable_paths.append(item_path)
+
+        if locked_paths:
+            if self.background:
+                if not readable_paths:
+                    self.status = "wallet-locked"
+                    self.locked = True
+                    self.message = "Secret Service keyring is locked; background refresh skipped credential access"
+                    return found
+            else:
+                try:
+                    newly_unlocked = self._unlock_objects(locked_paths)
+                    for item_path in newly_unlocked:
+                        if item_path and item_path not in readable_paths:
+                            readable_paths.append(item_path)
+                except Exception as exc:
+                    self.message = f"Secret Service item unlock failed: {scrub_credentials(str(exc))}"
+
+        for item_path in readable_paths:
+            try:
+                raw_attrs = self._get_property(item_path, _SECRET_ITEM_IFACE, "Attributes")
+                attributes = (
+                    {str(k): str(v) for k, v in raw_attrs.items()}
+                    if isinstance(raw_attrs, dict)
+                    else {}
+                )
+            except Exception:
+                attributes = {}
+
+            try:
+                label = str(self._get_property(item_path, _SECRET_ITEM_IFACE, "Label") or "")
+            except Exception:
+                label = ""
+
+            try:
+                secret_tuple = self._call(
+                    item_path,
+                    _SECRET_ITEM_IFACE,
+                    "GetSecret",
+                    self._glib.Variant("(o)", (self.session_path,)),
+                    "((oayays))",
+                )[0]
+                secret_bytes = _secret_value_to_bytes(secret_tuple[2]) if len(secret_tuple) >= 3 else b""
+            except Exception as exc:
+                self.message = f"Secret Service secret read failed: {scrub_credentials(str(exc))}"
+                continue
+
+            if not secret_bytes:
+                continue
+
+            family = _classify_secret_service_family(attributes, label)
+            if secret_bytes not in found[family]:
+                found[family].append(secret_bytes)
+            if secret_bytes not in found["generic"]:
+                found["generic"].append(secret_bytes)
+
         return found
