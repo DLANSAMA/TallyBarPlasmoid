@@ -114,7 +114,8 @@ PlasmaCore.PopupPlasmaWindow {
 
     onVisibleChanged: {
         if (visible) {
-            costPopout.keyNavigating = false;
+            costPopout.keyNavigating = root.costOpenedByKeyboard === true;
+            root.costOpenedByKeyboard = false;
             chartArea.weekFocusIndex = 0;
             chartArea.hourFocusIndex = 0;
             chartArea.monthFocusIndex = -1;
@@ -124,10 +125,12 @@ PlasmaCore.PopupPlasmaWindow {
             tokenCard.copiedVisible = false;
             copiedTimer.stop();
             // Hand focus back to the control that opened the popout (CostSection when opened
-            // from the keyboard) so the next Tab continues from there.
+            // from the keyboard) or a visible fallback so the next Tab continues in order.
             const opener = root.costOpener;
             root.costOpener = null;
-            if (opener)
+            if (root && root.restoreFocusOrFallback)
+                root.restoreFocusOrFallback(opener);
+            else if (opener)
                 opener.forceActiveFocus(Qt.OtherFocusReason);
         }
     }
@@ -143,7 +146,8 @@ PlasmaCore.PopupPlasmaWindow {
         id: tokenCard
 
         // Empty while the popout is hidden so background refreshes and tab switches
-        // instantiate no footer rows.
+        // instantiate no footer rows or evaluate cost summaries.
+        readonly property var activeCostSummary: costPopout.visible ? (root.costSummary() || ({})) : ({})
         readonly property var typeRows: costPopout.visible ? root.costTypeRows(root.costTypePeriod()) : []
         readonly property var modelRows: costPopout.visible ? root.costModelBreakdown(4) : []
 
@@ -231,7 +235,7 @@ PlasmaCore.PopupPlasmaWindow {
 	                            font.family: root.uiFont
 	                            font.pixelSize: 11
 	                            textFormat: Text.PlainText
-	                            text: root.costGraphSubtitle()
+	                            text: costPopout.visible ? root.costGraphSubtitle() : ""
 	                        }
 
                 }
@@ -354,6 +358,164 @@ PlasmaCore.PopupPlasmaWindow {
 
                 }
 
+                // Period navigation (Previous / Current / Next) and Copy CSV controls,
+                // mirrored deterministically in FullRepresentation.drawerHeightFor().
+                RowLayout {
+                    id: periodControlRow
+
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root.costPeriodControlHeight
+                    spacing: 6
+
+                    Rectangle {
+                        id: prevPeriodButton
+
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        color: prevPeriodMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.14)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.88)
+                            font.family: root.uiFont
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            text: "‹"
+                        }
+
+                        ActivateArea {
+                            id: prevPeriodMouse
+
+                            anchors.fill: parent
+                            ringRadius: 6
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Previous period")
+                            Accessible.description: i18n("View the previous day, week, or month")
+                            onActivated: root.stepCostPeriod(-1)
+                        }
+                    }
+
+                    Rectangle {
+                        id: currentPeriodButton
+
+                        Layout.preferredWidth: Math.max(54, Math.ceil(currentPeriodLabel.implicitWidth) + 14)
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        opacity: root.isViewingHistory() ? 1.0 : 0.45
+                        color: currentPeriodMouse.containsMouse && root.isViewingHistory()
+                            ? Qt.rgba(1, 1, 1, 0.14)
+                            : Qt.rgba(1, 1, 1, 0.06)
+                        border.width: 1
+                        border.color: root.isViewingHistory() ? Qt.rgba(1, 1, 1, 0.2) : Qt.rgba(1, 1, 1, 0.1)
+
+                        Text {
+                            id: currentPeriodLabel
+
+                            anchors.centerIn: parent
+                            color: root.isViewingHistory() ? root.primaryTextColor(0.92) : root.mutedTextColor(0.7)
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            text: i18n("Current")
+                        }
+
+                        ActivateArea {
+                            id: currentPeriodMouse
+
+                            anchors.fill: parent
+                            ringRadius: 6
+                            enabled: root.isViewingHistory()
+                            hoverEnabled: true
+                            cursorShape: root.isViewingHistory() ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Current period")
+                            Accessible.description: i18n("Return to the current day, week, or month")
+                            onActivated: root.resetCostPeriod()
+                        }
+                    }
+
+                    Rectangle {
+                        id: nextPeriodButton
+
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        opacity: root.isViewingHistory() ? 1.0 : 0.45
+                        color: nextPeriodMouse.containsMouse && root.isViewingHistory()
+                            ? Qt.rgba(1, 1, 1, 0.14)
+                            : Qt.rgba(1, 1, 1, 0.06)
+                        border.width: 1
+                        border.color: root.isViewingHistory() ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.08)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: root.isViewingHistory() ? root.primaryTextColor(0.88) : root.mutedTextColor(0.6)
+                            font.family: root.uiFont
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            text: "›"
+                        }
+
+                        ActivateArea {
+                            id: nextPeriodMouse
+
+                            anchors.fill: parent
+                            ringRadius: 6
+                            enabled: root.isViewingHistory()
+                            hoverEnabled: true
+                            cursorShape: root.isViewingHistory() ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Next period")
+                            Accessible.description: i18n("View the next day, week, or month")
+                            onActivated: root.stepCostPeriod(1)
+                        }
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                    }
+
+                    Rectangle {
+                        id: copyCsvButton
+
+                        Layout.preferredWidth: Math.max(66, Math.ceil(copyCsvLabel.implicitWidth) + 14)
+                        Layout.preferredHeight: 24
+                        radius: 6
+                        color: copyCsvMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.14)
+
+                        Text {
+                            id: copyCsvLabel
+
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.88)
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            text: i18n("Copy CSV")
+                        }
+
+                        ActivateArea {
+                            id: copyCsvMouse
+
+                            anchors.fill: parent
+                            ringRadius: 6
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Copy CSV")
+                            Accessible.description: i18n("Copy the displayed period usage as CSV")
+                            onActivated: tokenCard.copyBucketText(root.costCsvForCurrentPeriod())
+                        }
+                    }
+                }
+
                 Item {
                     id: chartArea
 
@@ -425,7 +587,6 @@ PlasmaCore.PopupPlasmaWindow {
                         chartTipTimer.stop();
                         chartTipHideTimer.stop();
                     }
-
                     Connections {
                         target: root
                         function onCostGraphModeChanged() {
@@ -433,6 +594,14 @@ PlasmaCore.PopupPlasmaWindow {
                             chartArea.selectedHourIndex = chartArea.defaultHourIndex();
                         }
                         function onSelectedProviderChanged() {
+                            chartArea.clearTip();
+                            chartArea.selectedHourIndex = chartArea.defaultHourIndex();
+                        }
+                        function onCostHistoryDateChanged() {
+                            chartArea.clearTip();
+                            chartArea.selectedHourIndex = chartArea.defaultHourIndex();
+                        }
+                        function onCostHistoryDataChanged() {
                             chartArea.clearTip();
                             chartArea.selectedHourIndex = chartArea.defaultHourIndex();
                         }
@@ -1275,7 +1444,7 @@ epsilon: 0.01
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
-                        text: root.todayCostValue(root.costSummary() || ({}))
+                        text: costPopout.visible ? root.todayCostValue(tokenCard.activeCostSummary) : ""
                     }
 
                 }
@@ -1305,7 +1474,7 @@ epsilon: 0.01
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
-                        text: root.weekCostValue(root.costSummary() || ({}))
+                        text: costPopout.visible ? root.weekCostValue(tokenCard.activeCostSummary) : ""
                     }
 
                 }
@@ -1335,7 +1504,7 @@ epsilon: 0.01
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
-                        text: root.monthCostValue(root.costSummary() || ({}))
+                        text: costPopout.visible ? root.monthCostValue(tokenCard.activeCostSummary) : ""
                     }
 
                 }
@@ -1345,7 +1514,7 @@ epsilon: 0.01
                     Layout.fillWidth: true
                     Layout.preferredHeight: root.costBurnRowHeight  // mirrored in drawerHeightFor()
                     spacing: 10
-                    visible: Number((root.costSummary() || ({})).burnRatePerDay || 0) > 0
+                    visible: costPopout.visible && Number(tokenCard.activeCostSummary.burnRatePerDay || 0) > 0
 
                     Text {
                         Layout.minimumWidth: 64
@@ -1361,14 +1530,16 @@ epsilon: 0.01
                     Text {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 80
-                        color: root.accentTextColor()
+                        color: costPopout.visible ? root.accentTextColor() : root.primaryTextColor(0.86)
                         elide: Text.ElideRight
                         font.family: root.uiFont
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
                         text: {
-                            const c = root.costSummary() || ({});
+                            if (!costPopout.visible)
+                                return "";
+                            const c = tokenCard.activeCostSummary;
                             return i18n("%1/day · ~%2/mo",
                                 root.compactUsd(Number(c.burnRatePerDay || 0)),
                                 root.compactUsd(Number(c.projectedMonthlyCost || 0)));
@@ -1396,6 +1567,8 @@ epsilon: 0.01
                     Text {
                         Layout.fillWidth: true
                         color: {
+                            if (!costPopout.visible)
+                                return root.primaryTextColor(0.86);
                             const status = root.budgetPaceStatus();
                             if (status === "over")
                                 return "#e88358";
@@ -1408,7 +1581,7 @@ epsilon: 0.01
                         font.pixelSize: 12
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
-                        text: root.budgetPaceText()
+                        text: costPopout.visible ? root.budgetPaceText() : ""
                     }
 
                 }

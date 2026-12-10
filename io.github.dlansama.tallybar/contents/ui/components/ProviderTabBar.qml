@@ -16,6 +16,26 @@ Item {
     readonly property bool canScrollLeft: overflows && tabFlickable.contentX > 1
     readonly property bool canScrollRight: overflows && tabFlickable.contentX < (tabFlickable.contentWidth - tabFlickable.width - 1)
 
+    function focusSelectedTab() {
+        let firstVisible = null;
+        for (let i = 0; i < providerTabRepeater.count; ++i) {
+            const tab = providerTabRepeater.itemAt(i);
+            if (!tab || !tab.visible)
+                continue;
+            if (!firstVisible)
+                firstVisible = tab;
+            if (tab.selected && tab.takeFocus) {
+                tab.takeFocus();
+                return true;
+            }
+        }
+        if (firstVisible && firstVisible.takeFocus) {
+            firstVisible.takeFocus();
+            return true;
+        }
+        return false;
+    }
+
     function scrollBy(delta) {
         if (!providerDock.overflows)
             return;
@@ -23,24 +43,31 @@ Item {
         tabFlickable.contentX = Math.max(0, Math.min(maxX, tabFlickable.contentX + delta));
     }
 
+    function ensureItemVisible(item) {
+        if (!providerDock.overflows || !item)
+            return;
+        // 12px clearance keeps the 2px focus ring outside the 4px edge-chevron overlap.
+        const clearance = 12;
+        const itemLeft = tabRow.x + item.x;
+        const itemRight = itemLeft + item.width;
+        const maxX = Math.max(0, tabFlickable.contentWidth - tabFlickable.width);
+        if (itemLeft < tabFlickable.contentX + clearance)
+            tabFlickable.contentX = Math.max(0, itemLeft - clearance);
+        else if (itemRight > tabFlickable.contentX + tabFlickable.width - clearance)
+            tabFlickable.contentX = Math.min(maxX, itemRight - tabFlickable.width + clearance);
+    }
+
     function ensureSelectedVisible() {
         if (!providerDock.overflows || !root)
             return;
         const tabs = root.switcherTabs();
         const idx = tabs.indexOf(root.selectedProvider);
-        if (idx < 0)
+        if (idx < 0 || idx >= providerTabRepeater.count)
             return;
-        const gap = root.switcherComputedGap(providerDock.width);
-        let tabLeft = 0;
-        for (let i = 0; i < idx; ++i)
-            tabLeft += root.switcherTabWidth(tabs[i]) + gap;
-        const tabWidth = root.switcherTabWidth(tabs[idx]);
-        const tabRight = tabLeft + tabWidth;
-        const maxX = Math.max(0, tabFlickable.contentWidth - tabFlickable.width);
-        if (tabLeft < tabFlickable.contentX)
-            tabFlickable.contentX = Math.max(0, tabLeft - 12);
-        else if (tabRight > tabFlickable.contentX + tabFlickable.width)
-            tabFlickable.contentX = Math.min(maxX, tabRight - tabFlickable.width + 12);
+        const item = providerTabRepeater.itemAt(idx);
+        if (!item)
+            return;
+        providerDock.ensureItemVisible(item);
     }
 
     Connections {
@@ -93,12 +120,17 @@ Item {
             spacing: root.switcherComputedGap(providerDock.width)
 
             Repeater {
+                id: providerTabRepeater
                 model: Math.max(1, root.switcherTabs().length)
 
                 delegate: Item {
                     id: providerTab
 
                     required property int index
+
+                    function takeFocus() {
+                        tabMouse.forceActiveFocus(Qt.OtherFocusReason);
+                    }
                     property string providerKey: root.switcherTabs()[Math.min(index, root.switcherTabs().length - 1)]
                     property bool selected: root.selectedProvider === providerKey
                     property var tabProvider: root.telemetry && root.telemetry.providers ? root.telemetry.providers[providerKey] : ({
@@ -126,7 +158,7 @@ Item {
                         text: providerTab.statusTipText
                         enabledCondition: providerTab.hasStatusTip
                         triggerHovered: tabMouse.containsMouse
-                        triggerFocused: tabMouse.activeFocus
+                        triggerFocused: tabMouse.keyboardFocused
                     }
 
                     Rectangle {
@@ -245,13 +277,20 @@ Item {
                         id: tabMouse
 
                         anchors.fill: tabSurface
+                        keyNavHost: root
                         ringRadius: tabSurface.radius
+                        ringColor: root.accentColor()
+                        activateOnArrowStep: true
                         selected: providerTab.selected
                         accessibleName: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
                         accessibleDescription: providerTab.hasStatusTip && providerTab.statusTipText.length > 0
                             ? i18n("Switch to the %1 provider tab. %2", root.tabLabel(providerTab.providerKey), providerTab.statusTipText)
                             : i18n("Switch to the %1 provider tab", root.tabLabel(providerTab.providerKey))
                         Accessible.description: tabMouse.accessibleDescription
+                        onActiveFocusChanged: {
+                            if (tabMouse.activeFocus)
+                                providerDock.ensureItemVisible(providerTab);
+                        }
                         onActivated: {
                             root.costDrawerOpen = false;
                             root.providerRequested(providerTab.providerKey);
@@ -265,67 +304,73 @@ Item {
                     }
                 }
             }
-        }
 
-        Item {
-            id: addProviderButton
+            Item {
+                id: addProviderButton
 
-            visible: root.switcherShowsAddButton()
-            width: root.switcherAddButtonWidth
-            height: parent.height
+                visible: root.switcherShowsAddButton()
+                width: root.switcherAddButtonWidth
+                height: parent.height
 
-            PlainToolTip {
-                id: addProviderTip
-                parent: addProviderButton
-                delay: 350
-                text: i18n("Add provider")
-                triggerHovered: addMouse.containsMouse
-                triggerFocused: addMouse.activeFocus
-            }
+                PlainToolTip {
+                    id: addProviderTip
+                    parent: addProviderButton
+                    delay: 350
+                    text: i18n("Add provider")
+                    triggerHovered: addMouse.containsMouse
+                    triggerFocused: addMouse.keyboardFocused
+                }
 
-            Rectangle {
-                id: addSurface
+                Rectangle {
+                    id: addSurface
 
-                anchors.centerIn: parent
-                width: 34
-                height: 34
-                radius: 9
-                color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
-                border.width: 1
-                border.color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
+                    anchors.centerIn: parent
+                    width: 34
+                    height: 34
+                    radius: 9
+                    color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
+                    border.width: 1
+                    border.color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
 
-                Behavior on color {
-                    ColorAnimation {
-                        duration: 140
-                        easing.type: Easing.OutCubic
+                    Behavior on color {
+                        ColorAnimation {
+                            duration: 140
+                            easing.type: Easing.OutCubic
+                        }
+                    }
+
+                    Kirigami.Icon {
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        source: "list-add"
+                        isMask: true
+                        color: addMouse.containsMouse ? root.primaryTextColor(0.96) : root.mutedTextColor(0.76)
                     }
                 }
 
-                Kirigami.Icon {
-                    anchors.centerIn: parent
-                    width: 16
-                    height: 16
-                    source: "list-add"
-                    isMask: true
-                    color: addMouse.containsMouse ? root.primaryTextColor(0.96) : root.mutedTextColor(0.76)
-                }
-            }
+                ActivateArea {
+                    id: addMouse
 
-            ActivateArea {
-                id: addMouse
-
-                anchors.fill: addSurface
-                ringRadius: addSurface.radius
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                Accessible.role: Accessible.Button
-                Accessible.name: i18n("Add provider")
-                Accessible.description: i18n("Open Settings to show or hide provider tabs")
-                onActivated: root.toggleSettingsPopout()
-                Keys.onPressed: (event) => {
-                    if (event.key === Qt.Key_Escape && (addProviderTip.visible || addProviderTip.shouldShow)) {
-                        event.accepted = true;
-                        addProviderTip.dismiss();
+                    anchors.fill: addSurface
+                    keyNavHost: root
+                    ringRadius: addSurface.radius
+                    ringColor: root.accentColor()
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    Accessible.role: Accessible.Button
+                    Accessible.name: i18n("Add provider")
+                    Accessible.description: i18n("Open Settings to show or hide provider tabs")
+                    onActiveFocusChanged: {
+                        if (addMouse.activeFocus)
+                            providerDock.ensureItemVisible(addProviderButton);
+                    }
+                    onActivated: root.toggleSettingsPopout(addMouse.lastActivatedByKeyboard)
+                    Keys.onPressed: (event) => {
+                        if (event.key === Qt.Key_Escape && (addProviderTip.visible || addProviderTip.shouldShow)) {
+                            event.accepted = true;
+                            addProviderTip.dismiss();
+                        }
                     }
                 }
             }
@@ -356,7 +401,9 @@ Item {
         ActivateArea {
             id: leftChevronMouse
             anchors.fill: parent
+            keyNavHost: root
             ringRadius: 5
+            ringColor: root.accentColor()
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             Accessible.role: Accessible.Button
@@ -388,7 +435,9 @@ Item {
         ActivateArea {
             id: rightChevronMouse
             anchors.fill: parent
+            keyNavHost: root
             ringRadius: 5
+            ringColor: root.accentColor()
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             Accessible.role: Accessible.Button

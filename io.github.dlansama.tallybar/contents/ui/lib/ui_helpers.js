@@ -2,6 +2,61 @@
 //
 // Imported by FullRepresentation.qml (`import "lib/ui_helpers.js" as UIHelpers`).
 
+const CANONICAL_LABEL_KEYS = ["session", "weekly", "plan", "credits", "on-demand"];
+const ALL_PROVIDER_KEYS = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"];
+
+function isRemainingUsageMode(telemetry) {
+    const cfg = telemetry && telemetry.config;
+    return !!(cfg && String(cfg.usageDisplayMode || "used") === "remaining");
+}
+
+function mutedProviders(telemetry) {
+    const cfg = telemetry && telemetry.config;
+    return cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
+}
+
+function neverWorkedProviders(telemetry) {
+    const d = telemetry && telemetry.diagnostics;
+    const list = d && d.neverWorked;
+    const out = [];
+    if (list) {
+        for (let i = 0; i < list.length; ++i)
+            out.push(list[i]);
+    }
+    return out;
+}
+
+function isProviderNeverWorked(telemetry, providerKey) {
+    const d = telemetry && telemetry.diagnostics;
+    const list = d && d.neverWorked;
+    if (!list)
+        return false;
+    for (let i = 0; i < list.length; ++i) {
+        if (list[i] === providerKey)
+            return true;
+    }
+    return false;
+}
+
+// Canonical label key ("session", "weekly", "plan", "credits", "on-demand") from a limit
+// object or (labelKey, fallbackLabel) pair, or "" for brand/model labels left untranslated.
+function canonicalLabelKey(limitOrKey, fallbackLabel) {
+    let key = "";
+    let rawLabel = "";
+    if (limitOrKey && typeof limitOrKey === "object") {
+        key = String(limitOrKey.labelKey || "").trim().toLowerCase();
+        rawLabel = String(limitOrKey.label || "").trim().toLowerCase();
+    } else {
+        key = String(limitOrKey || "").trim().toLowerCase();
+        rawLabel = String(fallbackLabel || "").trim().toLowerCase();
+    }
+    if (CANONICAL_LABEL_KEYS.indexOf(key) >= 0)
+        return key;
+    if (CANONICAL_LABEL_KEYS.indexOf(rawLabel) >= 0)
+        return rawLabel;
+    return "";
+}
+
 function tabLabel(provider) {
     if (provider === "all") return "All";
     if (provider === "gemini") return "Gemini";
@@ -230,21 +285,28 @@ function anyNeedsAttention(providers, enabledKeys, mutedKeys, isBudgetOverrun, n
     return false;
 }
 
-// True when any enabled, non-muted provider that has ever worked is in a bad status.
-function anyStatusBad(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
+// Enabled, non-muted providers that have ever worked and are currently in a bad status,
+// preserving enabledKeys order.
+function badStatusProviderKeys(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
     const map = providers || {};
     const keys = enabledKeys || [];
     const muted = mutedKeys || [];
     const never = neverWorkedKeys || [];
+    const out = [];
     for (let i = 0; i < keys.length; ++i) {
         const key = keys[i];
         if (!key || muted.indexOf(key) >= 0 || never.indexOf(key) >= 0)
             continue;
         const p = map[key];
         if (p && statusIsBad(String(p.status || "")))
-            return true;
+            out.push(key);
     }
-    return false;
+    return out;
+}
+
+// True when any enabled, non-muted provider that has ever worked is in a bad status.
+function anyStatusBad(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
+    return badStatusProviderKeys(providers, enabledKeys, mutedKeys, neverWorkedKeys).length > 0;
 }
 
 // Escape text for a desktop-notification BODY. The freedesktop Notifications spec treats
@@ -300,6 +362,17 @@ function compactUsd(value) {
     return "$" + v.toFixed(2);
 }
 
+function formatLocaleUsd(value, decimals, locale) {
+    const n = Number(value || 0);
+    const amount = isFinite(n) ? Math.max(0, n) : 0;
+    const d = (decimals === undefined || decimals === null) ? 2 : Math.max(0, Math.floor(Number(decimals) || 0));
+    if (locale && typeof locale === "object")
+        return "$" + amount.toLocaleString(locale, "f", d);
+    if (typeof locale === "string" && locale.length > 0)
+        return "$" + amount.toLocaleString(locale, { "minimumFractionDigits": d, "maximumFractionDigits": d });
+    return "$" + amount.toFixed(d);
+}
+
 // A percent the UI rounds itself: never "100" for a value below 100 (99.6 reads 99, as in the
 // backend's text), so a bar that is not full never claims it is. No upper clamp, so a budget
 // percent over 100 stays as it is.
@@ -327,6 +400,32 @@ function displayQuotaPercent(usedValue, showRemaining) {
     if (used > 0 && rounded >= 100)
         return 99;
     return rounded;
+}
+
+// Exact parity with accounting/limits.py:_format_percent_text: tenths for (0, 10)
+// with "<0.1" floor and never rounding values < 100 up to 100.
+function formatQuotaPercent(usedValue, showRemaining) {
+    const n = Number(usedValue);
+    const pct = isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
+    let val = pct;
+    if (showRemaining) {
+        val = Math.round((100 - pct) * 1e6) / 1e6;
+        if (pct < 100 && val === 0)
+            val = 100 - pct;
+    }
+    val = Math.max(0, Math.min(100, val));
+    if (val > 0 && val < 10) {
+        const tenths = Math.floor(val * 10 + 0.5);
+        if (tenths < 100) {
+            if (tenths === 0)
+                return "<0.1";
+            if (tenths % 10 === 0)
+                return String(tenths / 10);
+            return (tenths / 10).toFixed(1);
+        }
+    }
+    const whole = val < 100 ? Math.min(99, Math.floor(val + 0.5)) : 100;
+    return String(whole);
 }
 
 // Epoch ms of an ISO-8601 timestamp, NaN when unparseable. A string without an offset is UTC,
@@ -405,6 +504,34 @@ function resetParts(limit, nowMs) {
     if (hours > 0)
         return { "kind": "hm", "days": 0, "hours": hours, "minutes": minutes, "text": "" };
     return { "kind": "m", "days": 0, "hours": 0, "minutes": minutes, "text": "" };
+}
+
+// Localized reset countdown text using resetParts(limit, nowMs).
+// Parameter is named `i18n` so `make pot` (xgettext) extracts all reset strings here.
+function formatResetText(limit, nowMs, i18n) {
+    if (typeof i18n !== "function") {
+        i18n = function(template) {
+            let out = String(template || "");
+            for (let i = 1; i < arguments.length; ++i)
+                out = out.split("%" + i).join(String(arguments[i]));
+            return out;
+        };
+    }
+    if (limit && String(limit.resetKey || "") === "monthly-credit-pool")
+        return i18n("Monthly credit pool");
+    const ts = (nowMs === undefined || nowMs === null) ? Date.now() : nowMs;
+    const p = resetParts(limit, ts);
+    if (p.kind === "due")
+        return i18n("Reset due");
+    if (p.kind === "dh")
+        return i18n("Resets in %1d %2h", p.days, p.hours);
+    if (p.kind === "hm")
+        return i18n("Resets in %1h %2m", p.hours, p.minutes);
+    if (p.kind === "m")
+        return i18n("Resets in %1m", p.minutes);
+    if (p.kind === "raw" && p.text.trim() === "Monthly credit pool")
+        return i18n("Monthly credit pool");
+    return p.text;
 }
 
 // Structured short duration parts matching parsers.short_duration for QML i18n() formatting.
@@ -702,10 +829,14 @@ function allAiTotals(providers, enabledProviders, mutedProviders, budget, accent
         any = true;
         const p30 = Number(c.cost30d || 0);
         let pMtd = 0;
-        const buckets = c.monthlyTokenUsage || [];
-        for (let i = 0; i < buckets.length; ++i) {
-            if (buckets[i] && buckets[i].inMonth)
-                pMtd += Number(buckets[i].cost || 0);
+        if (typeof c.costMonthToDate === "number" && isFinite(c.costMonthToDate)) {
+            pMtd = c.costMonthToDate;
+        } else {
+            const buckets = c.monthlyTokenUsage || [];
+            for (let i = 0; i < buckets.length; ++i) {
+                if (buckets[i] && buckets[i].inMonth)
+                    pMtd += Number(buckets[i].cost || 0);
+            }
         }
         m30 += p30;
         mtd += pMtd;
@@ -767,8 +898,88 @@ function allAiProjectedMonthCost(mtd, nowDate) {
     return val / dayOfMonth * daysInMonth;
 }
 
+// Step an ISO date ("YYYY-MM-DD") by `delta` periods in day, week, or month mode.
+// Month steps anchor to day 1 so stepping from Jan 31 never skips February.
+function stepPeriodDate(baseIso, mode, delta) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(baseIso || ""));
+    if (!m)
+        return "";
+    const step = Number(delta || 0);
+    const y = Number(m[1]);
+    const mo = Number(m[2]) - 1;
+    const d = Number(m[3]);
+    let target;
+    if (mode === "month")
+        target = new Date(y, mo + step, 1);
+    else if (mode === "week")
+        target = new Date(y, mo, d + step * 7);
+    else
+        target = new Date(y, mo, d + step);
+    const pad = function(n) { return n < 10 ? "0" + n : String(n); };
+    return target.getFullYear() + "-" + pad(target.getMonth() + 1) + "-" + pad(target.getDate());
+}
+
+// True when `targetIso` is empty or represents the current (or a future) period relative
+// to `todayIso` in the given mode.
+function isPeriodCurrent(targetIso, todayIso, mode) {
+    const t = String(targetIso || "").slice(0, 10);
+    const today = String(todayIso || "").slice(0, 10);
+    if (t.length === 0 || today.length === 0)
+        return true;
+    if (mode === "month")
+        return t.slice(0, 7) >= today.slice(0, 7);
+    return t >= today;
+}
+
+function csvEscapeField(value) {
+    const s = String(value === undefined || value === null ? "" : value);
+    if (s.indexOf(",") >= 0 || s.indexOf("\"") >= 0 || s.indexOf("\n") >= 0 || s.indexOf("\r") >= 0)
+        return "\"" + s.replace(/\"/g, "\"\"") + "\"";
+    return s;
+}
+
+// Serialize the displayed CostPopout period buckets as RFC 4180 CSV with header
+// `date,provider,tokens,cost_usd`.
+function formatPeriodCsv(providerKey, mode, buckets, dateIso) {
+    const prov = String(providerKey || "");
+    const list = buckets || [];
+    const lines = ["date,provider,tokens,cost_usd"];
+    const dayPrefix = String(dateIso || "").slice(0, 10);
+    const pad = function(n) { return n < 10 ? "0" + n : String(n); };
+    for (let i = 0; i < list.length; ++i) {
+        const b = list[i];
+        if (!b)
+            continue;
+        if (mode === "month" && b.inMonth !== true)
+            continue;
+        let dateVal = "";
+        if (mode === "day") {
+            const h = Math.max(0, Math.min(23, Number(b.hour || 0)));
+            dateVal = (dayPrefix.length === 10 ? dayPrefix + "T" : "") + pad(h) + ":00";
+        } else {
+            dateVal = String(b.date || "");
+        }
+        const tokens = Math.round(Number(b.tokens || 0));
+        const cost = Number(b.cost || 0);
+        const costText = isFinite(cost) ? cost.toFixed(6) : "0.000000";
+        lines.push([
+            csvEscapeField(dateVal),
+            csvEscapeField(prov),
+            String(isFinite(tokens) ? tokens : 0),
+            costText
+        ].join(","));
+    }
+    return lines.join("\r\n") + "\r\n";
+}
+
 if (typeof module !== 'undefined') {
     module.exports = {
+        ALL_PROVIDER_KEYS: ALL_PROVIDER_KEYS,
+        isRemainingUsageMode: isRemainingUsageMode,
+        mutedProviders: mutedProviders,
+        neverWorkedProviders: neverWorkedProviders,
+        isProviderNeverWorked: isProviderNeverWorked,
+        canonicalLabelKey: canonicalLabelKey,
         tabLabel: tabLabel,
         providerShortLabel: providerShortLabel,
         providerLoginSite: providerLoginSite,
@@ -783,16 +994,20 @@ if (typeof module !== 'undefined') {
         providerWorstPercent: providerWorstPercent,
         highestPressureProviderKey: highestPressureProviderKey,
         anyNeedsAttention: anyNeedsAttention,
+        badStatusProviderKeys: badStatusProviderKeys,
         anyStatusBad: anyStatusBad,
         escapeNotificationMarkup: escapeNotificationMarkup,
         normalizedCostLine: normalizedCostLine,
         costLineValue: costLineValue,
         compactUsd: compactUsd,
+        formatLocaleUsd: formatLocaleUsd,
         displayPercent: displayPercent,
         displayQuotaPercent: displayQuotaPercent,
+        formatQuotaPercent: formatQuotaPercent,
         parseIsoMs: parseIsoMs,
         relativeReset: relativeReset,
         resetParts: resetParts,
+        formatResetText: formatResetText,
         durationParts: durationParts,
         resetText: resetText,
         staleAsOfMs: staleAsOfMs,
@@ -813,6 +1028,10 @@ if (typeof module !== 'undefined') {
         providerInBudgetScope: providerInBudgetScope,
         allAiTotals: allAiTotals,
         allAiBudgetStatus: allAiBudgetStatus,
-        allAiProjectedMonthCost: allAiProjectedMonthCost
+        allAiProjectedMonthCost: allAiProjectedMonthCost,
+        stepPeriodDate: stepPeriodDate,
+        isPeriodCurrent: isPeriodCurrent,
+        csvEscapeField: csvEscapeField,
+        formatPeriodCsv: formatPeriodCsv
     };
 }

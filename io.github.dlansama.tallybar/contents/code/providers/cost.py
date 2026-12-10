@@ -1360,6 +1360,12 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
     # "Last 7 days" = the daily buckets summed, so it matches the Week graph's bars exactly.
     week_tok = sum(b["tokens"] for b in daily.values())
     week_cost = sum(b["cost"] for b in daily.values())
+    monthly_usage = monthly_token_usage(monthly_buckets)
+    month_to_date_cost = sum(
+        float(b.get("cost", 0.0))
+        for b in monthly_usage
+        if isinstance(b, dict) and b.get("inMonth")
+    )
     burn_rate = week_cost / trailing_week_days(current)  # trailing-7-day average $/day (unbiased)
     result = {
         "title": "Cost (if pay-per-use)",
@@ -1368,13 +1374,14 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
         "last30Days": f"Last 30 days: {exact_usd(month_cost)} · {compact_token_count(month_tok)} tok",
         "source": "antigravity-token-ledger",
         "weeklyTokenUsage": weekly_token_usage(daily),
-        "monthlyTokenUsage": monthly_token_usage(monthly_buckets),
+        "monthlyTokenUsage": monthly_usage,
         "hourlyTokenUsage": hourly_token_usage(hourly),
         # Raw numeric fields (mirror accounting.token_summary) for the panel display
         # modes, burn-rate line, and `--cost` export.
         "costToday": round(today_cost, 6),
         "cost7d": round(week_cost, 6),
         "cost30d": round(month_cost, 6),
+        "costMonthToDate": round(month_to_date_cost, 6),
         "tokensToday": int(today_tok),
         "tokens7d": int(week_tok),
         "tokens30d": int(month_tok),
@@ -1397,6 +1404,9 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
 # Monthly cost-rollup archive
 # ---------------------------------------------------------------------------
 
+COST_ARCHIVE_VERSION = 2
+
+
 def _load_cost_archive() -> dict[str, Any]:
     """Load the append-only cost archive, recovering from ``.bak`` on failure and
     quarantining a corrupt main as ``.corrupt`` — the same never-load-into-empty discipline
@@ -1404,7 +1414,7 @@ def _load_cost_archive() -> dict[str, Any]:
     return load_json_with_backup(
         COST_ARCHIVE_PATH,
         lambda data: isinstance(data, dict) and isinstance(data.get("months"), dict),
-        {"version": 1, "months": {}},
+        {"version": COST_ARCHIVE_VERSION, "months": {}},
     )
 
 
@@ -1413,24 +1423,78 @@ def _save_cost_archive(archive: dict[str, Any]) -> None:
     save_json_with_backup(COST_ARCHIVE_PATH, archive)
 
 
+def _clean_model_rows(rows: Any, limit: int = 4) -> list[dict[str, Any]]:
+    """Normalize a list of ``{model, cost, tokens}`` dicts for compact archive storage."""
+    if not isinstance(rows, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("model") or "").strip()
+        if not name:
+            continue
+        try:
+            m_cost = float(item.get("cost") or 0.0)
+        except (TypeError, ValueError):
+            m_cost = 0.0
+        try:
+            m_tokens = int(item.get("tokens") or 0)
+        except (TypeError, ValueError):
+            m_tokens = 0
+        if m_cost > 0.0 or m_tokens > 0:
+            out.append({"model": name, "cost": round(m_cost, 6), "tokens": m_tokens})
+    out.sort(key=lambda r: (r["cost"], r["tokens"]), reverse=True)
+    return out[:limit]
+
+
 def _summary_month_totals(summary: Any) -> dict[str, Any] | None:
-    """Sum a provider cost summary's in-month buckets to ``{cost, tokens}``; ``None`` when
-    the provider has no summary this run (so it isn't recorded as a zero)."""
+    """Sum a provider cost summary's in-month buckets to ``{cost, tokens}`` plus frozen
+    per-day totals (``days``) and top models (``models``); ``None`` when the provider has
+    no summary this run (so it isn't recorded as a zero)."""
     if not isinstance(summary, dict):
         return None
     cost = 0.0
     tokens = 0
+    days: dict[str, dict[str, Any]] = {}
+    month_models: dict[str, dict[str, Any]] = {}
     for b in summary.get("monthlyTokenUsage") or []:
-        if isinstance(b, dict) and b.get("inMonth"):
-            try:
-                cost += float(b.get("cost") or 0.0)
-            except (TypeError, ValueError):
-                pass
-            try:
-                tokens += int(b.get("tokens") or 0)
-            except (TypeError, ValueError):
-                pass
-    return {"cost": round(cost, 6), "tokens": int(tokens)}
+        if not (isinstance(b, dict) and b.get("inMonth")):
+            continue
+        try:
+            b_cost = float(b.get("cost") or 0.0)
+        except (TypeError, ValueError):
+            b_cost = 0.0
+        try:
+            b_tokens = int(b.get("tokens") or 0)
+        except (TypeError, ValueError):
+            b_tokens = 0
+        cost += b_cost
+        tokens += b_tokens
+        day_models = _clean_model_rows(b.get("models"), limit=4)
+        for m in day_models:
+            slot = month_models.get(m["model"])
+            if slot is None:
+                month_models[m["model"]] = {"cost": m["cost"], "tokens": m["tokens"]}
+            else:
+                slot["cost"] += m["cost"]
+                slot["tokens"] += m["tokens"]
+        day_iso = b.get("date")
+        if isinstance(day_iso, str) and len(day_iso) == 10 and (b_cost > 0.0 or b_tokens > 0):
+            day_entry: dict[str, Any] = {"cost": round(b_cost, 6), "tokens": int(b_tokens)}
+            if day_models:
+                day_entry["models"] = day_models
+            days[day_iso] = day_entry
+
+    entry: dict[str, Any] = {"cost": round(cost, 6), "tokens": int(tokens)}
+    if days:
+        entry["days"] = days
+    top_models = model_breakdown_rows(month_models, limit=6) if month_models else _clean_model_rows(
+        summary.get("modelBreakdown"), limit=6
+    )
+    if top_models:
+        entry["models"] = top_models
+    return entry
 
 
 def update_cost_archive(summaries: dict[str, Any] | None,
@@ -1484,8 +1548,9 @@ def update_cost_archive(summaries: dict[str, Any] | None,
         # thereafter for that month (a mid-month install never becomes "complete").
         if not months or (isinstance(existing, dict) and existing.get("partial")):
             target["partial"] = True
-        if existing == target:
+        if existing == target and archive.get("version") == COST_ARCHIVE_VERSION:
             return
+        archive["version"] = COST_ARCHIVE_VERSION
         months[month_key] = target
         _save_cost_archive(archive)
     finally:
