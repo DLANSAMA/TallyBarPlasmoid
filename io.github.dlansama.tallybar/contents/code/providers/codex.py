@@ -75,12 +75,23 @@ OPENAI_ACCOUNT_CHECK_URL = "https://chatgpt.com/backend-api/accounts/check/v4-20
 async def run_openai_cookie_api(
     cookies: list[BrowserCookie],
     timeout: float,
+    pinned_store: tuple[str, str] | None = None,
     preferred_profile: str | None = None,
 ) -> dict[str, Any]:
     domains = OPENAI_COOKIE_DOMAINS
-    if not has_session_cookies(cookies, domains, preferred_profile=preferred_profile):
+    if not has_session_cookies(
+        cookies,
+        domains,
+        pinned_store=pinned_store,
+        preferred_profile=preferred_profile,
+    ):
         return missing_cookie_provider("Codex", "browser")
-    jar = cookiejar_for_domains(cookies, domains, preferred_profile=preferred_profile)
+    jar = cookiejar_for_domains(
+        cookies,
+        domains,
+        pinned_store=pinned_store,
+        preferred_profile=preferred_profile,
+    )
     try:
         status, data = await http_json_async(
             OPENAI_ACCOUNT_CHECK_URL,
@@ -137,7 +148,7 @@ class JsonRpcChild:
         self.stderr_task = asyncio.create_task(self._read_stderr())
 
     @classmethod
-    async def start(cls, executable: str, arguments: list[str]) -> "JsonRpcChild":
+    async def start(cls, executable: str, arguments: list[str]) -> JsonRpcChild:
         process = await asyncio.create_subprocess_exec(
             executable,
             *arguments,

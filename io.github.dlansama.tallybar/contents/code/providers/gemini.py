@@ -270,6 +270,7 @@ def _run_batchexecute_provider(
     build_ok_fn: Callable[[dict[str, Any], Any], dict[str, Any]],
     signin_fallback_url: str | None = None,
     plain_messages: dict[str, str] | None = None,
+    pinned_store: tuple[str, str] | None = None,
     preferred_profile: str | None = None,
     primary_domains: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
@@ -277,6 +278,7 @@ def _run_batchexecute_provider(
     if not has_session_cookies(
         cookies,
         domains,
+        pinned_store=pinned_store,
         preferred_profile=preferred_profile,
         primary_domains=primary_domains,
     ):
@@ -285,6 +287,7 @@ def _run_batchexecute_provider(
     jar = cookiejar_for_domains(
         cookies,
         domains,
+        pinned_store=pinned_store,
         preferred_profile=preferred_profile,
         primary_domains=primary_domains,
     )
@@ -376,8 +379,16 @@ def _run_batchexecute_provider(
 def run_gemini_web(
     cookies: list[BrowserCookie],
     timeout: float,
+    pinned_store: tuple[str, str] | str | None = None,
+    *,
     preferred_profile: str | None = None,
 ) -> dict[str, Any]:
+    actual_pinned: tuple[str, str] | None = None
+    actual_preferred: str | None = preferred_profile
+    if isinstance(pinned_store, str):
+        actual_preferred = pinned_store
+    else:
+        actual_pinned = pinned_store
     # gemini.google.com never returns the tier; apply_cost_summaries propagates it.
     # → tests/test_providers.py::test_gemini_web_result_never_carries_a_tier
     return _run_batchexecute_provider(
@@ -391,7 +402,8 @@ def run_gemini_web(
             "limits": [],
         },
         domains=GEMINI_DOMAINS,
-        preferred_profile=preferred_profile,
+        pinned_store=actual_pinned,
+        preferred_profile=actual_preferred,
         primary_domains=GEMINI_PRIMARY_DOMAINS,
         page_url=GEMINI_USAGE_URL,
         rpc_id=GEMINI_USAGE_INFO_RPC,
@@ -503,6 +515,8 @@ def google_one_credit_fresh(prev: Any) -> dict[str, Any] | None:
 def run_google_one_credits(
     cookies: list[BrowserCookie],
     timeout: float,
+    pinned_store: tuple[str, str] | str | None = None,
+    *,
     preferred_profile: str | None = None,
 ) -> dict[str, Any]:
     """Fetch the Google One AI credit balance via the DrWK4 batchexecute RPC.
@@ -511,6 +525,12 @@ def run_google_one_credits(
     real Ultra/Pro AI credit pool, used to replace the misleading Code Assist
     "Pro" prompt/flow figures in the Antigravity section.
     """
+    actual_pinned: tuple[str, str] | None = None
+    actual_preferred: str | None = preferred_profile
+    if isinstance(pinned_store, str):
+        actual_preferred = pinned_store
+    else:
+        actual_pinned = pinned_store
     return _run_batchexecute_provider(
         cookies,
         timeout,
@@ -521,7 +541,8 @@ def run_google_one_credits(
             "creditBalance": None,
         },
         domains=GOOGLE_ONE_DOMAINS,
-        preferred_profile=preferred_profile,
+        pinned_store=actual_pinned,
+        preferred_profile=actual_preferred,
         primary_domains=GOOGLE_ONE_PRIMARY_DOMAINS,
         page_url=GOOGLE_ONE_ACTIVITY_URL,
         rpc_id=GOOGLE_ONE_CREDITS_RPC,

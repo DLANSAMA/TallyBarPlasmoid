@@ -424,12 +424,23 @@ async def run_claude_api(
     cookies: list[BrowserCookie],
     timeout: float,
     prev: dict[str, Any] | None = None,
+    pinned_store: tuple[str, str] | None = None,
     preferred_profile: str | None = None,
 ) -> dict[str, Any]:
     domains = CLAUDE_DOMAINS
-    if not has_session_cookies(cookies, domains, preferred_profile=preferred_profile):
+    if not has_session_cookies(
+        cookies,
+        domains,
+        pinned_store=pinned_store,
+        preferred_profile=preferred_profile,
+    ):
         return missing_cookie_provider("Claude")
-    jar = cookiejar_for_domains(cookies, domains, preferred_profile=preferred_profile)
+    jar = cookiejar_for_domains(
+        cookies,
+        domains,
+        pinned_store=pinned_store,
+        preferred_profile=preferred_profile,
+    )
     # Zero-network fallback tier from the local OAuth creds file (read once). Stamped
     # onto the base result so EVERY degraded/early return (timeout, api-error,
     # unauthorized, api-empty) still shows a tier; the /organizations API result
