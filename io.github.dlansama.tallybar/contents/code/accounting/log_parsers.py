@@ -18,6 +18,10 @@ from .formatting import parse_timestamp
 from .pricing import (
     DEFAULT_MODEL_FOR_PROVIDER,
     UsageSplit,
+    _ResolvedRates,
+    _resolve_rates,
+    _split_from_lanes,
+    _usage_counts,
     has_catalog_price,
     slim_usage,
     slim_usage_if_nonzero,
@@ -367,10 +371,11 @@ def _bucket_for_hi(hi: int | None) -> str:
 
 
 def _valid_index_row(row: Any) -> bool:
-    return (isinstance(row, list) and len(row) == 4
+    return (isinstance(row, list) and len(row) in (4, 5)
             and isinstance(row[0], str) and bool(_BUCKET_RE.match(row[0]))
             and type(row[1]) is int and type(row[2]) is int
-            and (row[3] is None or type(row[3]) is int))
+            and (row[3] is None or type(row[3]) is int)
+            and (len(row) == 4 or row[4] is None or type(row[4]) is int))
 
 
 def _estimate_hot_bytes(hot: dict[str, dict[str, Any]]) -> int:
@@ -398,8 +403,9 @@ class _ClaudeLogStore:
     entries ``{mtime, size, off, fp, s}``, partitioned by the UTC calendar month of
     ``s["hi"]``.
     ``claude_logs.idx.json`` (metadata index): maps each cold file path key to
-    ``[bucket, mtime, size, hi]`` so unchanged out-of-window transcripts are skipped
-    without opening their monthly shard.
+    ``[bucket, mtime, size, hi, lo]`` (4-element rows without ``lo`` are accepted and
+    self-heal) so unchanged out-of-window transcripts are skipped without opening their
+    monthly shard.
     ``claude_logs.hot.json``: the entries that changed since the shards were last
     written — a whole entry for a new or reparsed file, or, for a file that only grew, a
     DELTA: the state of the bytes appended since its cold entry, tagged with that entry's
@@ -493,7 +499,8 @@ class _ClaudeLogStore:
                 shard = self._load_bucket(bucket)
                 self.index_dirty = True
                 for key, entry in shard.items():
-                    self.index[key] = [bucket, entry["mtime"], entry["size"], entry["s"]["hi"]]
+                    self.index[key] = [bucket, entry["mtime"], entry["size"],
+                                       entry["s"]["hi"], entry["s"]["lo"]]
         for index in range(_CLAUDE_SHARDS):
             old_path = self._path(f"s{index:02d}")
             if not old_path.exists():
@@ -508,7 +515,8 @@ class _ClaudeLogStore:
                 shard = self._load_bucket(bucket)
                 shard[key] = entry
                 self.migrated_buckets.add(bucket)
-                self.index[key] = [bucket, entry["mtime"], entry["size"], entry["s"]["hi"]]
+                self.index[key] = [bucket, entry["mtime"], entry["size"],
+                                   entry["s"]["hi"], entry["s"]["lo"]]
 
     def load(self) -> None:
         """Load only ``claude_logs.hot.json`` and ``claude_logs.idx.json`` upfront.
@@ -561,6 +569,42 @@ class _ClaudeLogStore:
             return (idx_row[1], idx_row[2], idx_row[3])
         return None
 
+    def peek_bounds(self, key: str) -> tuple[int | None, int | None] | None:
+        """Lightweight ``(lo, hi)`` epoch bounds for ``key`` without opening any monthly shard.
+        Returns ``lo=None`` when a cold 4-element index row lacks ``lo`` so callers never
+        falsely prune by an upper window bound."""
+        hot_entry = self.hot_raw.get(key)
+        if hot_entry is not None:
+            delta_lo = hot_entry["s"]["lo"]
+            delta_hi = hot_entry["s"]["hi"]
+            if "base" not in hot_entry:
+                return (delta_lo, delta_hi)
+            idx_row = self.index.get(key)
+            if idx_row is None:
+                return None
+            cold_hi = idx_row[3]
+            if cold_hi is None:
+                hi = delta_hi
+            elif delta_hi is None:
+                hi = cold_hi
+            else:
+                hi = max(cold_hi, delta_hi)
+            if len(idx_row) < 5:
+                lo = delta_lo if cold_hi is None else None
+            else:
+                cold_lo = idx_row[4]
+                if cold_lo is None:
+                    lo = delta_lo
+                elif delta_lo is None:
+                    lo = cold_lo
+                else:
+                    lo = min(cold_lo, delta_lo)
+            return (lo, hi)
+        idx_row = self.index.get(key)
+        if idx_row is not None:
+            return (idx_row[4] if len(idx_row) >= 5 else None, idx_row[3])
+        return None
+
     def _cold_entry(self, key: str) -> dict[str, Any] | None:
         row = self.index.get(key)
         if row is None:
@@ -572,7 +616,7 @@ class _ClaudeLogStore:
             del self.index[key]
             self.index_dirty = True
             return None
-        expected = [bucket, cold["mtime"], cold["size"], cold["s"]["hi"]]
+        expected = [bucket, cold["mtime"], cold["size"], cold["s"]["hi"], cold["s"]["lo"]]
         if row != expected:
             self.index[key] = expected
             self.index_dirty = True
@@ -684,7 +728,7 @@ class _ClaudeLogStore:
                                       "s": folded["s"]}
                     dirty.add(new_bucket)
                     self.index[key] = [new_bucket, folded["mtime"], folded["size"],
-                                       folded["s"]["hi"]]
+                                       folded["s"]["hi"], folded["s"]["lo"]]
                     index_dirty = True
                 body = self._dump({})
         try:
@@ -1389,6 +1433,130 @@ class _SummaryAccumulator:
         return _with_unpriced(summary, self.model_costs if unpriced_models is None else unpriced_models)
 
 
+def _accumulate_claude_records(
+    acc: _SummaryAccumulator,
+    records: Any,
+) -> None:
+    """Price and accumulate deduplicated Claude records ``(usage, model, t, _out)``.
+
+    Resolves per-MTok model rates once per distinct ``(model, day_key)`` pair for this
+    refresh, classifies each request's (and advisor sub-inference's) prompt tier
+    individually, and sums integer token lanes per bucket-and-rate group before pricing
+    and calling ``acc.add_split``."""
+    # Local day and hour per epoch MINUTE: every zone's offset is a whole number of
+    # minutes, so all seconds of a minute share them.
+    local_slots: dict[int, tuple[str, int, bool, int]] = {}
+    rate_cache: dict[tuple[Any, str], _ResolvedRates] = {}
+    groups: dict[tuple[str, bool, int, Any, bool, bool], list[int]] = {}
+
+    def _accum_part(
+        part_usage: Any,
+        part_model: Any,
+        day_key: str,
+        hour: int,
+        in_30d: bool,
+        is_today: bool,
+        hour_key: int,
+    ) -> None:
+        if not isinstance(part_usage, dict):
+            split = usage_split(part_usage, part_model, day_key)
+            acc.add_split(split, part_model, day_key, hour, in_30d=in_30d, is_today=is_today)
+            return
+        n = _usage_counts(part_usage)
+        typed_total = (
+            n.uncached_input + n.tool + n.output
+            + n.cache_read_separate + n.cached_within_input
+            + n.cache_create_tokens
+        )
+        if n.explicit_total is not None:
+            unsplit = n.explicit_total - typed_total
+            if unsplit < 0:
+                split = usage_split(part_usage, part_model, day_key)
+                acc.add_split(split, part_model, day_key, hour, in_30d=in_30d, is_today=is_today)
+                return
+        else:
+            unsplit = 0
+        rate_key = (part_model, day_key)
+        rates = rate_cache.get(rate_key)
+        if rates is None:
+            rates = rate_cache[rate_key] = _resolve_rates(part_model, day_key)
+        prompt = n.input + n.tool + n.cache_create + n.cache_read_separate
+        is_long = bool(rates.threshold and prompt > rates.threshold)
+        is_fast = n.fast and rates.is_claude
+        group_key = (day_key, in_30d, hour_key, part_model, is_long, is_fast)
+        lanes = groups.get(group_key)
+        if lanes is None:
+            groups[group_key] = [
+                n.uncached_input,
+                n.output,
+                n.tool,
+                n.cache_create_1h,
+                n.cache_create - n.cache_create_1h,
+                n.cache_read_separate,
+                n.cached_within_input,
+                n.cache_create_tokens,
+                unsplit,
+            ]
+        else:
+            lanes[0] += n.uncached_input
+            lanes[1] += n.output
+            lanes[2] += n.tool
+            lanes[3] += n.cache_create_1h
+            lanes[4] += n.cache_create - n.cache_create_1h
+            lanes[5] += n.cache_read_separate
+            lanes[6] += n.cached_within_input
+            lanes[7] += n.cache_create_tokens
+            lanes[8] += unsplit
+
+    for usage, model, t, _out in records:
+        minute = t // 60
+        slot = local_slots.get(minute)
+        if slot is None:
+            local = dt.datetime.fromtimestamp(minute * 60)
+            is_today = local.date() == acc.today
+            slot = local_slots[minute] = (
+                local.date().isoformat(),
+                local.hour,
+                is_today,
+                local.hour if is_today else -1,
+            )
+        day_key, hour, is_today, hour_key = slot
+        in_30d = t >= acc.month_window_start
+        # The request itself, then each advisor sub-inference it carried: every part is
+        # one inference, priced alone (its own prompt picks its own tier) under its own
+        # model. → tests/test_claude_advisor.py
+        _accum_part(usage, model, day_key, hour, in_30d, is_today, hour_key)
+        if type(usage) is dict and "advisor" in usage:
+            for part_usage, part_model in _advisor_parts(usage, model):
+                _accum_part(part_usage, part_model, day_key, hour, in_30d, is_today, hour_key)
+
+    for (day_key, in_30d, hour_key, part_model, is_long, is_fast), lanes in groups.items():
+        rates = rate_cache[(part_model, day_key)]
+        split = _split_from_lanes(
+            rates,
+            is_long=is_long,
+            is_fast=is_fast,
+            uncached_input=lanes[0],
+            output=lanes[1],
+            tool=lanes[2],
+            cache_create_1h=lanes[3],
+            cache_create_5m=lanes[4],
+            cache_read_separate=lanes[5],
+            cached_within_input=lanes[6],
+            cache_create_tokens=lanes[7],
+            unsplit_tokens=lanes[8],
+        )
+        is_today = hour_key >= 0
+        acc.add_split(
+            split,
+            part_model,
+            day_key,
+            hour_key if is_today else 0,
+            in_30d=in_30d,
+            is_today=is_today,
+        )
+
+
 def local_claude_token_summary(
     projects_dir: Path | None = None,
     now: dt.datetime | None = None,
@@ -1450,26 +1618,7 @@ def local_claude_token_summary(
         entry[0] = {**entry[0], "output_tokens": estimate}
         entry[3] = estimate
 
-    # Local day and hour per epoch MINUTE: every zone's offset is a whole number of
-    # minutes, so all seconds of a minute share them.
-    local_slots: dict[int, tuple[str, int, bool]] = {}
-    for usage, model, t, _out in (*best.values(), *keyless):
-        slot = local_slots.get(t // 60)
-        if slot is None:
-            local = dt.datetime.fromtimestamp(t // 60 * 60)
-            slot = local_slots[t // 60] = (local.date().isoformat(), local.hour,
-                                           local.date() == acc.today)
-        day_key, hour, is_today = slot
-        # The request itself, then each advisor sub-inference it carried: every part is
-        # one inference, priced alone (its own prompt picks its own tier) under its own
-        # model. → tests/test_claude_advisor.py
-        parts = [(usage, model)]
-        if type(usage) is dict and "advisor" in usage:
-            parts += _advisor_parts(usage, model)
-        in_30d = t >= acc.month_window_start
-        for part_usage, part_model in parts:
-            split = usage_split(part_usage, part_model, day_key)
-            acc.add_split(split, part_model, day_key, hour, in_30d=in_30d, is_today=is_today)
+    _accumulate_claude_records(acc, (*best.values(), *keyless))
 
     return acc.build("local-claude-logs", estimated_output_tokens=estimated_output)
 

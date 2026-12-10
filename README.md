@@ -319,6 +319,8 @@ with them:
 | `status.claude.com` | Claude service status feed (no credentials sent) |
 | `status.openai.com` | OpenAI / Codex service status feed (no credentials sent) |
 | `www.google.com` | Google Workspace / Gemini service status feed (no credentials sent) |
+| `www.githubstatus.com` | GitHub / Copilot service status feed (no credentials sent) |
+| `status.cursor.com` | Cursor service status feed (no credentials sent) |
 
 A request that carries cookies follows a redirect only to another HTTPS address, so a
 signed-out Google page can lead to `accounts.google.com`. The `codex` CLI and the

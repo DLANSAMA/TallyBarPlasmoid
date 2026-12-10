@@ -1250,6 +1250,7 @@ def cost_export(
     date_from: dt.date | None = None,
     date_to: dt.date | None = None,
     granularity: str = "day",
+    live_summaries_authoritative: bool = False,
 ) -> dict[str, Any]:
     """Project a snapshot down to a clean per-provider cost/token summary for the
     `--cost` flag — a stable, script-friendly contract (ccusage-style) carrying only
@@ -1275,16 +1276,6 @@ def cost_export(
         "burnRatePerDay": round(total_burn, 6),
         "projectedMonthlyCost": round(total_burn * 30.0, 6),
     }
-    if date_from is not None or date_to is not None:
-        _load_lazy_symbol("collect_cost_history_rows")
-        target_providers = [provider] if provider is not None else list(PROVIDER_ORDER)
-        out["history"] = collect_cost_history_rows(
-            target_providers,
-            date_from=date_from,
-            date_to=date_to,
-            granularity=granularity,
-            live_summaries=live_summaries,
-        )
     # Surface a degraded run: if the (slow) trajectory cost scan timed out, no provider
     # carries a costSummary, so {providers:{}, totals: all-zero} would be byte-identical to
     # a legitimate no-spend result. Flag it so a script reading --cost can tell a timed-out
@@ -1296,6 +1287,17 @@ def cost_export(
                 out["degraded"] = True
                 out["degradedReason"] = reason
                 break
+    if date_from is not None or date_to is not None:
+        _load_lazy_symbol("collect_cost_history_rows")
+        target_providers = [provider] if provider is not None else list(PROVIDER_ORDER)
+        out["history"] = collect_cost_history_rows(
+            target_providers,
+            date_from=date_from,
+            date_to=date_to,
+            granularity=granularity,
+            live_summaries=live_summaries,
+            live_summaries_authoritative=bool(live_summaries_authoritative and not out.get("degraded")),
+        )
     return out
 
 
@@ -2733,6 +2735,7 @@ def main() -> int:
             date_from=date_from,
             date_to=date_to,
             granularity=args.granularity,
+            live_summaries_authoritative=not fatal,
         )
         print(_dump_json(export, args.pretty))
         # Non-zero when the scan was degraded or the fatal fallback fired.
