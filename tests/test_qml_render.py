@@ -1679,3 +1679,59 @@ def test_settings_option_chips_quota_display_and_custom_budget_a11y():
     assert re.search(r"accessibleDescription\s*:\s*i18n\(", custom)
 
 
+def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
+    """addProviderButton sits inside tabRow, chevrons occupy 24px gutters with tooltips, and focus reveals items."""
+    tab_bar = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+
+    # addProviderButton must be positioned inside tabRow (never orphaned at (0, 0) in tabFlickable).
+    tab_row = _object_block_for_id(tab_bar, "tabRow")
+    assert re.search(r"\bid\s*:\s*addProviderButton\b", tab_row), "addProviderButton must live inside tabRow"
+
+    # overflows must not depend on tabFlickable.width to avoid a binding loop with chevron gutter margins.
+    overflows_line = re.search(r"readonly\s+property\s+bool\s+overflows\s*:\s*([^\n]+)", tab_bar)
+    assert overflows_line and "tabFlickable.width" not in overflows_line.group(1)
+
+    # tabFlickable reserves root.minPointerTargetSize margins when overflowing.
+    flick = _object_block_for_id(tab_bar, "tabFlickable")
+    assert "anchors.leftMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()" in flick
+    assert "anchors.rightMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()" in flick
+
+    # Both scroll chevrons meet the 24px minPointerTargetSize floor and expose PlainToolTip + Escape dismissal.
+    for chevron_id, tip_id, mouse_id, label in [
+        ("leftChevron", "leftChevronTip", "leftChevronMouse", "Scroll provider tabs left"),
+        ("rightChevron", "rightChevronTip", "rightChevronMouse", "Scroll provider tabs right"),
+    ]:
+        block = _object_block_for_id(tab_bar, chevron_id)
+        assert "width: root.minPointerTargetSize" in block
+        assert "PlainToolTip {" in block
+        assert f"id: {tip_id}" in block
+        assert f'i18n("{label}")' in block
+        assert f"triggerHovered: {mouse_id}.containsMouse" in block
+        assert f"triggerFocused: {mouse_id}.keyboardFocused" in block
+        assert "Qt.Key_Escape" in block
+        assert f"{tip_id}.dismiss()" in block
+
+    # Horizontal focus-reveal helper in ProviderTabBar.qml wired to tabMouse and addMouse.
+    reveal_fn = _qml_block(tab_bar, r"function\s+revealItem\s*\(\s*item\s*\)")
+    assert "tabFlickable.contentItem" in reveal_fn
+    assert "tabFlickable.contentX" in reveal_fn
+    assert "12" in reveal_fn
+    tab_mouse = _object_block_for_id(tab_bar, "tabMouse")
+    assert "onActiveFocusChanged:" in tab_mouse and "providerDock.revealItem(providerTab)" in tab_mouse
+    add_mouse = _object_block_for_id(tab_bar, "addMouse")
+    assert "onActiveFocusChanged:" in add_mouse and "providerDock.revealItem(addProviderButton)" in add_mouse
+
+    # Vertical focus-reveal helper in FullRepresentation.qml wired to Window.activeFocusItemChanged.
+    in_metrics = _qml_block(full, r"function\s+inMetricsContent\s*\(\s*item\s*\)")
+    assert "metricsContent" in in_metrics
+    reveal_metrics = _qml_block(full, r"function\s+revealMetricsItem\s*\(\s*item\s*\)")
+    assert "metricsScroller.contentItem" in reveal_metrics
+    assert "metricsScroller.contentY" in reveal_metrics
+    assert "target: root.Window.window" in full
+    assert "function onActiveFocusItemChanged()" in full
+    assert "root.inMetricsContent(item)" in full
+    assert "root.revealMetricsItem(item)" in full
+
+
+

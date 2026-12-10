@@ -12,7 +12,8 @@ Item {
     Layout.rightMargin: -5
     Layout.preferredHeight: 58
 
-    readonly property bool overflows: tabRow.width > tabFlickable.width + 1
+    readonly property real baseViewportWidth: Math.max(0, providerDock.width - root.switcherOuterPadding() * 2)
+    readonly property bool overflows: tabRow.width > baseViewportWidth + 1
     readonly property bool canScrollLeft: overflows && tabFlickable.contentX > 1
     readonly property bool canScrollRight: overflows && tabFlickable.contentX < (tabFlickable.contentWidth - tabFlickable.width - 1)
 
@@ -41,6 +42,18 @@ Item {
             return;
         const maxX = Math.max(0, tabFlickable.contentWidth - tabFlickable.width);
         tabFlickable.contentX = Math.max(0, Math.min(maxX, tabFlickable.contentX + delta));
+    }
+
+    function revealItem(item) {
+        if (!providerDock.overflows || !item || tabFlickable.width <= 0)
+            return;
+        const left = item.mapToItem(tabFlickable.contentItem, 0, 0).x;
+        const right = left + item.width;
+        const maxX = Math.max(0, tabFlickable.contentWidth - tabFlickable.width);
+        if (left < tabFlickable.contentX)
+            tabFlickable.contentX = Math.max(0, left - 12);
+        else if (right > tabFlickable.contentX + tabFlickable.width)
+            tabFlickable.contentX = Math.min(maxX, right - tabFlickable.width + 12);
     }
 
     function ensureSelectedVisible() {
@@ -76,8 +89,8 @@ Item {
         id: tabFlickable
 
         anchors.fill: parent
-        anchors.leftMargin: root.switcherOuterPadding()
-        anchors.rightMargin: root.switcherOuterPadding()
+        anchors.leftMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()
+        anchors.rightMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()
         clip: true
         flickableDirection: Flickable.HorizontalFlick
         boundsBehavior: Flickable.StopAtBounds
@@ -279,6 +292,10 @@ Item {
                             ? i18n("Switch to the %1 provider tab. %2", root.tabLabel(providerTab.providerKey), providerTab.statusTipText)
                             : i18n("Switch to the %1 provider tab", root.tabLabel(providerTab.providerKey))
                         Accessible.description: tabMouse.accessibleDescription
+                        onActiveFocusChanged: {
+                            if (tabMouse.activeFocus)
+                                providerDock.revealItem(providerTab);
+                        }
                         onActivated: {
                             root.costDrawerOpen = false;
                             root.providerRequested(providerTab.providerKey);
@@ -292,86 +309,98 @@ Item {
                     }
                 }
             }
-        }
 
-        Item {
-            id: addProviderButton
+            Item {
+                id: addProviderButton
 
-            visible: root.switcherShowsAddButton()
-            width: root.switcherAddButtonWidth
-            height: parent.height
+                visible: root.switcherShowsAddButton()
+                width: root.switcherAddButtonWidth
+                height: parent.height
 
-            PlainToolTip {
-                id: addProviderTip
-                parent: addProviderButton
-                delay: 350
-                text: i18n("Add provider")
-                triggerHovered: addMouse.containsMouse
-                triggerFocused: addMouse.keyboardFocused
-            }
+                PlainToolTip {
+                    id: addProviderTip
+                    parent: addProviderButton
+                    delay: 350
+                    text: i18n("Add provider")
+                    triggerHovered: addMouse.containsMouse
+                    triggerFocused: addMouse.keyboardFocused
+                }
 
-            Rectangle {
-                id: addSurface
+                Rectangle {
+                    id: addSurface
 
-                anchors.centerIn: parent
-                width: 34
-                height: 34
-                radius: 9
-                color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
-                border.width: 1
-                border.color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
+                    anchors.centerIn: parent
+                    width: 34
+                    height: 34
+                    radius: 9
+                    color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
+                    border.width: 1
+                    border.color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
 
-                Behavior on color {
-                    ColorAnimation {
-                        duration: 140
-                        easing.type: Easing.OutCubic
+                    Behavior on color {
+                        ColorAnimation {
+                            duration: 140
+                            easing.type: Easing.OutCubic
+                        }
+                    }
+
+                    Kirigami.Icon {
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        source: "list-add"
+                        isMask: true
+                        color: addMouse.containsMouse ? root.primaryTextColor(0.96) : root.mutedTextColor(0.76)
                     }
                 }
 
-                Kirigami.Icon {
-                    anchors.centerIn: parent
-                    width: 16
-                    height: 16
-                    source: "list-add"
-                    isMask: true
-                    color: addMouse.containsMouse ? root.primaryTextColor(0.96) : root.mutedTextColor(0.76)
-                }
-            }
+                ActivateArea {
+                    id: addMouse
 
-            ActivateArea {
-                id: addMouse
-
-                anchors.fill: addSurface
-                keyNavHost: root
-                ringRadius: addSurface.radius
-                ringColor: root.accentColor()
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                Accessible.role: Accessible.Button
-                Accessible.name: i18n("Add provider")
-                Accessible.description: i18n("Open Settings to show or hide provider tabs")
-                onActivated: root.toggleSettingsPopout(addMouse.lastActivatedByKeyboard)
-                Keys.onPressed: (event) => {
-                    if (event.key === Qt.Key_Escape && (addProviderTip.visible || addProviderTip.shouldShow)) {
-                        event.accepted = true;
-                        addProviderTip.dismiss();
+                    anchors.fill: addSurface
+                    keyNavHost: root
+                    ringRadius: addSurface.radius
+                    ringColor: root.accentColor()
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    Accessible.role: Accessible.Button
+                    Accessible.name: i18n("Add provider")
+                    Accessible.description: i18n("Open Settings to show or hide provider tabs")
+                    onActiveFocusChanged: {
+                        if (addMouse.activeFocus)
+                            providerDock.revealItem(addProviderButton);
+                    }
+                    onActivated: root.toggleSettingsPopout(addMouse.lastActivatedByKeyboard)
+                    Keys.onPressed: (event) => {
+                        if (event.key === Qt.Key_Escape && (addProviderTip.visible || addProviderTip.shouldShow)) {
+                            event.accepted = true;
+                            addProviderTip.dismiss();
+                        }
                     }
                 }
             }
         }
     }
 
-    // Subtle edge-scroll chevrons shown only when the tab strip overflows the dock width.
+    // Dedicated edge-scroll chevron gutters shown only when the tab strip overflows the dock width.
     Item {
         id: leftChevron
 
         anchors.left: parent.left
-        anchors.leftMargin: 2
         anchors.verticalCenter: parent.verticalCenter
-        width: 18
+        width: root.minPointerTargetSize
         height: 36
         visible: providerDock.canScrollLeft
         z: 2
+
+        PlainToolTip {
+            id: leftChevronTip
+            parent: leftChevron
+            delay: 350
+            text: i18n("Scroll provider tabs left")
+            triggerHovered: leftChevronMouse.containsMouse
+            triggerFocused: leftChevronMouse.keyboardFocused
+        }
 
         Kirigami.Icon {
             anchors.centerIn: parent
@@ -393,6 +422,12 @@ Item {
             Accessible.role: Accessible.Button
             Accessible.name: i18n("Scroll provider tabs left")
             onActivated: providerDock.scrollBy(-64)
+            Keys.onPressed: (event) => {
+                if (event.key === Qt.Key_Escape && (leftChevronTip.visible || leftChevronTip.shouldShow)) {
+                    event.accepted = true;
+                    leftChevronTip.dismiss();
+                }
+            }
         }
     }
 
@@ -400,12 +435,20 @@ Item {
         id: rightChevron
 
         anchors.right: parent.right
-        anchors.rightMargin: 2
         anchors.verticalCenter: parent.verticalCenter
-        width: 18
+        width: root.minPointerTargetSize
         height: 36
         visible: providerDock.canScrollRight
         z: 2
+
+        PlainToolTip {
+            id: rightChevronTip
+            parent: rightChevron
+            delay: 350
+            text: i18n("Scroll provider tabs right")
+            triggerHovered: rightChevronMouse.containsMouse
+            triggerFocused: rightChevronMouse.keyboardFocused
+        }
 
         Kirigami.Icon {
             anchors.centerIn: parent
@@ -427,6 +470,12 @@ Item {
             Accessible.role: Accessible.Button
             Accessible.name: i18n("Scroll provider tabs right")
             onActivated: providerDock.scrollBy(64)
+            Keys.onPressed: (event) => {
+                if (event.key === Qt.Key_Escape && (rightChevronTip.visible || rightChevronTip.shouldShow)) {
+                    event.accepted = true;
+                    rightChevronTip.dismiss();
+                }
+            }
         }
     }
 }
