@@ -354,8 +354,9 @@ def test_first_run_hide_button_replaces_passive_hint_for_never_worked_providers(
                   provider="gemini") == [False, True]
     # single visible tab: never offer hiding the last remaining tab
     snap["diagnostics"] = {"neverWorked": ["gemini"]}
-    snap["config"]["providers"] = ["gemini"]
-    assert _probe(tmp_path, snap, ["item.emptyStateShowsHide()", "item.switcherShowsAddButton()"],
+    # the probe does not wire `tabs` from config the way main.qml does, so set it directly
+    assert _probe(tmp_path, snap, ["(item.tabs = ['gemini'], item.emptyStateShowsHide())",
+                                   "item.switcherShowsAddButton()"],
                   provider="gemini") == [False, True]
 
 
