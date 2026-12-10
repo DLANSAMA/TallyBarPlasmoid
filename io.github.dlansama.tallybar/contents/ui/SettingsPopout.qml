@@ -396,6 +396,49 @@ PlasmaCore.PopupPlasmaWindow {
         }
     }
 
+    component ToggleRow: RowLayout {
+        id: toggleRow
+
+        property string label: ""
+        property bool checked: false
+        property string accessibleName: toggleRow.label
+        default property alias trailingContent: extraSlot.data
+
+        signal activated()
+
+        Layout.fillWidth: true
+        Layout.preferredHeight: 24
+        spacing: 10
+
+        Text {
+            Layout.fillWidth: true
+            color: settingsPopout.root.primaryTextColor(0.92)
+            elide: Text.ElideRight
+            font.family: settingsPopout.root.uiFont
+            font.pixelSize: 13
+            textFormat: Text.PlainText
+            text: toggleRow.label
+        }
+
+        RowLayout {
+            id: extraSlot
+
+            visible: children.length > 0
+            spacing: 10
+        }
+
+        ToggleSwitch {
+            // Layout.preferred*, not width/height: this ToggleSwitch is a direct child of
+            // the RowLayout above, which owns its geometry — setting width/height on a
+            // layout-managed item is undefined behaviour (Quick.layout-positioning).
+            Layout.preferredWidth: 40
+            Layout.preferredHeight: 24
+            checked: toggleRow.checked
+            accessibleName: toggleRow.accessibleName
+            onActivated: toggleRow.activated()
+        }
+    }
+
     mainItem: Item {
         id: settingsCard
 
@@ -555,11 +598,7 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Quota display mode --------------------------------------------
-            Text {
-                color: root.mutedTextColor(0.55)
-                font.family: root.uiFont
-                font.pixelSize: 10
-                font.weight: Font.DemiBold
+            SectionHeader {
                 text: i18n("QUOTA DISPLAY")
             }
 
@@ -791,19 +830,14 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Notifications on/off + test ------------------------------------
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 24
-                spacing: 10
+            ToggleRow {
+                id: notifToggle
 
-                Text {
-                    Layout.fillWidth: true
-                    color: root.primaryTextColor(0.92)
-                    elide: Text.ElideRight
-                    font.family: root.uiFont
-                    font.pixelSize: 13
-                    text: i18n("Usage notifications")
-                }
+                label: i18n("Usage notifications")
+                checked: root.notificationsEnabledValue()
+                onActivated: root.configChangeRequested({
+                    "notificationsEnabled": !notifToggle.checked
+                })
 
                 Rectangle {
                     Layout.minimumWidth: 50
@@ -840,23 +874,6 @@ PlasmaCore.PopupPlasmaWindow {
                         Accessible.role: Accessible.Button
                         Accessible.name: i18n("Send a test notification")
                     }
-                }
-
-                ToggleSwitch {
-                    id: notifToggle
-
-                    // Layout.preferred*, not width/height: this ToggleSwitch is a direct child of
-                    // the RowLayout above, which owns its geometry — setting width/height on a
-                    // layout-managed item is undefined behaviour (Quick.layout-positioning).
-                    // Matches the sibling toggle at the "50 x 24" pill above. The knob inside
-                    // reads parent.width, which the layout still resolves to 40 at runtime.
-                    Layout.preferredWidth: 40
-                    Layout.preferredHeight: 24
-                    checked: root.notificationsEnabledValue()
-                    accessibleName: i18n("Usage notifications")
-                    onActivated: root.configChangeRequested({
-                        "notificationsEnabled": !notifToggle.checked
-                    })
                 }
             }
 
@@ -906,31 +923,14 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Warning pulse animation on/off --------------------------------
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 24
-                spacing: 10
+            ToggleRow {
+                id: pulseToggle
 
-                Text {
-                    Layout.fillWidth: true
-                    color: root.primaryTextColor(0.92)
-                    elide: Text.ElideRight
-                    font.family: root.uiFont
-                    font.pixelSize: 13
-                    text: i18n("Warning pulse animation")
-                }
-
-                ToggleSwitch {
-                    id: pulseToggle
-
-                    Layout.preferredWidth: 40
-                    Layout.preferredHeight: 24
-                    checked: root.warningPulseEnabledValue()
-                    accessibleName: i18n("Warning pulse animation")
-                    onActivated: root.configChangeRequested({
-                        "warningPulseEnabled": !pulseToggle.checked
-                    })
-                }
+                label: i18n("Warning pulse animation")
+                checked: root.warningPulseEnabledValue()
+                onActivated: root.configChangeRequested({
+                    "warningPulseEnabled": !pulseToggle.checked
+                })
             }
 
             // --- Monthly cost budget -------------------------------------------
@@ -1368,31 +1368,14 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Claude Code sign-in fallback (off by default) -------------------
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 24
-                spacing: 10
+            ToggleRow {
+                id: signInToggle
 
-                Text {
-                    Layout.fillWidth: true
-                    color: root.primaryTextColor(0.92)
-                    elide: Text.ElideRight
-                    font.family: root.uiFont
-                    font.pixelSize: 13
-                    text: i18n("Claude Code sign-in fallback")
-                }
-
-                ToggleSwitch {
-                    id: signInToggle
-
-                    Layout.preferredWidth: 40
-                    Layout.preferredHeight: 24
-                    checked: root.claudeSignInFallbackValue()
-                    accessibleName: i18n("Claude Code sign-in fallback")
-                    onActivated: root.configChangeRequested({
-                        "claudeSignInFallback": !signInToggle.checked
-                    })
-                }
+                label: i18n("Claude Code sign-in fallback")
+                checked: root.claudeSignInFallbackValue()
+                onActivated: root.configChangeRequested({
+                    "claudeSignInFallback": !signInToggle.checked
+                })
             }
 
             Text {
