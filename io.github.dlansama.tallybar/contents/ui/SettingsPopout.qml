@@ -525,9 +525,10 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            // Reorder enabled providers left/right; flat Row so ActivateArea Left/Right
-            // arrow keys step across every move button in the row.
-            Row {
+            // Reorder enabled providers left/right; flat Flow (up to 4 pairs / 8 buttons per
+            // row, matching the 4-chip SHOW PROVIDERS grid above) so every button clears the
+            // 24 px minimum pointer target width while ActivateArea Left/Right steps across all.
+            Flow {
                 Layout.fillWidth: true
                 Layout.topMargin: -5
                 visible: root.providersValue().length >= 2
@@ -539,8 +540,8 @@ PlasmaCore.PopupPlasmaWindow {
                     delegate: Rectangle {
                         required property var modelData
 
-                        readonly property int slotCount: root.allProviderKeys.length * 2
-                        width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
+                        readonly property int slotsPerRow: Math.min(root.allProviderKeys.length * 2, 8)
+                        width: (root.settingsWidth - 28 - 2 * (slotsPerRow - 1)) / slotsPerRow
                         height: root.minPointerTargetSize
                         radius: 5
                         opacity: modelData.enabled ? 1.0 : 0.28

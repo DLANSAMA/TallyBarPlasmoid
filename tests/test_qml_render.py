@@ -760,8 +760,19 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
     assert settings_w_m and providers_m
     settings_w = int(settings_w_m.group(1))
     provider_count = len(re.findall(r'"[^"]+"', providers_m.group(1)))
-    slot_count = provider_count * 2
-    reorder_w = (settings_w - 28 - 2 * (slot_count - 1)) / slot_count
+    total_slots = provider_count * 2
+    cap_m = re.search(r"Math\.min\(\s*root\.allProviderKeys\.length\s*\*\s*2\s*,\s*(\d+)\s*\)", reorder_delegate)
+    if cap_m:
+        slots_per_row = min(total_slots, int(cap_m.group(1)))
+        if total_slots > slots_per_row:
+            # Wrapping across multiple rows requires a Flow container, not a single-line Row.
+            containers = [cm.group(1) for cm in re.finditer(r"\b(Flow|Row)\s*\{", settings[:reorder_m.start()])]
+            assert containers and containers[-1] == "Flow", (
+                "wrapped provider reorder buttons must be inside a Flow container"
+            )
+    else:
+        slots_per_row = total_slots
+    reorder_w = (settings_w - 28 - 2 * (slots_per_row - 1)) / slots_per_row
     assert reorder_w >= min_target, f"provider reorder button width ({reorder_w:.2f}) < {min_target}"
 
     # Degraded banner strip + degradedActionButton target size and popupChromeHeight mirror.
