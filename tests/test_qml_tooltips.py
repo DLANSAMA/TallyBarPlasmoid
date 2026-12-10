@@ -21,7 +21,7 @@ def test_plain_tooltip_supports_focus_hover_persistence_and_dismiss():
 def test_provider_tab_bar_binds_tooltip_to_hover_focus_and_escape():
     src = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
     assert "triggerHovered: tabMouse.containsMouse" in src
-    assert "triggerFocused: tabMouse.activeFocus" in src
+    assert "triggerFocused: tabMouse.keyboardFocused" in src
     assert "Qt.Key_Escape" in src
     assert "tabTip.dismiss()" in src
     assert "providerTab.statusTipText" in src
@@ -31,7 +31,7 @@ def test_provider_tab_bar_binds_tooltip_to_hover_focus_and_escape():
 def test_action_footer_binds_tooltip_to_hover_focus_and_escape():
     src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
     assert "triggerHovered: quickActionMouse.containsMouse" in src
-    assert "triggerFocused: quickActionMouse.activeFocus" in src
+    assert "triggerFocused: quickActionMouse.keyboardFocused" in src
     assert "Qt.Key_Escape" in src
     assert "quickActionTip.dismiss()" in src
 
@@ -45,7 +45,7 @@ def test_cost_section_supports_keyboard_window_cycling_and_escape():
     assert "Qt.Key_Escape" in src
     assert "costTip.dismiss()" in src
     assert "triggerHovered: costMouse.containsMouse" in src
-    assert "triggerFocused: costMouse.activeFocus" in src
+    assert "triggerFocused: costMouse.keyboardFocused" in src
     assert "Layout.preferredHeight: visible ? root.costSectionHeight() : 0" in src
     assert "costSection.tipText" in src
 

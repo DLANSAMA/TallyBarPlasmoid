@@ -114,7 +114,8 @@ PlasmaCore.PopupPlasmaWindow {
 
     onVisibleChanged: {
         if (visible) {
-            costPopout.keyNavigating = false;
+            costPopout.keyNavigating = root.costOpenedByKeyboard === true;
+            root.costOpenedByKeyboard = false;
             chartArea.weekFocusIndex = 0;
             chartArea.hourFocusIndex = 0;
             chartArea.monthFocusIndex = -1;
@@ -124,10 +125,12 @@ PlasmaCore.PopupPlasmaWindow {
             tokenCard.copiedVisible = false;
             copiedTimer.stop();
             // Hand focus back to the control that opened the popout (CostSection when opened
-            // from the keyboard) so the next Tab continues from there.
+            // from the keyboard) or a visible fallback so the next Tab continues in order.
             const opener = root.costOpener;
             root.costOpener = null;
-            if (opener)
+            if (root && root.restoreFocusOrFallback)
+                root.restoreFocusOrFallback(opener);
+            else if (opener)
                 opener.forceActiveFocus(Qt.OtherFocusReason);
         }
     }
@@ -587,7 +590,6 @@ PlasmaCore.PopupPlasmaWindow {
                         chartTipTimer.stop();
                         chartTipHideTimer.stop();
                     }
-
                     Connections {
                         target: root
                         function onCostGraphModeChanged() {

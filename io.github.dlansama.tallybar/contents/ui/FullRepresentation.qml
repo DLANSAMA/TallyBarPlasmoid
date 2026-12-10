@@ -15,6 +15,8 @@ Item {
 
     property var telemetry: ({
     })
+    property var chartHistory: ({
+    })
     property string selectedProvider: "claude"
     property bool loading: false
     property string refreshingProvider: ""
@@ -41,8 +43,17 @@ Item {
     onConfigErrorChanged: {
         if (root.configError.length > 0) {
             root.pendingRefreshInterval = 0;
-            if (root.hostExpanded && root.visible)
+            if (root.hostExpanded && root.visible) {
+                root.settingsOpenedByKeyboard = false;
                 root.settingsDrawerOpen = true;
+            }
+        }
+    }
+    onSelectedProviderChanged: {
+        if (root.visible && root.hostExpanded && !root.settingsDrawerOpen && !root.costDrawerOpen) {
+            const win = root.Window.window;
+            if (win && !root.isItemFocusable(win.activeFocusItem))
+                Qt.callLater(root.focusAfterProviderSwitch);
         }
     }
     property var tabs: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
@@ -53,8 +64,13 @@ Item {
     property bool allAiExpanded: false
     // The item that had keyboard focus when Settings opened; SettingsPopout refocuses it on close.
     property Item settingsOpener: null
+    property bool settingsOpenedByKeyboard: false
     // The item that had keyboard focus when CostPopout opened; CostPopout refocuses it on close.
     property Item costOpener: null
+    property bool costOpenedByKeyboard: false
+    // False until a key is used in the main popup: ActivateArea hides its focus ring and
+    // focus tooltips after mouse clicks so they don't linger on clicked controls.
+    property bool keyNavigating: false
     // Set by the host (the panel's right-click "Settings" action) to ask for the Settings view;
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
@@ -1396,6 +1412,13 @@ Item {
         return root.hasCostSummary();
     }
 
+    function providerChartHistory() {
+        const charts = root.chartHistory || ({
+        });
+        return charts[root.selectedProvider] || ({
+        });
+    }
+
     function isViewingHistory() {
         return root.costHistoryDate.length > 0;
     }
@@ -1456,8 +1479,12 @@ Item {
         }
         const cost = root.costSummary() || ({
         });
-        const history = cost.weeklyTokenUsage || cost.daily || [];
-        return history;
+        if (cost.weeklyTokenUsage !== undefined && cost.weeklyTokenUsage !== null)
+            return cost.weeklyTokenUsage;
+        if (cost.daily !== undefined && cost.daily !== null)
+            return cost.daily;
+        const loaded = root.providerChartHistory();
+        return loaded.weeklyTokenUsage || [];
     }
 
     function costMonthHistory() {
@@ -1467,7 +1494,10 @@ Item {
         }
         const cost = root.costSummary() || ({
         });
-        return cost.monthlyTokenUsage || [];
+        if (cost.monthlyTokenUsage !== undefined && cost.monthlyTokenUsage !== null)
+            return cost.monthlyTokenUsage;
+        const loaded = root.providerChartHistory();
+        return loaded.monthlyTokenUsage || [];
     }
 
     function costHourHistory() {
@@ -1477,7 +1507,10 @@ Item {
         }
         const cost = root.costSummary() || ({
         });
-        return cost.hourlyTokenUsage || [];
+        if (cost.hourlyTokenUsage !== undefined && cost.hourlyTokenUsage !== null)
+            return cost.hourlyTokenUsage;
+        const loaded = root.providerChartHistory();
+        return loaded.hourlyTokenUsage || [];
     }
 
     function maxCostTokens(history, monthOnly) {
@@ -1764,7 +1797,42 @@ Item {
         return text;
     }
 
-    function toggleCostPopout() {
+    function isItemFocusable(item) {
+        if (!item || !item.visible || !item.enabled)
+            return false;
+        for (let it = item.parent; it; it = it.parent) {
+            if (!it.visible || !it.enabled)
+                return false;
+        }
+        return true;
+    }
+
+    function restoreFocusOrFallback(preferredItem) {
+        if (root.isItemFocusable(preferredItem)) {
+            preferredItem.forceActiveFocus(Qt.OtherFocusReason);
+            return true;
+        }
+        if (providerDock && providerDock.focusSelectedTab && providerDock.focusSelectedTab())
+            return true;
+        if (heroPanel && heroPanel.focusRefreshButton && heroPanel.focusRefreshButton())
+            return true;
+        const first = root.nextItemInFocusChain(true);
+        if (first && first !== root && root.isItemFocusable(first)) {
+            first.forceActiveFocus(Qt.OtherFocusReason);
+            return true;
+        }
+        return false;
+    }
+
+    function focusAfterProviderSwitch() {
+        if (providerDock && providerDock.focusSelectedTab && providerDock.focusSelectedTab())
+            return true;
+        if (heroPanel && heroPanel.focusRefreshButton && heroPanel.focusRefreshButton())
+            return true;
+        return root.restoreFocusOrFallback(null);
+    }
+
+    function toggleCostPopout(fromKeyboard) {
         if (!root.hasCostSection()) {
             root.costDrawerOpen = false;
             return ;
@@ -1774,15 +1842,19 @@ Item {
         if (!root.costDrawerOpen) {
             const win = root.Window.window;
             root.costOpener = win ? win.activeFocusItem : null;
+            root.costOpenedByKeyboard = fromKeyboard === true
+                || (fromKeyboard === undefined && !!(root.costOpener && root.costOpener.lastActivatedByKeyboard === true));
         }
         root.costDrawerOpen = !root.costDrawerOpen;
     }
 
-    function toggleSettingsPopout() {
+    function toggleSettingsPopout(fromKeyboard) {
         root.costDrawerOpen = false;  // mutually exclusive with the cost flyout
         if (!root.settingsDrawerOpen) {
             const win = root.Window.window;
             root.settingsOpener = win ? win.activeFocusItem : null;
+            root.settingsOpenedByKeyboard = fromKeyboard === true
+                || (fromKeyboard === undefined && !!(root.settingsOpener && root.settingsOpener.lastActivatedByKeyboard === true));
         }
         root.settingsDrawerOpen = !root.settingsDrawerOpen;
     }
@@ -1791,6 +1863,7 @@ Item {
         root.costDrawerOpen = false;
         const win = root.Window.window;
         root.settingsOpener = opener || (win ? win.activeFocusItem : null);
+        root.settingsOpenedByKeyboard = !!(root.settingsOpener && root.settingsOpener.lastActivatedByKeyboard === true);
         root.settingsDrawerOpen = true;
     }
 
@@ -1802,6 +1875,7 @@ Item {
         // that isn't mapped yet.
         Qt.callLater(() => {
             root.costDrawerOpen = false;
+            root.settingsOpenedByKeyboard = false;
             root.settingsDrawerOpen = true;
         });
     }
@@ -1834,6 +1908,33 @@ Item {
     }
     function claudeSignInFallbackValue() {
         return root.configValue("claudeSignInFallback", false) === true;
+    }
+    function providerSourcesValue() {
+        const s = root.configValue("providerSources", ({}));
+        return (s && typeof s === "object") ? s : ({});
+    }
+    function providerSourceValue(key) {
+        const s = root.providerSourcesValue();
+        const v = s[key];
+        return (typeof v === "string" && v.length > 0) ? v : "auto";
+    }
+    function setProviderSource(key, value) {
+        const current = root.providerSourcesValue();
+        const next = {
+            "claude": current.claude || "auto",
+            "codex": current.codex || "auto",
+            "grok": current.grok || "auto"
+        };
+        next[key] = value;
+        root.configChangeRequested({
+            "providerSources": next
+        });
+    }
+    function integrationInfo(key) {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const map = d && d.integrations;
+        const entry = map && map[key];
+        return (entry && typeof entry === "object") ? entry : ({});
     }
     readonly property var cookieSourceProviderKeys: ["claude", "gemini", "codex"]
     function cookieSourcesValue() {
@@ -2058,14 +2159,14 @@ Item {
         return allAi + 1 + 44 + 1 + height;
     }
 
-    function triggerAction(action) {
+    function triggerAction(action, fromKeyboard) {
         const command = String(action && action.command || "");
         if (command === "refresh") {
             root.refreshRequested();
             return ;
         }
         if (command === "settings") {
-            root.toggleSettingsPopout();
+            root.toggleSettingsPopout(fromKeyboard);
             return ;
         }
         if (command === "quit") {
@@ -2236,6 +2337,7 @@ Item {
     }
     onVisibleChanged: {
         if (!root.visible) {
+            root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
         }
@@ -2244,6 +2346,7 @@ Item {
     onHostExpandedChanged: {
         root.openRequestedSettings();
         if (!root.hostExpanded) {
+            root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
         }
@@ -2473,6 +2576,11 @@ Item {
     // costPopout below), so the widget keeps its normal size when it opens.
     readonly property bool drawerExpanded: root.costDrawerOpen && root.hasCostSection()
 
+    focus: true
+    Keys.onPressed: (event) => {
+        root.keyNavigating = true;
+    }
+
     implicitWidth: root.contentWidth
     implicitHeight: root.popupFitHeight
     Layout.minimumWidth: root.contentWidth
@@ -2696,34 +2804,24 @@ Item {
                         font.weight: Font.DemiBold
                     }
 
-                    MouseArea {
+                    ActivateArea {
                         id: degradedActionMouse
                         Accessible.role: Accessible.Button
-                        Accessible.name: degradedActionButton.actionKind === "unlock" ? i18n("Unlock KWallet") : i18n("Retry refresh")
-                        Accessible.description: degradedActionButton.actionKind === "unlock"
-                            ? i18n("Run a foreground refresh that prompts for the KWallet password")
-                            : i18n("Refresh usage data now")
+                        Accessible.name: root.loading
+                            ? i18n("Refreshing…")
+                            : (degradedActionButton.actionKind === "unlock" ? i18n("Unlock KWallet") : i18n("Retry refresh"))
+                        Accessible.description: root.loading
+                            ? i18n("A refresh is already in progress")
+                            : (degradedActionButton.actionKind === "unlock"
+                                ? i18n("Run a foreground refresh that prompts for the KWallet password")
+                                : i18n("Refresh usage data now"))
                         anchors.fill: parent
-                        enabled: !root.loading
-                        cursorShape: root.loading ? Qt.ArrowCursor : Qt.PointingHandCursor
+                        busy: root.loading
                         hoverEnabled: true
-                        activeFocusOnTab: !root.loading
-                        onClicked: root.triggerDegradedAction()
-                        Keys.onPressed: (event) => {
-                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                                event.accepted = true;
-                                root.triggerDegradedAction();
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: degradedActionButton.radius
-                        color: "transparent"
-                        border.width: 2
-                        border.color: root.accentColor()
-                        visible: degradedActionMouse.activeFocus
+                        stepWithArrows: false
+                        ringRadius: degradedActionButton.radius
+                        ringColor: root.accentColor()
+                        onActivated: root.triggerDegradedAction()
                     }
                 }
             }
