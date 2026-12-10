@@ -814,7 +814,19 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
     assert settings_w_m and providers_m
     settings_w = int(settings_w_m.group(1))
     provider_count = len(re.findall(r'"[^"]+"', providers_m.group(1)))
-    slot_count = provider_count * 2
+    slot_m = re.search(r"readonly\s+property\s+int\s+slotCount\s*:\s*([^\n]+)", reorder_delegate)
+    assert slot_m, "slotCount not found in provider reorder button delegate"
+    slot_expr = slot_m.group(1).strip()
+    if cap_m := re.fullmatch(r"Math\.min\(\s*root\.allProviderKeys\.length\s*,\s*(\d+)\s*\)\s*\*\s*2", slot_expr):
+        # Wrapping across rows requires a Flow container so buttons don't overflow the card.
+        container_matches = list(re.finditer(r"\b(Row|Flow)\s*\{", settings[:reorder_m.start()]))
+        assert container_matches and container_matches[-1].group(1) == "Flow", (
+            "capped provider reorder buttons must sit in a Flow container"
+        )
+        slot_count = min(provider_count, int(cap_m.group(1))) * 2
+    else:
+        assert slot_expr == "root.allProviderKeys.length * 2", f"unexpected slotCount expression: {slot_expr}"
+        slot_count = provider_count * 2
     reorder_w = (settings_w - 28 - 2 * (slot_count - 1)) / slot_count
     assert reorder_w >= min_target, f"provider reorder button width ({reorder_w:.2f}) < {min_target}"
 
