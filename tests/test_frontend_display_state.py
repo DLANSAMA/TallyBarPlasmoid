@@ -1143,6 +1143,102 @@ def test_config_error_recovery_focus_retention_and_notify_clear_contracts():
     assert 'else if (action === "dismiss-notify")' in full
 
 
+# ---- accessibility status helpers & non-color text cues -------------------------------
+
+def test_updated_text_has_localized_stale_cue_for_aged_snapshot():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    m = re.search(r"function updatedText\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert m, "updatedText() not found"
+    body = m.group(1)
+    assert "root.liveLoaded && root.stalenessLevel() > 0" in body
+    assert 'i18n("Updated just now (stale)")' in body
+    assert 'i18np("Updated %1m ago (stale)"' in body
+    assert 'i18np("Updated %1h ago (stale)"' in body
+    assert 'i18np("Updated %1d ago (stale)"' in body
+
+
+def test_budget_pace_and_action_footer_non_color_budget_cues():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    m = re.search(r"function budgetPaceText\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert m, "budgetPaceText() not found"
+    pace_body = m.group(1)
+    assert "root.budgetPaceStatus()" in pace_body
+    assert 'i18n("%1 · Over budget"' in pace_body
+    assert 'i18n("%1 · Near budget"' in pace_body
+
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    assert "property string spendText:" in footer
+    assert 'i18n("%1 · Over budget"' in footer
+    assert 'i18n("%1 · Near budget"' in footer
+    assert "text: allAiRow.spendText" in footer
+    mouse = re.search(r"ActivateArea\s*\{\s*id:\s*allAiMouse\b(.*?)\n            \}", footer, re.S)
+    assert mouse, "allAiMouse block not found"
+    assert "allAiRow.spendText" in mouse.group(1)
+    assert 'i18n("Collapse per-provider spend breakdown")' in mouse.group(1)
+    assert 'i18n("Expand per-provider spend breakdown")' in mouse.group(1)
+
+
+def test_overview_provider_row_a11y_ignores_and_description():
+    src = (UI / "components" / "OverviewProviderRow.qml").read_text(encoding="utf-8")
+    for item_id in ("providerIcon", "statusBadge", "mutedBadge", "chevronLabel"):
+        m = re.search(rf"id:\s*{item_id}\b(.*?)\n\s*\}}", src, re.S)
+        assert m, f"{item_id} block not found"
+        assert "Accessible.ignored: true" in m.group(1), f"{item_id} missing Accessible.ignored: true"
+
+    progress_bar = (UI / "components" / "UsageProgressBar.qml").read_text(encoding="utf-8")
+    pace_marker = re.search(r"id:\s*paceMarker\b(.*?)\n\s*\}", progress_bar, re.S)
+    assert pace_marker, "paceMarker block not found in UsageProgressBar.qml"
+    assert "Accessible.ignored: true" in pace_marker.group(1), "paceMarker missing Accessible.ignored: true"
+
+    desc = re.search(r"function accessibleDescription\(\)\s*\{(.*?)\n    \}", src, re.S)
+    assert desc, "accessibleDescription() not found"
+    body = desc.group(1)
+    assert "row.summaryText()" in body
+    assert "row.resetDisplayText()" in body
+    assert "track.pacePct >= 0" in body and 'i18n("Pace %1%"' in body
+    assert "row.statusBad" in body and "root.tabStatusMessage(row.providerKey)" in body
+    assert "row.muted" in body and 'i18n("Muted")' in body
+    assert 'i18n("Open %1 details", row.providerLabel)' in body
+    assert "Accessible.description: row.accessibleDescription()" in src
+
+
+def test_compact_representation_all_mode_status_and_text_mode_a11y():
+    src = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert "UIHelpers.badStatusProviderKeys(" in src
+    assert "function statusTextFor(status)" in src
+    assert 'i18np("%1 provider needs attention", "%1 providers need attention"' in src
+    assert "root.textMode ? root.panelText() : root.usageSummary()" in src
+
+
+@pytest.mark.real_clock("the QML child process reads the real clock")
+def test_probe_updated_text_marks_aged_live_snapshot_stale(tmp_path):
+    snap = _snapshot()
+    snap["timestamp"] = _iso(-dt.timedelta(minutes=25))
+    snap["config"]["refreshIntervalMinutes"] = 5
+    for p in snap["providers"].values():
+        p.pop("fetchedAt", None)
+        p.pop("stale", None)
+    txt = _probe(tmp_path, snap, ["item.updatedText()"], provider="claude", liveLoaded=1)[0]
+    assert "(stale)" in txt and "25m ago" in txt
+
+
+@pytest.mark.real_clock("the QML child process reads the real clock")
+def test_probe_budget_pace_text_includes_near_and_over_labels(tmp_path):
+    snap_near = _snapshot()
+    snap_near["config"]["monthlyBudget"] = 100
+    for k, p in snap_near["providers"].items():
+        if "costSummary" in p:
+            p["costSummary"]["monthlyTokenUsage"] = [{"inMonth": True, "cost": 85.0 if k == "claude" else 0.0}]
+            p["costSummary"]["projectedMonthlyCost"] = 85.0 if k == "claude" else 0.0
+    near_txt = _probe(tmp_path, snap_near, ["item.budgetPaceText()"], provider="claude")[0]
+    assert "Near budget" in near_txt or "Over budget" in near_txt
+
+    snap_over = copy.deepcopy(snap_near)
+    snap_over["config"]["monthlyBudget"] = 50
+    over_txt = _probe(tmp_path, snap_over, ["item.budgetPaceText()"], provider="claude")[0]
+    assert "Over budget" in over_txt
+
+
 # ---- ExtraUsageSection remaining mode & credit-only label guard ------------------------
 
 _EXTRA_USAGE_STATE = (

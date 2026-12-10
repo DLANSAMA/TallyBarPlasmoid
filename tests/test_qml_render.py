@@ -814,7 +814,19 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
     assert settings_w_m and providers_m
     settings_w = int(settings_w_m.group(1))
     provider_count = len(re.findall(r'"[^"]+"', providers_m.group(1)))
-    slot_count = provider_count * 2
+    slot_m = re.search(r"readonly\s+property\s+int\s+slotCount\s*:\s*([^\n]+)", reorder_delegate)
+    assert slot_m, "slotCount not found in provider reorder button delegate"
+    slot_expr = slot_m.group(1).strip()
+    if cap_m := re.fullmatch(r"Math\.min\(\s*root\.allProviderKeys\.length\s*,\s*(\d+)\s*\)\s*\*\s*2", slot_expr):
+        # Wrapping across rows requires a Flow container so buttons don't overflow the card.
+        container_matches = list(re.finditer(r"\b(Row|Flow)\s*\{", settings[:reorder_m.start()]))
+        assert container_matches and container_matches[-1].group(1) == "Flow", (
+            "capped provider reorder buttons must sit in a Flow container"
+        )
+        slot_count = min(provider_count, int(cap_m.group(1))) * 2
+    else:
+        assert slot_expr == "root.allProviderKeys.length * 2", f"unexpected slotCount expression: {slot_expr}"
+        slot_count = provider_count * 2
     reorder_w = (settings_w - 28 - 2 * (slot_count - 1)) / slot_count
     assert reorder_w >= min_target, f"provider reorder button width ({reorder_w:.2f}) < {min_target}"
 
@@ -1184,6 +1196,137 @@ Window {{
     assert "linkFocus ring=true underline=true role=true" in err, err
     assert err.count("openExternalUrlSafe https://example.com/signin") == 2, err
     assert "noLink tab=false visible=false staticRole=true" in err, err
+
+
+def test_overview_provider_row_accessible_description_probe(tmp_path):
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "overview_row_a11y", f"""
+import QtQuick
+import QtQuick.Window
+import org.kde.plasma.core as PlasmaCore
+import "{comp_url}" as Comp
+
+Window {{
+    width: 320; height: 100; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+
+    QtObject {{
+        id: stubRoot
+        property bool visible: true
+        property bool hostExpanded: true
+        property string uiFont: "sans-serif"
+        property real overviewRowHeight: 62
+        property var telemetry: ({{
+            "providers": {{
+                "claude": {{
+                    "label": "Claude",
+                    "status": "unauthorized",
+                    "limits": [{{ "label": "Session", "percent": 42, "reset": "Resets in 2h", "pacePercent": 60 }}]
+                }}
+            }}
+        }})
+        function overviewProviders() {{ return ["claude"]; }}
+        function overviewPrimaryLimit() {{ return telemetry.providers.claude.limits[0]; }}
+        function safePercent(v) {{ return Number(v || 0); }}
+        function showRemainingUsage() {{ return false; }}
+        function providerMuted() {{ return true; }}
+        function tabStatusBad() {{ return true; }}
+        function tabLabel() {{ return "Claude"; }}
+        function overviewStatusCue() {{ return "Sign-in needed"; }}
+        function limitResetText(l) {{ return l.reset; }}
+        function metricPacePercent(l) {{ return l.pacePercent; }}
+        function tabStatusMessage() {{ return "Sign in to Claude"; }}
+        function switcherIconSource() {{ return ""; }}
+        function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a || 1); }}
+        function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a || 0.7); }}
+        function neutralUsageColor(a) {{ return Qt.rgba(1, 1, 1, a || 0.2); }}
+        function tabAccentColor() {{ return "#d97757"; }}
+        function usageOpacityFromPercent() {{ return 0.9; }}
+    }}
+
+    Comp.OverviewProviderRow {{
+        id: row
+        width: 300
+        root: stubRoot
+        index: 0
+    }}
+
+    Timer {{
+        interval: 100; running: true; repeat: false
+        onTriggered: {{
+            console.log("DESC " + row.accessibleDescription());
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "Session · 42% used" in err, err
+    assert "Resets in 2h" in err, err
+    assert "Pace 60%" in err, err
+    assert "Warning: Sign in to Claude" in err, err
+    assert "Muted" in err, err
+    assert "Open Claude details" in err, err
+
+
+def test_compact_representation_all_mode_status_and_text_mode_probe(tmp_path):
+    ui_url = UI.resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "compact_a11y", f"""
+import QtQuick
+import QtQuick.Window
+import org.kde.plasma.core as PlasmaCore
+import "{ui_url}" as UI
+
+Window {{
+    width: 120; height: 60; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+
+    UI.CompactRepresentation {{
+        id: compact
+        width: 48; height: 24
+        selectedProvider: "all"
+        telemetry: ({{
+            "config": {{ "panelDisplayMode": "percent", "providers": ["claude", "gemini", "grok"] }},
+            "providers": {{
+                "claude": {{ "label": "Claude", "status": "ok", "limits": [{{ "label": "Session", "percent": 75, "reset": "2h 10m" }}], "costSummary": {{ "costToday": 12 }} }},
+                "gemini": {{ "label": "Gemini", "status": "unauthorized", "limits": [] }},
+                "grok": {{ "label": "Grok", "status": "ok", "limits": [{{ "label": "Session", "percent": 10 }}] }}
+            }}
+        }})
+    }}
+
+    Timer {{
+        interval: 100; running: true; repeat: false
+        onTriggered: {{
+            let area = null;
+            for (let i = 0; i < compact.children.length; ++i) {{
+                if (compact.children[i].ringShown !== undefined)
+                    area = compact.children[i];
+            }}
+            console.log("ONE_BAD " + area.Accessible.description);
+            compact.telemetry = ({{
+                "config": {{ "panelDisplayMode": "percent", "providers": ["claude", "gemini", "grok"] }},
+                "providers": {{
+                    "claude": {{ "label": "Claude", "status": "ok", "limits": [{{ "label": "Session", "percent": 75 }}] }},
+                    "gemini": {{ "label": "Gemini", "status": "unauthorized", "limits": [] }},
+                    "grok": {{ "label": "Grok", "status": "timeout", "limits": [] }}
+                }}
+            }});
+            console.log("TWO_BAD " + area.Accessible.description);
+            compact.telemetry = ({{
+                "config": {{ "panelDisplayMode": "cost", "providers": ["claude"] }},
+                "providers": {{
+                    "claude": {{ "label": "Claude", "status": "ok", "limits": [{{ "label": "Session", "percent": 75 }}], "costSummary": {{ "costToday": 12 }} }}
+                }}
+            }});
+            console.log("COST_MODE " + area.Accessible.description);
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "ONE_BAD Gemini — sign-in needed, display mode: Bars" in err, err
+    assert "TWO_BAD All providers — 2 providers need attention, display mode: Bars" in err, err
+    assert "COST_MODE Claude $12, display mode: Cost" in err, err
 
 
 def test_activate_area_derives_accessible_checkable_from_role():

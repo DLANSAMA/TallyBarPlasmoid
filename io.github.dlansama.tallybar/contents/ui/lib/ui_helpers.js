@@ -230,21 +230,28 @@ function anyNeedsAttention(providers, enabledKeys, mutedKeys, isBudgetOverrun, n
     return false;
 }
 
-// True when any enabled, non-muted provider that has ever worked is in a bad status.
-function anyStatusBad(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
+// Enabled, non-muted providers that have ever worked and are currently in a bad status,
+// preserving enabledKeys order.
+function badStatusProviderKeys(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
     const map = providers || {};
     const keys = enabledKeys || [];
     const muted = mutedKeys || [];
     const never = neverWorkedKeys || [];
+    const out = [];
     for (let i = 0; i < keys.length; ++i) {
         const key = keys[i];
         if (!key || muted.indexOf(key) >= 0 || never.indexOf(key) >= 0)
             continue;
         const p = map[key];
         if (p && statusIsBad(String(p.status || "")))
-            return true;
+            out.push(key);
     }
-    return false;
+    return out;
+}
+
+// True when any enabled, non-muted provider that has ever worked is in a bad status.
+function anyStatusBad(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
+    return badStatusProviderKeys(providers, enabledKeys, mutedKeys, neverWorkedKeys).length > 0;
 }
 
 // Escape text for a desktop-notification BODY. The freedesktop Notifications spec treats
@@ -874,6 +881,7 @@ if (typeof module !== 'undefined') {
         providerWorstPercent: providerWorstPercent,
         highestPressureProviderKey: highestPressureProviderKey,
         anyNeedsAttention: anyNeedsAttention,
+        badStatusProviderKeys: badStatusProviderKeys,
         anyStatusBad: anyStatusBad,
         escapeNotificationMarkup: escapeNotificationMarkup,
         normalizedCostLine: normalizedCostLine,
