@@ -106,7 +106,11 @@ ColumnLayout {
             stepWithArrows: false
             ringRadius: 8
             ringColor: root.accentColor()
-            onActivated: root.unlockWalletRequested()
+            onActivated: {
+                if (root.loading)
+                    return;
+                root.unlockWalletRequested();
+            }
         }
     }
 

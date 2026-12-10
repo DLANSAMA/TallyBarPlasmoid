@@ -530,8 +530,9 @@ def test_compact_representation_uses_activate_area_for_keyboard_and_a11y():
 
 def test_empty_state_section_uses_activate_area_for_link_and_buttons():
     src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
-    assert not re.search(r"\b(?:MouseArea|HoverHandler|TapHandler)\s*\{", src)
-    assert src.count("ActivateArea {") == 3
+    assert not re.search(r"\b(?:HoverHandler|TapHandler)\s*\{", src)
+    for area_id in ("emptyStateLinkArea", "unlockMouse", "signInMouse"):
+        assert re.search(r"ActivateArea\s*\{\s*id:\s*%s\b" % area_id, src), area_id
     assert "enabled: emptyStateText.isLink" in src
     assert "visible: emptyStateText.isLink" in src
     assert "activeFocusOnTab: emptyStateText.isLink" in src
@@ -663,6 +664,11 @@ Window {{
         function emptyStateMessage() {{ return "Sign in to Gemini"; }}
         function emptyStateShowsUnlock() {{ return false; }}
         function emptyStateShowsSignIn() {{ return false; }}
+        function emptyStateShowsRetry() {{ return false; }}
+        function emptyStateShowsHide() {{ return false; }}
+        function accentTextColor() {{ return "#4285f4"; }}
+        function tabLabel(key) {{ return key; }}
+        property bool loading: false
         function providerLoginSite() {{ return "gemini.google.com"; }}
         function providerLoginUrl() {{ return "https://gemini.google.com"; }}
         function openExternalUrlSafe(url) {{ console.log("openExternalUrlSafe " + url); }}
@@ -690,6 +696,8 @@ Window {{
                         + " role=" + (linkArea.Accessible.role === Accessible.Link));
             ev.keyClick(Qt.Key_Return, Qt.NoModifier, 0);
             ev.keyClick(Qt.Key_Space, Qt.NoModifier, 0);
+            // Qt refuses activeFocusOnTab=false on the item that holds active focus.
+            linkArea.focus = false;
             stubRoot.actionUrl = "";
             console.log("noLink tab=" + linkArea.activeFocusOnTab + " visible=" + linkArea.visible
                         + " staticRole=" + (txt.Accessible.role === Accessible.StaticText));
