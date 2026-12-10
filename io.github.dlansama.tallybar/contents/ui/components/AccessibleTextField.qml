@@ -17,8 +17,8 @@ FocusScope {
     property color textColor: "#f5f6f8"
     property color prefixColor: Qt.rgba(1, 1, 1, 0.6)
     property string placeholderText: ""
-    property color placeholderColor: Qt.rgba(1, 1, 1, 0.45)
-    property color borderColor: "transparent"
+    property color placeholderColor: Qt.rgba(1, 1, 1, 0.55)
+    property color borderColor: Qt.rgba(1, 1, 1, 0.48)
     property string fontFamily: ""
     property real textScale: 1.0
     property int fontPixelSize: Fmt.scaledPx(12, field.textScale)
