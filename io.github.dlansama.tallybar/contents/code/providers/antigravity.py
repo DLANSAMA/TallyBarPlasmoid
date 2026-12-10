@@ -5,6 +5,7 @@ import dataclasses
 import datetime as dt
 import functools
 import glob
+import http.client
 import json
 import os
 import re
@@ -13,6 +14,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -26,7 +28,7 @@ from accounting import (
     antigravity_tier,
     now_iso,
 )
-from http_helpers import _RefuseRedirects, scrub_credentials
+from http_helpers import _RefuseRedirects, _require_https, scrub_credentials
 from io_helpers import atomic_write_text, clamp_to_deadline, deadline_passed
 from parsers import (
     antigravity_model_entries,
@@ -1307,28 +1309,162 @@ def antigravity_cloudcode_host() -> str:
     return default
 
 
-def antigravity_bearer_json(path: str, access_token: str, body: dict[str, Any], timeout: float,
-                            base_url: str | None = None) -> tuple[int, Any]:
-    request = urllib.request.Request(
-        (base_url or ANTIGRAVITY_REMOTE_BASE_URL) + path,
-        data=json.dumps(body).encode("utf-8"),
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/json",
-            "User-Agent": "antigravity",
-            "X-Goog-Api-Client": "google-cloud-sdk vscode_cloudshelleditor/0.1",
-        },
-    )
+_ANTIGRAVITY_MAX_RESPONSE_BYTES = 2_000_000
+_STALE_SOCKET_ERRORS = (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError)
+
+
+def _uses_https_proxy(host: str) -> bool:
+    """True when the environment configures an HTTPS proxy that applies to ``host``."""
+    proxies = urllib.request.getproxies()
+    if not (proxies.get("https") or proxies.get("all")):
+        return False
+    return not urllib.request.proxy_bypass(host)
+
+
+def _decode_antigravity_json(status: int, raw: bytes) -> tuple[int, Any]:
+    text = raw.decode("utf-8", errors="replace")
+    if 200 <= status < 300:
+        return status, json.loads(text)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return int(response.status), json.loads(response.read(2_000_000).decode("utf-8", errors="replace"))
-    except urllib.error.HTTPError as err:
+        data = json.loads(text)
+    except Exception:
+        data = {"error": {"message": f"HTTP {status}"}}
+    return status, data
+
+
+class _AntigravityHttpsSession:
+    """Single-thread HTTP/1.1 keep-alive HTTPS session for Cloud Code RPCs.
+
+    Backed by ``http.client.HTTPSConnection`` with ``_verified_ssl_context()``. Never follows
+    3xx responses (``http.client`` returns them directly without leaking credentials), enforces
+    ``_require_https`` before touching a socket, and falls back to ``urllib.request.urlopen``
+    (with ``_NO_REDIRECT_OPENER``) when an HTTPS proxy is configured.
+
+    NOT thread-safe: concurrent threads must each own their own session instance.
+    """
+
+    def __init__(self) -> None:
+        self._conn: http.client.HTTPSConnection | None = None
+        self._origin: tuple[str, int | None] | None = None
+
+    def close(self) -> None:
+        conn = self._conn
+        self._conn = None
+        self._origin = None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def __enter__(self) -> _AntigravityHttpsSession:
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    def _post_via_urlopen(
+        self,
+        url: str,
+        headers: dict[str, str],
+        payload: bytes,
+        timeout: float,
+    ) -> tuple[int, Any]:
+        request = urllib.request.Request(url, data=payload, method="POST", headers=headers)
         try:
-            data = json.loads(err.read(2_000_000).decode("utf-8", errors="replace"))
-        except Exception:
-            data = {"error": {"message": f"HTTP {err.code}"}}
-        return int(err.code), data
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = response.read(_ANTIGRAVITY_MAX_RESPONSE_BYTES)
+                return _decode_antigravity_json(int(response.status), raw)
+        except urllib.error.HTTPError as err:
+            raw = err.read(_ANTIGRAVITY_MAX_RESPONSE_BYTES)
+            return _decode_antigravity_json(int(err.code), raw)
+
+    def _ensure_connection(self, host: str, port: int | None, timeout: float) -> http.client.HTTPSConnection:
+        origin = (host, port)
+        if self._conn is not None and self._origin != origin:
+            self.close()
+        if self._conn is None:
+            self._conn = http.client.HTTPSConnection(
+                host,
+                port=port,
+                timeout=timeout,
+                context=_verified_ssl_context(),
+            )
+            self._origin = origin
+        else:
+            self._conn.timeout = timeout
+            if self._conn.sock is not None:
+                self._conn.sock.settimeout(timeout)
+        return self._conn
+
+    def post_json(
+        self,
+        url: str,
+        headers: dict[str, str],
+        payload: bytes,
+        timeout: float,
+    ) -> tuple[int, Any]:
+        _require_https(url)
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname or ""
+        if not host:
+            raise ValueError(f"missing host in request URL: {url[:60]!r}")
+        if _uses_https_proxy(host):
+            return self._post_via_urlopen(url, headers, payload, timeout)
+
+        port = parsed.port
+        target = parsed.path or "/"
+        if parsed.query:
+            target = f"{target}?{parsed.query}"
+        req_headers = dict(headers)
+        req_headers.setdefault("Connection", "keep-alive")
+
+        for attempt in range(2):
+            try:
+                conn = self._ensure_connection(host, port, timeout)
+                conn.request("POST", target, body=payload, headers=req_headers)
+                response = conn.getresponse()
+                status = int(response.status)
+                raw = response.read(_ANTIGRAVITY_MAX_RESPONSE_BYTES + 1)
+                truncated = len(raw) > _ANTIGRAVITY_MAX_RESPONSE_BYTES
+                if truncated:
+                    raw = raw[:_ANTIGRAVITY_MAX_RESPONSE_BYTES]
+                conn_hdr = (response.getheader("Connection") or "").lower()
+                if truncated or getattr(response, "will_close", False) or "close" in conn_hdr:
+                    self.close()
+                return _decode_antigravity_json(status, raw)
+            except _STALE_SOCKET_ERRORS:
+                self.close()
+                if attempt == 0:
+                    continue
+                raise
+            except Exception:
+                self.close()
+                raise
+        raise RuntimeError("unreachable")
+
+
+def antigravity_bearer_json(
+    path: str,
+    access_token: str,
+    body: dict[str, Any],
+    timeout: float,
+    base_url: str | None = None,
+    *,
+    session: _AntigravityHttpsSession | None = None,
+) -> tuple[int, Any]:
+    url = (base_url or ANTIGRAVITY_REMOTE_BASE_URL) + path
+    payload = json.dumps(body).encode("utf-8")
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json",
+        "User-Agent": "antigravity",
+        "X-Goog-Api-Client": "google-cloud-sdk vscode_cloudshelleditor/0.1",
+    }
+    if session is not None:
+        return session.post_json(url, headers, payload, timeout)
+    with _AntigravityHttpsSession() as scoped_session:
+        return scoped_session.post_json(url, headers, payload, timeout)
 
 
 def antigravity_project_id(data: Any) -> str | None:
@@ -1447,6 +1583,7 @@ def _fill_missing_gemini_lanes(
     access_token: str,
     timeout: float,
     code_assist: Any,
+    session: _AntigravityHttpsSession | None = None,
 ) -> list[dict[str, Any]]:
     if not summary_lanes or any(lane.get("label") == "Gemini" for lane in summary_lanes):
         return summary_lanes
@@ -1456,7 +1593,7 @@ def _fill_missing_gemini_lanes(
     project_id = antigravity_project_id(code_assist)
     status, models = antigravity_bearer_json(
         "/v1internal:fetchAvailableModels", access_token,
-        {"project": project_id} if project_id else {}, timeout, base_url=base_url)
+        {"project": project_id} if project_id else {}, timeout, base_url=base_url, session=session)
     parsed = parse_antigravity_limits(models) if status == 200 else []
     gemini = next((lane for lane in parsed if lane.get("label") == "Gemini"), None)
     if gemini is None:
@@ -1485,6 +1622,37 @@ def _gemini_quota_is_five_hour(models: Any) -> bool:
         ts = ts.replace(tzinfo=dt.UTC)
     left = (ts - dt.datetime.now(dt.UTC)).total_seconds()
     return 0 < left <= _FIVE_HOUR_WINDOW_SECONDS
+
+
+def _start_summary_worker(
+    base_url: str,
+    access_token: str,
+    timeout: float,
+) -> tuple[threading.Thread, dict[str, Any]]:
+    """Run ``/v1internal:retrieveUserQuotaSummary`` on a daemon thread with its own session."""
+    box: dict[str, Any] = {"result": None, "error": None}
+
+    def _run() -> None:
+        with _AntigravityHttpsSession() as worker_session:
+            try:
+                box["result"] = antigravity_bearer_json(
+                    "/v1internal:retrieveUserQuotaSummary",
+                    access_token,
+                    {},
+                    timeout,
+                    base_url=base_url,
+                    session=worker_session,
+                )
+            except BaseException as exc:
+                box["error"] = exc
+
+    worker = threading.Thread(
+        target=_run,
+        name="tallybar-antigravity-summary",
+        daemon=True,
+    )
+    worker.start()
+    return worker, box
 
 
 def run_antigravity_remote_with_credentials(
@@ -1528,102 +1696,119 @@ def run_antigravity_remote_with_credentials(
         }
     }
     base_url = f"https://{antigravity_cloudcode_host()}"
-    status, code_assist = antigravity_bearer_json("/v1internal:loadCodeAssist", access_token, metadata, timeout, base_url=base_url)
-    if status == 401:
-        refreshed = refresh_antigravity_credentials(credentials, path, raw_data, timeout)
-        if refreshed:
-            access_token = refreshed
-            status, code_assist = antigravity_bearer_json("/v1internal:loadCodeAssist", access_token, metadata, timeout, base_url=base_url)
-    if status == 401:
-        result.update(
-            status="unauthorized",
-            message="Antigravity sign-in was rejected — sign in again to restore usage.",
-        )
-        return result
-    if status not in (200, 403):
-        result.update(
-            status="api-error",
-            message="Couldn't reach Antigravity — try again soon.",
-        )
-        return result
+    deadline = time.time() + max(0.1, timeout)
 
-    tier = ""
-    if isinstance(code_assist, dict):
-        plan_info = code_assist.get("planInfo") or {}
-        tier_info = code_assist.get("currentTier") or {}
-        if isinstance(plan_info, dict):
-            tier = str(plan_info.get("planType") or "").strip()
-        if not tier and isinstance(tier_info, dict):
-            tier = str(tier_info.get("name") or "").strip()
+    with _AntigravityHttpsSession() as session:
+        # Run retrieveUserQuotaSummary concurrently with loadCodeAssist: it takes an empty
+        # body and has no dependency on loadCodeAssist, cutting the happy path from 2 RTTs to 1.
+        summary_worker, summary_box = _start_summary_worker(base_url, access_token, timeout)
+        status, code_assist = antigravity_bearer_json(
+            "/v1internal:loadCodeAssist", access_token, metadata, timeout, base_url=base_url, session=session)
+        if status == 401:
+            # Keep 401 token refresh single-flight on the caller thread, then retry both RPCs.
+            refreshed = refresh_antigravity_credentials(credentials, path, raw_data, timeout)
+            if refreshed:
+                access_token = refreshed
+                summary_worker, summary_box = _start_summary_worker(base_url, access_token, timeout)
+                status, code_assist = antigravity_bearer_json(
+                    "/v1internal:loadCodeAssist", access_token, metadata, timeout, base_url=base_url, session=session)
+        # Evaluate loadCodeAssist's 401 and non-200/403 status gates BEFORE inspecting or raising
+        # any error from the concurrent summary thread so error precedence stays identical.
+        if status == 401:
+            result.update(
+                status="unauthorized",
+                message="Antigravity sign-in was rejected — sign in again to restore usage.",
+            )
+            return result
+        if status not in (200, 403):
+            result.update(
+                status="api-error",
+                message="Couldn't reach Antigravity — try again soon.",
+            )
+            return result
 
-    # PRIMARY: retrieveUserQuotaSummary (empty body) — the exact per-group, 5h + weekly view agy's
-    # /usage shows. Four lanes (Gemini + Claude·GPT, each 5-hour and weekly). Tagged with
-    # ``limitsSource: "quota-summary"`` so choose_antigravity_result prefers it over the local LS's
-    # single-window GetUserStatus lanes (the cloud summary is the only source of the windowed view).
-    summary_status, summary = antigravity_bearer_json(
-        "/v1internal:retrieveUserQuotaSummary", access_token, {}, timeout, base_url=base_url)
-    summary_lanes = parse_antigravity_quota_summary(summary) if summary_status == 200 else []
-    summary_lanes = _fill_missing_gemini_lanes(
-        summary_lanes, base_url, access_token, timeout, code_assist)
-    if summary_lanes:
-        result.update(
-            status="ok",
-            source=source_name,
-            message="Read Antigravity quota summary (5h + weekly per group)",
-            limits=summary_lanes,
-            limitsSource="quota-summary",
-        )
+        tier = ""
+        if isinstance(code_assist, dict):
+            plan_info = code_assist.get("planInfo") or {}
+            tier_info = code_assist.get("currentTier") or {}
+            if isinstance(plan_info, dict):
+                tier = str(plan_info.get("planType") or "").strip()
+            if not tier and isinstance(tier_info, dict):
+                tier = str(tier_info.get("name") or "").strip()
+
+        # PRIMARY: retrieveUserQuotaSummary (empty body) — the exact per-group, 5h + weekly view agy's
+        # /usage shows. Four lanes (Gemini + Claude·GPT, each 5-hour and weekly). Tagged with
+        # ``limitsSource: "quota-summary"`` so choose_antigravity_result prefers it over the local LS's
+        # single-window GetUserStatus lanes (the cloud summary is the only source of the windowed view).
+        summary_worker.join(timeout=clamp_to_deadline(timeout, deadline))
+        if summary_worker.is_alive():
+            raise TimeoutError("Antigravity retrieveUserQuotaSummary timed out")
+        if summary_box["error"] is not None:
+            raise summary_box["error"]
+        summary_status, summary = summary_box["result"]
+        summary_lanes = parse_antigravity_quota_summary(summary) if summary_status == 200 else []
+        summary_lanes = _fill_missing_gemini_lanes(
+            summary_lanes, base_url, access_token, timeout, code_assist, session=session)
+        if summary_lanes:
+            result.update(
+                status="ok",
+                source=source_name,
+                message="Read Antigravity quota summary (5h + weekly per group)",
+                limits=summary_lanes,
+                limitsSource="quota-summary",
+            )
+            if tier:
+                result["tier"] = tier
+            return result
+
+        # FALLBACK (summary unavailable): the legacy fetchAvailableModels / retrieveUserQuota path.
+        project_id = antigravity_project_id(code_assist)
+        model_body = {"project": project_id} if project_id else {}
+        status, models = antigravity_bearer_json(
+            "/v1internal:fetchAvailableModels", access_token, model_body, timeout, base_url=base_url, session=session)
+        limits = parse_antigravity_limits(models) if status == 200 else []
+        # fetchAvailableModels is the ONLY legacy source that returns the full model set (Gemini +
+        # Claude/GPT) on the real session reset window. When it fails (this account commonly gets 403
+        # PERMISSION_DENIED), retrieveUserQuota answers 200 but with a PARTIAL, Gemini-only view on a
+        # different (daily) window. That's enough to prove we're authenticated, but NOT a faithful
+        # session-lane reading — presenting it would fabricate "0% used" for the Claude/GPT lane it
+        # omits and show the wrong reset window. So we flag it ``partial``: the caller surfaces
+        # last-known lanes instead of a confident wrong number.
+        partial = False
+        if not limits:
+            quota_status, quota = antigravity_bearer_json(
+                "/v1internal:retrieveUserQuota", access_token, model_body, timeout, base_url=base_url, session=session)
+            if quota_status == 200:
+                limits = parse_antigravity_limits(quota)
+                if limits:
+                    partial = True
+        if not limits:
+            result.update(status="api-empty", message="No Antigravity usage data available right now — try again soon.")
+            return result
+
+        if partial:
+            # Degraded-but-authenticated read: DON'T emit lanes here (no fabricated 0% for the models
+            # the partial daily-quota response omits). build_snapshot detects this ``partial`` status
+            # and grafts the last-known lanes from the cached snapshot (tagged ``stale``) so the widget
+            # freezes the previous reading instead of a confident wrong number. (The snapshot cache
+            # alone does NOT freeze them — the other live providers cause it to be overwritten — which
+            # is exactly why the carry-forward lives in build_snapshot.)
+            result.update(
+                status="partial",
+                source=source_name,
+                message=ANTIGRAVITY_PARTIAL_UNAVAILABLE_MESSAGE,
+                limits=[],
+            )
+        else:
+            result.update(
+                status="ok",
+                source=source_name,
+                message="Read Antigravity Cloud Code model usage",
+                limits=normalized_antigravity_lanes(limits, include_missing=True),
+            )
         if tier:
             result["tier"] = tier
         return result
-
-    # FALLBACK (summary unavailable): the legacy fetchAvailableModels / retrieveUserQuota path.
-    project_id = antigravity_project_id(code_assist)
-    model_body = {"project": project_id} if project_id else {}
-    status, models = antigravity_bearer_json("/v1internal:fetchAvailableModels", access_token, model_body, timeout, base_url=base_url)
-    limits = parse_antigravity_limits(models) if status == 200 else []
-    # fetchAvailableModels is the ONLY legacy source that returns the full model set (Gemini +
-    # Claude/GPT) on the real session reset window. When it fails (this account commonly gets 403
-    # PERMISSION_DENIED), retrieveUserQuota answers 200 but with a PARTIAL, Gemini-only view on a
-    # different (daily) window. That's enough to prove we're authenticated, but NOT a faithful
-    # session-lane reading — presenting it would fabricate "0% used" for the Claude/GPT lane it
-    # omits and show the wrong reset window. So we flag it ``partial``: the caller surfaces
-    # last-known lanes instead of a confident wrong number.
-    partial = False
-    if not limits:
-        quota_status, quota = antigravity_bearer_json("/v1internal:retrieveUserQuota", access_token, model_body, timeout, base_url=base_url)
-        if quota_status == 200:
-            limits = parse_antigravity_limits(quota)
-            if limits:
-                partial = True
-    if not limits:
-        result.update(status="api-empty", message="No Antigravity usage data available right now — try again soon.")
-        return result
-
-    if partial:
-        # Degraded-but-authenticated read: DON'T emit lanes here (no fabricated 0% for the models
-        # the partial daily-quota response omits). build_snapshot detects this ``partial`` status
-        # and grafts the last-known lanes from the cached snapshot (tagged ``stale``) so the widget
-        # freezes the previous reading instead of a confident wrong number. (The snapshot cache
-        # alone does NOT freeze them — the other live providers cause it to be overwritten — which
-        # is exactly why the carry-forward lives in build_snapshot.)
-        result.update(
-            status="partial",
-            source=source_name,
-            message=ANTIGRAVITY_PARTIAL_UNAVAILABLE_MESSAGE,
-            limits=[],
-        )
-    else:
-        result.update(
-            status="ok",
-            source=source_name,
-            message="Read Antigravity Cloud Code model usage",
-            limits=normalized_antigravity_lanes(limits, include_missing=True),
-        )
-    if tier:
-        result["tier"] = tier
-    return result
-
 
 
 

@@ -742,3 +742,76 @@ def test_compaction_fallback_compacts_underestimated_payload(tmp_path, monkeypat
     assert json.loads((cache / "claude_logs.hot.json").read_text())["files"] == {}
     assert str(path) in json.loads((cache / "claude_logs.m2026-05.json").read_text())["files"]
     assert str(path) in json.loads((cache / "claude_logs.idx.json").read_text())["files"]
+
+
+def test_index_reads_4_and_5_element_rows_and_writes_lo_on_compaction_and_rebuild(tmp_path, monkeypatch):
+    root = tmp_path / "projects"
+    rng = random.Random(77)
+    p = root / "proj" / "sess.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    ts_lo = dt.datetime(2026, 1, 10, 10, 0, 0, tzinfo=dt.timezone.utc)
+    ts_hi = dt.datetime(2026, 5, 10, 12, 0, 0, tzinfo=dt.timezone.utc)
+    p.write_text(_line(rng, ts_lo, key="k-lo") + "\n" + _line(rng, ts_hi, key="k-hi") + "\n", encoding="utf-8")
+
+    cache = tmp_path / "cache"
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        monkeypatch.setattr(lp, "_CLAUDE_HOT_LIMIT", 1)
+        truth = _summary(root, cache)
+
+    idx_path = cache / "claude_logs.idx.json"
+    idx_files = json.loads(idx_path.read_text())["files"]
+    row = idx_files[str(p)]
+    assert len(row) == 5
+    assert row[0] == "m2026-05"
+    assert row[3] == int(ts_hi.timestamp())
+    assert row[4] == int(ts_lo.timestamp())
+
+    # Legacy 4-element index row loads cleanly without invalidating cache and returns lo=None.
+    legacy_idx = {str(p): row[:4]}
+    idx_path.write_text(lp._ClaudeLogStore._dump(legacy_idx), encoding="utf-8")
+    store4 = lp._ClaudeLogStore(cache / "claude_logs.json", root)
+    store4.load()
+    assert not store4.index_dirty
+    assert store4.peek_bounds(str(p)) == (None, int(ts_hi.timestamp()))
+    assert store4.loaded_buckets == set()
+
+    # Delete idx -> rebuild from monthly shards populates 5-element rows with lo.
+    idx_path.unlink()
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        assert _summary(root, cache) == truth
+    rebuilt = json.loads(idx_path.read_text())["files"][str(p)]
+    assert len(rebuilt) == 5
+    assert rebuilt[3] == int(ts_hi.timestamp())
+    assert rebuilt[4] == int(ts_lo.timestamp())
+
+
+def test_peek_bounds_handles_whole_hot_delta_and_cold_without_opening_shards(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    store = lp._ClaudeLogStore(cache / "claude_logs.json", tmp_path / "projects")
+    store.index["cold5"] = ["m2026-01", 1, 10, 2000, 1000]
+    store.index["cold4"] = ["m2026-01", 1, 10, 2000]
+    store.index["cold_empty4"] = ["m0000-00", 1, 10, None]
+    store.index["delta5"] = ["m2026-01", 1, 10, 2000, 1000]
+    store.index["delta4"] = ["m2026-01", 1, 10, 2000]
+    store.hot_raw["whole"] = {"mtime": 1, "size": 10, "off": 10, "fp": 1,
+                              "s": {"g": {}, "k": [], "lo": 3000, "hi": 4000}}
+    store.hot_raw["delta5"] = {"mtime": 2, "size": 20, "off": 20, "fp": 2, "base": 10, "bfp": 1,
+                               "s": {"g": {}, "k": [], "lo": 900, "hi": 5000}}
+    store.hot_raw["delta4"] = {"mtime": 2, "size": 20, "off": 20, "fp": 2, "base": 10, "bfp": 1,
+                               "s": {"g": {}, "k": [], "lo": 2500, "hi": 5000}}
+    store.hot_raw["cold_empty4"] = {"mtime": 2, "size": 20, "off": 20, "fp": 2, "base": 10, "bfp": 1,
+                                    "s": {"g": {}, "k": [], "lo": 2500, "hi": 5000}}
+    store.hot_raw["orphan_delta"] = {"mtime": 2, "size": 20, "off": 20, "fp": 2, "base": 10, "bfp": 1,
+                                     "s": {"g": {}, "k": [], "lo": 2500, "hi": 5000}}
+
+    assert store.peek_bounds("cold5") == (1000, 2000)
+    assert store.peek_bounds("cold4") == (None, 2000)
+    assert store.peek_bounds("whole") == (3000, 4000)
+    assert store.peek_bounds("delta5") == (900, 5000)
+    assert store.peek_bounds("delta4") == (None, 5000)
+    assert store.peek_bounds("cold_empty4") == (2500, 5000)
+    assert store.peek_bounds("orphan_delta") is None
+    assert store.peek_bounds("missing") is None
+    assert store.loaded_buckets == set()
+
