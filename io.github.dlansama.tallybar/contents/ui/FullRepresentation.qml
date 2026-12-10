@@ -63,6 +63,8 @@ Item {
     property bool costDrawerOpen: false
     property bool settingsDrawerOpen: false
     property bool allAiExpanded: false
+    property bool degradedBannerExpanded: false
+    property string copiedFeedbackKey: ""
     // The item that had keyboard focus when Settings opened; SettingsPopout refocuses it on close.
     property Item settingsOpener: null
     property bool settingsOpenedByKeyboard: false
@@ -72,6 +74,50 @@ Item {
     // False until a key is used in the main popup: ActivateArea hides its focus ring and
     // focus tooltips after mouse clicks so they don't linger on clicked controls.
     property bool keyNavigating: false
+
+    // Shared off-screen clipboard helper (QML has no direct clipboard API; mirrors CostPopout.qml).
+    TextEdit {
+        id: clipboardHelper
+        visible: false
+        width: 0
+        height: 0
+    }
+
+    Timer {
+        id: copiedFeedbackTimer
+        interval: 1500
+        onTriggered: root.copiedFeedbackKey = ""
+    }
+
+    function copyToClipboard(text, feedbackKey) {
+        const s = String(text || "");
+        if (s.length === 0)
+            return false;
+        clipboardHelper.text = s;
+        clipboardHelper.selectAll();
+        clipboardHelper.copy();
+        clipboardHelper.deselect();
+        if (feedbackKey) {
+            root.copiedFeedbackKey = String(feedbackKey);
+            copiedFeedbackTimer.restart();
+        }
+        return true;
+    }
+
+    function diagnosticsJsonText() {
+        const payload = UIHelpers.buildDiagnosticsPayload(
+            root.telemetry, root.lastError, root.configError, root.selectedProvider);
+        return JSON.stringify(payload, null, 2);
+    }
+
+    function copyDiagnosticsJson() {
+        return root.copyToClipboard(root.diagnosticsJsonText(), "diagnostics");
+    }
+
+    onLastErrorChanged: {
+        if (root.degradedText().length === 0)
+            root.degradedBannerExpanded = false;
+    }
     // Set by the host (the panel's right-click "Settings" action) to ask for the Settings view;
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
@@ -984,6 +1030,32 @@ Item {
         return i18n("Settings save failed: %1", root.configError.slice(0, 80));
     }
 
+    function refreshFailedFullText() {
+        if (root.lastError.length === 0 || root.emptyStateMode() === "full")
+            return "";
+        return i18n("Refresh failed, showing last values: %1", root.lastError);
+    }
+
+    // Untruncated banner text shown when the user expands the degraded banner inline.
+    function degradedFullText() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const cfgFull = (!root.configSaving && root.configError.length > 0)
+            ? i18n("Settings save failed: %1", root.configError)
+            : "";
+        if (!d)
+            return root.refreshFailedFullText() || cfgFull || root.notifyError;
+        if (d.fatal)
+            return i18n("Backend error — showing last values (%1)", String(d.fatal));
+        if (d.post_snapshot_error)
+            return i18n("Post-refresh step failed — alerts and cache may be stale");
+        const failed = root.refreshFailedFullText();
+        if (failed.length > 0)
+            return failed;
+        if (cfgFull.length > 0)
+            return cfgFull;
+        return root.degradedText();
+    }
+
     // A short, actionable hint for a provider whose local server/CLI isn't running
     // (status "not-running"). Empty for providers with no local process.
     function notRunningHint(providerKey) {
@@ -1061,6 +1133,111 @@ Item {
         return s === "wallet-locked" || s === "wallet-state-unknown";
     }
 
+    function emptyStateRecoveryActions() {
+        const p = root.providerData();
+        const actions = UIHelpers.recoveryActionsFor(String(p.status || ""), root.selectedProvider, String(p.signInHint || ""));
+        if (actions.length === 0 && !root.loading && root.lastError.length > 0 && root.emptyStateMode() === "full")
+            return ["retry"];
+        return actions;
+    }
+
+    function emptyStateInstallCommand() {
+        const p = root.providerData();
+        return UIHelpers.installCommandFor(String(p.status || ""), root.selectedProvider);
+    }
+
+    function emptyStateShowsHideTab() {
+        if (root.emptyStateMode() === "none")
+            return false;
+        const status = String(root.providerData().status || "");
+        if (!root.statusIsBad(status))
+            return false;
+        return root.providerNeverWorked(root.selectedProvider) && root.providersValue().length > 1;
+    }
+
+    function hideProviderTab(providerKey) {
+        if (!root.providerEnabled(providerKey) || root.providersValue().length <= 1)
+            return;
+        root.toggleProvider(providerKey);
+    }
+
+    function openSettingsPopout() {
+        root.costDrawerOpen = false;
+        if (!root.settingsDrawerOpen) {
+            const win = root.Window.window;
+            root.settingsOpener = win ? win.activeFocusItem : null;
+            root.settingsOpenedByKeyboard = !!(root.settingsOpener && root.settingsOpener.lastActivatedByKeyboard === true);
+        }
+        root.settingsDrawerOpen = true;
+    }
+
+    function emptyStateActionLabel(actionId, compact) {
+        if (actionId === "unlock")
+            return i18n("Unlock KWallet");
+        if (actionId === "signin")
+            return compact ? i18n("Sign in") : i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider));
+        if (actionId === "retry")
+            return i18n("Retry");
+        if (actionId === "copy-install")
+            return root.copiedFeedbackKey === "install" ? i18n("Copied") : i18n("Copy install command");
+        if (actionId === "status-page")
+            return i18n("Status Page");
+        if (actionId === "settings")
+            return i18n("Open Settings");
+        if (actionId === "hide-tab")
+            return i18n("Hide Tab");
+        return "";
+    }
+
+    function emptyStateActionAccessibleName(actionId) {
+        if (actionId === "unlock")
+            return i18n("Unlock KWallet");
+        if (actionId === "signin")
+            return i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider));
+        if (actionId === "retry")
+            return i18n("Retry");
+        if (actionId === "copy-install")
+            return i18n("Copy install command");
+        if (actionId === "status-page")
+            return i18n("Status Page");
+        if (actionId === "settings")
+            return i18n("Open Settings");
+        if (actionId === "hide-tab")
+            return i18n("Hide Tab");
+        return "";
+    }
+
+    function triggerRecoveryAction(actionId) {
+        if (actionId === "unlock") {
+            root.unlockWalletRequested();
+            return;
+        }
+        if (actionId === "signin") {
+            const target = root.providerActionUrl() || root.providerLoginUrl(root.selectedProvider);
+            root.openExternalUrlSafe(target);
+            return;
+        }
+        if (actionId === "retry") {
+            root.refreshRequested();
+            return;
+        }
+        if (actionId === "copy-install") {
+            root.copyToClipboard(root.emptyStateInstallCommand(), "install");
+            return;
+        }
+        if (actionId === "status-page") {
+            root.openExternalUrlSafe(root.statusUrl());
+            return;
+        }
+        if (actionId === "settings") {
+            root.openSettingsPopout();
+            return;
+        }
+        if (actionId === "hide-tab") {
+            root.hideProviderTab(root.selectedProvider);
+        }
+    }
+
     // True when the empty state should show a Retry button: a recoverable error state where
     // neither KWallet unlock nor browser sign-in applies.
     function emptyStateShowsRetry() {
@@ -1091,9 +1268,8 @@ Item {
     }
 
     function emptyStateShowsAction() {
-        return root.emptyStateShowsUnlock() || root.emptyStateShowsSignIn() || root.emptyStateShowsRetry();
+        return root.emptyStateRecoveryActions().length > 0 || root.emptyStateShowsHideTab();
     }
-
     // "full": nothing else to show, so the message fills the body. "compact": the provider has
     // no limits and a status that is not ok, but cost or extra-usage data still shows below
     // it, so the message and its action take a short strip above them. "none" otherwise.
@@ -1113,8 +1289,7 @@ Item {
     readonly property int emptyStateCompactButtonHeight: root.scaledPx(40)
     function emptyStateCompactHeight() {
         return root.emptyStateCompactMessageHeight
-            + (root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0)
-            + (root.emptyStateShowsHide() ? root.emptyStateCompactButtonHeight : 0);
+            + (root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0);
     }
 
     // Inline secondary "Hide <Provider>" button for a never-worked tab with a bad status,
@@ -1966,6 +2141,9 @@ Item {
     function notificationsEnabledValue() {
         return root.configValue("notificationsEnabled", true) !== false;
     }
+    function resetAlertsEnabledValue() {
+        return root.configValue("resetAlertsEnabled", true) !== false;
+    }
     function warningPulseEnabledValue() {
         return root.configValue("warningPulseEnabled", true) !== false;
     }
@@ -2397,6 +2575,7 @@ Item {
             root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
+            root.degradedBannerExpanded = false;
         }
 
     }
@@ -2408,6 +2587,7 @@ Item {
             root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
+            root.degradedBannerExpanded = false;
         }
 
     }
@@ -2449,6 +2629,8 @@ Item {
     onTelemetryChanged: {
         if (root.costDrawerOpen && !root.hasCostSection())
             root.costDrawerOpen = false;
+        if (root.degradedText().length === 0)
+            root.degradedBannerExpanded = false;
 
         // Telemetry is authoritative for the saved interval; drop the optimistic pending value
         // so the control tracks persisted state — but NOT while a config write is in flight. A
@@ -2640,13 +2822,13 @@ Item {
         if (root.emptyStateMode() === "compact")
             parts.unshift(root.emptyStateCompactHeight());
 
-        if (parts.length === 0)
-            // Empty state. The primary action button (Unlock / Sign in / Retry — mutually
-            // exclusive by status) and the secondary "Hide <Provider>" button each add
-            // 44 px (32 px height + 12 px gap) — keep this mirror in lockstep with the
-            // empty-state ColumnLayout.
+        if (parts.length === 0) {
+            // Empty state. Recovery actions need ~44px more than the bare message, and the
+            // secondary Hide Tab action in full mode adds another row — keep this mirror in
+            // lockstep with the empty-state ColumnLayout.
             return (root.emptyStateShowsAction() ? root.scaledPx(174) : root.scaledPx(130))
-                + (root.emptyStateShowsHide() ? root.scaledPx(44) : 0);
+                + ((root.emptyStateShowsHideTab() || root.emptyStateShowsChangeProfile()) ? root.scaledPx(44) : 0);
+        }
 
         let total = 0;
         for (let i = 0; i < parts.length; ++i)
@@ -2659,9 +2841,11 @@ Item {
     readonly property int popupChromeFixedHeight: 6 + root.providerTabBarHeight + 8 + root.providerHeaderHeight + 8 + 10 + 8 + 10
     // Inline service incident strip, when shown: its own strip plus one ColumnLayout gap.
     readonly property int incidentBannerHeight: root.scaledPx(28) + 8
-    // The degraded banner, when shown: its own strip plus one ColumnLayout gap above the body.
+    // The degraded banner, when shown: its own strip (collapsed degradedBannerStripHeight
+    // or expanded content) plus one ColumnLayout gap above the body.
     readonly property int degradedBannerStripHeight: root.scaledPx(32)
-    readonly property int degradedBannerHeight: root.degradedBannerStripHeight + 8
+    readonly property int degradedBannerExpandedHeight: Math.max(root.scaledPx(68), Math.ceil(degradedBannerContent.implicitHeight) + 16)
+    readonly property int degradedBannerHeight: (root.degradedBannerExpanded ? root.degradedBannerExpandedHeight : root.degradedBannerStripHeight) + 8
     readonly property real popupChromeHeight: root.popupChromeFixedHeight + root.actionFooterHeight() + (root.incidentBannerText().length > 0 ? root.incidentBannerHeight : 0) + (root.degradedText().length > 0 ? root.degradedBannerHeight : 0)
     readonly property real popupScreenCap: Math.max(440, root.availableScreenHeight - 96)
     readonly property real popupFitHeight: Math.max(360, Math.min(root.popupScreenCap, root.popupChromeHeight + root.metricsBodyHeight() + 6))
@@ -2818,14 +3002,18 @@ Item {
         // Degraded-state banner: first UI consumer of telemetry.diagnostics (cost-scan
         // timeout / KWallet locked / cost error). Lives in the fixed chrome above the
         // scrollable body — never inside it — so it doesn't touch metricsBodyHeight().
-        // Its strip height (degradedBannerStripHeight) + one ColumnLayout gap (8) is mirrored in popupChromeHeight.
+        // Activating it expands inline to show the full untruncated message with Retry/Unlock and
+        // Copy error actions; its collapsed (degradedBannerStripHeight) or expanded height + one
+        // ColumnLayout gap (8) is mirrored in popupChromeHeight.
         Rectangle {
             id: degradedBanner
             Layout.fillWidth: true
-            Layout.preferredHeight: visible ? root.degradedBannerStripHeight : 0
+            Layout.preferredHeight: visible ? (root.degradedBannerExpanded ? root.degradedBannerExpandedHeight : root.degradedBannerStripHeight) : 0
             visible: root.degradedText().length > 0
-            radius: 7
-            color: Qt.rgba(0.92, 0.6, 0.2, 0.16)
+            radius: root.degradedBannerExpanded ? 8 : 7
+            color: degradedBannerToggle.containsMouse && !root.degradedBannerExpanded
+                ? Qt.rgba(0.92, 0.6, 0.2, 0.22)
+                : Qt.rgba(0.92, 0.6, 0.2, 0.16)
             border.width: 1
             border.color: Qt.rgba(0.96, 0.7, 0.3, 0.32)
 
@@ -2834,28 +3022,48 @@ Item {
             }
 
             PlainToolTip {
-                visible: degradedBannerHover.hovered && root.degradedText().length > 0
+                visible: !root.degradedBannerExpanded && degradedBannerHover.hovered && root.degradedText().length > 0
                 delay: 300
                 text: root.degradedText()
             }
 
+            // Collapsed one-line strip with inline quick-action chip
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 9
                 anchors.rightMargin: 6
+                visible: !root.degradedBannerExpanded
                 spacing: 8
 
-                Text {
+                Item {
                     Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignVCenter
-                    verticalAlignment: Text.AlignVCenter
-                    horizontalAlignment: Text.AlignLeft
-                    elide: Text.ElideRight
-                    color: Qt.rgba(1, 0.92, 0.78, 0.95)
-                    font.family: root.uiFont
-                    font.pixelSize: root.scaledPx(11)
-                    textFormat: Text.PlainText
-                    text: root.degradedText()
+                    Layout.fillHeight: true
+
+                    Text {
+                        anchors.fill: parent
+                        verticalAlignment: Text.AlignVCenter
+                        horizontalAlignment: Text.AlignLeft
+                        elide: Text.ElideRight
+                        color: Qt.rgba(1, 0.92, 0.78, 0.95)
+                        font.family: root.uiFont
+                        font.pixelSize: root.scaledPx(11)
+                        textFormat: Text.PlainText
+                        text: root.degradedText()
+                    }
+
+                    ActivateArea {
+                        id: degradedBannerToggle
+                        anchors.fill: parent
+                        visible: !root.degradedBannerExpanded
+                        ringRadius: 5
+                        ringColor: root.accentColor()
+                        cursorShape: Qt.PointingHandCursor
+                        hoverEnabled: true
+                        onActivated: root.degradedBannerExpanded = true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: root.degradedText()
+                        Accessible.description: i18n("Expand error details")
+                    }
                 }
 
                 Rectangle {
@@ -2905,6 +3113,114 @@ Item {
                                 ? i18n("Run a foreground refresh that prompts for the KWallet password")
                                 : i18n("Refresh usage data now"))
                         onActivated: root.triggerDegradedAction()
+                    }
+                }
+            }
+
+            // Expanded view: full untruncated message + Retry and Copy error actions
+            ColumnLayout {
+                id: degradedBannerContent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 8
+                visible: root.degradedBannerExpanded
+                spacing: 8
+
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: degradedFullLabel.implicitHeight
+
+                    Text {
+                        id: degradedFullLabel
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        color: Qt.rgba(1, 0.92, 0.78, 0.95)
+                        font.family: root.uiFont
+                        font.pixelSize: root.scaledPx(11)
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        text: root.degradedFullText()
+                    }
+
+                    ActivateArea {
+                        anchors.fill: parent
+                        ringRadius: 4
+                        ringColor: root.accentColor()
+                        cursorShape: Qt.PointingHandCursor
+                        onActivated: root.degradedBannerExpanded = false
+                        Accessible.role: Accessible.Button
+                        Accessible.name: i18n("Collapse error details")
+                    }
+                }
+
+                Row {
+                    spacing: 6
+
+                    Rectangle {
+                        width: bannerRetryLabel.implicitWidth + 20
+                        height: root.scaledPx(24)
+                        radius: 12
+                        opacity: root.loading ? 0.5 : 1.0
+                        color: (!root.loading && bannerRetryMouse.containsMouse) ? Qt.rgba(0.96, 0.7, 0.3, 0.34) : Qt.rgba(0.96, 0.7, 0.3, 0.22)
+                        border.width: 1
+                        border.color: Qt.rgba(0.96, 0.7, 0.3, 0.45)
+
+                        Text {
+                            id: bannerRetryLabel
+                            anchors.centerIn: parent
+                            color: Qt.rgba(1, 0.92, 0.78, 0.98)
+                            font.family: root.uiFont
+                            font.pixelSize: root.scaledPx(11)
+                            font.weight: Font.Medium
+                            textFormat: Text.PlainText
+                            text: root.loading ? i18n("Refreshing…") : i18n("Retry")
+                        }
+
+                        ActivateArea {
+                            id: bannerRetryMouse
+                            anchors.fill: parent
+                            busy: root.loading
+                            ringRadius: 12
+                            ringColor: root.accentColor()
+                            hoverEnabled: true
+                            stepWithArrows: false
+                            onActivated: root.refreshRequested()
+                            Accessible.role: Accessible.Button
+                            Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Retry")
+                        }
+                    }
+
+                    Rectangle {
+                        width: bannerCopyLabel.implicitWidth + 20
+                        height: root.scaledPx(24)
+                        radius: 12
+                        color: bannerCopyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.18)
+
+                        Text {
+                            id: bannerCopyLabel
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.9)
+                            font.family: root.uiFont
+                            font.pixelSize: root.scaledPx(11)
+                            font.weight: Font.Medium
+                            textFormat: Text.PlainText
+                            text: root.copiedFeedbackKey === "banner-error" ? i18n("Copied") : i18n("Copy error")
+                        }
+
+                        ActivateArea {
+                            id: bannerCopyMouse
+                            anchors.fill: parent
+                            ringRadius: 12
+                            ringColor: root.accentColor()
+                            cursorShape: Qt.PointingHandCursor
+                            hoverEnabled: true
+                            onActivated: root.copyToClipboard(root.degradedFullText(), "banner-error")
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Copy error")
+                        }
                     }
                 }
             }
