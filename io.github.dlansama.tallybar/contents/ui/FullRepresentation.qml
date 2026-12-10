@@ -1728,8 +1728,9 @@ Item {
                     Layout.preferredHeight: 20
                     Layout.preferredWidth: degradedActionText.implicitWidth + 16
                     visible: actionKind.length > 0
+                    opacity: root.loading ? 0.5 : 1.0
                     radius: 10
-                    color: degradedActionMouse.containsMouse ? Qt.rgba(0.98, 0.78, 0.36, 0.30) : Qt.rgba(0.98, 0.78, 0.36, 0.20)
+                    color: (!root.loading && degradedActionMouse.containsMouse) ? Qt.rgba(0.98, 0.78, 0.36, 0.30) : Qt.rgba(0.98, 0.78, 0.36, 0.20)
                     border.width: 1
                     border.color: Qt.rgba(0.99, 0.84, 0.48, 0.32)
 
@@ -1756,9 +1757,10 @@ Item {
                             ? i18n("Run a foreground refresh that prompts for the KWallet password")
                             : i18n("Refresh usage data now")
                         anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
+                        enabled: !root.loading
+                        cursorShape: root.loading ? Qt.ArrowCursor : Qt.PointingHandCursor
                         hoverEnabled: true
-                        activeFocusOnTab: true
+                        activeFocusOnTab: !root.loading
                         onClicked: root.triggerDegradedAction()
                         Keys.onPressed: (event) => {
                             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
