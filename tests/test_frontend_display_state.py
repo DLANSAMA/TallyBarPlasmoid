@@ -568,3 +568,108 @@ def test_degraded_banner_action_and_empty_state_retry_probe(tmp_path):
         provider="claude")
     assert (action2, retry2, sign_in2) == ("retry", True, False)
     assert "decrypt" in msg2.lower()
+
+
+# ---- busy actions & Settings recovery regressions --------------------------------------
+
+def test_action_footer_disables_only_refresh_while_loading():
+    src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    assert 'readonly property bool isBusy: root.loading && String(quickAction.modelData.command || "") === "refresh"' in src
+    assert "Layout.preferredHeight: 44" in src
+    assert 'text: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label' in src
+    assert "enabled: !quickAction.isBusy" in src
+    assert "activeFocusOnTab: !quickAction.isBusy" in src
+    assert "cursorShape: quickAction.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor" in src
+    assert 'Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label' in src
+    assert "if (quickAction.isBusy)" in src
+
+
+def test_empty_state_disables_unlock_button_while_loading():
+    src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    unlock = re.search(r"Rectangle\s*\{\s*id:\s*unlockButton\b.*?\n    \}", src, re.S)
+    assert unlock, "unlockButton block not found"
+    body = unlock.group(0)
+    assert "Layout.preferredHeight: 32" in body
+    assert "opacity: root.loading ?" in body
+    assert "textFormat: Text.PlainText" in body
+    assert 'text: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")' in body
+    assert "enabled: !root.loading" in body
+    assert "activeFocusOnTab: !root.loading" in body
+    assert "cursorShape: root.loading ? Qt.ArrowCursor : Qt.PointingHandCursor" in body
+    assert 'Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")' in body
+    assert "if (root.loading)" in body
+
+
+def test_pending_refresh_interval_resets_on_save_completion_or_error():
+    src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    on_saving = re.search(r"onConfigSavingChanged:\s*\{(.*?)\n    \}", src, re.S)
+    assert on_saving, "onConfigSavingChanged not found"
+    assert "if (!root.configSaving)" in on_saving.group(1)
+    assert "root.pendingRefreshInterval = 0;" in on_saving.group(1)
+
+    on_err = re.search(r"onConfigErrorChanged:\s*\{(.*?)\n    \}", src, re.S)
+    assert on_err, "onConfigErrorChanged not found"
+    assert "root.pendingRefreshInterval = 0;" in on_err.group(1)
+
+    on_tel = re.search(r"onTelemetryChanged:\s*\{(.*?)\n    \}", src, re.S)
+    assert on_tel, "onTelemetryChanged not found"
+    assert "if (!root.configSaving)" in on_tel.group(1)
+    assert "root.pendingRefreshInterval = 0;" in on_tel.group(1)
+
+
+def test_settings_error_reopen_is_guarded_and_surfaces_in_degraded_strip_and_popout():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    on_err = re.search(r"onConfigErrorChanged:\s*\{(.*?)\n    \}", full, re.S)
+    assert on_err, "onConfigErrorChanged not found"
+    assert "if (root.hostExpanded && root.visible)" in on_err.group(1)
+    assert "root.settingsDrawerOpen = true;" in on_err.group(1)
+
+    degraded = re.search(r"function degradedText\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert degraded and "root.configErrorBannerText()" in degraded.group(1)
+
+    popout = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", popout)
+    detail = re.search(r"Text\s*\{\s*id:\s*configErrorDetail\b(.*?)\n            \}", popout, re.S)
+    assert detail, "configErrorDetail Text block not found"
+    assert "textFormat: Text.PlainText" in detail.group(1)
+    assert "text: root.configError" in detail.group(1)
+    assert "Accessible.role: Accessible.StaticText" in detail.group(1)
+    assert "PlainToolTip {" in popout and "HoverHandler {" in popout
+
+
+def test_probe_pending_refresh_interval_recovers_after_failed_save(tmp_path):
+    snap = _snapshot()
+    snap["config"]["refreshIntervalMinutes"] = 5
+    res = _probe(
+        tmp_path,
+        snap,
+        [
+            "(item.configSaving = true, item.selectRefreshInterval(15), "
+            "item.telemetry = JSON.parse(JSON.stringify(item.telemetry)), "
+            "[item.pendingRefreshInterval, item.effectiveRefreshInterval()])",
+            "(item.configSaving = false, item.configError = 'disk full', "
+            "[item.pendingRefreshInterval, item.effectiveRefreshInterval()])",
+            "(item.selectRefreshInterval(15), item.pendingRefreshInterval)",
+        ],
+    )
+    assert res == [[15, 15], [0, 5], 15]
+
+
+def test_probe_config_error_never_reopens_settings_when_popup_closed(tmp_path):
+    snap = _snapshot()
+    res = _probe(
+        tmp_path,
+        snap,
+        [
+            "(item.settingsDrawerOpen = false, item.hostExpanded = false, "
+            "item.configError = '<b>disk full</b>', "
+            "[item.settingsDrawerOpen, item.degradedText()])",
+            "(item.configError = '', item.settingsDrawerOpen = false, "
+            "item.hostExpanded = true, item.visible = false, "
+            "item.configError = 'timeout', item.settingsDrawerOpen)",
+        ],
+    )
+    assert res[0][0] is False
+    assert "Settings save failed" in res[0][1] and "<b>disk full</b>" in res[0][1]
+    assert res[1] is False
+

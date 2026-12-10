@@ -247,11 +247,23 @@ PlasmaCore.PopupPlasmaWindow {
                 }
 
                 Text {
+                    id: saveFailedLabel
                     visible: !root.configSaving && root.configError.length > 0
                     color: "#ff665d"
                     font.family: root.uiFont
                     font.pixelSize: 11
                     text: i18n("Save failed")
+
+                    HoverHandler {
+                        id: saveFailedHover
+                    }
+
+                    PlainToolTip {
+                        parent: saveFailedLabel
+                        delay: 300
+                        text: root.configError
+                        visible: saveFailedHover.hovered && root.configError.length > 0
+                    }
                 }
 
                 Text {
@@ -275,6 +287,22 @@ PlasmaCore.PopupPlasmaWindow {
                         Accessible.name: i18n("Close settings")
                     }
                 }
+            }
+
+            Text {
+                id: configErrorDetail
+                Layout.fillWidth: true
+                visible: !root.configSaving && root.configError.length > 0
+                color: "#ff8a82"
+                font.family: root.uiFont
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: root.configError
+                Accessible.role: Accessible.StaticText
+                Accessible.name: i18n("Save failed: %1", root.configError)
             }
 
             // --- Panel icon shows ----------------------------------------------
