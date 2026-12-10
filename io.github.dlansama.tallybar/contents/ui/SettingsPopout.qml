@@ -23,6 +23,50 @@ PlasmaCore.PopupPlasmaWindow {
                                            && budgetPresets.indexOf(root.monthlyBudgetValue()) < 0
     property bool budgetEditing: false
     property string budgetError: ""
+    // Provider currently selected in the BROWSER PROFILES picker.
+    property string profileProvider: "claude"
+
+    function profileOptions() {
+        const opts = [{
+            "auto": true,
+            "browser": "",
+            "profile": "",
+            "displayName": "",
+            "label": i18n("Auto")
+        }];
+        const stores = root.availableBrowserStores();
+        const pin = root.cookieSourceFor(settingsPopout.profileProvider);
+        let pinSeen = (pin === "auto");
+        for (let i = 0; i < stores.length; ++i) {
+            const s = stores[i];
+            if (!pinSeen && s.browser === pin.browser && s.profile === pin.profile)
+                pinSeen = true;
+            opts.push({
+                "auto": false,
+                "browser": s.browser,
+                "profile": s.profile,
+                "displayName": s.displayName,
+                "label": UIHelpers.formatBrowserChipLabel(s.browser, s.profile, s.displayName)
+            });
+        }
+        if (!pinSeen) {
+            opts.push({
+                "auto": false,
+                "browser": pin.browser,
+                "profile": pin.profile,
+                "displayName": pin.profile,
+                "label": UIHelpers.formatBrowserChipLabel(pin.browser, pin.profile, pin.profile)
+            });
+        }
+        return opts;
+    }
+
+    function isProfileOptionSelected(opt) {
+        const cur = root.cookieSourceFor(settingsPopout.profileProvider);
+        if (opt.auto)
+            return cur === "auto";
+        return cur !== "auto" && cur.browser === opt.browser && cur.profile === opt.profile;
+    }
 
     visualParent: anchorItem
     popupDirection: Qt.LeftEdge
@@ -44,6 +88,8 @@ PlasmaCore.PopupPlasmaWindow {
 
     onVisibleChanged: {
         if (visible) {
+            if (root.cookieSourceProviderKeys.indexOf(root.selectedProvider) >= 0)
+                settingsPopout.profileProvider = root.selectedProvider;
             settingsPopout.keyNavigating = false;
             Qt.callLater(settingsPopout.focusFirstControl);
         } else {
@@ -150,6 +196,8 @@ PlasmaCore.PopupPlasmaWindow {
         property int controlCursorShape: Qt.PointingHandCursor
         property int accessibleRole: Accessible.RadioButton
         property string accessibleName: ""
+        property bool accessibleCheckable: chip.accessibleRole === Accessible.CheckBox
+                                           || chip.accessibleRole === Accessible.RadioButton
         property bool accessibleChecked: chip.selected
         property string accessibleDescription: ""
 
@@ -190,6 +238,7 @@ PlasmaCore.PopupPlasmaWindow {
             onActivated: chip.activated()
             Accessible.role: chip.accessibleRole
             Accessible.name: chip.accessibleName
+            Accessible.checkable: chip.accessibleCheckable
             Accessible.checked: chip.accessibleChecked
             Accessible.description: chip.accessibleDescription
         }
@@ -415,39 +464,17 @@ PlasmaCore.PopupPlasmaWindow {
                         "m": "remaining", "l": i18n("Remaining")
                     }]
 
-                    delegate: Rectangle {
+                    delegate: OptionChip {
                         required property var modelData
 
-                        property bool sel: root.usageDisplayModeValue() === modelData.m
-
                         width: settingsPopout.chipWidth(2, 90, 6)
-                        height: root.scaledPx(30)
-                        radius: 7
-                        color: sel ? root.accentTintColor(0.22) : (udMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
-                        border.width: sel ? 1 : 0
-                        border.color: root.accentTintColor(0.4)
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
-                            font.family: root.uiFont
-                            font.pixelSize: root.scaledPx(11)
-                            textFormat: Text.PlainText
-                            text: modelData.l
-                        }
-
-                        ActivateArea {
-                            id: udMouse
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            hoverEnabled: true
-                            onActivated: root.configChangeRequested({
-                                "usageDisplayMode": modelData.m
-                            })
-                            Accessible.role: Accessible.RadioButton
-                            Accessible.name: i18n("Quota display %1", modelData.l)
-                            Accessible.checked: parent.sel
-                        }
+                        label: modelData.l
+                        selected: root.usageDisplayModeValue() === modelData.m
+                        accessibleRole: Accessible.RadioButton
+                        accessibleName: i18n("Quota display %1", modelData.l)
+                        onActivated: root.configChangeRequested({
+                            "usageDisplayMode": modelData.m
+                        })
                     }
                 }
             }
@@ -493,9 +520,9 @@ PlasmaCore.PopupPlasmaWindow {
                         id: provChip
                         required property var modelData
 
-                        // Share the row with the real gaps (spacing 6 × cols-1), wrapping cleanly
-                        // when system font scaling grows chip labels past a single row.
-                        width: settingsPopout.chipWidth(root.allProviderKeys.length, 58, 6)
+                        // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
+                        // wrapping cleanly when system font scaling grows chip labels.
+                        width: settingsPopout.chipWidth(4, 58, 6)
                         chipHeight: root.scaledPx(28)
                         label: root.providerShortLabel(modelData)
                         selected: root.providerEnabled(modelData)
@@ -565,7 +592,7 @@ PlasmaCore.PopupPlasmaWindow {
 
             Flow {
                 Layout.fillWidth: true
-                spacing: 4
+                spacing: 6
 
                 Repeater {
                     model: ["all"].concat(root.orderedProviderKeys())
@@ -574,9 +601,9 @@ PlasmaCore.PopupPlasmaWindow {
                         id: openChip
                         required property var modelData
 
-                        readonly property int chipCount: root.allProviderKeys.length + 1
-
-                        width: settingsPopout.chipWidth(chipCount, 54, 4)
+                        // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
+                        // wrapping cleanly when system font scaling grows chip labels.
+                        width: settingsPopout.chipWidth(4, 54, 6)
                         chipHeight: root.scaledPx(28)
                         labelPixelSize: root.scaledPx(10)
                         elideLabel: true
@@ -609,9 +636,9 @@ PlasmaCore.PopupPlasmaWindow {
                     delegate: OptionChip {
                         required property var modelData
 
-                        // Share the row with the real gaps (spacing 6 × cols-1), wrapping cleanly
-                        // when system font scaling grows chip labels past a single row.
-                        width: settingsPopout.chipWidth(root.allProviderKeys.length, 58, 6)
+                        // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
+                        // wrapping cleanly when system font scaling grows chip labels.
+                        width: settingsPopout.chipWidth(4, 58, 6)
                         chipHeight: root.scaledPx(28)
                         label: root.providerShortLabel(modelData)
                         // Muted reads as the "active" (highlighted) chip here.
@@ -822,8 +849,12 @@ PlasmaCore.PopupPlasmaWindow {
                     label: settingsPopout.budgetIsCustom ? ("$" + root.monthlyBudgetValue()) : i18n("Custom…")
                     selected: settingsPopout.budgetIsCustom
                     accessibleRole: Accessible.Button
-                    accessibleName: i18n("Set a custom monthly budget")
-                    accessibleChecked: false
+                    accessibleName: settingsPopout.budgetIsCustom
+                        ? i18n("Custom monthly budget %1", "$" + root.monthlyBudgetValue())
+                        : i18n("Set a custom monthly budget")
+                    accessibleCheckable: true
+                    accessibleChecked: settingsPopout.budgetIsCustom
+                    accessibleDescription: i18n("Open the custom monthly budget editor")
                     onActivated: settingsPopout.startBudgetEdit()
                 }
 
@@ -919,6 +950,130 @@ PlasmaCore.PopupPlasmaWindow {
                     textFormat: Text.PlainText
                     text: settingsPopout.budgetError
                 }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                Layout.preferredHeight: 1
+                color: root.separatorColor(0.12)
+            }
+
+            // --- Browser profiles (per-provider pinning) -------------------------
+            Text {
+                color: root.mutedTextColor(0.55)
+                font.family: root.uiFont
+                font.pixelSize: root.scaledPx(10)
+                font.weight: Font.DemiBold
+                text: i18n("BROWSER PROFILES")
+            }
+
+            Row {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Repeater {
+                    model: root.cookieSourceProviderKeys
+
+                    delegate: Rectangle {
+                        required property string modelData
+
+                        property bool sel: settingsPopout.profileProvider === modelData
+
+                        width: (root.settingsWidth - 28 - 12) / 3
+                        height: root.scaledPx(28)
+                        radius: 7
+                        color: sel ? root.tabAccentTintColor(modelData, 0.24) : (bpProvMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+                        border.width: sel ? 1 : 0
+                        border.color: root.tabAccentTintColor(modelData, 0.45)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
+                            font.family: root.uiFont
+                            font.pixelSize: root.scaledPx(11)
+                            textFormat: Text.PlainText
+                            text: root.providerShortLabel(modelData)
+                        }
+
+                        ActivateArea {
+                            id: bpProvMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onActivated: settingsPopout.profileProvider = modelData
+                            Accessible.role: Accessible.RadioButton
+                            Accessible.name: i18n("Browser profile for %1", root.providerShortLabel(modelData))
+                            Accessible.checked: parent.sel
+                        }
+                    }
+                }
+            }
+
+            Grid {
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: 6
+                rowSpacing: 6
+
+                Repeater {
+                    model: settingsPopout.profileOptions()
+
+                    delegate: Rectangle {
+                        required property var modelData
+
+                        property bool sel: settingsPopout.isProfileOptionSelected(modelData)
+
+                        width: (root.settingsWidth - 28 - 6) / 2
+                        height: root.scaledPx(28)
+                        radius: 7
+                        color: sel ? root.tabAccentTintColor(settingsPopout.profileProvider, 0.24) : (bpChipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+                        border.width: sel ? 1 : 0
+                        border.color: root.tabAccentTintColor(settingsPopout.profileProvider, 0.45)
+
+                        Text {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 9
+                            anchors.rightMargin: 9
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: root.scaledPx(11)
+                            textFormat: Text.PlainText
+                            text: modelData.label
+                        }
+
+                        ActivateArea {
+                            id: bpChipMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onActivated: root.setCookieSource(
+                                settingsPopout.profileProvider,
+                                modelData.auto ? "auto" : {
+                                    "browser": modelData.browser,
+                                    "profile": modelData.profile
+                                }
+                            )
+                            Accessible.role: Accessible.RadioButton
+                            Accessible.name: modelData.auto
+                                ? i18n("Auto browser profile for %1", root.providerShortLabel(settingsPopout.profileProvider))
+                                : i18n("Use %1 for %2", modelData.label, root.providerShortLabel(settingsPopout.profileProvider))
+                            Accessible.checked: parent.sel
+                        }
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                color: root.mutedTextColor(0.55)
+                font.family: root.uiFont
+                font.pixelSize: root.scaledPx(10)
+                wrapMode: Text.WordWrap
+                text: i18n("Pinned per provider. Never switches silently.")
             }
 
             Rectangle {

@@ -84,14 +84,6 @@ def _list_rates_for(key: str, prices: dict[str, float], day: str) -> dict[str, f
     return prices
 
 
-def _apply_list_rates(entries: list[tuple[str, dict[str, float]]],
-                      today: str | None = None) -> list[tuple[str, dict[str, float]]]:
-    """entries with every intro rate whose end has passed replaced by its list rate."""
-    day = today or _today()
-    return [(key, dict(_list_rates_for(key, prices, day)) if key in LIST_RATE_FROM else prices)
-            for key, prices in entries]
-
-
 # Embedded fallback — a snapshot of per-MTok pricing that ships with the code. The fetched
 # LiteLLM data is the source of truth; these rows bill a first run / offline, and
 # _with_fallback_supplement appends them for any key the live catalog lacks.

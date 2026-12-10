@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import org.kde.kirigami as Kirigami
 
 Item {
     id: row
@@ -21,40 +20,6 @@ Item {
         : pct
     // Claude sends its own severity per window; it can flag a bar below these thresholds.
     property string severity: String(modelData && modelData.severity ? modelData.severity : "")
-    property bool warning: pct >= 72 || severity === "warning" || severity === "critical"
-    property bool critical: pct >= 90 || severity === "critical"
-    readonly property bool pulseActive: row.warning
-        && Kirigami.Units.longDuration > 0
-        && (!root || !root.warningPulseEnabledValue || root.warningPulseEnabledValue())
-    property real pulse: 1.0
-
-    SequentialAnimation {
-        id: rowPulseAnim
-
-        running: !!(root && root.visible && root.hostExpanded && row.pulseActive)
-        loops: Animation.Infinite
-
-        onRunningChanged: {
-            if (!running)
-                row.pulse = 1.0;
-        }
-
-        NumberAnimation {
-            target: row
-            property: "pulse"
-            to: 0.62
-            duration: row.critical ? 450 : 1250
-            easing.type: Easing.InOutSine
-        }
-
-        NumberAnimation {
-            target: row
-            property: "pulse"
-            to: 1.0
-            duration: row.critical ? 450 : 1250
-            easing.type: Easing.InOutSine
-        }
-    }
 
     property string detailLeft: (root && root.metricDetailLeftText) ? root.metricDetailLeftText(modelData) : ""
     property string detailRight: (root && root.metricDetailRightText) ? root.metricDetailRightText(modelData) : ""
@@ -99,58 +64,19 @@ Item {
         width: Math.min(implicitWidth, Math.max(0, parent.width - label.width - 7))
     }
 
-    Rectangle {
+    UsageProgressBar {
         id: track
 
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: label.bottom
         anchors.topMargin: 8
-        height: 5
-        radius: 2.5
-        color: (root && root.neutralUsageColor) ? root.neutralUsageColor(0.2) : "#333333"
-
-        Rectangle {
-            anchors.verticalCenter: parent.verticalCenter
-            height: parent.height
-            width: row.barPct > 0 ? Math.max(parent.height, parent.width * row.barPct / 100) : 0
-            radius: parent.radius
-            color: (root && root.accentColor) ? root.accentColor() : "#3daee9"
-            opacity: row.warning ? row.pulse : ((root && root.usageOpacityFromPercent) ? root.usageOpacityFromPercent(row.pct, 0.72, 0.96) : 0.8)
-
-            Behavior on width {
-                SpringAnimation {
-                    spring: 4.0
-                    damping: 0.85
-                    epsilon: 0.01
-                }
-            }
-        }
-
-        // Elapsed-time marker. Drawn after the fill so it stays
-        // legible over it; taller than the track so it reads as a
-        // tick rather than a gap in the bar.
-        Rectangle {
-            id: paceMarker
-
-            readonly property real pacePct: (root && root.metricPacePercent) ? root.metricPacePercent(row.modelData) : -1
-
-            visible: pacePct >= 0
-            anchors.verticalCenter: parent.verticalCenter
-            x: Math.round(parent.width * pacePct / 100) - (width / 2)
-            width: 2
-            height: parent.height + 5
-            radius: 1
-            color: (root && root.primaryTextColor) ? root.primaryTextColor(0.58) : "#ffffff"
-
-            Behavior on x {
-                SpringAnimation {
-                    spring: 4.0
-                    damping: 0.85
-                    epsilon: 0.01
-                }
-            }
-        }
+        root: row.root
+        pct: row.pct
+        barPct: row.barPct
+        severity: row.severity
+        fillColor: (root && root.accentColor) ? root.accentColor() : "#3daee9"
+        pacePct: (root && root.metricPacePercent) ? root.metricPacePercent(row.modelData) : -1
     }
 
     Text {

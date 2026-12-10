@@ -11,6 +11,11 @@ Item {
     // bar only makes sense with a real isExtraUsage limit. A credit-only provider
     // (detail set, no isExtraUsage limit) would otherwise render an empty 0% track.
     property bool hasBar: root.extraUsageLimit() !== null
+    readonly property real barPct: (!hasBar || (extraLimit && extraLimit.idle))
+        ? 0
+        : ((root && root.showRemainingUsage && root.showRemainingUsage())
+            ? Math.max(0, 100 - pct)
+            : pct)
 
     Layout.fillWidth: true
     Layout.preferredHeight: visible ? root.extraUsageBodyHeight : 0
@@ -57,10 +62,10 @@ Item {
         Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             height: parent.height
-            width: extraUsageSection.pct > 0 ? Math.max(parent.height, parent.width * extraUsageSection.pct / 100) : 0
+            width: extraUsageSection.barPct > 0 ? Math.max(parent.height, parent.width * extraUsageSection.barPct / 100) : 0
             radius: parent.radius
             color: root.accentColor()
-            opacity: root.usageOpacityFromPercent(extraUsageSection.pct, 0.72, 0.96)
+            opacity: root.usageOpacityFromPercent(extraUsageSection.barPct, 0.72, 0.96)
         }
     }
 
@@ -81,6 +86,7 @@ Item {
     Text {
         id: extraPercent
 
+        visible: extraUsageSection.hasBar
         anchors.right: parent.right
         anchors.top: extraTrack.bottom
         anchors.topMargin: 7
@@ -89,6 +95,6 @@ Item {
         font.pixelSize: root.scaledPx(11)
         horizontalAlignment: Text.AlignRight
         textFormat: Text.PlainText
-        text: root.metricUsedText(extraUsageSection.extraLimit)
+        text: extraUsageSection.hasBar ? root.metricUsedText(extraUsageSection.extraLimit) : ""
     }
 }
