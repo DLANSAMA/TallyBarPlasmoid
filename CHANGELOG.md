@@ -14,6 +14,8 @@ Notable changes to TallyBar. Format follows
   In **Auto** mode, Gemini and Google One now rank candidate profiles by `gemini.google.com`
   and `one.google.com` activity before broad `google.com` cookies so routine Google browsing
   in another profile does not switch tracked accounts.
+- Per-provider data source selector in Settings (**DATA SOURCES**): choose `Auto`, `Browser`, `OAuth`, or `StatusLine` for Claude, `Auto`, `CLI`, or `Browser` for Codex, and `Auto`, `Billing`, `Local log`, or `Grok Bot` for Grok (`providerSources` in `~/.tallybar/config.json`). Selecting non-cookie sources skips browser cookie collection when no other enabled provider needs cookies, and Claude's `OAuth` choice displays Anthropic's terms notice as an explicit opt-in while preserving `claudeSignInFallback` in `Auto` mode.
+- Read-only **INTEGRATIONS** status section in Settings (`diagnostics.integrations`) inspecting `claude_code/statusline_capture.py` and `antigravity_cli/cli_statusline_capture.py` (`Active`, `Stale`, `Waiting`, or `Not configured`) with a one-click **Copy snippet** button for each hook's JSON configuration — without modifying external CLI settings files.
 - Historical cost navigation and CSV export in the Cost popout and CLI: step backward and
   forward across past days, weeks, and months (or jump back to Current) with keyboard-accessible
   controls, preserve the selected graph mode across popout reopens, copy the visible period as

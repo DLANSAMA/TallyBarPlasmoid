@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: plasma_applet_io.github.dlansama.tallybar\n"
 "Report-Msgid-Bugs-To: https://github.com/DLANSAMA/TallyBarPlasmoid/issues\n"
-"POT-Creation-Date: 2026-12-10 22:52+0000\n"
+"POT-Creation-Date: 2026-12-10 23:14+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -27,16 +27,16 @@ msgid "cookie error"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/CompactRepresentation.qml:194
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:272
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1255
-#: io.github.dlansama.tallybar/contents/ui/main.qml:455
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:288
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1271
+#: io.github.dlansama.tallybar/contents/ui/main.qml:472
 msgid "PyGObject missing"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/CompactRepresentation.qml:197
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:270
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1253
-#: io.github.dlansama.tallybar/contents/ui/main.qml:453
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:286
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1269
+#: io.github.dlansama.tallybar/contents/ui/main.qml:470
 msgid "KWallet locked"
 msgstr ""
 
@@ -88,23 +88,23 @@ msgid "%1m"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/CompactRepresentation.qml:345
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:412
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:580
 msgid "Reset"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/CompactRepresentation.qml:347
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1310
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:414
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1326
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:582
 msgid "Cost"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/CompactRepresentation.qml:349
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:416
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:584
 msgid "Pace"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/CompactRepresentation.qml:351
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:410
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:578
 msgid "Bars"
 msgstr ""
 
@@ -133,1489 +133,1607 @@ msgstr ""
 msgid "%1 %2, display mode: %3"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:224
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:227
 msgid "Token usage"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:253
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:256
 msgid "Close token usage"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:254
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:257
 msgid "Close the token usage graph"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:281
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:284
 msgid "Day"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:284
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:287
 msgid "Week"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:287
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:290
 msgid "Month"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:338
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:341
 msgid "Show %1 token usage"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:393
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:396
 msgid "Previous period"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:394
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:397
 msgid "View the previous day, week, or month"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:420
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:423
 msgid "Current"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:432
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:435
 msgid "Current period"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:433
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:436
 msgid "Return to the current day, week, or month"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:469
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:472
 msgid "Next period"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:470
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:473
 msgid "View the next day, week, or month"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:497
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:508
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:500
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:511
 msgid "Copy CSV"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:509
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:512
 msgid "Copy the displayed period usage as CSV"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:881
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1147
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:883
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1149
 msgid "Daily total"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:984
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:986
 msgid "Hourly total"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1258
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1338
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1260
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1340
 msgid "No hourly data"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1294
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1296
 msgid "Previous hour"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1337
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1339
 msgid "Inspect %1 breakdown"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1371
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1373
 msgid "Next hour"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1404
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1406
 msgid "Copy hourly breakdown"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1432
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1434
 msgid "Today"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1462
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1464
 msgid "Last 7 days"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1492
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1494
 msgid "Last 30 days"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1524
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1526
 msgid "Burn rate"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1538
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1540
 msgid "%1/day · ~%2/mo"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1559
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1561
 msgid "Budget pace"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1600
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1602
 msgid "BY TYPE · TODAY"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1602
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1604
 msgid "BY TYPE · 7 DAYS"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1603
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1605
 msgid "BY TYPE · 30 DAYS"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1637
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1696
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1706
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1726
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1740
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1768
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1639
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1698
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1739
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1759
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1773
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1801
 msgid "%1 tok"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1659
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1661
 msgid "TOP MODELS · TODAY"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1661
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1663
 msgid "TOP MODELS · 7 DAYS"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1662
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1664
 msgid "TOP MODELS · 30 DAYS"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1711
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1713
 msgid "Estimates at list prices, not a bill"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1746
+#: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:1748
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1547
 msgid "Copied"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:184
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:297
-#: io.github.dlansama.tallybar/contents/ui/main.qml:506
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:200
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:313
+#: io.github.dlansama.tallybar/contents/ui/main.qml:523
 msgid "All Providers"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:197
-#: io.github.dlansama.tallybar/contents/ui/main.qml:376
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:213
+#: io.github.dlansama.tallybar/contents/ui/main.qml:393
 msgid "Session"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:198
-#: io.github.dlansama.tallybar/contents/ui/main.qml:377
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:214
+#: io.github.dlansama.tallybar/contents/ui/main.qml:394
 msgid "Weekly"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:199
-#: io.github.dlansama.tallybar/contents/ui/main.qml:378
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:215
+#: io.github.dlansama.tallybar/contents/ui/main.qml:395
 msgid "Plan"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:200
-#: io.github.dlansama.tallybar/contents/ui/main.qml:379
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:216
+#: io.github.dlansama.tallybar/contents/ui/main.qml:396
 msgid "Credits"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:201
-#: io.github.dlansama.tallybar/contents/ui/main.qml:380
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:217
+#: io.github.dlansama.tallybar/contents/ui/main.qml:397
 msgid "On-demand"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:213
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:288
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:290
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1178
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1179
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1271
-#: io.github.dlansama.tallybar/contents/ui/main.qml:395
-#: io.github.dlansama.tallybar/contents/ui/main.qml:439
-#: io.github.dlansama.tallybar/contents/ui/main.qml:471
-#: io.github.dlansama.tallybar/contents/ui/main.qml:473
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:229
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:304
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:306
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1194
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1195
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1287
+#: io.github.dlansama.tallybar/contents/ui/main.qml:412
+#: io.github.dlansama.tallybar/contents/ui/main.qml:456
+#: io.github.dlansama.tallybar/contents/ui/main.qml:488
+#: io.github.dlansama.tallybar/contents/ui/main.qml:490
 msgid "No usage data"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:215
-#: io.github.dlansama.tallybar/contents/ui/main.qml:397
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:231
+#: io.github.dlansama.tallybar/contents/ui/main.qml:414
 msgid "No matching browser cookies"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:217
-#: io.github.dlansama.tallybar/contents/ui/main.qml:399
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:233
+#: io.github.dlansama.tallybar/contents/ui/main.qml:416
 msgid "%1 request timed out"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:219
-#: io.github.dlansama.tallybar/contents/ui/main.qml:401
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:235
+#: io.github.dlansama.tallybar/contents/ui/main.qml:418
 msgid "Couldn't reach %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:221
-#: io.github.dlansama.tallybar/contents/ui/main.qml:403
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:237
+#: io.github.dlansama.tallybar/contents/ui/main.qml:420
 msgid "%1 session expired — sign in to %2 in your browser"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:223
-#: io.github.dlansama.tallybar/contents/ui/main.qml:405
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:239
+#: io.github.dlansama.tallybar/contents/ui/main.qml:422
 msgid "Google session signed out — sign in to %1 in your browser"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:225
-#: io.github.dlansama.tallybar/contents/ui/main.qml:407
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:241
+#: io.github.dlansama.tallybar/contents/ui/main.qml:424
 msgid "%1 usage service is temporarily unavailable"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:227
-#: io.github.dlansama.tallybar/contents/ui/main.qml:409
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:243
+#: io.github.dlansama.tallybar/contents/ui/main.qml:426
 msgid "Couldn't read %1 usage from the page"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:229
-#: io.github.dlansama.tallybar/contents/ui/main.qml:411
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:245
+#: io.github.dlansama.tallybar/contents/ui/main.qml:428
 msgid "Couldn't read %1 usage response"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:231
-#: io.github.dlansama.tallybar/contents/ui/main.qml:413
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:247
+#: io.github.dlansama.tallybar/contents/ui/main.qml:430
 msgid "%1 didn't return any usage limits"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:233
-#: io.github.dlansama.tallybar/contents/ui/main.qml:415
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:249
+#: io.github.dlansama.tallybar/contents/ui/main.qml:432
 msgid "%1 usage service rejected the request"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:235
-#: io.github.dlansama.tallybar/contents/ui/main.qml:417
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:251
+#: io.github.dlansama.tallybar/contents/ui/main.qml:434
 msgid "KWallet is locked — unlock it to read the Grok Bot sign-in"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:237
-#: io.github.dlansama.tallybar/contents/ui/main.qml:419
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:253
+#: io.github.dlansama.tallybar/contents/ui/main.qml:436
 msgid "KWallet couldn't be checked, so the Grok Bot sign-in is unreadable"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:239
-#: io.github.dlansama.tallybar/contents/ui/main.qml:421
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:255
+#: io.github.dlansama.tallybar/contents/ui/main.qml:438
 msgid "Open Grok Bot and sign in to see its weekly usage"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:241
-#: io.github.dlansama.tallybar/contents/ui/main.qml:423
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:257
+#: io.github.dlansama.tallybar/contents/ui/main.qml:440
 msgid "Grok Bot rejected its saved sign-in — open Grok Bot and sign in again"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:243
-#: io.github.dlansama.tallybar/contents/ui/main.qml:425
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:259
+#: io.github.dlansama.tallybar/contents/ui/main.qml:442
 msgid "Couldn't decrypt the Grok Bot sign-in"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:245
-#: io.github.dlansama.tallybar/contents/ui/main.qml:427
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:261
+#: io.github.dlansama.tallybar/contents/ui/main.qml:444
 msgid "Couldn't read Grok Bot's sign-in store"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:247
-#: io.github.dlansama.tallybar/contents/ui/main.qml:429
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:263
+#: io.github.dlansama.tallybar/contents/ui/main.qml:446
 msgid "This account uses your team's pooled Grok Bot allowance"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:249
-#: io.github.dlansama.tallybar/contents/ui/main.qml:431
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:265
+#: io.github.dlansama.tallybar/contents/ui/main.qml:448
 msgid "Grok Bot reported no weekly usage figure for this account"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:260
-#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:332
-#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:363
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:87
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:97
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:276
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2868
+#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:331
+#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:365
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:88
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:99
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:226
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:240
+#: io.github.dlansama.tallybar/contents/ui/components/ProviderHeader.qml:111
 msgid "Refreshing…"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:267
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1250
-#: io.github.dlansama.tallybar/contents/ui/main.qml:450
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:283
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1266
+#: io.github.dlansama.tallybar/contents/ui/main.qml:467
 msgid "Sign-in needed"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:274
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1257
-#: io.github.dlansama.tallybar/contents/ui/main.qml:457
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:290
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1273
+#: io.github.dlansama.tallybar/contents/ui/main.qml:474
 msgid "Cookie error"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:277
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1260
-#: io.github.dlansama.tallybar/contents/ui/main.qml:460
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:293
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1276
+#: io.github.dlansama.tallybar/contents/ui/main.qml:477
 msgid "Not running"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:279
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1262
-#: io.github.dlansama.tallybar/contents/ui/main.qml:462
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:295
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1278
+#: io.github.dlansama.tallybar/contents/ui/main.qml:479
 msgid "Not installed"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:281
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1264
-#: io.github.dlansama.tallybar/contents/ui/main.qml:464
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:297
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1280
+#: io.github.dlansama.tallybar/contents/ui/main.qml:481
 msgid "Timed out"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:285
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1268
-#: io.github.dlansama.tallybar/contents/ui/main.qml:468
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:301
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1284
+#: io.github.dlansama.tallybar/contents/ui/main.qml:485
 msgid "Unavailable"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:352
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:662
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:368
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:847
 msgid "All"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:543
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:554
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:778
-#: io.github.dlansama.tallybar/contents/ui/main.qml:479
-#: io.github.dlansama.tallybar/contents/ui/main.qml:490
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:559
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:570
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:794
+#: io.github.dlansama.tallybar/contents/ui/main.qml:496
+#: io.github.dlansama.tallybar/contents/ui/main.qml:507
 msgid "Monthly credit pool"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:546
-#: io.github.dlansama.tallybar/contents/ui/main.qml:482
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:562
+#: io.github.dlansama.tallybar/contents/ui/main.qml:499
 msgid "Reset due"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:548
-#: io.github.dlansama.tallybar/contents/ui/main.qml:484
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:564
+#: io.github.dlansama.tallybar/contents/ui/main.qml:501
 msgid "Resets in %1d %2h"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:550
-#: io.github.dlansama.tallybar/contents/ui/main.qml:486
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:566
+#: io.github.dlansama.tallybar/contents/ui/main.qml:503
 msgid "Resets in %1h %2m"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:552
-#: io.github.dlansama.tallybar/contents/ui/main.qml:488
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:568
+#: io.github.dlansama.tallybar/contents/ui/main.qml:505
 msgid "Resets in %1m"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:561
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:577
 msgctxt "short duration"
 msgid "now"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:563
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:719
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:579
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:735
 msgctxt "days and hours"
 msgid "%1d %2h"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:565
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:721
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:581
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:737
 msgctxt "hours and minutes"
 msgid "%1h %2m"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:566
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:723
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:485
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:582
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:739
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:649
 msgctxt "short minutes"
 msgid "%1m"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:573
-#: io.github.dlansama.tallybar/contents/ui/main.qml:546
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:589
+#: io.github.dlansama.tallybar/contents/ui/main.qml:563
 msgid "Not started"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:581
-#: io.github.dlansama.tallybar/contents/ui/main.qml:517
-#: io.github.dlansama.tallybar/contents/ui/main.qml:548
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:597
+#: io.github.dlansama.tallybar/contents/ui/main.qml:534
+#: io.github.dlansama.tallybar/contents/ui/main.qml:565
 #: io.github.dlansama.tallybar/contents/ui/components/OverviewProviderRow.qml:32
 #, javascript-format
 msgid "%1% left"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:585
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:784
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:601
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:800
 #: io.github.dlansama.tallybar/contents/ui/components/OverviewProviderRow.qml:33
 #, javascript-format
 msgid "%1% used"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:597
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:646
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:613
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:662
 msgid "On pace"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:599
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:615
 #, javascript-format
 msgid "%1% in deficit"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:601
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:617
 #, javascript-format
 msgid "%1% in reserve"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:612
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:628
 msgid "Lasts to reset"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:614
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:630
 msgid "Runs out in %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:628
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:644
 msgid "This week (Grok Build): %1 tokens · %2"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:629
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:645
 msgid "This week (Grok Build): %1 tokens"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:648
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:664
 #, javascript-format
 msgid "Behind (-%1%)"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:650
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:666
 #, javascript-format
 msgid "Ahead (+%1%)"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:652
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:668
 msgid "Pace: %1 · Lasts to reset"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:654
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:670
 msgid "Pace: %1 · Runs out in %2"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:655
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:671
 msgid "Pace: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:659
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:675
 msgid "At this pace: lasts to reset"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:661
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:677
 msgid "At this pace: runs out in %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:735
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:751
 msgid "Credits: %1 prompt / %2 flow available"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:737
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:753
 msgid "Credits: %1 prompt available"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:739
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:755
 msgid "Credits: %1 flow available"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:745
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:761
 msgid "Credits: %1 available · expires in %2"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:746
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:754
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:760
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:762
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:770
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:776
 msgid "Credits: %1 available"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:755
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:771
 msgid "%1: %2 available"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:762
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:778
 msgid "%1: %2"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:763
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:779
 msgid "Usage credits: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:773
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:789
 msgid "This month: %1 / %2 credits"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:774
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:790
 msgid "This month: %1 / %2"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:780
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:796
 msgid "This month: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:789
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:805
 msgid "Prepaid usage: %1 this month"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:838
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:854
 msgid "%1% · All AI ~%2 / %3"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:840
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:856
 msgid "All AI ~%1 / %2"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:844
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:860
 #: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:38
 msgid "%1 · Over budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:846
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:862
 #: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:40
 msgid "%1 · Near budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:864
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:880
 msgid "Backend error — showing last values"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:866
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:882
 msgid "Post-refresh step failed — alerts and cache may be stale"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:876
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:892
 msgid "Cost scan still running — showing the last totals"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:877
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:893
 msgid "First cost scan running — totals appear when done"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:879
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:895
 msgid "Cost scan timed out — totals may be stale"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:882
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:898
 msgid "KWallet is locked — unlock it for full usage data"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:884
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:900
 msgid "KWallet state couldn't be checked — some usage may be missing"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:886
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:902
 msgid "Cost summary error — totals may be incomplete"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:888
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:904
 msgid "Some providers failed to load — data may be partial"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:891
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:907
 msgid "Price list update failed — costs use built-in rates"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:892
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:908
 msgid "Price list update failed — costs use cached rates"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:894
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:910
 msgid "Price list is %1 days old — costs use those rates"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:896
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:912
 msgid "No downloaded price list — costs use built-in rates"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:951
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:967
 msgid "Refresh failed — Backend did not respond in time"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:952
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:968
 msgid "Refresh failed — showing last values"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:960
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:976
 msgid "Settings save failed: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:967
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:983
 msgid "Codex isn't running — start the Codex app to read usage."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:968
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:984
 msgid "Antigravity isn't running — open it to read live session usage."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:969
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:985
 msgid ""
 "No Grok usage found — use the grok CLI or sign in to the Grok Bot app to see "
 "the shared weekly limit."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:970
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:986
 msgid ""
 "No GitHub Copilot credentials found — sign in to Copilot in VS Code or your "
 "editor, then refresh."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:971
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:987
 msgid "No Cursor credentials found — open Cursor and sign in, then refresh."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:972
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:988
 msgid "%1 isn't running."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1024
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1040
 msgid "Sign in to %1 in %2, or switch browser profiles in Settings."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1028
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1044
 msgid ""
 "No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a "
 "Chromium browser."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1030
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1046
 msgid "Sign in to %1 in %2, then refresh."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1033
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1049
 msgid "Or install the Codex CLI and run codex login."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1142
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1158
 msgid "Fetching usage data…"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1145
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1161
 msgid "KWallet is locked. Unlock it to read your Grok Bot sign-in."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1147
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1163
 msgid ""
 "KWallet state couldn't be checked. Unlock it and refresh to read your Grok "
 "Bot sign-in."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1149
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1165
 msgid "KWallet is locked. Unlock it to read this provider's session cookies."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1151
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1167
 msgid ""
 "KWallet state couldn't be checked. Unlock it and refresh to read this "
 "provider's session cookies."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1153
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1169
 msgid ""
 "PyGObject isn't installed, so TallyBar can't decrypt your browser's cookies. "
 "Install python-gobject (Arch), python3-gi (Debian/Ubuntu) or python3-gobject "
 "(Fedora), then refresh."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1155
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1171
 msgid ""
 "TallyBar found your %1 session cookies, but couldn't decrypt them. Check "
 "your keyring or browser profile, then retry."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1167
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1183
 msgid "%1 request timed out."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1170
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1186
 msgid "%1 sign-in expired — sign in again in a terminal."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1171
-#: io.github.dlansama.tallybar/contents/ui/main.qml:928
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1187
+#: io.github.dlansama.tallybar/contents/ui/main.qml:977
 msgid "%1 rejected the saved session — sign in again to restore usage."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1174
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1190
 msgid "%1 didn't return any usage limits."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1176
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1192
 msgid "Couldn't reach %1."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1315
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1331
 msgid "%1 · stale"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1318
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1334
 msgid "%1 · as of just now"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1320
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1336
 msgid "%1 · as of %2m ago"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1322
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1338
 msgid "%1 · as of %2h ago"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1323
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1339
 msgid "%1 · as of %2d ago"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1329
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1345
 msgid "Estimated rate: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1356
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1372
 msgid "%1 · %2 tok"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1357
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1373
 msgid "%1 tokens"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1380
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1396
 msgid "Today: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1385
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1401
 msgid "Last 7 days: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1390
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1406
 msgid "Last 30 days: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1572
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1605
 msgid "Loading…"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1580
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1586
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1600
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1613
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1619
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1633
 msgid "%1 · %2 tokens"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1585
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1618
 msgid "%1 · %2 tokens · partial"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1590
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1623
 msgid "%1 – %2 · %3 tokens"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1595
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1628
 msgid "%1 today"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1601
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1634
 msgid "%1 this month"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1603
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1636
 msgid "%1 this week"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1700
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1733
 msgid "Upcoming"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1701
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1723
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1737
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1734
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1756
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1770
 msgid "No usage"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1850
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1859
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:35
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1924
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1933
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:108
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1192
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1243
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1284
 msgid "Auto"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1892
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1966
 msgid "Reads Gemini, Claude, and Codex cookies only from %1."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1893
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1967
 msgid "Automatically selects the most recently used browser profile."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2041
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2142
 msgid "Refresh Now"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2042
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2143
 #: io.github.dlansama.tallybar/contents/ui/main.qml:12
 msgid "Refresh"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2046
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2047
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:330
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2147
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2148
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:498
 #: io.github.dlansama.tallybar/contents/ui/main.qml:18
 msgid "Settings"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2054
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2155
 msgid "Usage Dashboard"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2055
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2156
 #: io.github.dlansama.tallybar/contents/ui/components/UsageLimitCard.qml:42
 msgid "Usage"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2059
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2160
 msgid "Status Page"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2060
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2161
 msgid "Status"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2068
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2169
 msgid "Close Panel"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2157
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2258
 msgid "%1 active"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2215
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2316
 msgid "Refreshing"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2227
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2328
 msgid "Cached · Updated just now (paused: screen locked)"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2229
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2330
 msgid "Cached · Updated %1m ago (paused: screen locked)"
 msgid_plural "Cached · Updated %1m ago (paused: screen locked)"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2231
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2332
 msgid "Cached · Updated %1h ago (paused: screen locked)"
 msgid_plural "Cached · Updated %1h ago (paused: screen locked)"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2232
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2333
 #, javascript-format
 msgid "Cached · Updated %1d ago (paused: screen locked)"
 msgid_plural "Cached · Updated %1d ago (paused: screen locked)"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2236
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2337
 msgid "Cached · Updated just now"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2238
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2339
 msgid "Cached · Updated %1m ago"
 msgid_plural "Cached · Updated %1m ago"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2240
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2341
 msgid "Cached · Updated %1h ago"
 msgid_plural "Cached · Updated %1h ago"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2241
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2342
 #, javascript-format
 msgid "Cached · Updated %1d ago"
 msgid_plural "Cached · Updated %1d ago"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2245
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2346
 msgid "Updated just now (paused: screen locked)"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2247
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2348
 msgid "Updated %1m ago (paused: screen locked)"
 msgid_plural "Updated %1m ago (paused: screen locked)"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2249
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2350
 msgid "Updated %1h ago (paused: screen locked)"
 msgid_plural "Updated %1h ago (paused: screen locked)"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2250
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2351
 #, javascript-format
 msgid "Updated %1d ago (paused: screen locked)"
 msgid_plural "Updated %1d ago (paused: screen locked)"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2254
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2355
 msgid "Updated just now (cached)"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2256
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2357
 msgid "Updated %1m ago (cached)"
 msgid_plural "Updated %1m ago (cached)"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2258
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2359
 msgid "Updated %1h ago (cached)"
 msgid_plural "Updated %1h ago (cached)"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2259
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2360
 #, javascript-format
 msgid "Updated %1d ago (cached)"
 msgid_plural "Updated %1d ago (cached)"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2263
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2364
 msgid "Updated just now (stale)"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2265
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2366
 msgid "Updated %1m ago (stale)"
 msgid_plural "Updated %1m ago (stale)"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2267
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2368
 msgid "Updated %1h ago (stale)"
 msgid_plural "Updated %1h ago (stale)"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2268
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2369
 #, javascript-format
 msgid "Updated %1d ago (stale)"
 msgid_plural "Updated %1d ago (stale)"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2271
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2372
 msgid "Updated just now"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2273
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2374
 msgid "Updated %1m ago"
 msgid_plural "Updated %1m ago"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2275
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2376
 msgid "Updated %1h ago"
 msgid_plural "Updated %1h ago"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2276
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2377
 #, javascript-format
 msgid "Updated %1d ago"
 msgid_plural "Updated %1d ago"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2279
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2380
 msgid "Waiting for update"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2359
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2462
 msgid "Uncached input"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2361
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2464
 msgid "Output"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2363
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2466
 msgid "Cache reads"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2365
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2468
 msgid "Cache writes"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2366
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2469
 msgid "Not split by type"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2418
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2521
 msgid "Input %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2420
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2523
 msgid "Output %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2422
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2525
 msgid "Cached %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2432
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2535
 msgid "Today by type"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2433
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2536
 msgid "Last 7 days by type"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2433
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2536
 msgid "Last 30 days by type"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2435
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2538
 msgid "%1: %2 · %3 tok"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2478
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2581
 msgid "Other"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2672
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2780
 msgid "Service incident: %1. Open status page."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2729
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2837
 msgid "Unlock"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2729
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2837
 #: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:226
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:236
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:240
 msgid "Retry"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2759
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2869
 #: io.github.dlansama.tallybar/contents/ui/main.qml:26
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:87
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:97
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:88
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:99
 msgid "Unlock KWallet"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2759
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2869
 msgid "Retry refresh"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2761
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:100
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2871
+#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:367
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:242
+#: io.github.dlansama.tallybar/contents/ui/components/ProviderHeader.qml:113
+msgid "A refresh is already in progress"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2873
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:102
 msgid "Run a foreground refresh that prompts for the KWallet password"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2762
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:237
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2874
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:243
 msgid "Refresh usage data now"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:338
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:57
+msgid "Active"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:59
+msgid "Stale"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:61
+msgid "Waiting"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:62
+msgid "Not configured"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:506
 msgid "Saving…"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:347
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:515
 msgid "Save failed"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:379
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:547
 msgid "Close settings"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:396
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:564
 msgid "Save failed: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:401
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:569
 msgid "PANEL ICON SHOWS"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:426
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:594
 msgid "Panel icon shows %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:440
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:604
 msgid "QUOTA DISPLAY"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:449
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:613
 msgid "Used"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:451
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:615
 msgid "Remaining"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:461
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:625
 msgid "Quota display %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:471
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:635
 msgid "REFRESH EVERY"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:488
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:652
 msgid "Refresh every %1 minute"
 msgid_plural "Refresh every %1 minutes"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:503
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:667
 msgid "BROWSER PROFILE"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:527
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:691
 msgid "Browser profile Auto"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:528
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:692
 msgid "Browser profile %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:559
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:723
 msgid "SHOW PROVIDERS"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:584
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:751
 msgid "Show %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:634
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:816
 msgid "Move %1 left"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:635
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:817
 msgid "Move %1 right"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:643
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:825
 msgid "OPENS ON"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:666
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:851
 msgid "Open on All"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:667
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:852
 msgid "Open on %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:678
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:863
 msgid "MUTE ALERTS"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:701
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:886
 msgid "Mute %1 alerts"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:726
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:777
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:903
 msgid "Usage notifications"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:751
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:931
 msgid "Test"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:762
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:942
 msgid "Send a test notification"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:799
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:962
 msgid "ALERT WHEN USAGE PASSES"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:823
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:986
 msgid "Alert at %1 percent usage"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:841
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:850
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:996
 msgid "Warning pulse animation"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:859
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1005
 msgid "MONTHLY BUDGET"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:867
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1013
 msgid "Off"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:878
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1024
 msgid "No monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:878
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1024
 msgid "Monthly budget %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:901
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1047
 msgid "Custom…"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:905
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1051
 msgid "Custom monthly budget %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:906
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1052
 msgid "Set a custom monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:909
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1055
 msgid "Open the custom monthly budget editor"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:935
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1081
 msgid "0–1,000,000"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:938
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1084
 msgid "Custom monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:939
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1085
 msgid "Enter a monthly budget in US dollars between 0 and 1,000,000"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:948
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1096
 msgid "Enter a number between 0 and 1,000,000"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:974
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1122
 msgid "Apply custom monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:975
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1123
 msgid "Save the entered monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:987
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1135
 msgid "Cancel custom monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:988
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1136
 msgid "Discard changes and keep the current monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1020
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1164
+msgid "DATA SOURCES"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1182
+msgid "Claude"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1193
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1245
+msgid "Browser"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1194
+msgid "OAuth"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1195
+msgid "StatusLine"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1207
+msgid "Claude data source: %1"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1219
+msgid ""
+"OAuth uses Claude Code's local sign-in token. Anthropic's terms limit plan "
+"sign-in to its own apps, so OAuth is an explicit opt-in."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1233
+msgid "Codex"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1244
+msgid "CLI"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1257
+msgid "Codex data source: %1"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1274
+msgid "Grok"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1285
+msgid "Billing"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1286
+msgid "Local log"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1287
+msgid "Grok Bot"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1299
+msgid "Grok data source: %1"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1320
 msgid "BROWSER PROFILES"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1058
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1358
 msgid "Browser profile for %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1114
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1414
 msgid "Auto browser profile for %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1115
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1415
 msgid "Use %1 for %2"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1128
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1428
 msgid "Pinned per provider. Never switches silently."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1150
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1159
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1441
 msgid "Claude Code sign-in fallback"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1172
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1454
 msgid ""
-"When the browser route has no Claude reading, ask Anthropic's usage endpoint "
-"with the access token Claude Code keeps on this computer. Anthropic's terms "
-"limit plan sign-in to its own apps, so this is off unless you turn it on."
+"When Claude is on Auto and the browser route has no reading, ask Anthropic's "
+"usage endpoint with the access token Claude Code keeps on this computer. "
+"Anthropic's terms limit plan sign-in to its own apps, so this is off unless "
+"you turn it on."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:249
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1466
+msgid "INTEGRATIONS"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1476
+msgid "Claude Code statusLine"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1477
+msgid "Antigravity CLI statusLine"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1548
+msgid "Copy snippet"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1551
+msgid "Copy %1 setup snippet"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1569
+msgid ""
+"Read-only status. Paste the copied JSON into the external settings file; "
+"TallyBar never edits files outside ~/.tallybar."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/main.qml:257
 msgid "%1 exited with %2"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:254
+#: io.github.dlansama.tallybar/contents/ui/main.qml:269
 msgid "invalid backend JSON: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:365
+#: io.github.dlansama.tallybar/contents/ui/main.qml:382
 msgid "just now"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:367
+#: io.github.dlansama.tallybar/contents/ui/main.qml:384
 msgid "%1m ago"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:369
+#: io.github.dlansama.tallybar/contents/ui/main.qml:386
 msgid "%1h ago"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:370
+#: io.github.dlansama.tallybar/contents/ui/main.qml:387
 #, javascript-format
 msgid "%1d ago"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:503
+#: io.github.dlansama.tallybar/contents/ui/main.qml:520
 msgid "Refreshing usage"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:522
+#: io.github.dlansama.tallybar/contents/ui/main.qml:539
 msgid "%1 · %2"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:524
+#: io.github.dlansama.tallybar/contents/ui/main.qml:541
 #: io.github.dlansama.tallybar/contents/ui/components/OverviewProviderRow.qml:34
 msgid "%1 (cached)"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:532
+#: io.github.dlansama.tallybar/contents/ui/main.qml:549
 msgid "Refreshing %1 usage"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:559
+#: io.github.dlansama.tallybar/contents/ui/main.qml:576
 msgid "Cached reading · updated %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:559
+#: io.github.dlansama.tallybar/contents/ui/main.qml:576
 msgid "Cached reading"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:642
-#: io.github.dlansama.tallybar/contents/ui/main.qml:665
+#: io.github.dlansama.tallybar/contents/ui/main.qml:659
+#: io.github.dlansama.tallybar/contents/ui/main.qml:682
 msgid "Backend did not respond in time"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:684
+#: io.github.dlansama.tallybar/contents/ui/main.qml:701
 msgid "History query timed out"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:814
-#: io.github.dlansama.tallybar/contents/ui/main.qml:1083
+#: io.github.dlansama.tallybar/contents/ui/main.qml:834
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1135
 msgid "JSON processing failed: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:873
+#: io.github.dlansama.tallybar/contents/ui/main.qml:922
 msgid "notify-send not found — install libnotify for desktop alerts"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:875
+#: io.github.dlansama.tallybar/contents/ui/main.qml:924
 msgid "Notification failed: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:877
+#: io.github.dlansama.tallybar/contents/ui/main.qml:926
 msgid "Notification failed (exit code %1)"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:912
+#: io.github.dlansama.tallybar/contents/ui/main.qml:961
 msgid "%1: KWallet locked"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:913
+#: io.github.dlansama.tallybar/contents/ui/main.qml:962
 msgid "Unlock KWallet so TallyBar can read %1's session usage."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:917
+#: io.github.dlansama.tallybar/contents/ui/main.qml:966
 msgid "%1: KWallet unavailable"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:918
+#: io.github.dlansama.tallybar/contents/ui/main.qml:967
 msgid "TallyBar couldn't check KWallet, so %1's session usage is unavailable."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:922
-#: io.github.dlansama.tallybar/contents/ui/main.qml:927
+#: io.github.dlansama.tallybar/contents/ui/main.qml:971
+#: io.github.dlansama.tallybar/contents/ui/main.qml:976
 msgid "%1: sign-in needed"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:923
+#: io.github.dlansama.tallybar/contents/ui/main.qml:972
 msgid "TallyBar can't read %1's browser session — sign in, then refresh."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:932
+#: io.github.dlansama.tallybar/contents/ui/main.qml:981
 msgid "%1: not responding"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:933
+#: io.github.dlansama.tallybar/contents/ui/main.qml:982
 msgid "The %1 usage request timed out."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:936
+#: io.github.dlansama.tallybar/contents/ui/main.qml:985
 msgid "%1: usage error"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:937
+#: io.github.dlansama.tallybar/contents/ui/main.qml:986
 msgid "Couldn't load %1 usage."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:942
+#: io.github.dlansama.tallybar/contents/ui/main.qml:991
 msgid "%1: weekly usage past %2%"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:943
+#: io.github.dlansama.tallybar/contents/ui/main.qml:992
 msgid "%1 weekly window is at %2% used."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:949
+#: io.github.dlansama.tallybar/contents/ui/main.qml:998
 msgid "%1: %2 limit reached"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:950
+#: io.github.dlansama.tallybar/contents/ui/main.qml:999
 msgid "%1 is at %2% — limit reached."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:954
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1003
 msgid "%1: %2 %3% used"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:955
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1004
 msgid "%1 usage has passed %2% (%3%)."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:963
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1012
 msgid "All AI: monthly budget reached"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:964
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1013
 #, javascript-format
 msgid "All AI: %1% of monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:965
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1014
 msgid "%1 of %2 this month (%3%)."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:973
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1022
 msgid "All AI: on pace to exceed monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:974
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1023
 msgid "Projected %1 vs %2 budget (%3% of month elapsed)."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:1026
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1075
 msgid "History query failed (exit %1)"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:1035
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1084
 msgid "History query failed"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:1038
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1087
 msgid "Invalid history JSON: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:1180
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1237
 msgid "TallyBar · test notification"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:1181
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1238
 msgid "Usage alerts are working."
 msgstr ""
 
@@ -1635,44 +1753,40 @@ msgstr ""
 msgid "All AI"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:168
+#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:172
 msgid "All AI spend breakdown"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:171
+#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:175
 msgid "Collapse per-provider spend breakdown"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:172
+#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:176
 msgid "Expand per-provider spend breakdown"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:173
+#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:177
 msgid "%1. %2"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:260
+#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:261
 msgid "%1 · %2%"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:269
+#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:274
 msgid "Switch to %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:270
-#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:253
+#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:275
+#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:280
 msgid "Switch to the %1 provider tab"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:365
-msgid "A refresh is already in progress"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:366
+#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:368
 msgid "Execute quick action: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:463
+#: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:461
 msgid "Activate %1"
 msgstr ""
 
@@ -1686,58 +1800,58 @@ msgstr ""
 msgid "Grok Build only"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/CostSection.qml:148
+#: io.github.dlansama.tallybar/contents/ui/components/CostSection.qml:152
 msgid "Cost details"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/CostSection.qml:150
+#: io.github.dlansama.tallybar/contents/ui/components/CostSection.qml:154
 msgid "Toggle the cost graph drawer. %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/CostSection.qml:151
+#: io.github.dlansama.tallybar/contents/ui/components/CostSection.qml:155
 msgid "Toggle the cost graph drawer"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/CostSection.qml:221
+#: io.github.dlansama.tallybar/contents/ui/components/CostSection.qml:212
 msgid "Local estimate unavailable"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/CostSection.qml:252
+#: io.github.dlansama.tallybar/contents/ui/components/CostSection.qml:243
 msgid "No local token cost summary found"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:62
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:63
 msgid "Open the sign-in page in your browser"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:99
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:101
 msgid "Wait for the current refresh to finish before unlocking KWallet"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:144
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:154
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:140
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:151
 msgid "Sign in to %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:155
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:152
 msgid "Open the sign-in page in your browser, then refresh"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:183
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:193
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:180
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:191
 msgid "Change profile"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:194
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:192
 msgid "Open Settings to choose a browser profile for this provider"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:282
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:292
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:273
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:287
 msgid "Hide %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:293
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:288
 msgid "Hide the %1 tab from the widget"
 msgstr ""
 
@@ -1774,44 +1888,44 @@ msgstr ""
 msgid "Open %1 details"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ProviderHeader.qml:71
+#: io.github.dlansama.tallybar/contents/ui/components/ProviderHeader.qml:78
 msgid "Refreshing %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ProviderHeader.qml:72
-#: io.github.dlansama.tallybar/contents/ui/components/ProviderHeader.qml:104
+#: io.github.dlansama.tallybar/contents/ui/components/ProviderHeader.qml:79
+#: io.github.dlansama.tallybar/contents/ui/components/ProviderHeader.qml:111
 msgid "Refresh %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ProviderHeader.qml:105
+#: io.github.dlansama.tallybar/contents/ui/components/ProviderHeader.qml:114
 msgid "Refresh usage data for %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:113
+#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:138
 msgid "Muted — alerts off"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:250
+#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:277
 msgid "%1 tab"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:252
+#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:279
 msgid "Switch to the %1 provider tab. %2"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:281
-#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:322
+#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:308
+#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:351
 msgid "Add provider"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:323
+#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:352
 msgid "Open Settings to show or hide provider tabs"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:363
+#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:394
 msgid "Scroll provider tabs left"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:395
+#: io.github.dlansama.tallybar/contents/ui/components/ProviderTabBar.qml:428
 msgid "Scroll provider tabs right"
 msgstr ""

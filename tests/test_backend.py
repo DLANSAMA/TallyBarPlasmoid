@@ -3332,3 +3332,150 @@ async def test_build_snapshot_forwards_pinned_browser_profile_to_cookies_and_pro
         "run_google_one_credits": "Chrome:Work",
     }
 
+
+# --- Slim periodic IPC (--omit-charts, --chart-history, _dump_json) ---------------
+
+def _sample_snapshot_with_charts():
+    return {
+        "ok": True,
+        "timestamp": "2026-04-16T12:00:00Z",
+        "config": backend.public_config({}),
+        "providers": {
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "source": "browser",
+                "limits": [{"label": "Session", "percent": 25}],
+                "costSummary": {
+                    "title": "Cost (if pay-per-use)",
+                    "costToday": 3.5,
+                    "cost7d": 15.0,
+                    "cost30d": 42.0,
+                    "costMonthToDate": 28.75,
+                    "weeklyTokenUsage": [{"date": "2026-04-16", "day": "Thu", "tokens": 1000, "cost": 3.5, "models": []}],
+                    "monthlyTokenUsage": [
+                        {"date": "2026-03-31", "inMonth": False, "tokens": 2000, "cost": 13.25, "models": []},
+                        {"date": "2026-04-16", "inMonth": True, "tokens": 5000, "cost": 28.75, "models": []},
+                    ],
+                    "hourlyTokenUsage": [{"hour": 12, "label": "12:00", "tokens": 1000, "cost": 3.5, "models": []}],
+                },
+            },
+            "gemini": {
+                "label": "Gemini",
+                "status": "ok",
+                "source": "gemini-web",
+                "limits": [],
+            },
+        },
+        "diagnostics": {},
+    }
+
+
+def test_once_omit_charts_strips_stdout_but_saves_full_snapshot_to_disk(tmp_path, monkeypatch, capsys):
+    snap_path = tmp_path / "last_snapshot.json"
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", snap_path)
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "notify.json")
+
+    async def fake_build(args):
+        return _sample_snapshot_with_charts()
+
+    monkeypatch.setattr(backend, "build_snapshot", fake_build)
+    monkeypatch.setattr(backend, "_screen_locked", lambda: False)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--once", "--background", "--omit-charts"])
+
+    rc = backend.main()
+    assert rc == 0
+
+    stdout_doc = json.loads(capsys.readouterr().out)
+    stdout_cost = stdout_doc["providers"]["claude"]["costSummary"]
+    assert stdout_cost["costMonthToDate"] == 28.75
+    for key in ("weeklyTokenUsage", "monthlyTokenUsage", "hourlyTokenUsage"):
+        assert key not in stdout_cost
+
+    # Disk snapshot must still hold the complete chart arrays.
+    disk_doc = json.loads(snap_path.read_text(encoding="utf-8"))
+    disk_cost = disk_doc["providers"]["claude"]["costSummary"]
+    assert disk_cost["costMonthToDate"] == 28.75
+    assert len(disk_cost["weeklyTokenUsage"]) == 1
+    assert len(disk_cost["monthlyTokenUsage"]) == 2
+    assert len(disk_cost["hourlyTokenUsage"]) == 1
+
+
+def test_last_snapshot_omit_charts_vs_default_full(tmp_path, monkeypatch, capsys):
+    snap_path = tmp_path / "last_snapshot.json"
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", snap_path)
+    backend.save_snapshot(_sample_snapshot_with_charts())
+
+    # Default --last-snapshot preserves full chart arrays for CLI backward compatibility.
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--last-snapshot"])
+    assert backend.main() == 0
+    full_doc = json.loads(capsys.readouterr().out)
+    full_cost = full_doc["providers"]["claude"]["costSummary"]
+    assert len(full_cost["weeklyTokenUsage"]) == 1
+    assert len(full_cost["monthlyTokenUsage"]) == 2
+    assert len(full_cost["hourlyTokenUsage"]) == 1
+
+    # --last-snapshot --omit-charts strips chart arrays while keeping costMonthToDate.
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--last-snapshot", "--omit-charts"])
+    assert backend.main() == 0
+    slim_doc = json.loads(capsys.readouterr().out)
+    slim_cost = slim_doc["providers"]["claude"]["costSummary"]
+    assert slim_cost["costMonthToDate"] == 28.75
+    for key in ("weeklyTokenUsage", "monthlyTokenUsage", "hourlyTokenUsage"):
+        assert key not in slim_cost
+
+
+def test_screen_locked_omit_charts_strips_chart_arrays(tmp_path, monkeypatch, capsys):
+    snap_path = tmp_path / "last_snapshot.json"
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", snap_path)
+    backend.save_snapshot(_sample_snapshot_with_charts())
+    monkeypatch.setattr(backend, "_screen_locked", lambda: True)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--once", "--background", "--omit-charts"])
+
+    assert backend.main() == 0
+    out_doc = json.loads(capsys.readouterr().out)
+    assert out_doc["diagnostics"]["refresh_skipped"] == "screen-locked"
+    cost = out_doc["providers"]["claude"]["costSummary"]
+    assert cost["costMonthToDate"] == 28.75
+    for key in ("weeklyTokenUsage", "monthlyTokenUsage", "hourlyTokenUsage"):
+        assert key not in cost
+
+
+def test_chart_history_reads_exact_arrays_from_snapshot_path(tmp_path, monkeypatch, capsys):
+    snap_path = tmp_path / "last_snapshot.json"
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", snap_path)
+    snap = _sample_snapshot_with_charts()
+    backend.save_snapshot(snap)
+
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--chart-history"])
+    assert backend.main() == 0
+    res = json.loads(capsys.readouterr().out)
+    assert res["ok"] is True
+    assert res["timestamp"] == snap["timestamp"]
+    assert set(res["charts"].keys()) == {"claude"}
+    expected_cost = snap["providers"]["claude"]["costSummary"]
+    assert res["charts"]["claude"]["weeklyTokenUsage"] == expected_cost["weeklyTokenUsage"]
+    assert res["charts"]["claude"]["monthlyTokenUsage"] == expected_cost["monthlyTokenUsage"]
+    assert res["charts"]["claude"]["hourlyTokenUsage"] == expected_cost["hourlyTokenUsage"]
+
+    # Missing snapshot still returns valid empty JSON.
+    snap_path.unlink()
+    assert backend.main() == 0
+    empty = json.loads(capsys.readouterr().out)
+    assert empty == {"ok": True, "timestamp": "", "charts": {}}
+
+
+def test_dump_json_fast_path_and_non_finite_fallback(monkeypatch):
+    # Finite payload should succeed without invoking _finite.
+    def fail_if_called(_obj):
+        raise AssertionError("_finite should not be called for finite trees")
+
+    monkeypatch.setattr(backend, "_finite", fail_if_called)
+    out = backend._dump_json({"a": 1.25, "b": [2, 3.5]}, False)
+    assert json.loads(out) == {"a": 1.25, "b": [2, 3.5]}
+
+    # Non-finite payload falls back to _finite and converts NaN/Infinity to null.
+    monkeypatch.undo()
+    non_finite = {"nan": float("nan"), "inf": float("inf"), "ninf": float("-inf"), "ok": 4.2}
+    parsed = json.loads(backend._dump_json(non_finite, False))
+    assert parsed == {"nan": None, "inf": None, "ninf": None, "ok": 4.2}
