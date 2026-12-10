@@ -52,6 +52,12 @@ PlasmoidItem {
     property bool configSaving: false
     property string configError: ""
     property string notifyError: ""
+    property bool costHistoryLoading: false
+    property string costHistoryError: ""
+    property var costHistoryData: null
+    property int costHistorySeq: 0
+    property string costHistoryActiveSource: ""
+    readonly property int historyWatchdogMs: 10000
     // Monotonic counter bumped each time a config write (writeConfig/writeRefreshInterval)
     // successfully lands a new config (configExecutable.onNewData). refresh()/refreshForeground()
     // snapshot it into configSeqAtRefreshStart when a refresh begins; if the counter has moved
@@ -191,6 +197,47 @@ PlasmoidItem {
         root.configError = "";
         configWatchdog.restart();
         configExecutable.exec(root.setConfigCommand(obj));
+    }
+
+    function costHistoryCommand(provider, mode, dateIso, seq) {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return "TALLYBAR_HSEQ=" + seq + " "
+            + root.pythonExec + " " + root.shellQuote(backend)
+            + " --cost-history --provider " + provider
+            + " --mode " + mode
+            + " --date " + root.shellQuote(dateIso);
+    }
+
+    function requestCostHistory(provider, mode, dateIso) {
+        if (root.providerOrder.indexOf(provider) < 0)
+            return;
+        if (mode !== "day" && mode !== "week" && mode !== "month")
+            return;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateIso || "")))
+            return;
+        if (root.costHistoryActiveSource.length > 0) {
+            historyExecutable.disconnectSource(root.costHistoryActiveSource);
+            root.costHistoryActiveSource = "";
+        }
+        const seq = ++root.costHistorySeq;
+        const cmd = root.costHistoryCommand(provider, mode, dateIso, seq);
+        root.costHistoryActiveSource = cmd;
+        root.costHistoryLoading = true;
+        root.costHistoryError = "";
+        historyWatchdog.restart();
+        historyExecutable.exec(cmd);
+    }
+
+    function clearCostHistory() {
+        ++root.costHistorySeq;
+        historyWatchdog.stop();
+        if (root.costHistoryActiveSource.length > 0) {
+            historyExecutable.disconnectSource(root.costHistoryActiveSource);
+            root.costHistoryActiveSource = "";
+        }
+        root.costHistoryLoading = false;
+        root.costHistoryError = "";
+        root.costHistoryData = null;
     }
 
     function handleError(context, exitCode, stdout, stderr) {
@@ -437,6 +484,10 @@ PlasmoidItem {
             return ;
 
         const key = String(provider || "");
+        if (key === "all") {
+            root.refresh();
+            return ;
+        }
         if (root.providerOrder.indexOf(key) < 0)
             return ;
 
@@ -511,6 +562,23 @@ PlasmoidItem {
                 const sources = configExecutable.connectedSources.slice();
                 for (let i = 0; i < sources.length; ++i)
                     configExecutable.disconnectSource(sources[i]);
+            }
+        }
+    }
+
+    Timer {
+        id: historyWatchdog
+        interval: root.historyWatchdogMs
+        repeat: false
+        onTriggered: () => {
+            if (root.costHistoryLoading) {
+                ++root.costHistorySeq;
+                root.costHistoryLoading = false;
+                root.costHistoryActiveSource = "";
+                root.costHistoryError = i18n("History query timed out");
+                const sources = historyExecutable.connectedSources.slice();
+                for (let i = 0; i < sources.length; ++i)
+                    historyExecutable.disconnectSource(sources[i]);
             }
         }
     }
@@ -830,6 +898,48 @@ PlasmoidItem {
         }
     }
 
+    // On-demand local cost history query (--cost-history). Dedicated DataSource so
+    // browsing past periods never blocks or collides with periodic telemetry refreshes.
+    Plasma5Support.DataSource {
+        id: historyExecutable
+
+        function exec(command) {
+            historyExecutable.connectSource(command);
+        }
+
+        engine: "executable"
+        connectedSources: []
+        onNewData: (sourceName, data) => {
+            const stdout = data["stdout"] || "";
+            const stderr = data["stderr"] || "";
+            const exitCode = Number(data["exit code"] || 0);
+            historyExecutable.disconnectSource(sourceName);
+            // Ignore stale responses when the user stepped again or switched providers.
+            if (sourceName !== root.costHistoryActiveSource)
+                return;
+            historyWatchdog.stop();
+            root.costHistoryActiveSource = "";
+            root.costHistoryLoading = false;
+            if (exitCode !== 0) {
+                root.costHistoryError = stderr.length > 0
+                    ? stderr.trim()
+                    : i18n("History query failed (exit %1)", exitCode);
+                return;
+            }
+            try {
+                const parsed = JSON.parse(stdout);
+                if (parsed && parsed.ok) {
+                    root.costHistoryData = parsed;
+                    root.costHistoryError = "";
+                } else {
+                    root.costHistoryError = String((parsed && parsed.error) || i18n("History query failed"));
+                }
+            } catch (e) {
+                root.costHistoryError = i18n("Invalid history JSON: %1", e.message);
+            }
+        }
+    }
+
     Plasma5Support.DataSource {
         id: configExecutable
 
@@ -926,6 +1036,15 @@ PlasmoidItem {
         configSaving: root.configSaving
         configError: root.configError
         notifyError: root.notifyError
+        costHistoryLoading: root.costHistoryLoading
+        costHistoryError: root.costHistoryError
+        costHistoryData: root.costHistoryData
+        onCostHistoryRequested: (provider, mode, dateIso) => {
+            root.requestCostHistory(provider, mode, dateIso);
+        }
+        onCostHistoryCleared: () => {
+            root.clearCostHistory();
+        }
         onProviderRequested: (provider) => {
             root.selectedProvider = provider;
         }
