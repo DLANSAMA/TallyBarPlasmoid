@@ -3,6 +3,40 @@
 // Imported by FullRepresentation.qml (`import "lib/ui_helpers.js" as UIHelpers`).
 
 const CANONICAL_LABEL_KEYS = ["session", "weekly", "plan", "credits", "on-demand"];
+const ALL_PROVIDER_KEYS = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"];
+
+function isRemainingUsageMode(telemetry) {
+    const cfg = telemetry && telemetry.config;
+    return !!(cfg && String(cfg.usageDisplayMode || "used") === "remaining");
+}
+
+function mutedProviders(telemetry) {
+    const cfg = telemetry && telemetry.config;
+    return cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
+}
+
+function neverWorkedProviders(telemetry) {
+    const d = telemetry && telemetry.diagnostics;
+    const list = d && d.neverWorked;
+    const out = [];
+    if (list) {
+        for (let i = 0; i < list.length; ++i)
+            out.push(list[i]);
+    }
+    return out;
+}
+
+function isProviderNeverWorked(telemetry, providerKey) {
+    const d = telemetry && telemetry.diagnostics;
+    const list = d && d.neverWorked;
+    if (!list)
+        return false;
+    for (let i = 0; i < list.length; ++i) {
+        if (list[i] === providerKey)
+            return true;
+    }
+    return false;
+}
 
 // Canonical label key ("session", "weekly", "plan", "credits", "on-demand") from a limit
 // object or (labelKey, fallbackLabel) pair, or "" for brand/model labels left untranslated.
@@ -328,6 +362,17 @@ function compactUsd(value) {
     return "$" + v.toFixed(2);
 }
 
+function formatLocaleUsd(value, decimals, locale) {
+    const n = Number(value || 0);
+    const amount = isFinite(n) ? Math.max(0, n) : 0;
+    const d = (decimals === undefined || decimals === null) ? 2 : Math.max(0, Math.floor(Number(decimals) || 0));
+    if (locale && typeof locale === "object")
+        return "$" + amount.toLocaleString(locale, "f", d);
+    if (typeof locale === "string" && locale.length > 0)
+        return "$" + amount.toLocaleString(locale, { "minimumFractionDigits": d, "maximumFractionDigits": d });
+    return "$" + amount.toFixed(d);
+}
+
 // A percent the UI rounds itself: never "100" for a value below 100 (99.6 reads 99, as in the
 // backend's text), so a bar that is not full never claims it is. No upper clamp, so a budget
 // percent over 100 stays as it is.
@@ -459,6 +504,34 @@ function resetParts(limit, nowMs) {
     if (hours > 0)
         return { "kind": "hm", "days": 0, "hours": hours, "minutes": minutes, "text": "" };
     return { "kind": "m", "days": 0, "hours": 0, "minutes": minutes, "text": "" };
+}
+
+// Localized reset countdown text using resetParts(limit, nowMs).
+// Parameter is named `i18n` so `make pot` (xgettext) extracts all reset strings here.
+function formatResetText(limit, nowMs, i18n) {
+    if (typeof i18n !== "function") {
+        i18n = function(template) {
+            let out = String(template || "");
+            for (let i = 1; i < arguments.length; ++i)
+                out = out.split("%" + i).join(String(arguments[i]));
+            return out;
+        };
+    }
+    if (limit && String(limit.resetKey || "") === "monthly-credit-pool")
+        return i18n("Monthly credit pool");
+    const ts = (nowMs === undefined || nowMs === null) ? Date.now() : nowMs;
+    const p = resetParts(limit, ts);
+    if (p.kind === "due")
+        return i18n("Reset due");
+    if (p.kind === "dh")
+        return i18n("Resets in %1d %2h", p.days, p.hours);
+    if (p.kind === "hm")
+        return i18n("Resets in %1h %2m", p.hours, p.minutes);
+    if (p.kind === "m")
+        return i18n("Resets in %1m", p.minutes);
+    if (p.kind === "raw" && p.text.trim() === "Monthly credit pool")
+        return i18n("Monthly credit pool");
+    return p.text;
 }
 
 // Structured short duration parts matching parsers.short_duration for QML i18n() formatting.
@@ -918,6 +991,11 @@ function formatPeriodCsv(providerKey, mode, buckets, dateIso) {
 
 if (typeof module !== 'undefined') {
     module.exports = {
+        ALL_PROVIDER_KEYS: ALL_PROVIDER_KEYS,
+        isRemainingUsageMode: isRemainingUsageMode,
+        mutedProviders: mutedProviders,
+        neverWorkedProviders: neverWorkedProviders,
+        isProviderNeverWorked: isProviderNeverWorked,
         canonicalLabelKey: canonicalLabelKey,
         tabLabel: tabLabel,
         providerShortLabel: providerShortLabel,
@@ -939,12 +1017,14 @@ if (typeof module !== 'undefined') {
         normalizedCostLine: normalizedCostLine,
         costLineValue: costLineValue,
         compactUsd: compactUsd,
+        formatLocaleUsd: formatLocaleUsd,
         displayPercent: displayPercent,
         displayQuotaPercent: displayQuotaPercent,
         formatQuotaPercent: formatQuotaPercent,
         parseIsoMs: parseIsoMs,
         relativeReset: relativeReset,
         resetParts: resetParts,
+        formatResetText: formatResetText,
         durationParts: durationParts,
         resetText: resetText,
         staleAsOfMs: staleAsOfMs,

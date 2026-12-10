@@ -897,7 +897,9 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
         "provider reorder button height must bind root.minPointerTargetSize"
     )
     settings_w_m = re.search(r"readonly\s+property\s+real\s+settingsWidth\s*:\s*(\d+)", full)
-    providers_m = re.search(r"readonly\s+property\s+var\s+allProviderKeys\s*:\s*\[([^\]]+)\]", full)
+    assert re.search(r"readonly\s+property\s+var\s+allProviderKeys\s*:\s*UIHelpers\.ALL_PROVIDER_KEYS\b", full)
+    ui_helpers_src = (UI / "lib" / "ui_helpers.js").read_text(encoding="utf-8")
+    providers_m = re.search(r"const\s+ALL_PROVIDER_KEYS\s*=\s*\[([^\]]+)\]", ui_helpers_src)
     assert settings_w_m and providers_m
     settings_w = int(settings_w_m.group(1))
     provider_count = len(re.findall(r'"[^"]+"', providers_m.group(1)))
@@ -1111,7 +1113,7 @@ def test_action_footer_uses_activate_area_for_all_controls():
     assert src.count("ActivateArea {") == 4
     for area_id in ("allAiMouse", "entryMouse", "quickActionMouse", "actionMouse"):
         assert re.search(r"ActivateArea\s*\{\s*id:\s*%s\b" % area_id, src), area_id
-    assert src.count("stepWithArrows: false") == 4
+    assert src.count("stepWithArrows: false") == 3
     assert src.count("focusOnPress: false") == 4
     assert src.count("keyboardOnlyRing: true") == 4
     assert "allAiTip.dismiss()" in src
@@ -1588,6 +1590,319 @@ Window {{
     assert "COST_MODE Claude $12, display mode: Cost" in err, err
 
 
+def test_popup_keyboard_shortcuts_and_arrow_navigation_static():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    root_head = re.search(r"Item\s*\{\s*id:\s*root\b(.*?)\n    property var telemetry:", full, re.S)
+    assert root_head and "focus: true" in root_head.group(1)
+
+    expanded = re.search(r"onHostExpandedChanged:\s*\{(.*?)\n    \}", full, re.S)
+    assert expanded and "root.forceActiveFocus(Qt.PopupFocusReason)" in expanded.group(1)
+
+    esc = re.search(r"Keys\.onEscapePressed:\s*\(event\)\s*=>\s*\{(.*?)\n    \}", full, re.S)
+    assert esc, "FullRepresentation must handle Keys.onEscapePressed"
+    esc_body = esc.group(1)
+    assert "event.isAutoRepeat" in esc_body
+    assert esc_body.index("root.settingsDrawerOpen") < esc_body.index("root.closeRequested()")
+    assert esc_body.index("root.costDrawerOpen") < esc_body.index("root.closeRequested()")
+
+    keys = re.search(r"Keys\.onPressed:\s*\(event\)\s*=>\s*\{(.*?)\n    \}", full, re.S)
+    assert keys, "FullRepresentation must handle Keys.onPressed"
+    keys_body = keys.group(1)
+    assert "StandardKey.Refresh" in keys_body
+    assert "Qt.Key_R" in keys_body and "Qt.NoModifier" in keys_body
+    assert "!root.loading" in keys_body and "root.refreshRequested()" in keys_body
+    assert "StandardKey.Preferences" in keys_body and "root.toggleSettingsPopout(true)" in keys_body
+    assert "root.keyNavigating = true;" in keys_body
+    assert "Qt.Key_1" in keys_body and "Qt.Key_9" in keys_body
+    assert "root.switcherTabs()" in keys_body and "root.providerRequested(" in keys_body
+    assert "event.isAutoRepeat" in keys_body
+
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    assert "property bool activateOnArrowStep: false" in area
+    step_by = re.search(r"function stepBy\(delta\)\s*\{(.*?)\n    \}", area, re.S)
+    assert step_by and "if (cand.activateOnArrowStep)" in step_by.group(1) and "cand.activated();" in step_by.group(1)
+
+    tabs = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    tab_btn = _qml_block(tabs, r"AccessibleTabButton\s*\{\s*id:\s*tabMouse\b")
+    assert "activateOnArrowStep: true" in tab_btn
+    add_btn = _qml_block(tabs, r"ActivateArea\s*\{\s*id:\s*addMouse\b")
+    assert "activateOnArrowStep: true" not in add_btn
+
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    qa_body = _qml_block(footer, r"ActivateArea\s*\{\s*id:\s*quickActionMouse\b")
+    assert "ringRadius: 8" in qa_body
+    assert "ringColor: root.accentColor()" in qa_body
+    assert "keyboardOnlyRing: true" in qa_body
+    assert "stepWithArrows: false" not in qa_body
+    assert "onActivated:" in qa_body
+    assert "quickActionTip.dismiss()" in qa_body
+
+
+def test_popup_keyboard_shortcuts_and_escape_order(tmp_path):
+    ui_url = UI.resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "popup_keys", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{ui_url}" as UI
+
+Window {{
+    id: win
+    width: 400; height: 600; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    UI.FullRepresentation {{
+        id: popup
+        anchors.fill: parent
+        hostExpanded: false
+        tabs: ["codex", "claude"]
+        selectedProvider: "claude"
+        telemetry: ({{
+            "providers": {{
+                "codex": {{ "label": "Codex", "status": "ok", "limits": [] }},
+                "claude": {{ "label": "Claude", "status": "ok", "limits": [] }}
+            }}
+        }})
+        onRefreshRequested: console.log("refreshRequested")
+        onProviderRequested: (p) => console.log("providerRequested " + p)
+        onCloseRequested: console.log("closeRequested")
+    }}
+
+    property int step: 0
+    Timer {{
+        interval: 60; running: true; repeat: true
+        onTriggered: {{
+            if (win.step === 0) {{
+                popup.hostExpanded = true;
+                console.log("expandedFocus=" + popup.activeFocus);
+                ev.keyClick(Qt.Key_R, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_F5, Qt.NoModifier, 0);
+                popup.loading = true;
+                ev.keyClick(Qt.Key_R, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_F5, Qt.NoModifier, 0);
+                popup.loading = false;
+                ev.keyClick(Qt.Key_1, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_2, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_3, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_9, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_Comma, Qt.ControlModifier, 0);
+                console.log("afterPrefs settings=" + popup.settingsDrawerOpen);
+                win.requestActivate();
+                popup.forceActiveFocus(Qt.PopupFocusReason);
+            }} else if (win.step === 1) {{
+                ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
+                console.log("afterEsc1 settings=" + popup.settingsDrawerOpen + " cost=" + popup.costDrawerOpen);
+                popup.costDrawerOpen = true;
+                win.requestActivate();
+                popup.forceActiveFocus(Qt.PopupFocusReason);
+            }} else if (win.step === 2) {{
+                ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
+                console.log("afterEsc2 settings=" + popup.settingsDrawerOpen + " cost=" + popup.costDrawerOpen);
+                ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
+                Qt.exit(0);
+            }}
+            win.step += 1;
+        }}
+    }}
+}}
+""")
+    assert "expandedFocus=true" in err, err
+    assert err.count("refreshRequested") == 2, err
+    providers = [line.rsplit(" ", 1)[1] for line in err.splitlines() if "providerRequested " in line]
+    assert providers == ["all", "codex", "claude"], err
+    assert "afterPrefs settings=true" in err, err
+    assert "afterEsc1 settings=false cost=false" in err, err
+    assert "afterEsc2 settings=false cost=false" in err, err
+    assert err.count("closeRequested") == 1, err
+
+
+def test_provider_tab_bar_arrow_activation_and_add_button_skip(tmp_path):
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "tab_arrows", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{comp_url}" as Comp
+
+Window {{
+    id: win
+    width: 380; height: 80; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    QtObject {{
+        id: stubRoot
+        property var telemetry: ({{ "providers": {{}} }})
+        property string selectedProvider: "codex"
+        property bool costDrawerOpen: false
+        property bool keyNavigating: false
+        property string uiFont: "sans-serif"
+        readonly property int switcherAddButtonWidth: 34
+        function accentColor() {{ return "#4285f4"; }}
+        function switcherTabs() {{ return ["codex", "claude"]; }}
+        function switcherShowsAddButton() {{ return true; }}
+        function switcherOuterPadding() {{ return 6; }}
+        function switcherComputedGap() {{ return 6; }}
+        function switcherTabWidth() {{ return 56; }}
+        function providerSessionPercent() {{ return 20; }}
+        function showRemainingUsage() {{ return false; }}
+        function providerHasUsageLimit() {{ return true; }}
+        function tabStatusBad(k) {{ return k === "codex"; }}
+        function providerMuted() {{ return false; }}
+        function tabStatusMessage() {{ return "Timeout"; }}
+        function neutralUsageColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function tabUsageColor() {{ return "#4285f4"; }}
+        function logoPixelSize() {{ return 16; }}
+        function switcherIconSource() {{ return ""; }}
+        function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function providerTabFontSize() {{ return 11; }}
+        function tabLabel(k) {{ return k; }}
+        function providerRequested(k) {{
+            selectedProvider = k;
+            console.log("providerRequested " + k);
+        }}
+        function toggleSettingsPopout() {{ console.log("toggleSettingsPopout"); }}
+    }}
+
+    Item {{
+        anchors.fill: parent
+        Keys.onEscapePressed: (event) => {{
+            console.log("parentEscape");
+            event.accepted = true;
+        }}
+        Comp.ProviderTabBar {{
+            id: bar
+            anchors.fill: parent
+            root: stubRoot
+        }}
+    }}
+
+    Timer {{
+        interval: 200; running: true; repeat: false
+        onTriggered: {{
+            const flick = bar.children[0];
+            const row = flick.contentItem.children[0];
+            const areas = [];
+            for (let i = 0; i < row.children.length; ++i) {{
+                const slot = row.children[i];
+                if (!slot || !slot.children) continue;
+                for (let j = 0; j < slot.children.length; ++j) {{
+                    if (slot.children[j] && slot.children[j].isActivateArea)
+                        areas.push(slot.children[j]);
+                }}
+            }}
+            areas[0].forceActiveFocus(Qt.TabFocusReason);
+            ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
+            console.log("secondFocused=" + areas[1].activeFocus);
+            ev.keyClick(Qt.Key_Left, Qt.NoModifier, 0);
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    providers = [line.rsplit(" ", 1)[1] for line in err.splitlines() if "providerRequested " in line]
+    assert providers == ["claude", "codex"], err
+    assert "secondFocused=true" in err, err
+    assert "toggleSettingsPopout" not in err, err
+    assert err.count("parentEscape") == 1, err
+
+
+def test_action_footer_quick_action_arrow_stepping_skips_busy(tmp_path):
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "footer_arrows", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{comp_url}" as Comp
+
+Window {{
+    id: win
+    width: 360; height: 120; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    QtObject {{
+        id: stubRoot
+        property bool loading: true
+        property bool allAiExpanded: false
+        property bool costDrawerOpen: false
+        property bool settingsDrawerOpen: false
+        property bool keyNavigating: false
+        property string uiFont: "sans-serif"
+        readonly property int allAiRowBaseHeight: 28
+        readonly property int allAiBreakdownRowHeight: 22
+        function actionFooterHeight() {{ return 46; }}
+        function allAiSectionHeight() {{ return 0; }}
+        function allAiHeaderHeight() {{ return 0; }}
+        function allAiBreakdownHeight() {{ return 0; }}
+        function allAiTotals() {{ return ({{ "has": false, "mtd": 0, "m30": 0, "entries": [] }}); }}
+        function monthlyBudgetValue() {{ return 0; }}
+        function separatorColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function accentColor() {{ return "#4285f4"; }}
+        function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function neutralUsageColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function compactUsd(v) {{ return "$" + v; }}
+        function quickActionRows() {{
+            return [
+                {{ "command": "dashboard", "label": "Dashboard", "icon": "globe" }},
+                {{ "command": "refresh", "label": "Refresh", "icon": "view-refresh" }},
+                {{ "command": "settings", "label": "Settings", "icon": "configure" }}
+            ];
+        }}
+        function systemActionRows() {{ return []; }}
+        function actionRowHeight() {{ return 0; }}
+        function triggerAction(action) {{ console.log("triggerAction " + action.command); }}
+    }}
+
+    Comp.ActionFooter {{
+        id: footer
+        anchors.fill: parent
+        root: stubRoot
+    }}
+
+    Timer {{
+        interval: 200; running: true; repeat: false
+        onTriggered: {{
+            const strip = footer.children[2];
+            const row = strip.children[0];
+            const areas = [];
+            for (let i = 0; i < row.children.length; ++i) {{
+                const slot = row.children[i];
+                if (!slot || !slot.children) continue;
+                for (let j = 0; j < slot.children.length; ++j) {{
+                    if (slot.children[j] && slot.children[j].isActivateArea)
+                        areas.push(slot.children[j]);
+                }}
+            }}
+            areas[0].forceActiveFocus(Qt.TabFocusReason);
+            ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
+            console.log("skippedBusy=" + areas[2].activeFocus);
+            ev.keyClick(Qt.Key_Space, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Left, Qt.NoModifier, 0);
+            console.log("backToFirst=" + areas[0].activeFocus);
+            stubRoot.loading = false;
+            ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
+            console.log("landedRefresh=" + areas[1].activeFocus);
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "skippedBusy=true" in err, err
+    assert "triggerAction settings" in err, err
+    assert "backToFirst=true" in err, err
+    assert "landedRefresh=true" in err, err
+
+
 def test_activate_area_derives_accessible_checkable_from_role():
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     m = re.search(r"Accessible\.checkable\s*:\s*([^\n]+(?:\n\s+\|\|[^\n]+)*)", area)
@@ -1686,5 +2001,183 @@ def test_settings_option_chips_quota_display_and_custom_budget_a11y():
     assert 'i18n("Set a custom monthly budget")' in custom
     assert re.search(r'accessibleName\s*:.*i18n\([^)]*"\$"\s*\+\s*root\.monthlyBudgetValue\(\)', custom, re.S)
     assert re.search(r"accessibleDescription\s*:\s*i18n\(", custom)
+
+
+def test_provider_tab_bar_keeps_add_button_inline_and_reveals_focused_items():
+    """Static guard: addProviderButton sits inside tabRow and focus changes scroll items clear of chevrons."""
+    tabs = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+
+    tab_row = _object_block_for_id(tabs, "tabRow")
+    assert "id: providerTabRepeater" in tab_row
+    assert "id: addProviderButton" in tab_row
+    assert tab_row.index("id: providerTabRepeater") < tab_row.index("id: addProviderButton")
+
+    add_btn = _object_block_for_id(tab_row, "addProviderButton")
+    assert "visible: root.switcherShowsAddButton()" in add_btn
+    assert "height: parent.height" in add_btn
+
+    ensure_item = _qml_block(tabs, r"function\s+ensureItemVisible\s*\(\s*item\s*\)")
+    assert "tabRow.x + item.x" in ensure_item
+    assert "itemLeft + item.width" in ensure_item
+    assert "const clearance = 12;" in ensure_item
+    assert "tabFlickable.contentX = Math.max(0, itemLeft - clearance);" in ensure_item
+    assert "tabFlickable.contentX = Math.min(maxX, itemRight - tabFlickable.width + clearance);" in ensure_item
+
+    ensure_sel = _qml_block(tabs, r"function\s+ensureSelectedVisible\s*\(\s*\)")
+    assert "providerTabRepeater.itemAt(idx)" in ensure_sel
+    assert "providerDock.ensureItemVisible(item);" in ensure_sel
+
+    tab_mouse = _object_block_for_id(tabs, "tabMouse")
+    assert re.search(
+        r"onActiveFocusChanged\s*:\s*\{\s*if\s*\(\s*tabMouse\.activeFocus\s*\)\s*providerDock\.ensureItemVisible\(\s*providerTab\s*\)\s*;",
+        tab_mouse,
+        re.S,
+    )
+
+    add_mouse = _object_block_for_id(tabs, "addMouse")
+    assert re.search(
+        r"onActiveFocusChanged\s*:\s*\{\s*if\s*\(\s*addMouse\.activeFocus\s*\)\s*providerDock\.ensureItemVisible\(\s*addProviderButton\s*\)\s*;",
+        add_mouse,
+        re.S,
+    )
+
+
+def test_provider_tab_bar_arrow_stepping_and_focus_scroll_probe(tmp_path):
+    """Offscreen probe: Right-arrow stepping reaches addMouse and scrolls off-screen focused items into view."""
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "provider_tab_bar_focus_scroll", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{comp_url}" as Comp
+
+Window {{
+    id: win
+    width: 240; height: 80; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    QtObject {{
+        id: stubRoot
+        property bool keyNavigating: false
+        property bool costDrawerOpen: false
+        property string uiFont: "sans-serif"
+        property string selectedProvider: "all"
+        property int switcherAddButtonWidth: 34
+        property var telemetry: ({{ "providers": {{}} }})
+        readonly property var tabsList: ["all", "claude", "codex", "gemini", "antigravity", "grok"]
+        function switcherTabs() {{ return tabsList; }}
+        function switcherShowsAddButton() {{ return true; }}
+        function switcherOuterPadding() {{ return 16; }}
+        function switcherTabWidth(provider) {{
+            if (provider === "claude" || provider === "gemini") return 56;
+            if (provider === "antigravity") return 66;
+            return 54;
+        }}
+        function switcherComputedGap(containerWidth) {{ return 4; }}
+        function providerSessionPercent() {{ return 25; }}
+        function showRemainingUsage() {{ return false; }}
+        function providerHasUsageLimit() {{ return true; }}
+        function tabStatusBad() {{ return false; }}
+        function providerMuted() {{ return false; }}
+        function tabStatusMessage() {{ return ""; }}
+        function neutralUsageColor(a) {{ return Qt.rgba(1, 1, 1, a || 0.2); }}
+        function tabUsageColor() {{ return "#4285f4"; }}
+        function logoPixelSize(p, base) {{ return base; }}
+        function switcherIconSource() {{ return ""; }}
+        function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a || 1); }}
+        function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a || 0.7); }}
+        function providerTabFontSize() {{ return 11; }}
+        function tabLabel(p) {{ return p; }}
+        function accentColor() {{ return "#4285f4"; }}
+        function providerRequested(p) {{ selectedProvider = p; }}
+        function toggleSettingsPopout() {{}}
+    }}
+
+    Comp.ProviderTabBar {{
+        id: dock
+        width: 240
+        height: 58
+        root: stubRoot
+    }}
+
+    property var flick: null
+    property var row: null
+    property var addBtn: null
+    property var addArea: null
+
+    Timer {{
+        id: stepRightTimer
+        interval: 150; running: true; repeat: false
+        onTriggered: {{
+            for (let i = 0; i < dock.children.length; ++i) {{
+                if (dock.children[i].contentWidth !== undefined)
+                    win.flick = dock.children[i];
+            }}
+            const contentKids = win.flick.contentItem.children;
+            for (let i = 0; i < contentKids.length; ++i) {{
+                if (contentKids[i].spacing !== undefined)
+                    win.row = contentKids[i];
+            }}
+            const rowKids = win.row.children;
+            let tabCount = 0;
+            let lastTabRight = 0;
+            for (let i = 0; i < rowKids.length; ++i) {{
+                const child = rowKids[i];
+                if (child.providerKey !== undefined) {{
+                    tabCount += 1;
+                    lastTabRight = Math.max(lastTabRight, child.x + child.width);
+                }} else if (child.width === stubRoot.switcherAddButtonWidth) {{
+                    win.addBtn = child;
+                }}
+            }}
+            for (let i = 0; i < win.addBtn.children.length; ++i) {{
+                if (win.addBtn.children[i].isActivateArea === true)
+                    win.addArea = win.addBtn.children[i];
+            }}
+            console.log("LAYOUT overflows=" + dock.overflows
+                        + " inline=" + (win.addBtn.parent === win.row)
+                        + " noOverlap=" + (win.addBtn.x >= lastTabRight)
+                        + " tabs=" + tabCount);
+            dock.focusSelectedTab();
+            for (let i = 0; i < stubRoot.tabsList.length; ++i)
+                ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
+            console.log("RIGHT_FOCUS onAdd=" + (win.activeFocusItem === win.addArea));
+            checkRightScrollTimer.start();
+        }}
+    }}
+
+    Timer {{
+        id: checkRightScrollTimer
+        interval: 260; running: false; repeat: false
+        onTriggered: {{
+            const addLeft = win.row.x + win.addBtn.x;
+            const addRight = addLeft + win.addBtn.width;
+            const visible = addLeft >= win.flick.contentX && addRight <= win.flick.contentX + win.flick.width + 0.5;
+            console.log("RIGHT_SCROLL contentX=" + Math.round(win.flick.contentX) + " visible=" + visible);
+            for (let i = 0; i < stubRoot.tabsList.length; ++i)
+                ev.keyClick(Qt.Key_Left, Qt.NoModifier, 0);
+            checkLeftScrollTimer.start();
+        }}
+    }}
+
+    Timer {{
+        id: checkLeftScrollTimer
+        interval: 260; running: false; repeat: false
+        onTriggered: {{
+            console.log("LEFT_SCROLL contentX=" + Math.round(win.flick.contentX));
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "LAYOUT overflows=true inline=true noOverlap=true tabs=6" in err, err
+    assert "RIGHT_FOCUS onAdd=true" in err, err
+    assert "RIGHT_SCROLL " in err and "visible=true" in err, err
+    m = re.search(r"RIGHT_SCROLL contentX=(\d+)", err)
+    assert m and int(m.group(1)) > 0, err
+    assert "LEFT_SCROLL contentX=0" in err, err
+
 
 
