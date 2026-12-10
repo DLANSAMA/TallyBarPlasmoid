@@ -69,7 +69,7 @@ PlasmoidItem {
     // --set-config call returns, well before a slower concurrent refresh's backend process exits.
     property int configWriteSeq: 0
     property int configSeqAtRefreshStart: 0
-    property var providerOrder: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+    property var providerOrder: UIHelpers.ALL_PROVIDER_KEYS
     property var activeProviders: activeProviderTabs()
     property var chartHistory: ({})
     property var telemetry: ({
@@ -316,24 +316,11 @@ PlasmoidItem {
     }
 
     function neverWorkedList() {
-        const d = root.telemetry && root.telemetry.diagnostics;
-        const list = d && d.neverWorked;
-        const out = [];
-        if (list)
-            for (let i = 0; i < list.length; ++i)
-                out.push(list[i]);
-        return out;
+        return UIHelpers.neverWorkedProviders(root.telemetry);
     }
 
     function providerNeverWorked(provider) {
-        const d = root.telemetry && root.telemetry.diagnostics;
-        const list = d && d.neverWorked;
-        if (!list)
-            return false;
-        for (let i = 0; i < list.length; ++i)
-            if (list[i] === provider)
-                return true;
-        return false;
+        return UIHelpers.isProviderNeverWorked(root.telemetry, provider);
     }
 
     function syncActiveProviders() {
@@ -492,25 +479,12 @@ PlasmoidItem {
     }
 
     function formatResetText(limit) {
-        if (limit && String(limit.resetKey || "") === "monthly-credit-pool")
-            return i18n("Monthly credit pool");
-        const p = UIHelpers.resetParts(limit, Date.now());
-        if (p.kind === "due")
-            return i18n("Reset due");
-        if (p.kind === "dh")
-            return i18n("Resets in %1d %2h", p.days, p.hours);
-        if (p.kind === "hm")
-            return i18n("Resets in %1h %2m", p.hours, p.minutes);
-        if (p.kind === "m")
-            return i18n("Resets in %1m", p.minutes);
-        if (p.kind === "raw" && p.text.trim() === "Monthly credit pool")
-            return i18n("Monthly credit pool");
-        return p.text;
+        const _ = root.nowTick;
+        return UIHelpers.formatResetText(limit, Date.now(), i18n);
     }
 
     function showRemainingUsage() {
-        const cfg = root.telemetry && root.telemetry.config;
-        return cfg && String(cfg.usageDisplayMode || "used") === "remaining";
+        return UIHelpers.isRemainingUsageMode(root.telemetry);
     }
 
     function tooltipText() {
@@ -712,8 +686,7 @@ PlasmoidItem {
     // logic (they stay visible in the popup). Reads config.mutedProviders written via the
     // config-write DataSource.
     function mutedProvidersList() {
-        const cfg = root.telemetry && root.telemetry.config;
-        return cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
+        return UIHelpers.mutedProviders(root.telemetry);
     }
 
     function providerMuted(provider) {
@@ -938,8 +911,7 @@ PlasmoidItem {
     property int notifySeq: 0
 
     function formatNotificationUsd(value, decimals) {
-        const amount = Math.max(0, Number(value || 0));
-        return "$" + amount.toLocaleString(Qt.locale(), 'f', decimals);
+        return UIHelpers.formatLocaleUsd(value, decimals, Qt.locale());
     }
 
     // Format a backend notification from its structured semantic fields through i18n()
@@ -1002,6 +974,12 @@ PlasmoidItem {
             return {
                 "title": i18n("%1: %2 %3% used", plabel, label, threshold),
                 "body": i18n("%1 usage has passed %2% (%3%).", label, threshold, pct)
+            };
+        }
+        if (kind === "quota-reset") {
+            return {
+                "title": i18n("%1: %2 quota reset", plabel, label),
+                "body": i18n("%1 usage reset (%2% used) — ready to resume.", label, pct)
             };
         }
         if (kind === "budget-threshold") {
@@ -1070,8 +1048,21 @@ PlasmoidItem {
             root.costHistoryActiveSource = "";
             root.costHistoryLoading = false;
             if (exitCode !== 0) {
-                root.costHistoryError = stderr.length > 0
-                    ? stderr.trim()
+                let errMsg = "";
+                const trimmedOut = stdout.trim();
+                if (trimmedOut.length > 0) {
+                    try {
+                        const parsedErr = JSON.parse(trimmedOut);
+                        if (parsedErr && parsedErr.error !== undefined && parsedErr.error !== null)
+                            errMsg = String(parsedErr.error).trim();
+                    } catch (e) {
+                        // Fall back to stderr or exit-code message below.
+                    }
+                }
+                if (errMsg.length === 0)
+                    errMsg = stderr.trim();
+                root.costHistoryError = errMsg.length > 0
+                    ? errMsg
                     : i18n("History query failed (exit %1)", exitCode);
                 return;
             }
@@ -1185,6 +1176,7 @@ PlasmoidItem {
         screenGeometry: Plasmoid.containment ? Plasmoid.containment.screenGeometry : null
         tabs: root.activeProviders
         telemetry: root.telemetry
+        nowTick: root.nowTick
         chartHistory: root.chartHistory
         loading: root.loading
         onCostDrawerOpenChanged: {

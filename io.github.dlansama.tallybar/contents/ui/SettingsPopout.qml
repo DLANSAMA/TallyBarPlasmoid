@@ -358,6 +358,7 @@ PlasmaCore.PopupPlasmaWindow {
         id: toggle
 
         property bool checked: false
+        property bool controlEnabled: true
         property bool busy: settingsPopout.root.configSaving
         property string accessibleName: ""
 
@@ -369,6 +370,8 @@ PlasmaCore.PopupPlasmaWindow {
         Layout.minimumHeight: settingsPopout.root.minPointerTargetSize
         radius: 12
         color: toggle.checked ? settingsPopout.root.accentTintColor(0.55) : Qt.rgba(1, 1, 1, 0.12)
+        border.width: toggle.checked ? 0 : 1
+        border.color: toggle.checked ? "transparent" : settingsPopout.root.controlBorderColor()
 
         Behavior on color {
             ColorAnimation { duration: 140 }
@@ -389,8 +392,10 @@ PlasmaCore.PopupPlasmaWindow {
 
         ActivateArea {
             anchors.fill: parent
+            enabled: toggle.controlEnabled
             ringRadius: 12
             busy: toggle.busy
+            idleCursorShape: toggle.controlEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
             onActivated: toggle.activated()
             Accessible.role: Accessible.CheckBox
             Accessible.name: toggle.accessibleName
@@ -403,6 +408,7 @@ PlasmaCore.PopupPlasmaWindow {
 
         property string label: ""
         property bool checked: false
+        property bool controlEnabled: true
         property string accessibleName: toggleRow.label
         default property alias trailingContent: extraSlot.data
 
@@ -436,6 +442,7 @@ PlasmaCore.PopupPlasmaWindow {
             Layout.preferredWidth: 40
             Layout.preferredHeight: 24
             checked: toggleRow.checked
+            controlEnabled: toggleRow.controlEnabled
             accessibleName: toggleRow.accessibleName
             onActivated: toggleRow.activated()
         }
@@ -443,6 +450,12 @@ PlasmaCore.PopupPlasmaWindow {
 
     mainItem: Item {
         id: settingsCard
+
+        // Empty while the popout is hidden so background refreshes and config writes
+        // instantiate no provider or reorder delegates.
+        readonly property var orderedKeys: settingsPopout.visible ? root.orderedProviderKeys() : []
+        readonly property var reorderButtons: settingsPopout.visible ? root.providerReorderButtons() : []
+        readonly property var openOnKeys: settingsPopout.visible ? ["all"].concat(root.orderedProviderKeys()) : []
 
         implicitWidth: root.settingsWidth
         // Content-sized (+ 14px top/bottom margins), CAPPED to the screen: a popout taller
@@ -549,19 +562,69 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            AccessibleAlertText {
-                id: configErrorDetail
+            // --- Save error strip (wrapped configError + Copy error) ------------
+            Rectangle {
+                id: saveErrorStrip
                 Layout.fillWidth: true
+                Layout.preferredHeight: visible ? saveErrorContent.implicitHeight + 16 : 0
                 visible: !root.configSaving && root.configError.length > 0
-                color: "#ff8a82"
-                font.family: root.uiFont
-                font.pixelSize: 11
-                wrapMode: Text.Wrap
-                maximumLineCount: 3
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-                text: root.configError
-                accessibleName: i18n("Save failed: %1", root.configError)
+                radius: 8
+                color: Qt.rgba(0.65, 0.12, 0.14, 0.24)
+                border.width: 1
+                border.color: Qt.rgba(1.0, 0.4, 0.36, 0.35)
+
+                ColumnLayout {
+                    id: saveErrorContent
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 8
+                    spacing: 6
+
+                    AccessibleAlertText {
+                        id: configErrorDetail
+                        Layout.fillWidth: true
+                        color: "#ffb4ab"
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        text: i18n("Save failed: %1", root.configError)
+                        accessibleName: i18n("Save failed: %1", root.configError)
+                    }
+
+                    Rectangle {
+                        Layout.alignment: Qt.AlignRight
+                        Layout.preferredWidth: Math.max(root.minPointerTargetSize, copyConfigErrLabel.implicitWidth + 18)
+                        Layout.preferredHeight: root.minPointerTargetSize
+                        radius: 12
+                        color: copyConfigErrMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.16)
+
+                        Text {
+                            id: copyConfigErrLabel
+                            anchors.centerIn: parent
+                            color: "#ffb4ab"
+                            font.family: root.uiFont
+                            font.pixelSize: 10
+                            font.weight: Font.Medium
+                            textFormat: Text.PlainText
+                            text: root.copiedFeedbackKey === "config-error" ? i18n("Copied") : i18n("Copy error")
+                        }
+
+                        ActivateArea {
+                            id: copyConfigErrMouse
+                            anchors.fill: parent
+                            ringRadius: 12
+                            cursorShape: Qt.PointingHandCursor
+                            hoverEnabled: true
+                            onActivated: root.copyToClipboard(root.configError, "config-error")
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Copy error")
+                        }
+                    }
+                }
             }
 
             // --- Panel icon shows ----------------------------------------------
@@ -729,13 +792,12 @@ PlasmaCore.PopupPlasmaWindow {
 
                 Repeater {
                     id: showProvidersRepeater
-                    model: root.allProviderKeys.length
+                    model: settingsCard.orderedKeys.length
 
                     delegate: OptionChip {
                         id: provChip
                         required property int index
-                        readonly property var orderedKeys: root.orderedProviderKeys()
-                        readonly property string providerKey: index < orderedKeys.length ? orderedKeys[index] : ""
+                        readonly property string providerKey: String(settingsCard.orderedKeys[index] || "")
 
                         // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
@@ -765,13 +827,12 @@ PlasmaCore.PopupPlasmaWindow {
 
                 Repeater {
                     id: reorderRepeater
-                    model: root.providersValue().length * 2
+                    model: settingsCard.reorderButtons.length
 
                     delegate: Rectangle {
                         id: reorderBtn
                         required property int index
-                        readonly property var buttons: root.providerReorderButtons()
-                        readonly property var entry: index < buttons.length ? buttons[index] : ({ "key": "", "delta": -1, "enabled": false })
+                        readonly property var entry: settingsCard.reorderButtons[index] || ({ "key": "", "delta": -1, "enabled": false })
                         readonly property string providerKey: String(entry.key || "")
                         readonly property int moveDelta: Number(entry.delta || 0)
                         readonly property bool moveEnabled: Boolean(entry.enabled)
@@ -831,13 +892,12 @@ PlasmaCore.PopupPlasmaWindow {
 
                 Repeater {
                     id: openOnRepeater
-                    model: root.allProviderKeys.length + 1
+                    model: settingsCard.openOnKeys.length
 
                     delegate: OptionChip {
                         id: openChip
                         required property int index
-                        readonly property var openKeys: ["all"].concat(root.orderedProviderKeys())
-                        readonly property string targetKey: index < openKeys.length ? openKeys[index] : "all"
+                        readonly property string targetKey: String(settingsCard.openOnKeys[index] || "all")
 
                         // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
@@ -989,6 +1049,19 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
+            // --- Quota reset alerts on/off -------------------------------------
+            ToggleRow {
+                id: resetAlertsToggle
+
+                opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
+                label: i18n("Quota reset alerts")
+                checked: root.resetAlertsEnabledValue()
+                controlEnabled: root.notificationsEnabledValue()
+                onActivated: root.configChangeRequested({
+                    "resetAlertsEnabled": !resetAlertsToggle.checked
+                })
+            }
+
             // --- Warning pulse animation on/off --------------------------------
             ToggleRow {
                 id: pulseToggle
@@ -1079,8 +1152,8 @@ PlasmaCore.PopupPlasmaWindow {
                         fontFamily: root.uiFont
                         fontPixelSize: 12
                         placeholderText: i18n("0–1,000,000")
-                        placeholderColor: root.mutedTextColor(0.55)
-                        borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : Qt.rgba(1, 1, 1, 0.14)
+                        placeholderColor: root.mutedTextColor(0.60)
+                        borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : root.controlBorderColor()
                         accessibleName: i18n("Custom monthly budget")
                         accessibleDescription: i18n("Enter a monthly budget in US dollars between 0 and 1,000,000")
                         errorText: settingsPopout.budgetError
@@ -1567,6 +1640,48 @@ PlasmaCore.PopupPlasmaWindow {
                     font.pixelSize: 10
                     wrapMode: Text.WordWrap
                     text: i18n("Read-only status. Paste the copied JSON into the external settings file; TallyBar never edits files outside ~/.tallybar.")
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                Layout.preferredHeight: 1
+                color: root.separatorColor(0.12)
+            }
+
+            // --- Diagnostics ----------------------------------------------------
+            SectionHeader {
+                text: i18n("DIAGNOSTICS")
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 30
+                radius: 7
+                color: diagCopyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.06)
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.12)
+
+                Text {
+                    anchors.centerIn: parent
+                    color: root.copiedFeedbackKey === "diagnostics" ? root.accentColor() : root.primaryTextColor(0.88)
+                    font.family: root.uiFont
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                    textFormat: Text.PlainText
+                    text: root.copiedFeedbackKey === "diagnostics" ? i18n("Copied") : i18n("Copy diagnostics JSON")
+                }
+
+                ActivateArea {
+                    id: diagCopyMouse
+                    anchors.fill: parent
+                    ringRadius: 7
+                    cursorShape: Qt.PointingHandCursor
+                    hoverEnabled: true
+                    onActivated: root.copyDiagnosticsJson()
+                    Accessible.role: Accessible.Button
+                    Accessible.name: i18n("Copy diagnostics JSON")
                 }
             }
         }
