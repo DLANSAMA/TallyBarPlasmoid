@@ -241,7 +241,7 @@ def test_settings_popout_gates_hidden_repeaters_and_uses_indexed_delegates():
         "settingsCard.reorderButtons.length",
         "settingsCard.openOnKeys.length",
     ):
-        m = re.search(r"Repeater\s*\{\s*model:\s*" + re.escape(model_expr) + r"\b", code)
+        m = re.search(r"Repeater\s*\{(?:\s*id:\s*\w+\s*)?\s*model:\s*" + re.escape(model_expr) + r"\b", code)
         assert m, f"Repeater with `model: {model_expr}` not found in SettingsPopout.qml"
         brace = code.index("{", m.start())
         body = _extract_block(code, brace)
