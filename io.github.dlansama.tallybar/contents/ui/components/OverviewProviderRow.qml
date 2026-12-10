@@ -252,7 +252,7 @@ Item {
         text: "›"
     }
 
-    MouseArea {
+    ActivateArea {
         id: rowMouse
 
         Accessible.role: Accessible.Button
@@ -261,31 +261,16 @@ Item {
 
         anchors.fill: rowSurface
         hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        activeFocusOnTab: true
-        onClicked: {
+        stepWithArrows: false
+        ringRadius: rowSurface.radius
+        ringColor: (root && root.tabAccentColor) ? root.tabAccentColor(row.providerKey) : "#3daee9"
+        onActivated: {
             if (root) {
                 root.costDrawerOpen = false;
                 root.providerRequested(row.providerKey);
+                if (root.focusAfterProviderSwitch)
+                    Qt.callLater(root.focusAfterProviderSwitch);
             }
         }
-        Keys.onPressed: (event) => {
-            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                event.accepted = true;
-                if (root) {
-                    root.costDrawerOpen = false;
-                    root.providerRequested(row.providerKey);
-                }
-            }
-        }
-    }
-
-    Rectangle {
-        anchors.fill: rowSurface
-        radius: rowSurface.radius
-        color: "transparent"
-        border.width: 2
-        border.color: (root && root.tabAccentColor) ? root.tabAccentColor(row.providerKey) : "#3daee9"
-        visible: rowMouse.activeFocus
     }
 }

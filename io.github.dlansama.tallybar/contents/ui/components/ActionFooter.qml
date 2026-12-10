@@ -260,38 +260,25 @@ ColumnLayout {
                         }
                     }
 
-                    MouseArea {
+                    ActivateArea {
                         id: entryMouse
                         Accessible.role: Accessible.Button
                         Accessible.name: i18n("Switch to %1", entryRow.modelData.label)
                         Accessible.description: i18n("Switch to the %1 provider tab", entryRow.modelData.label)
 
                         anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        activeFocusOnTab: true
-                        onClicked: {
-                            actionFooter.root.costDrawerOpen = false;
-                            actionFooter.root.providerRequested(entryRow.modelData.key);
-                        }
-                        Keys.onPressed: (event) => {
-                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                                event.accepted = true;
-                                actionFooter.root.costDrawerOpen = false;
-                                actionFooter.root.providerRequested(entryRow.modelData.key);
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        anchors.fill: parent
                         anchors.leftMargin: -4
                         anchors.rightMargin: -4
-                        radius: 5
-                        color: "transparent"
-                        border.width: 2
-                        border.color: actionFooter.root.accentColor()
-                        visible: entryMouse.activeFocus
+                        hoverEnabled: true
+                        stepWithArrows: false
+                        ringRadius: 5
+                        ringColor: actionFooter.root.accentColor()
+                        onActivated: {
+                            actionFooter.root.costDrawerOpen = false;
+                            actionFooter.root.providerRequested(entryRow.modelData.key);
+                            if (actionFooter.root.focusAfterProviderSwitch)
+                                Qt.callLater(actionFooter.root.focusAfterProviderSwitch);
+                        }
                     }
                 }
             }
@@ -329,17 +316,12 @@ ColumnLayout {
                     width: 38
                     height: parent.height
 
-                    HoverHandler {
-                        id: quickActionHover
-                        cursorShape: quickAction.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
-                    }
-
                     PlainToolTip {
                         id: quickActionTip
                         parent: quickAction
                         delay: 450
                         text: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label
-                        triggerHovered: quickActionMouse.containsMouse || quickActionHover.hovered
+                        triggerHovered: quickActionMouse.containsMouse
                         triggerFocused: quickActionMouse.activeFocus
                     }
 
@@ -366,7 +348,7 @@ ColumnLayout {
                         color: (!quickAction.isBusy && quickActionMouse.containsMouse) ? root.accentColor() : root.primaryTextColor(0.78)
                     }
 
-                    MouseArea {
+                    ActivateArea {
                         id: quickActionMouse
                         Accessible.role: Accessible.Button
                         Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label
@@ -375,35 +357,17 @@ ColumnLayout {
                             : i18n("Execute quick action: %1", quickAction.modelData.label)
 
                         anchors.fill: parent
-                        enabled: !quickAction.isBusy
-                        cursorShape: quickAction.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
+                        busy: quickAction.isBusy
                         hoverEnabled: true
-                        activeFocusOnTab: !quickAction.isBusy
-                        onClicked: {
-                            if (quickAction.isBusy)
-                                return;
-                            root.triggerAction(quickAction.modelData);
-                        }
+                        ringRadius: 8
+                        ringColor: root.accentColor()
+                        onActivated: root.triggerAction(quickAction.modelData, quickActionMouse.lastActivatedByKeyboard)
                         Keys.onPressed: (event) => {
                             if (event.key === Qt.Key_Escape && (quickActionTip.visible || quickActionTip.shouldShow)) {
                                 event.accepted = true;
                                 quickActionTip.dismiss();
-                            } else if (quickAction.isBusy) {
-                                return;
-                            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                                event.accepted = true;
-                                root.triggerAction(quickAction.modelData);
                             }
                         }
-                    }
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 8
-                        color: "transparent"
-                        border.width: 2
-                        border.color: root.accentColor()
-                        visible: quickActionMouse.activeFocus
                     }
                 }
             }
