@@ -1022,23 +1022,28 @@ def choose_antigravity_result(
         result["limits"] = []
         return result
 
-    messages: list[str] = []
-    # With no saved sign-in the remote result only says so; the local one carries the advice.
-    for result in ((local_result,) if no_credentials else (local_result, remote_result)):
-        message = str(result.get("message") or "").strip()
-        if message and message not in messages:
-            messages.append(message)
-
     preferred = remote_result
     if remote_result.get("status") == "missing-oauth" and local_result.get("status") != "not-running":
         preferred = local_result
+
+    # Pick one prioritized plain-language message instead of joining failures with semicolons.
+    candidates: tuple[dict[str, Any], ...]
+    if no_credentials:
+        candidates = (local_result,)
+    else:
+        secondary = local_result if preferred is remote_result else remote_result
+        candidates = (preferred, secondary)
+    chosen_message = next(
+        (str(item.get("message") or "").strip() for item in candidates if str(item.get("message") or "").strip()),
+        "",
+    )
 
     result = dict(preferred)
     result["label"] = "Antigravity"
     result["source"] = "antigravity-only"
     result["limits"] = []
-    if messages:
-        result["message"] = "; ".join(messages)
+    if chosen_message:
+        result["message"] = chosen_message
     return result
 
 
@@ -1369,6 +1374,9 @@ _ANTIGRAVITY_CREDENTIAL_FAILURES = frozenset({"missing-oauth", "oauth-unavailabl
 ANTIGRAVITY_NOT_INSTALLED = "Antigravity isn't installed — install the app or the agy CLI from antigravity.google."
 ANTIGRAVITY_NOT_RUNNING = "Antigravity isn't running — open the app or run agy to read live usage."
 ANTIGRAVITY_NO_SAVED_SIGN_IN = "No saved Antigravity sign-in found"
+ANTIGRAVITY_PARTIAL_UNAVAILABLE_MESSAGE = (
+    "Full Antigravity session limits are temporarily unavailable — try again soon."
+)
 
 
 def antigravity_installed() -> bool:
@@ -1403,7 +1411,7 @@ def run_antigravity_remote(timeout: float) -> dict[str, Any]:
     if not credential_sources:
         return result
 
-    failures: list[str] = []
+    failures: list[tuple[str, str]] = []
     credential_only = True  # every failure is a missing/expired/rejected sign-in, not an outage
     partial_result: dict[str, Any] | None = None  # degraded-but-authenticated; returned only if no source is full-ok
     for credentials, path, raw_data, source_name in credential_sources:
@@ -1414,27 +1422,46 @@ def run_antigravity_remote(timeout: float) -> dict[str, Any]:
             attempt = run_antigravity_remote_with_credentials(credentials, path, raw_data, source_name, timeout)
         except Exception as exc:
             credential_only = False
-            msg = f"{source_name}: {scrub_credentials(str(exc))[:120]}"
-            if msg not in failures:
-                failures.append(msg)
+            print(
+                f"antigravity: {source_name} failed: {scrub_credentials(str(exc))[:160]}",
+                file=sys.stderr,
+            )
+            failures.append(("api-error", "Couldn't reach Antigravity — try again soon."))
             continue
         if attempt.get("status") == "ok":
             return attempt
         if attempt.get("status") == "partial" and partial_result is None:
             # Remember it, but keep trying the other credential sources for a full reading first.
             partial_result = attempt
-        if attempt.get("status") not in _ANTIGRAVITY_CREDENTIAL_FAILURES:
+        attempt_status = str(attempt.get("status") or "")
+        if attempt_status not in _ANTIGRAVITY_CREDENTIAL_FAILURES:
             credential_only = False
-        message = str(attempt.get("message") or attempt.get("status") or "").strip()
-        if message and message not in failures:
-            failures.append(message)
+        message = str(attempt.get("message") or "").strip()
+        if message:
+            failures.append((attempt_status, message))
 
     if partial_result is not None:
         return partial_result
     result.pop("noCredentials", None)
+    final_status = "oauth-unavailable" if credential_only else "api-error"
+    priority: tuple[str, ...]
+    if credential_only:
+        priority = ("unauthorized", "oauth-expired", "oauth-unavailable", "missing-oauth")
+        fallback_message = "Antigravity sign-in isn't available — sign in again to restore usage."
+    else:
+        priority = ("api-error", "api-empty", "unauthorized", "oauth-expired", "oauth-unavailable", "missing-oauth")
+        fallback_message = "Couldn't load Antigravity usage — try again soon."
+    chosen_message = ""
+    for wanted in priority:
+        match = next((msg for st, msg in failures if st == wanted), "")
+        if match:
+            chosen_message = match
+            break
+    if not chosen_message and failures:
+        chosen_message = failures[0][1]
     result.update(
-        status="oauth-unavailable" if credential_only else "api-error",
-        message="; ".join(failures) if failures else "Antigravity OAuth unavailable",
+        status=final_status,
+        message=chosen_message or fallback_message,
     )
     return result
 
@@ -1496,19 +1523,25 @@ def run_antigravity_remote_with_credentials(
         "label": "Antigravity",
         "status": "missing-oauth",
         "source": source_name,
-        "message": "Antigravity OAuth credentials not found",
+        "message": "No saved Antigravity sign-in found — open Antigravity or sign in again.",
         "limits": [],
     }
     access_token = str(credentials.get("access_token") or credentials.get("accessToken") or "").strip()
     if not access_token:
-        result.update(status="missing-oauth", message="Antigravity OAuth access token missing")
+        result.update(
+            status="missing-oauth",
+            message="Antigravity sign-in is incomplete — open Antigravity or sign in again.",
+        )
         return result
 
     expiry = antigravity_token_expiry_seconds(credentials)
     if expiry is not None and expiry <= time.time() + 60:
         refreshed = refresh_antigravity_credentials(credentials, path, raw_data, timeout)
         if not refreshed:
-            result.update(status="oauth-expired", message=f"{source_name} token expired and could not refresh")
+            result.update(
+                status="oauth-expired",
+                message="Antigravity sign-in expired — open Antigravity or sign in again.",
+            )
             return result
         access_token = refreshed
 
@@ -1527,10 +1560,16 @@ def run_antigravity_remote_with_credentials(
             access_token = refreshed
             status, code_assist = antigravity_bearer_json("/v1internal:loadCodeAssist", access_token, metadata, timeout, base_url=base_url)
     if status == 401:
-        result.update(status="unauthorized", message=f"{source_name} session was rejected")
+        result.update(
+            status="unauthorized",
+            message="Antigravity sign-in was rejected — sign in again to restore usage.",
+        )
         return result
     if status not in (200, 403):
-        result.update(status="api-error", message=f"Antigravity remote usage returned HTTP {status}")
+        result.update(
+            status="api-error",
+            message="Couldn't reach Antigravity — try again soon.",
+        )
         return result
 
     tier = ""
@@ -1583,7 +1622,7 @@ def run_antigravity_remote_with_credentials(
             if limits:
                 partial = True
     if not limits:
-        result.update(status="api-empty", message="Antigravity remote usage returned no model quotas")
+        result.update(status="api-empty", message="No Antigravity usage data available right now — try again soon.")
         return result
 
     if partial:
@@ -1596,7 +1635,7 @@ def run_antigravity_remote_with_credentials(
         result.update(
             status="partial",
             source=source_name,
-            message="Antigravity full model quota unavailable (partial daily-quota view) — showing last-known session limits",
+            message=ANTIGRAVITY_PARTIAL_UNAVAILABLE_MESSAGE,
             limits=[],
         )
     else:

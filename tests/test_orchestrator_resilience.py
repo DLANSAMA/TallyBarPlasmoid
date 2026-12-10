@@ -189,13 +189,19 @@ def test_hidden_provider_is_silent(tmp_path, monkeypatch):
 
 def test_carry_partial_lanes_stamps_and_expires():
     ts = _iso(60)
+    neutral = "Full Antigravity session limits are temporarily unavailable — try again soon."
     cached = {"timestamp": ts, "providers": {"antigravity": {"limits": [{"label": "G"}]}}}
-    out = backend.carry_forward_partial_antigravity_lanes({"status": "partial", "limits": []}, cached)
+    out = backend.carry_forward_partial_antigravity_lanes(
+        {"status": "partial", "limits": [], "message": neutral}, cached)
     assert out["stale"] is True and out["staleAsOf"] == ts
+    assert "cached" in out["message"].lower()
     old = {"timestamp": _iso(10), "providers": {"antigravity": {
         "limits": [{"label": "G"}], "stale": True, "staleAsOf": _iso(3600)}}}
-    out = backend.carry_forward_partial_antigravity_lanes({"status": "partial", "limits": []}, old)
+    out = backend.carry_forward_partial_antigravity_lanes(
+        {"status": "partial", "limits": [], "message": neutral}, old)
     assert not out["limits"] and "stale" not in out
+    assert out["message"] == neutral
+    assert "cached" not in out["message"].lower()
 
 
 def test_load_json_with_backup_survives_invalid_utf8(tmp_path):
