@@ -17,6 +17,7 @@ import math
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +68,23 @@ _LEVEL_RANK: dict[str, int] = {
     "major": 3,
     "critical": 4,
 }
+
+
+def _matching_feeds(providers: Collection[str] | None) -> tuple[dict[str, Any], ...]:
+    if providers is None:
+        return STATUS_FEEDS
+    provider_set = set(providers)
+    if not provider_set:
+        return ()
+    return tuple(
+        feed for feed in STATUS_FEEDS
+        if any(provider_key in provider_set for provider_key in feed["providers"])
+    )
+
+
+def has_status_feeds(providers: Collection[str] | None) -> bool:
+    """Return True if at least one feed in ``STATUS_FEEDS`` covers ``providers``."""
+    return bool(_matching_feeds(providers))
 
 
 def _clean_text(value: Any, *, max_len: int = 200) -> str:
@@ -318,10 +336,12 @@ def _incidents_from_host_map(
     *,
     now: float | None = None,
     ttl: float = STATUS_CACHE_TTL,
+    providers: Collection[str] | None = None,
 ) -> dict[str, dict[str, str]]:
     ts_now = time.time() if now is None else now
+    provider_set = set(providers) if providers is not None else None
     incidents: dict[str, dict[str, str]] = {}
-    for feed in STATUS_FEEDS:
+    for feed in _matching_feeds(provider_set):
         entry = host_entries.get(feed["host"])
         if not isinstance(entry, dict):
             continue
@@ -333,7 +353,8 @@ def _incidents_from_host_map(
         inc = _valid_cached_incident(raw_inc)
         if inc is not None:
             for provider_key in feed["providers"]:
-                incidents[provider_key] = dict(inc)
+                if provider_set is None or provider_key in provider_set:
+                    incidents[provider_key] = dict(inc)
     return incidents
 
 
@@ -377,6 +398,7 @@ async def poll_provider_statuses(
     timeout: float = STATUS_FETCH_TIMEOUT,
     *,
     no_network: bool = False,
+    providers: Collection[str] | None = None,
 ) -> tuple[dict[str, dict[str, str]], str | None]:
     """Poll public status feeds concurrently (with 5-minute disk cache).
 
@@ -384,8 +406,12 @@ async def poll_provider_statuses(
     errors are collected into a scrubbed summary string so sibling tasks in ``build_snapshot``
     are never cancelled.
     """
+    feeds = _matching_feeds(providers)
+    if not feeds:
+        return {}, None
+
     now = time.time()
-    cached_hosts = _load_cache_raw()
+    cached_hosts = await to_daemon_thread(_load_cache_raw)
     fresh_hosts: dict[str, dict[str, Any]] = {
         host: entry
         for host, entry in cached_hosts.items()
@@ -393,7 +419,7 @@ async def poll_provider_statuses(
     }
 
     if no_network:
-        return _incidents_from_host_map(fresh_hosts, now=now), None
+        return _incidents_from_host_map(fresh_hosts, now=now, providers=providers), None
 
     failed_hosts: dict[str, dict[str, Any]] = {
         host: entry
@@ -402,12 +428,12 @@ async def poll_provider_statuses(
         and _is_fresh_timestamp(entry.get("failedAt"), now, STATUS_FAILURE_TTL)
     }
     held_errors = [str(failed_hosts[feed["host"]].get("error") or f"{feed['host']}: failed")
-                   for feed in STATUS_FEEDS if feed["host"] in failed_hosts]
-    stale_feeds = [feed for feed in STATUS_FEEDS
+                   for feed in feeds if feed["host"] in failed_hosts]
+    stale_feeds = [feed for feed in feeds
                    if feed["host"] not in fresh_hosts and feed["host"] not in failed_hosts]
     if not stale_feeds:
         held = scrub_credentials("; ".join(held_errors))[:160] if held_errors else None
-        return _incidents_from_host_map(fresh_hosts, now=now), held
+        return _incidents_from_host_map(fresh_hosts, now=now, providers=providers), held
 
     host_timeout = max(0.05, min(STATUS_FETCH_TIMEOUT, float(timeout)))
     results = await asyncio.gather(
@@ -424,7 +450,7 @@ async def poll_provider_statuses(
             continue
         updated[host] = {"fetchedAt": fetched_now, "incident": incident}
 
-    _save_cache(updated)
+    await to_daemon_thread(_save_cache, updated)
 
     error_summary = scrub_credentials("; ".join(errors))[:160] if errors else None
-    return _incidents_from_host_map(updated, now=fetched_now), error_summary
+    return _incidents_from_host_map(updated, now=fetched_now, providers=providers), error_summary

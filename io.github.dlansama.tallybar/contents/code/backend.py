@@ -41,7 +41,7 @@ from io_helpers import (
     save_json_with_backup,
     to_daemon_thread,
 )
-from provider_status import STATUS_FETCH_TIMEOUT, load_cached_statuses, poll_provider_statuses
+from provider_status import STATUS_FETCH_TIMEOUT, has_status_feeds, load_cached_statuses, poll_provider_statuses
 from providers import (
     GEMINI_DOMAINS,
     OPENAI_COOKIE_DOMAINS,
@@ -1362,20 +1362,23 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                                             diagnostics["pricing_refresh_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
                                     pricing_task = group.create_task(_safe_refresh_pricing(args.timeout))
 
-                            async def _safe_poll_statuses(t: float) -> dict[str, dict[str, str]]:
-                                try:
-                                    incidents, poll_err = await poll_provider_statuses(t)
-                                    if poll_err:
-                                        diagnostics["status_poll_error"] = scrub_credentials(poll_err)[:160]
-                                    return incidents
-                                except Exception as exc:
-                                    diagnostics["status_poll_error"] = scrub_credentials(
-                                        f"{exc.__class__.__name__}: {str(exc)}")[:160]
-                                    return {}
+                            if has_status_feeds(target_providers):
+                                async def _safe_poll_statuses(t: float) -> dict[str, dict[str, str]]:
+                                    try:
+                                        incidents, poll_err = await poll_provider_statuses(
+                                            t, providers=target_providers
+                                        )
+                                        if poll_err:
+                                            diagnostics["status_poll_error"] = scrub_credentials(poll_err)[:160]
+                                        return incidents
+                                    except Exception as exc:
+                                        diagnostics["status_poll_error"] = scrub_credentials(
+                                            f"{exc.__class__.__name__}: {str(exc)}")[:160]
+                                        return {}
 
-                            status_task = group.create_task(
-                                _safe_poll_statuses(min(STATUS_FETCH_TIMEOUT, args.timeout))
-                            )
+                                status_task = group.create_task(
+                                    _safe_poll_statuses(min(STATUS_FETCH_TIMEOUT, args.timeout))
+                                )
             except TimeoutError:
                 non_cookie_to_expired = True
             except BaseExceptionGroup as eg:
@@ -1741,7 +1744,11 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
 
         # Attach active status-page incidents after carry-forward and fallbacks so a frozen
         # cached reading surfaces an active outage right away and a resolved outage clears it.
+        # During online scoped refreshes, only touch targeted providers so untargeted providers
+        # keep their carried-forward incidents from prev_providers.
         for _name in PROVIDER_ORDER:
+            if not args.no_network and _name not in target_providers:
+                continue
             _entry = providers.get(_name)
             if not isinstance(_entry, dict):
                 continue
