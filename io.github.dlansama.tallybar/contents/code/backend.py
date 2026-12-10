@@ -47,6 +47,7 @@ from io_helpers import (
     save_json_with_backup,
     to_daemon_thread,
 )
+from integrations_status import probe_integrations_status
 from provider_status import STATUS_FETCH_TIMEOUT, has_status_feeds, load_cached_statuses, poll_provider_statuses
 from providers import (
     GEMINI_DOMAINS,
@@ -65,6 +66,7 @@ from providers import (
     google_one_credit_fresh,
     load_claude_statusline,
     query_cost_history,
+    read_claude_statusline_provider,
     run_antigravity_local,
     run_antigravity_remote,
     run_claude_api,
@@ -85,6 +87,7 @@ __all__ = [
     "GEMINI_DOMAINS",
     "NOTIFY_STATE_PATH",
     "PROVIDER_ORDER",
+    "PROVIDER_SOURCE_OPTIONS",
     "SNAPSHOT_PATH",
     "all_ai_month_to_date_cost",
     "all_ai_projected_month_cost",
@@ -119,8 +122,10 @@ __all__ = [
     "main",
     "now_iso",
     "poll_provider_statuses",
+    "probe_integrations_status",
     "public_config",
     "query_cost_history",
+    "read_claude_statusline_provider",
     "refresh_worst_case_seconds",
     "remove_claude_statusline",
     "run_antigravity_local",
@@ -146,6 +151,11 @@ __all__ = [
 ]
 
 PROVIDER_ORDER = ("codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor")
+PROVIDER_SOURCE_OPTIONS: dict[str, tuple[str, ...]] = {
+    "claude": ("auto", "browser", "oauth", "statusline"),
+    "codex": ("auto", "cli", "browser"),
+    "grok": ("auto", "billing", "local", "grok-bot"),
+}
 # The cost scan runs in a detached worker process (cost_worker.py); True keeps it in a
 # daemon thread of this process (the fallback when the worker cannot be spawned, and what
 # the suite's patched-scan tests run).
@@ -370,6 +380,17 @@ def _effective_default_provider(config: dict[str, Any], enabled: list[str]) -> s
     return saved if saved in enabled else enabled[0]
 
 
+def _provider_sources(config: dict[str, Any]) -> dict[str, str]:
+    """Per-provider data-source selection, defaulting every configurable provider to ``auto``."""
+    raw = config.get("providerSources")
+    saved = raw if isinstance(raw, dict) else {}
+    out: dict[str, str] = {}
+    for provider, allowed in PROVIDER_SOURCE_OPTIONS.items():
+        val = saved.get(provider)
+        out[provider] = val if isinstance(val, str) and val in allowed else "auto"
+    return out
+
+
 COOKIE_SOURCE_PROVIDERS = ("claude", "gemini", "codex")
 
 
@@ -414,12 +435,13 @@ def _pinned_cookie_stores_for_snapshot(
     provider is in Auto mode."""
     enabled = set(_enabled_providers(config)) if target_providers is None else target_providers
     sources = _normalize_cookie_sources(config.get("cookieSources"))
+    provider_sources = _provider_sources(config)
     needed: list[str] = []
-    if "claude" in enabled:
+    if "claude" in enabled and provider_sources["claude"] in ("auto", "browser"):
         needed.append("claude")
     if "gemini" in enabled or "antigravity" in enabled:
         needed.append("gemini")
-    if "codex" in enabled:
+    if "codex" in enabled and provider_sources["codex"] in ("auto", "browser"):
         needed.append("codex")
     if not needed:
         return set()
@@ -446,6 +468,7 @@ def public_config(config: dict[str, Any], providers: dict[str, Any] | None = Non
         "monthlyBudget": config.get("monthlyBudget", 0),
         "defaultProvider": _effective_default_provider(config, enabled),
         "claudeSignInFallback": config.get("claudeSignInFallback") is True,
+        "providerSources": _provider_sources(config),
         "cookieSources": _normalize_cookie_sources(config.get("cookieSources")),
         # Per-provider mute. A muted provider is dropped from the panel's
         # attention/badge logic and from desktop notifications, but stays visible in the popup.
@@ -1264,6 +1287,15 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
                     config["defaultProvider"] = key
             if "claudeSignInFallback" in updates:
                 config["claudeSignInFallback"] = updates["claudeSignInFallback"] is True
+            if "providerSources" in updates:
+                raw = updates["providerSources"]
+                if isinstance(raw, dict):
+                    merged = _provider_sources(config)
+                    for provider, allowed in PROVIDER_SOURCE_OPTIONS.items():
+                        val = raw.get(provider)
+                        if isinstance(val, str) and val in allowed:
+                            merged[provider] = val
+                    config["providerSources"] = merged
             if "cookieSources" in updates and isinstance(updates["cookieSources"], dict):
                 current_sources = _normalize_cookie_sources(config.get("cookieSources"))
                 for provider, raw_source in updates["cookieSources"].items():
@@ -1389,15 +1421,23 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     if not cost_only:
         prev_claude = prev_providers.get("claude") if isinstance(prev_providers, dict) else None
         prev_antigravity = prev_providers.get("antigravity") if isinstance(prev_providers, dict) else None
+        provider_sources = _provider_sources(config)
+        claude_source = provider_sources["claude"]
+        codex_source = provider_sources["codex"]
+        grok_source = provider_sources["grok"]
+        claude_uses_cookies = claude_source in ("auto", "browser")
+        codex_uses_cookies = codex_source in ("auto", "browser")
         # Reuse a Google One balance younger than GOOGLE_ONE_REFRESH_SECONDS and skip the RPC; its
         # fetchedAt is not re-stamped, so the carry stays age-bounded.
         # → tests/test_backend.py::test_build_snapshot_google_one_carried_when_fresh
         carried_g1 = google_one_credit_fresh(prev_antigravity)
-        # Skip browser cookie collection when no targeted provider reads cookies (e.g. grok alone).
+        # Skip browser cookie collection when no targeted provider reads cookies (e.g. grok alone,
+        # or Claude on oauth/statusline and Codex on cli with Gemini/Antigravity not needing cookies).
         needs_cookies = (
-            bool(target_providers & {"gemini", "claude"})
+            "gemini" in target_providers
+            or ("claude" in target_providers and claude_uses_cookies)
             or (not args.no_network and (
-                "codex" in target_providers
+                ("codex" in target_providers and codex_uses_cookies)
                 or ("antigravity" in target_providers and carried_g1 is None)
             ))
         )
@@ -1438,15 +1478,16 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                                     fallback=providers["antigravity"],
                                 )
                             )
-                        if "codex" in target_providers:
+                        if "codex" in target_providers and codex_source in ("auto", "cli"):
                             local_tasks["codex"] = group.create_task(
                                 bounded_provider(run_codex_rpc(args.timeout), args.timeout, providers["codex"])
                             )
-                        if "grok" in target_providers:
-                            # Grok always runs: with the network allowed it asks the billing endpoint
-                            # live and falls back to the grok CLI's log, which is all it reads under
-                            # --no-network.
+                        if "grok" in target_providers and grok_source != "grok-bot":
                             def _run_grok(timeout: float) -> dict[str, Any]:
+                                if grok_source == "local":
+                                    return run_grok_local(timeout, network=False)
+                                if grok_source == "billing":
+                                    return run_grok_local(timeout, network=not args.no_network, billing_only=True)
                                 return run_grok_local(timeout, network=not args.no_network)
 
                             local_tasks["grok"] = group.create_task(
@@ -1458,6 +1499,14 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                                 )
                             )
                         if not args.no_network:
+                            if "claude" in target_providers and claude_source == "oauth":
+                                api_tasks["claude_oauth"] = group.create_task(
+                                    bounded_provider(
+                                        run_claude_oauth(args.timeout, prev_claude),
+                                        args.timeout,
+                                        {"label": "Claude", "source": "claude-oauth", "limits": []},
+                                    )
+                                )
                             if "antigravity" in target_providers:
                                 api_tasks["antigravity_remote"] = group.create_task(
                                     run_threaded_provider(
@@ -1468,7 +1517,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                                     )
                                 )
 
-                            if "grok" in target_providers:
+                            if "grok" in target_providers and grok_source in ("auto", "grok-bot"):
                                 # Grok Bot opens its own KWallet handle, so it needs --background to
                                 # know whether an unlock prompt is allowed.
                                 def _run_grok_bot(timeout: float) -> dict[str, Any]:
@@ -1601,7 +1650,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                                             fallback=providers["gemini"],
                                         )
                                     )
-                            if "claude" in target_providers:
+                            if "claude" in target_providers and claude_uses_cookies:
                                 claude_coro = (
                                     run_claude_api(cookies, args.timeout, prev_claude)
                                     if claude_pin is None
@@ -1609,6 +1658,19 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                                 )
                                 api_tasks["claude"] = group.create_task(
                                     bounded_provider(claude_coro, args.timeout, providers["claude"])
+                                )
+                            if "codex" in target_providers and codex_source == "browser":
+                                codex_browser_coro = (
+                                    run_openai_cookie_api(cookies, args.timeout)
+                                    if codex_pin is None
+                                    else run_openai_cookie_api(cookies, args.timeout, pinned_store=codex_pin)
+                                )
+                                api_tasks["codex"] = group.create_task(
+                                    bounded_provider(
+                                        codex_browser_coro,
+                                        args.timeout,
+                                        {**default_provider("Codex", "browser-api"), "accentColor": providers["codex"]["accentColor"]},
+                                    )
                                 )
                             # Skip the one.google.com credit RPC when the previous snapshot's balance
                             # is still fresh; it's carried forward at the apply site below.
@@ -1709,14 +1771,14 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 "Antigravity",
                 expired=non_cookie_to_expired,
             )
-        if "codex" in target_providers:
+        if "codex" in target_providers and codex_source in ("auto", "cli"):
             providers["codex"] = get_task_result(
                 local_tasks.get("codex"),
                 providers["codex"],
                 "Codex",
                 expired=non_cookie_to_expired,
             )
-        if "grok" in target_providers:
+        if "grok" in target_providers and grok_source != "grok-bot":
             providers["grok"] = get_task_result(
                 local_tasks.get("grok"),
                 providers["grok"],
@@ -1747,13 +1809,43 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                     expired=cookie_to_expired,
                 )
             if "claude" in target_providers:
-                providers["claude"] = get_task_result(
-                    api_tasks.get("claude"),
-                    providers["claude"],
-                    "Claude",
+                if claude_uses_cookies:
+                    providers["claude"] = get_task_result(
+                        api_tasks.get("claude"),
+                        providers["claude"],
+                        "Claude",
+                        expired=cookie_to_expired,
+                    )
+                elif claude_source == "oauth":
+                    oauth_res = get_task_result(
+                        api_tasks.get("claude_oauth"),
+                        {"label": "Claude", "source": "claude-oauth", "limits": []},
+                        "Claude",
+                        expired=non_cookie_to_expired,
+                    )
+                    claude_accent = providers["claude"]["accentColor"]
+                    if not oauth_res or not oauth_res.get("status"):
+                        providers["claude"] = {
+                            "label": "Claude",
+                            "status": "unauthorized",
+                            "source": "claude-oauth",
+                            "message": "No Claude Code sign-in found — open Claude Code and sign in.",
+                            "signInHint": "terminal",
+                            "limits": [],
+                            "accentColor": claude_accent,
+                        }
+                    else:
+                        providers["claude"] = {"accentColor": claude_accent, **oauth_res}
+            if "codex" in target_providers and codex_source == "browser":
+                codex_accent = providers["codex"]["accentColor"]
+                codex_res = get_task_result(
+                    api_tasks.get("codex"),
+                    {**default_provider("Codex", "browser-api"), "accentColor": codex_accent},
+                    "Codex",
                     expired=cookie_to_expired,
                 )
-            if "grok" in target_providers:
+                providers["codex"] = {"accentColor": codex_accent, **codex_res}
+            if "grok" in target_providers and grok_source in ("auto", "grok-bot"):
                 providers["grokbot"] = get_task_result(
                     api_tasks.get("grokbot"),
                     providers["grokbot"],
@@ -1775,10 +1867,10 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                     expired=non_cookie_to_expired,
                 )
 
-            # Lazy OpenAI cookie fallback: only fire the authenticated chatgpt.com GET when the
-            # local codex CLI RPC did NOT succeed (saves a Cloudflare-flaggable call per refresh).
+            # Lazy OpenAI cookie fallback: only fire the authenticated chatgpt.com GET in auto
+            # mode when the local codex CLI RPC did NOT succeed (saves a Cloudflare-flaggable call).
             # bounded_provider applies its own timeout outside the TaskGroup's asyncio.timeout.
-            if "codex" in target_providers and providers["codex"].get("status") != "ok":
+            if "codex" in target_providers and codex_source == "auto" and providers["codex"].get("status") != "ok":
                 # Capped to what's left of the refresh budget so refresh_worst_case_seconds is a
                 # guarantee the widget's watchdog can rely on, not just the usual case.
                 fallback_budget = min(args.timeout, max(0.1, snapshot_deadline - time.monotonic()))
@@ -1814,10 +1906,14 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                     apply_google_one_credits(providers["antigravity"], google_one_result)
 
         else:
-            for provider, domains, pin in (
+            offline_cookie_specs: list[tuple[str, tuple[str, ...], tuple[str, str] | None]] = [
                 ("gemini", GEMINI_DOMAINS, gemini_pin),
-                ("claude", ("claude.ai",), claude_pin),
-            ):
+            ]
+            if claude_uses_cookies:
+                offline_cookie_specs.append(("claude", ("claude.ai",), claude_pin))
+            if codex_source == "browser":
+                offline_cookie_specs.append(("codex", OPENAI_COOKIE_DOMAINS, codex_pin))
+            for provider, domains, pin in offline_cookie_specs:
                 if provider not in target_providers:
                     continue
                 count = len(select_session_cookies(cookies, domains, pinned_store=pin))
@@ -1825,6 +1921,12 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                     status="cookies-ready" if count else "missing-cookies",
                     source="browser-cookies",
                     message=f"{count} matching cookies decrypted" if count else "No matching browser cookies",
+                )
+            if "claude" in target_providers and claude_source == "oauth":
+                providers["claude"].update(
+                    status="idle",
+                    source="claude-oauth",
+                    message="Network skipped (--no-network)",
                 )
             # Google One credits need the network; drop the misleading plan-status
             # credit figures so they aren't shown with stale/wrong numbers offline.
@@ -1838,6 +1940,12 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             if "cursor" in target_providers:
                 providers["cursor"].update(status="idle", message="Network skipped (--no-network)")
 
+        if "claude" in target_providers and claude_source == "statusline":
+            providers["claude"] = read_claude_statusline_provider(
+                load_claude_statusline(),
+                accent_color=providers["claude"]["accentColor"],
+            )
+
         browser_diag_kwallet = diagnostics.get("browser") or {}
         browser_status = browser_diag_kwallet.get("kwallet", {}).get("status")
         # wallet-locked (isOpen said "closed") and wallet-state-unknown (isOpen couldn't be
@@ -1846,10 +1954,13 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # missing-cookies so the UI offers the KWallet remediation (unlock button / degraded
         # banner) instead of a misleading "sign in again". Keep the distinct status so the
         # message stays honest about which case it is.
-        cookie_provider_specs: tuple[tuple[str, tuple[str, ...], tuple[str, str] | None], ...] = (
-            ("gemini", GEMINI_DOMAINS, gemini_pin),
-            ("claude", ("claude.ai",), claude_pin),
-            ("codex", OPENAI_COOKIE_DOMAINS, codex_pin),
+        cookie_provider_specs: tuple[tuple[str, tuple[str, ...], tuple[str, str] | None], ...] = tuple(
+            entry for entry in (
+                ("gemini", GEMINI_DOMAINS, gemini_pin),
+                ("claude", ("claude.ai",), claude_pin) if claude_uses_cookies else None,
+                ("codex", OPENAI_COOKIE_DOMAINS, codex_pin) if codex_uses_cookies else None,
+            )
+            if entry is not None
         )
 
         if browser_status in ("wallet-locked", "wallet-state-unknown"):
@@ -1914,6 +2025,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # resurfaces.
         fresh_antigravity = providers["antigravity"]
         for _name in ("claude", "gemini", "codex", "antigravity", "copilot", "cursor"):
+            if _name == "claude" and claude_source == "statusline":
+                continue
             if _name in target_providers:
                 providers[_name] = carry_forward_provider_last_good(providers[_name], cached_snapshot, _name)
         # The Google One balance is fetched apart from the Antigravity cloud read, so one this
@@ -1928,9 +2041,19 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # provider, then folded into it: all Grok usage shares one limit, so there is one Grok tab.
         raw_grok_bot = providers.pop("grokbot")
         if "grok" in target_providers:
-            grok_bot = carry_forward_provider_last_good(
-                raw_grok_bot, _cached_grok_bot_view(cached_snapshot), "grokbot")
-            providers["grok"] = {**fold_grok_bot(providers["grok"], grok_bot), "grokBotReading": grok_bot}
+            if grok_source == "auto":
+                grok_bot = carry_forward_provider_last_good(
+                    raw_grok_bot, _cached_grok_bot_view(cached_snapshot), "grokbot")
+                providers["grok"] = {**fold_grok_bot(providers["grok"], grok_bot), "grokBotReading": grok_bot}
+            elif grok_source == "grok-bot":
+                grok_bot = carry_forward_provider_last_good(
+                    raw_grok_bot, _cached_grok_bot_view(cached_snapshot), "grokbot")
+                providers["grok"] = {
+                    **grok_bot,
+                    "label": "Grok",
+                    "accentColor": providers["grok"]["accentColor"],
+                    "grokBotReading": grok_bot,
+                }
 
         # Claude Code sign-in (OAuth) fallback: when the cookie path produced no live limits (no
         # cookies, locked wallet, rejected session, rate limit), ask Anthropic's usage endpoint with
@@ -1938,7 +2061,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # resort, and never touches a live cookie reading. Off until the user turns it on:
         # Anthropic's terms restrict using plan sign-in outside its own apps.
         # → tests/test_claude_oauth.py::test_sign_in_fallback_is_off_until_enabled
-        if ("claude" in target_providers and config.get("claudeSignInFallback") is True
+        if ("claude" in target_providers and claude_source == "auto"
+                and config.get("claudeSignInFallback") is True
                 and not args.no_network and claude_needs_oauth(providers["claude"])):
             providers["claude"] = apply_claude_oauth_fallback(
                 providers["claude"],
@@ -1951,7 +2075,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # wallet locked, or --no-network — use the quota Claude Code itself handed the hook.
         # Runs AFTER the carry-forward so a carried reading is replaced only by a newer capture; a
         # live cookie reading is never touched. → tests/test_claude_statusline_fallback.py
-        if "claude" in target_providers:
+        if "claude" in target_providers and claude_source == "auto":
             providers["claude"] = apply_claude_statusline_fallback(providers["claude"], load_claude_statusline())
 
         # Providers this run did not refresh keep their cached entry (before the incident
@@ -2059,6 +2183,10 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         mark("cost_scan", cost_scan_start)
     if not cost_only:
         enrich_ui_formatting(providers)
+        try:
+            diagnostics["integrations"] = await to_daemon_thread(probe_integrations_status)
+        except Exception as exc:
+            diagnostics["integrations_error"] = scrub_credentials(f"{exc.__class__.__name__}: {exc}")[:160]
 
     mark("total", phase_start)
     diagnostics["timings"] = timings
@@ -2276,7 +2404,7 @@ def main() -> int:
     parser.add_argument("--from", dest="date_from", type=str, default=None, help="start date (YYYY-MM-DD, inclusive) for --cost history filtering")
     parser.add_argument("--to", dest="date_to", type=str, default=None, help="end date (YYYY-MM-DD, inclusive) for --cost history filtering")
     parser.add_argument("--granularity", choices=("day", "month"), default="day", help="row granularity for --cost CSV/date-filtered export (day or month)")
-    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, refreshIntervalMinutes) and exit")
+    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, providerSources, refreshIntervalMinutes) and exit")
     parser.add_argument("--install-claude-statusline", action="store_true", help="explicitly configure ~/.claude/settings.json to run TallyBar's packaged Claude Code statusLine script (creates .bak backup) and exit")
     parser.add_argument("--remove-claude-statusline", action="store_true", help="explicitly remove TallyBar's Claude Code statusLine hook from ~/.claude/settings.json (restoring any chained command) and exit")
     args = parser.parse_args()
