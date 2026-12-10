@@ -348,6 +348,54 @@ def test_month_calendar_padding_cells_are_ignored_for_accessibility():
     assert "Accessible.role: inMonthCell ? Accessible.Button : Accessible.NoRole" in body
 
 
+def test_warning_pulses_respect_reduced_motion_and_settings_toggle():
+    # Static checks (run in CI as well as locally): both infinite pulse animations must gate
+    # on Plasma's animation speed (Kirigami.Units.longDuration > 0) and warningPulseEnabled,
+    # and reset opacity to 1.0 immediately when pulsing stops.
+    card = (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
+    assert "import org.kde.kirigami as Kirigami" in card
+    assert re.search(
+        r"readonly property bool pulseActive:.*row\.warning.*Kirigami\.Units\.longDuration\s*>\s*0.*warningPulseEnabledValue",
+        card,
+        re.S,
+    )
+    assert re.search(
+        r"id:\s*rowPulseAnim\b.*?running:\s*!!\(root && root\.visible && root\.hostExpanded && row\.pulseActive\)",
+        card,
+        re.S,
+    )
+    assert re.search(
+        r"id:\s*rowPulseAnim\b.*?onRunningChanged:\s*\{\s*if\s*\(\s*!running\s*\)\s*row\.pulse\s*=\s*1\.0\s*;",
+        card,
+        re.S,
+    )
+
+    compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert "import org.kde.kirigami as Kirigami" in compact
+    assert re.search(r"function warningPulseEnabled\(\)\s*\{.*?warningPulseEnabled\s*!==\s*false", compact, re.S)
+    assert re.search(
+        r"readonly property bool pulseActive:\s*root\.warning\s*&&\s*Kirigami\.Units\.longDuration\s*>\s*0\s*&&\s*root\.warningPulseEnabled\(\)",
+        compact,
+    )
+    assert re.search(r"id:\s*pulseAnim\b.*?running:\s*root\.visible\s*&&\s*root\.pulseActive", compact, re.S)
+    assert re.search(r"onPulseActiveChanged:\s*\{\s*if \(!pulseActive\)\s*\{\s*pulseAnim\.stop\(\);\s*warningPulse = 1\.0;", compact, re.S)
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert re.search(
+        r'function warningPulseEnabledValue\(\)\s*\{\s*return root\.configValue\("warningPulseEnabled",\s*true\)\s*!==\s*false;',
+        full,
+        re.S,
+    )
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert re.search(r'id:\s*pulseToggle\b.*?property bool on:\s*root\.warningPulseEnabledValue\(\)', settings, re.S)
+    assert re.search(
+        r'id:\s*pulseToggle\b.*?ActivateArea\s*\{.*?"warningPulseEnabled":\s*!pulseToggle\.on.*?Accessible\.role:\s*Accessible\.CheckBox.*?Accessible\.name:\s*i18n\("Warning pulse animation"\).*?Accessible\.checked:\s*pulseToggle\.on',
+        settings,
+        re.S,
+    )
+
+
 def test_usage_limit_card_gates_pulse_animation_on_host_expanded():
     # Static, so it runs in CI (which has no QtQuick modules).
     # In Plasma 6, closing the popup leaves root.visible true while hostExpanded goes false;
@@ -356,7 +404,7 @@ def test_usage_limit_card_gates_pulse_animation_on_host_expanded():
     anim = re.search(r"SequentialAnimation\s*\{\s*id:\s*rowPulseAnim\b(.*?)\n    \}", card, re.S)
     assert anim, "rowPulseAnim SequentialAnimation not found in UsageLimitCard.qml"
     body = anim.group(1)
-    assert re.search(r"running\s*:[^\n]*root\.visible[^\n]*root\.hostExpanded[^\n]*row\.warning", body), body
+    assert re.search(r"running\s*:[^\n]*root\.visible[^\n]*root\.hostExpanded[^\n]*row\.pulseActive", body), body
     assert re.search(r"onRunningChanged\s*:\s*\{\s*if\s*\(\s*!running\s*\)\s*row\.pulse\s*=\s*1\.0\s*;", body, re.S), body
     assert "rowPulseAnim.stop()" not in card
 

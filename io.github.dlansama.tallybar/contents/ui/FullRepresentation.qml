@@ -1091,6 +1091,9 @@ Item {
     function notificationsEnabledValue() {
         return root.configValue("notificationsEnabled", true) !== false;
     }
+    function warningPulseEnabledValue() {
+        return root.configValue("warningPulseEnabled", true) !== false;
+    }
     function claudeSignInFallbackValue() {
         return root.configValue("claudeSignInFallback", false) === true;
     }
