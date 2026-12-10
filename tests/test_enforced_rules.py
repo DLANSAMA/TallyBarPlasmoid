@@ -258,3 +258,114 @@ def test_muted_text_color_floor_and_accent_text_bindings():
     assert "color: root.accentTextColor()" in cost_popout, (
         "CostPopout burn rate must bind color to root.accentTextColor()"
     )
+
+
+def test_contrast_text_color_meets_wcag_contrast():
+    """Run lib/format.js under node and verify Fmt.contrastTextColor meets WCAG 2.2 SC 1.4.3
+    (>= 4.5:1) across all five provider accents, opacities 0.00..1.00, arbitrary hex inputs,
+    and dark surfaces (#1c1c1e, #141416, #232629), and verify monthCellTextColor delegates to it."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available; Fmt.contrastTextColor not checked")
+
+    format_js = UI / "lib" / "format.js"
+    providers = ["codex", "claude", "gemini", "antigravity", "grok"]
+    opacities = [round(i / 20.0, 2) for i in range(21)] + [0.28, 0.92]
+    arbitrary_hex = [
+        "#000000", "#ffffff", "#ff0000", "#00ff00", "#0000ff",
+        "#ffff00", "#808080", "#30b795", "#c07f63", "#0f0", "#f0f",
+    ]
+    surfaces = list(_DARK_SURFACES.keys())
+    script = (
+        "const f = require(process.argv[1]);"
+        "const providers = JSON.parse(process.argv[2]);"
+        "const opacities = JSON.parse(process.argv[3]);"
+        "const arbitrary = JSON.parse(process.argv[4]);"
+        "const surfaces = JSON.parse(process.argv[5]);"
+        "const provResults = [];"
+        "for (const p of providers) {"
+        "  const hex = f.providerAccent(p);"
+        "  for (const s of surfaces) {"
+        "    for (const a of opacities) {"
+        "      provResults.push({provider: p, hex, surface: s, alpha: a, fg: f.contrastTextColor(hex, a, s)});"
+        "    }"
+        "  }"
+        "}"
+        "const arbResults = [];"
+        "for (const hex of arbitrary) {"
+        "  for (const s of surfaces) {"
+        "    for (const a of [0.0, 0.28, 0.5, 0.92, 1.0]) {"
+        "      arbResults.push({hex, surface: s, alpha: a, fg: f.contrastTextColor(hex, a, s)});"
+        "    }"
+        "  }"
+        "}"
+        "const out = {"
+        "  providers: provResults,"
+        "  arbitrary: arbResults,"
+        "  defaultSurfaceWhite: f.contrastTextColor('#ffffff', 1.0),"
+        "  defaultSurfaceDark: f.contrastTextColor('#30b795', 0.0),"
+        "  antigravityPeak: f.contrastTextColor(f.providerAccent('antigravity'), 0.92),"
+        "  antigravityHover: f.contrastTextColor(f.providerAccent('antigravity'), 1.0),"
+        "  invalidHex: f.contrastTextColor('not-a-hex', 0.9),"
+        "  nullHex: f.contrastTextColor(null, 0.9),"
+        "  missingAlphaWhite: f.contrastTextColor('#ffffff'),"
+        "  nanAlphaWhite: f.contrastTextColor('#ffffff', Number.NaN),"
+        "  clampedLow: f.contrastTextColor('#ffffff', -0.5),"
+        "  clampedHigh: f.contrastTextColor('#ffffff', 1.5)"
+        "};"
+        "console.log(JSON.stringify(out));"
+    )
+    proc = subprocess.run(
+        [node, "-e", script, str(format_js), json.dumps(providers), json.dumps(opacities),
+         json.dumps(arbitrary_hex), json.dumps(surfaces)],
+        capture_output=True, text=True, timeout=20, check=True,
+    )
+    data = json.loads(proc.stdout)
+
+    assert data["defaultSurfaceWhite"] == "#000000"
+    assert data["defaultSurfaceDark"] == "#ffffff"
+    assert data["antigravityPeak"] == "#000000"
+    assert data["antigravityHover"] == "#000000"
+    assert data["invalidHex"] == "#ffffff"
+    assert data["nullHex"] == "#ffffff"
+    assert data["missingAlphaWhite"] == "#000000"
+    assert data["nanAlphaWhite"] == "#000000"
+    assert data["clampedLow"] == "#ffffff"
+    assert data["clampedHigh"] == "#000000"
+
+    def _expand_hex(h: str) -> tuple[int, int, int]:
+        if len(h) == 4:
+            h = "#" + h[1] * 2 + h[2] * 2 + h[3] * 2
+        return _hex_to_rgb(h)
+
+    for row in data["providers"]:
+        assert row["fg"] in ("#ffffff", "#000000"), f"unexpected fg {row['fg']!r}"
+        bg = _composite(_expand_hex(row["hex"]), _DARK_SURFACES[row["surface"]], row["alpha"])
+        ratio = _contrast_ratio(_hex_to_rgb(row["fg"]), bg)
+        assert ratio >= 4.5, (
+            f"{row['provider']} ({row['hex']}) at alpha={row['alpha']} on {row['surface']} "
+            f"returned {row['fg']} with contrast {ratio:.2f}:1 (< 4.5)"
+        )
+
+    for row in data["arbitrary"]:
+        assert row["fg"] in ("#ffffff", "#000000"), f"unexpected fg {row['fg']!r}"
+        bg = _composite(_expand_hex(row["hex"]), _DARK_SURFACES[row["surface"]], row["alpha"])
+        ratio = _contrast_ratio(_hex_to_rgb(row["fg"]), bg)
+        assert ratio >= 4.5, (
+            f"{row['hex']} at alpha={row['alpha']} on {row['surface']} "
+            f"returned {row['fg']} with contrast {ratio:.2f}:1 (< 4.5)"
+        )
+
+    full = _strip_qml_comments((UI / "FullRepresentation.qml").read_text())
+    month_body = _function_body(full, "monthCellTextColor")
+    assert "Fmt.contrastTextColor(root.accentColor()," in month_body, (
+        "monthCellTextColor must delegate active cells to Fmt.contrastTextColor"
+    )
+    assert month_body.index("tokens > 0") < month_body.index('state === "today"'), (
+        "monthCellTextColor must check tokens > 0 before the today branch"
+    )
+    cost_popout = _strip_qml_comments((UI / "CostPopout.qml").read_text())
+    assert "color: root.monthCellTextColor(monthCell.bucket, monthCell.fillOpacity)" in cost_popout, (
+        "CostPopout monthCell Text must pass monthCell.fillOpacity to root.monthCellTextColor"
+    )
+

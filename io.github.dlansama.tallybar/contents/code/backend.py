@@ -43,7 +43,7 @@ if TYPE_CHECKING:
         select_session_cookies,
     )
     from http_helpers import bounded_provider, run_threaded_provider, scrub_credentials
-    from provider_status import STATUS_FETCH_TIMEOUT, load_cached_statuses, poll_provider_statuses
+    from provider_status import STATUS_FETCH_TIMEOUT, has_status_feeds, load_cached_statuses, poll_provider_statuses
     from providers import (
         GEMINI_DOMAINS,
         OPENAI_COOKIE_DOMAINS,
@@ -54,10 +54,13 @@ if TYPE_CHECKING:
         apply_google_tier_to_gemini,
         choose_antigravity_result,
         claude_needs_oauth,
+        collect_cost_history_rows,
         compute_local_cost_summaries,
         fold_grok_bot,
+        format_cost_csv,
         google_one_credit_fresh,
         load_claude_statusline,
+        query_cost_history,
         run_antigravity_local,
         run_antigravity_remote,
         run_claude_api,
@@ -99,6 +102,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
     "run_threaded_provider": ("http_helpers", "run_threaded_provider"),
     "scrub_credentials": ("http_helpers", "scrub_credentials"),
     "STATUS_FETCH_TIMEOUT": ("provider_status", "STATUS_FETCH_TIMEOUT"),
+    "has_status_feeds": ("provider_status", "has_status_feeds"),
     "load_cached_statuses": ("provider_status", "load_cached_statuses"),
     "poll_provider_statuses": ("provider_status", "poll_provider_statuses"),
     "GEMINI_DOMAINS": ("providers", "GEMINI_DOMAINS"),
@@ -110,10 +114,13 @@ _LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
     "apply_google_tier_to_gemini": ("providers", "apply_google_tier_to_gemini"),
     "choose_antigravity_result": ("providers", "choose_antigravity_result"),
     "claude_needs_oauth": ("providers", "claude_needs_oauth"),
+    "collect_cost_history_rows": ("providers", "collect_cost_history_rows"),
     "compute_local_cost_summaries": ("providers", "compute_local_cost_summaries"),
     "fold_grok_bot": ("providers", "fold_grok_bot"),
+    "format_cost_csv": ("providers", "format_cost_csv"),
     "google_one_credit_fresh": ("providers", "google_one_credit_fresh"),
     "load_claude_statusline": ("providers", "load_claude_statusline"),
+    "query_cost_history": ("providers", "query_cost_history"),
     "run_antigravity_local": ("providers", "run_antigravity_local"),
     "run_antigravity_remote": ("providers", "run_antigravity_remote"),
     "run_claude_api": ("providers", "run_claude_api"),
@@ -183,6 +190,7 @@ __all__ = [
     "carry_forward_provider_last_good",
     "choose_antigravity_result",
     "collect_browser_sessions",
+    "collect_cost_history_rows",
     "compute_local_cost_summaries",
     "compute_notifications",
     "never_worked_providers",
@@ -190,6 +198,7 @@ __all__ = [
     "default_provider",
     "enrich_ui_formatting",
     "flock_with_timeout",
+    "format_cost_csv",
     "google_one_credit_fresh",
     "host_matches_any",
     "load_claude_statusline",
@@ -199,6 +208,7 @@ __all__ = [
     "now_iso",
     "poll_provider_statuses",
     "public_config",
+    "query_cost_history",
     "refresh_worst_case_seconds",
     "run_antigravity_local",
     "run_antigravity_remote",
@@ -1077,6 +1087,9 @@ def carry_forward_partial_antigravity_lanes(provider: dict[str, Any],
             provider["limits"] = prev_limits
             provider["stale"] = True
             provider["staleAsOf"] = origin[0]
+            provider["message"] = (
+                "Full Antigravity session limits are temporarily unavailable — showing cached session limits."
+            )
     return provider
 
 
@@ -1192,16 +1205,27 @@ _COST_EXPORT_KEYS = (
 )
 
 
-def cost_export(snapshot: dict[str, Any]) -> dict[str, Any]:
+def cost_export(
+    snapshot: dict[str, Any],
+    *,
+    provider: str | None = None,
+    date_from: dt.date | None = None,
+    date_to: dt.date | None = None,
+    granularity: str = "day",
+) -> dict[str, Any]:
     """Project a snapshot down to a clean per-provider cost/token summary for the
     `--cost` flag — a stable, script-friendly contract (ccusage-style) carrying only
     the raw numeric cost fields, not the formatted display strings or the full snapshot."""
     out: dict[str, Any] = {"generatedAt": snapshot.get("timestamp"), "providers": {}}
     total_cost30 = total_burn = 0.0
-    for name, provider in (snapshot.get("providers") or {}).items():
-        cost = provider.get("costSummary")
+    live_summaries: dict[str, Any] = {}
+    for name, prov_data in (snapshot.get("providers") or {}).items():
+        if provider is not None and name != provider:
+            continue
+        cost = prov_data.get("costSummary") if isinstance(prov_data, dict) else None
         if not isinstance(cost, dict):
             continue
+        live_summaries[name] = cost
         entry = {k: cost.get(k) for k in _COST_EXPORT_KEYS if k in cost}
         if not entry:
             continue
@@ -1213,6 +1237,16 @@ def cost_export(snapshot: dict[str, Any]) -> dict[str, Any]:
         "burnRatePerDay": round(total_burn, 6),
         "projectedMonthlyCost": round(total_burn * 30.0, 6),
     }
+    if date_from is not None or date_to is not None:
+        _load_lazy_symbol("collect_cost_history_rows")
+        target_providers = [provider] if provider is not None else list(PROVIDER_ORDER)
+        out["history"] = collect_cost_history_rows(
+            target_providers,
+            date_from=date_from,
+            date_to=date_to,
+            granularity=granularity,
+            live_summaries=live_summaries,
+        )
     # Surface a degraded run: if the (slow) trajectory cost scan timed out, no provider
     # carries a costSummary, so {providers:{}, totals: all-zero} would be byte-identical to
     # a legitimate no-spend result. Flag it so a script reading --cost can tell a timed-out
@@ -1576,20 +1610,23 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                                             diagnostics["pricing_refresh_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
                                     pricing_task = group.create_task(_safe_refresh_pricing(args.timeout))
 
-                            async def _safe_poll_statuses(t: float) -> dict[str, dict[str, str]]:
-                                try:
-                                    incidents, poll_err = await poll_provider_statuses(t)
-                                    if poll_err:
-                                        diagnostics["status_poll_error"] = scrub_credentials(poll_err)[:160]
-                                    return incidents
-                                except Exception as exc:
-                                    diagnostics["status_poll_error"] = scrub_credentials(
-                                        f"{exc.__class__.__name__}: {str(exc)}")[:160]
-                                    return {}
+                            if has_status_feeds(target_providers):
+                                async def _safe_poll_statuses(t: float) -> dict[str, dict[str, str]]:
+                                    try:
+                                        incidents, poll_err = await poll_provider_statuses(
+                                            t, providers=target_providers
+                                        )
+                                        if poll_err:
+                                            diagnostics["status_poll_error"] = scrub_credentials(poll_err)[:160]
+                                        return incidents
+                                    except Exception as exc:
+                                        diagnostics["status_poll_error"] = scrub_credentials(
+                                            f"{exc.__class__.__name__}: {str(exc)}")[:160]
+                                        return {}
 
-                            status_task = group.create_task(
-                                _safe_poll_statuses(min(STATUS_FETCH_TIMEOUT, args.timeout))
-                            )
+                                status_task = group.create_task(
+                                    _safe_poll_statuses(min(STATUS_FETCH_TIMEOUT, args.timeout))
+                                )
             except TimeoutError:
                 non_cookie_to_expired = True
             except BaseExceptionGroup as eg:
@@ -2025,7 +2062,11 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
 
         # Attach active status-page incidents after carry-forward and fallbacks so a frozen
         # cached reading surfaces an active outage right away and a resolved outage clears it.
+        # During online scoped refreshes, only touch targeted providers so untargeted providers
+        # keep their carried-forward incidents from prev_providers.
         for _name in PROVIDER_ORDER:
+            if not args.no_network and _name not in target_providers:
+                continue
             _entry = providers.get(_name)
             if not isinstance(_entry, dict):
                 continue
@@ -2393,7 +2434,14 @@ def main() -> int:
     parser.add_argument("--pretty", action="store_true", help="pretty-print JSON")
     parser.add_argument("--set-refresh-interval", type=float, help="write the refresh interval to the TallyBar config")
     parser.add_argument("--last-snapshot", action="store_true", help="print the cached last snapshot (no network) and exit")
-    parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON) and exit")
+    parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON or CSV) and exit")
+    parser.add_argument("--cost-history", action="store_true", help="query local historical cost/token buckets for a provider and period (no network) and exit")
+    parser.add_argument("--mode", choices=("day", "week", "month"), default="week", help="period mode for --cost-history (day, week, or month)")
+    parser.add_argument("--date", type=str, default=None, help="anchor date (YYYY-MM-DD) for --cost-history")
+    parser.add_argument("--format", choices=("json", "csv"), default="json", help="output format for --cost (json or csv)")
+    parser.add_argument("--from", dest="date_from", type=str, default=None, help="start date (YYYY-MM-DD, inclusive) for --cost history filtering")
+    parser.add_argument("--to", dest="date_to", type=str, default=None, help="end date (YYYY-MM-DD, inclusive) for --cost history filtering")
+    parser.add_argument("--granularity", choices=("day", "month"), default="day", help="row granularity for --cost CSV/date-filtered export (day or month)")
     parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, refreshIntervalMinutes) and exit")
     args = parser.parse_args()
 
@@ -2407,10 +2455,60 @@ def main() -> int:
     if args.last_snapshot:
         return _run_last_snapshot()
 
+    if args.cost_history:
+        _load_lazy_symbol("signal")
+        _load_lazy_symbol("query_cost_history")
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        if not args.provider:
+            print(_dump_json({"ok": False, "error": "--cost-history requires --provider"}, args.pretty))
+            return 2
+        try:
+            target_date = dt.date.fromisoformat(args.date) if args.date else dt.datetime.now(dt.UTC).astimezone().date()
+        except ValueError:
+            print(_dump_json({"ok": False, "error": f"invalid --date {args.date!r} (expected YYYY-MM-DD)"}, args.pretty))
+            return 2
+        try:
+            result = query_cost_history(args.provider, args.mode, target_date)
+        except Exception as exc:
+            print(_dump_json({"ok": False, "error": _exc_detail(exc)}, args.pretty))
+            return 3
+        print(_dump_json(result, args.pretty))
+        return 0
+
     if args.cost:
-        _load_lazy_symbol("asyncio")
         _load_lazy_symbol("signal")
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        try:
+            date_from = dt.date.fromisoformat(args.date_from) if args.date_from else None
+            date_to = dt.date.fromisoformat(args.date_to) if args.date_to else None
+        except ValueError as exc:
+            print(f"invalid date: {exc}", file=sys.stderr)
+            return 2
+        if date_from is not None and date_to is not None and date_from > date_to:
+            print("--from must be on or before --to", file=sys.stderr)
+            return 2
+
+        if args.format == "csv":
+            _load_lazy_symbol("collect_cost_history_rows")
+            _load_lazy_symbol("format_cost_csv")
+            target_providers = [args.provider] if args.provider else list(PROVIDER_ORDER)
+            cached = load_snapshot()
+            live_summaries: dict[str, Any] = {}
+            for name, prov_data in (cached.get("providers") or {}).items():
+                if isinstance(prov_data, dict) and isinstance(prov_data.get("costSummary"), dict):
+                    live_summaries[name] = prov_data["costSummary"]
+            rows = collect_cost_history_rows(
+                target_providers,
+                date_from=date_from,
+                date_to=date_to,
+                granularity=args.granularity,
+                live_summaries=live_summaries,
+            )
+            sys.stdout.write(format_cost_csv(rows))
+            return 0
+
+        _load_lazy_symbol("asyncio")
+
         fatal = False
         try:
             snapshot = asyncio.run(build_snapshot(args))
@@ -2419,7 +2517,13 @@ def main() -> int:
         except BaseException as exc:
             snapshot = _degraded_snapshot(_exc_detail(exc), notifications=False)
             fatal = True
-        export = cost_export(snapshot)
+        export = cost_export(
+            snapshot,
+            provider=args.provider,
+            date_from=date_from,
+            date_to=date_to,
+            granularity=args.granularity,
+        )
         print(_dump_json(export, args.pretty))
         # Non-zero when the scan was degraded or the fatal fallback fired.
         return 3 if (fatal or export.get("degraded")) else 0
