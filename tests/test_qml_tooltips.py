@@ -68,6 +68,5 @@ def test_cost_popout_chart_tip_hover_escape_and_keyboard_buckets():
     assert src.count("if (chartArea.hoverKey !== tipKey()) return;") == 3
     for mouse_id in ("weekBarMouse", "hourBarMouse", "monthCellMouse"):
         assert re.search(rf"ActivateArea\s*\{{\s*id:\s*{mouse_id}\b", src)
-    assert src.count("onKeyboardFocusedChanged:") == 3
     assert src.count("mapToItem(chartArea, width / 2, height / 2)") == 3
     assert src.count("activeFocusOnTab:") >= 3

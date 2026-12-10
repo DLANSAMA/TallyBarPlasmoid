@@ -29,11 +29,11 @@ ColumnLayout {
 
         Layout.fillWidth: true
         Layout.fillHeight: true
-        color: isLink ? root.accentColor() : root.mutedTextColor(0.68)
+        color: isLink ? root.accentTextColor() : root.mutedTextColor(0.68)
         elide: emptyStateSection.compact ? Text.ElideRight : Text.ElideNone
         font.family: root.uiFont
         font.pixelSize: emptyStateSection.compact ? 12 : 13
-        maximumLineCount: emptyStateSection.compact ? (root.emptyStateHint().length > 0 ? 5 : 3) : 100
+        maximumLineCount: emptyStateSection.compact ? 3 : 100
         font.underline: isLink && (emptyStateLinkArea.containsMouse || emptyStateLinkArea.keyboardFocused)
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
@@ -42,21 +42,23 @@ ColumnLayout {
         text: root.emptyStateMessage()
 
         Accessible.role: Accessible.StaticText
-        Accessible.name: text
+        Accessible.name: isLink ? "" : text
+        Accessible.ignored: isLink
 
         ActivateArea {
             id: emptyStateLinkArea
             anchors.fill: parent
             keyNavHost: root
-            stepRow: false
             enabled: emptyStateText.isLink
+            visible: emptyStateText.isLink
             activeFocusOnTab: emptyStateText.isLink
             hoverEnabled: true
-            cursorShape: emptyStateText.isLink ? Qt.PointingHandCursor : Qt.ArrowCursor
+            cursorShape: Qt.PointingHandCursor
+            stepWithArrows: false
             ringRadius: 6
             ringColor: root.accentColor()
             onActivated: root.openExternalUrlSafe(emptyStateText.actionUrl)
-            Accessible.role: Accessible.Button
+            Accessible.role: Accessible.Link
             Accessible.name: emptyStateText.text
             Accessible.description: i18n("Open the sign-in page in your browser")
         }
@@ -67,10 +69,11 @@ ColumnLayout {
         Layout.alignment: Qt.AlignHCenter
         Layout.preferredHeight: 32
         Layout.preferredWidth: unlockLabel.implicitWidth + 32
-        Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
+        Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsHide()) ? 0 : 8
         visible: root.emptyStateShowsUnlock()
         radius: 8
-        color: unlockMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
+        opacity: root.loading ? 0.5 : 1.0
+        color: (!root.loading && unlockMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
         border.width: 1
         border.color: Qt.rgba(1, 1, 1, 0.16)
 
@@ -81,7 +84,8 @@ ColumnLayout {
         Text {
             id: unlockLabel
             anchors.centerIn: parent
-            text: i18n("Unlock KWallet")
+            textFormat: Text.PlainText
+            text: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")
             color: root.primaryTextColor(0.92)
             font.family: root.uiFont
             font.pixelSize: 12
@@ -91,16 +95,24 @@ ColumnLayout {
         ActivateArea {
             id: unlockMouse
             keyNavHost: root
-            stepRow: false
-            ringRadius: unlockButton.radius
-            ringColor: root.accentColor()
             Accessible.role: Accessible.Button
-            Accessible.name: i18n("Unlock KWallet")
-            Accessible.description: i18n("Run a foreground refresh that prompts for the KWallet password")
+            Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")
+            Accessible.description: root.loading
+                ? i18n("Wait for the current refresh to finish before unlocking KWallet")
+                : i18n("Run a foreground refresh that prompts for the KWallet password")
             anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
+            enabled: !root.loading
+            cursorShape: root.loading ? Qt.ArrowCursor : Qt.PointingHandCursor
             hoverEnabled: true
-            onActivated: root.unlockWalletRequested()
+            activeFocusOnTab: !root.loading
+            stepWithArrows: false
+            ringRadius: 8
+            ringColor: root.accentColor()
+            onActivated: {
+                if (root.loading)
+                    return;
+                root.unlockWalletRequested();
+            }
         }
     }
 
@@ -110,7 +122,7 @@ ColumnLayout {
         Layout.alignment: Qt.AlignHCenter
         Layout.preferredHeight: 32
         Layout.preferredWidth: signInLabel.implicitWidth + 32
-        Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
+        Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsHide()) ? 0 : 8
         visible: root.emptyStateShowsSignIn()
         radius: 8
         color: signInMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
@@ -135,16 +147,16 @@ ColumnLayout {
         ActivateArea {
             id: signInMouse
             keyNavHost: root
-            stepRow: false
-            ringRadius: signInButton.radius
-            ringColor: root.accentColor()
             Accessible.role: Accessible.Button
             Accessible.name: i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider))
             Accessible.description: i18n("Open the sign-in page in your browser, then refresh")
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
             hoverEnabled: true
-            onActivated: Qt.openUrlExternally(root.providerLoginUrl(root.selectedProvider))
+            stepWithArrows: false
+            ringRadius: 8
+            ringColor: root.accentColor()
+            onActivated: root.openExternalUrlSafe(root.providerLoginUrl(root.selectedProvider))
         }
     }
 
@@ -154,7 +166,7 @@ ColumnLayout {
         Layout.alignment: Qt.AlignHCenter
         Layout.preferredHeight: 32
         Layout.preferredWidth: retryLabel.implicitWidth + 32
-        Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
+        Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsHide()) ? 0 : 8
         visible: root.emptyStateShowsRetry()
         radius: 8
         color: retryMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
@@ -188,6 +200,50 @@ ColumnLayout {
             cursorShape: Qt.PointingHandCursor
             hoverEnabled: true
             onActivated: root.refreshRequested()
+        }
+    }
+
+    // Secondary hide-tab button for never-worked providers when more than one tab is visible.
+    Rectangle {
+        id: hideButton
+        Layout.alignment: Qt.AlignHCenter
+        Layout.preferredHeight: 32
+        Layout.preferredWidth: hideLabel.implicitWidth + 32
+        Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
+        visible: root.emptyStateShowsHide()
+        radius: 8
+        color: hideMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.05)
+        border.width: 1
+        border.color: hideMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.12)
+
+        Behavior on color {
+            ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
+        }
+
+        Text {
+            id: hideLabel
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: i18n("Hide %1", root.tabLabel(root.selectedProvider))
+            color: hideMouse.containsMouse ? root.primaryTextColor(0.92) : root.mutedTextColor(0.84)
+            font.family: root.uiFont
+            font.pixelSize: 12
+            font.weight: Font.Medium
+        }
+
+        ActivateArea {
+            id: hideMouse
+            keyNavHost: root
+            stepWithArrows: false
+            ringRadius: hideButton.radius
+            ringColor: root.accentColor()
+            Accessible.role: Accessible.Button
+            Accessible.name: i18n("Hide %1", root.tabLabel(root.selectedProvider))
+            Accessible.description: i18n("Hide the %1 tab from the widget", root.tabLabel(root.selectedProvider))
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            hoverEnabled: true
+            onActivated: root.toggleProvider(root.selectedProvider)
         }
     }
 }

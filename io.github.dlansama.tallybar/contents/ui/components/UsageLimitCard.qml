@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
 
 Item {
     id: row
@@ -18,12 +19,15 @@ Item {
     property string severity: String(modelData && modelData.severity ? modelData.severity : "")
     property bool warning: pct >= 72 || severity === "warning" || severity === "critical"
     property bool critical: pct >= 90 || severity === "critical"
+    readonly property bool pulseActive: row.warning
+        && Kirigami.Units.longDuration > 0
+        && (!root || !root.warningPulseEnabledValue || root.warningPulseEnabledValue())
     property real pulse: 1.0
 
     SequentialAnimation {
         id: rowPulseAnim
 
-        running: !!(root && root.visible && root.hostExpanded && row.warning)
+        running: !!(root && root.visible && root.hostExpanded && row.pulseActive)
         loops: Animation.Infinite
 
         onRunningChanged: {
@@ -71,7 +75,7 @@ Item {
         font.weight: Font.DemiBold
         textFormat: Text.PlainText
         text: (modelData && modelData.label) ? modelData.label : i18n("Usage")
-        width: Math.min(implicitWidth, Math.max(0, parent.width - (sublabel.visible ? sublabel.implicitWidth + 7 : 0)))
+        width: Math.min(implicitWidth, parent.width)
     }
 
     Text {
@@ -81,7 +85,7 @@ Item {
         anchors.leftMargin: 7
         anchors.baseline: label.baseline
         visible: text.length > 0
-        color: (root && root.mutedTextColor) ? root.mutedTextColor(0.45) : "#888888"
+        color: (root && root.mutedTextColor) ? root.mutedTextColor(0.55) : "#888888"
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""
         font.pixelSize: 11
@@ -168,6 +172,7 @@ Item {
         anchors.right: parent.right
         anchors.top: track.bottom
         anchors.topMargin: 5
+        width: Math.min(implicitWidth, Math.max(0, parent.width / 2))
         color: (root && root.mutedTextColor) ? root.mutedTextColor(0.64) : "#888888"
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""
@@ -200,6 +205,7 @@ Item {
         anchors.right: parent.right
         anchors.top: usedText.bottom
         anchors.topMargin: 2
+        width: Math.min(implicitWidth, Math.max(0, parent.width / 2))
         color: (root && root.mutedTextColor) ? root.mutedTextColor(0.64) : "#888888"
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""

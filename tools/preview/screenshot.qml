@@ -25,9 +25,10 @@
 //                     today= is ignored.
 //   panelMode=<mode>  CompactRepresentation: the panel display mode (percent | reset | cost |
 //                     pace); the text modes render the value in place of the bars.
-//   keys=<list>       SettingsPopout only: comma-separated keys (Tab, Backtab, Left, Right, Escape,
-//                     Space, Return, plus Saving, Saved, ClickNext, Report) pressed in the open window before the grab, so a focus
-//                     ring can be rendered. The grab waits for the last key. Pressed through Qt's own test events.
+//   keys=<list>       SettingsPopout / CostPopout: comma-separated keys (Tab, Backtab, Left, Right, Up, Down,
+//                     Escape, Space, Return, Copy, plus Saving, Saved, ClickNext, Report, ReportCost) pressed in the
+//                     open window before the grab, so a focus ring can be rendered. The grab waits for the last key.
+//                     Pressed through Qt's own test events.
 //   request=<mode>    SettingsPopout only: open it through settingsRequested (the right-click
 //                     entry's path) instead of setting settingsDrawerOpen directly. 1 sets it
 //                     after the widget loaded, early sets it before the widget completes, and
@@ -96,6 +97,7 @@ Window {
     // The Settings flyout is hosted the same way (it reads root's config state and helpers).
     readonly property bool settings: componentName === "SettingsPopout"
     readonly property bool hosted: popout || settings
+    readonly property bool hasKeys: argValue("keys", "").length > 0
     property var popoutWindow: null
     property var popoutItem: null
 
@@ -314,18 +316,24 @@ Window {
         const win = shot.popoutWindow || shot;
         const codes = { Tab: Qt.Key_Tab, Backtab: Qt.Key_Backtab, Left: Qt.Key_Left,
                         Right: Qt.Key_Right, Up: Qt.Key_Up, Down: Qt.Key_Down,
-                        Space: Qt.Key_Space, Return: Qt.Key_Return,
-                        Escape: Qt.Key_Escape };
+                        Space: Qt.Key_Space, Return: Qt.Key_Return, Escape: Qt.Key_Escape };
         if (name === "Saving" || name === "Saved") {
             shot.keyHost.configSaving = name === "Saving";
-        } else if (name === "Copy") {
-            shot.keyEvents.keyClick(Qt.Key_C, Qt.ControlModifier, 0);
         } else if (name === "ClickNext") {
             const target = win.activeFocusItem.nextItemInFocusChain(true);
             console.log("clicked " + shot.focusLabel(target));
             shot.keyEvents.mouseClick(target, target.width / 2, target.height / 2, Qt.LeftButton, Qt.NoModifier, 0);
+        } else if (name === "Copy") {
+            shot.keyEvents.keyClick(Qt.Key_C, Qt.ControlModifier, 0);
         } else if (name === "Report") {
             console.log("focus " + shot.focusLabel(win.activeFocusItem));
+        } else if (name === "ReportCost") {
+            const chart = shot.findItem(shot.popoutItem, (it) => typeof it.expandedKey === "string" && it.tipShown !== undefined);
+            const clip = shot.findItem(shot.popoutItem, (it) => typeof it.selectAll === "function" && typeof it.copy === "function");
+            console.log("focus " + shot.focusLabel(win.activeFocusItem));
+            console.log("costState " + shot.keyHost.costGraphMode + "|" + (chart ? chart.expandedKey : "")
+                        + "|" + (chart ? chart.tipShown : false) + "|" + win.keyNavigating);
+            console.log("clipboard " + (clip ? clip.text.replace(/\n/g, " | ") : ""));
         } else if (codes[name] === undefined) {
             console.error("keys: unknown key " + name);
             Qt.exit(1);
@@ -366,6 +374,9 @@ Window {
             initial.settingsRequested = true;
         if (request === "deferred")
             initial.hostExpanded = false;
+        const todayArg = argValue("today", "");
+        if (todayArg.length > 0 && snapshotPath.length === 0 && !compact)
+            initial.todayOverride = todayArg;
         loader.setSource(repoRoot + "/io.github.dlansama.tallybar/contents/ui/"
                          + (hosted ? "FullRepresentation" : componentName) + ".qml", initial);
     }
@@ -440,16 +451,19 @@ Window {
     // ---------------------------------------------------------------------
     Timer {
         interval: 1500
-        running: shot.settings || shot.argValue("keys", "").length > 0
+        running: shot.settings || shot.hasKeys
         repeat: false
         onTriggered: shot.pressKeys()
     }
 
     function grabTarget() {
         if (shot.keyHost) {
-            console.log("settingsDrawerOpen " + shot.keyHost.settingsDrawerOpen);
-            console.log("costDrawerOpen " + shot.keyHost.costDrawerOpen);
-            console.log("costGraphMode " + shot.keyHost.costGraphMode);
+            if (shot.settings)
+                console.log("settingsDrawerOpen " + shot.keyHost.settingsDrawerOpen);
+            if (shot.popout) {
+                console.log("costDrawerOpen " + shot.keyHost.costDrawerOpen);
+                console.log("costGraphMode " + shot.keyHost.costGraphMode);
+            }
         }
         const target = shot.hosted ? shot.popoutItem : backdrop;
         if (!target) {
@@ -478,7 +492,7 @@ Window {
     // A Settings or keys= run grabs from settleTimer, after its keys.
     Timer {
         interval: 2500
-        running: shot.walk.length === 0 && !shot.settings && shot.argValue("keys", "").length === 0
+        running: shot.walk.length === 0 && !shot.settings && !shot.hasKeys
         repeat: false
         onTriggered: shot.grabTarget()
     }
@@ -525,7 +539,7 @@ Window {
         const walk = (it) => {
             if (!it.visible)
                 return;
-            const d = it.modelData;
+            const d = it.bucket !== undefined ? it.bucket : it.modelData;
             if (d && d.tokens !== undefined && d.inMonth !== false) {
                 found.push(it);
                 return;
@@ -546,9 +560,10 @@ Window {
             Qt.exit(6);
             return Qt.point(0, 0);
         }
+        const bucketData = (it) => it.bucket !== undefined ? it.bucket : it.modelData;
         let best = 0;
         for (let k = 1; k < buckets.length; ++k)
-            if (Number(buckets[k].modelData.tokens || 0) > Number(buckets[best].modelData.tokens || 0))
+            if (Number(bucketData(buckets[k]).tokens || 0) > Number(bucketData(buckets[best]).tokens || 0))
                 best = k;
         let at = best + offset;
         if (at < 0 || at >= buckets.length)  // no neighbour that side: take the other one
