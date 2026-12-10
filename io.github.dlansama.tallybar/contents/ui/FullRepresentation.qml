@@ -2084,6 +2084,33 @@ Item {
     function claudeSignInFallbackValue() {
         return root.configValue("claudeSignInFallback", false) === true;
     }
+    function providerSourcesValue() {
+        const s = root.configValue("providerSources", ({}));
+        return (s && typeof s === "object") ? s : ({});
+    }
+    function providerSourceValue(key) {
+        const s = root.providerSourcesValue();
+        const v = s[key];
+        return (typeof v === "string" && v.length > 0) ? v : "auto";
+    }
+    function setProviderSource(key, value) {
+        const current = root.providerSourcesValue();
+        const next = {
+            "claude": current.claude || "auto",
+            "codex": current.codex || "auto",
+            "grok": current.grok || "auto"
+        };
+        next[key] = value;
+        root.configChangeRequested({
+            "providerSources": next
+        });
+    }
+    function integrationInfo(key) {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const map = d && d.integrations;
+        const entry = map && map[key];
+        return (entry && typeof entry === "object") ? entry : ({});
+    }
     readonly property var cookieSourceProviderKeys: ["claude", "gemini", "codex"]
     function cookieSourcesValue() {
         return {

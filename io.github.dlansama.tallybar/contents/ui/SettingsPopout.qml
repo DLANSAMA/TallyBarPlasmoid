@@ -23,6 +23,79 @@ PlasmaCore.PopupPlasmaWindow {
                                            && budgetPresets.indexOf(root.monthlyBudgetValue()) < 0
     property bool budgetEditing: false
     property string budgetError: ""
+    property string copiedIntegrationKey: ""
+
+    Timer {
+        id: copiedIntegrationTimer
+        interval: 1400
+        repeat: false
+        onTriggered: settingsPopout.copiedIntegrationKey = ""
+    }
+
+    // QML has no direct clipboard API; route snippet copy through a hidden TextEdit.
+    TextEdit {
+        id: snippetClipboardHelper
+        visible: false
+        width: 0
+        height: 0
+    }
+
+    function copyIntegrationSnippet(hookKey, text) {
+        const s = String(text || "");
+        if (s.length === 0)
+            return;
+        snippetClipboardHelper.text = s;
+        snippetClipboardHelper.selectAll();
+        snippetClipboardHelper.copy();
+        snippetClipboardHelper.deselect();
+        settingsPopout.copiedIntegrationKey = hookKey;
+        copiedIntegrationTimer.restart();
+    }
+
+    function integrationStatusLabel(status) {
+        if (status === "active")
+            return i18n("Active");
+        if (status === "stale")
+            return i18n("Stale");
+        if (status === "configured-waiting")
+            return i18n("Waiting");
+        return i18n("Not configured");
+    }
+
+    function integrationStatusColor(status) {
+        if (status === "active")
+            return "#30b795";
+        if (status === "stale")
+            return "#f0a73a";
+        if (status === "configured-waiting")
+            return "#2f74f5";
+        return root.mutedTextColor(0.65);
+    }
+
+    function integrationSettingsPath(hookKey) {
+        const info = root.integrationInfo(hookKey);
+        if (info && typeof info.settingsPath === "string" && info.settingsPath.length > 0)
+            return info.settingsPath;
+        return hookKey === "claudeStatusline"
+            ? "~/.claude/settings.json"
+            : "~/.gemini/antigravity-cli/settings.json";
+    }
+
+    function integrationSnippet(hookKey) {
+        const info = root.integrationInfo(hookKey);
+        if (info && typeof info.snippet === "string" && info.snippet.length > 0)
+            return info.snippet;
+        const cmd = hookKey === "claudeStatusline"
+            ? "/path/to/TallyBarPlasmoid/integrations/claude_code/statusline_capture.py"
+            : "/path/to/TallyBarPlasmoid/integrations/antigravity_cli/cli_statusline_capture.py";
+        return JSON.stringify({
+            "statusLine": {
+                "type": "command",
+                "command": cmd
+            }
+        }, null, 2);
+    }
+
     // Provider currently selected in the BROWSER PROFILES picker.
     property string profileProvider: "claude"
 
@@ -323,6 +396,49 @@ PlasmaCore.PopupPlasmaWindow {
         }
     }
 
+    component ToggleRow: RowLayout {
+        id: toggleRow
+
+        property string label: ""
+        property bool checked: false
+        property string accessibleName: toggleRow.label
+        default property alias trailingContent: extraSlot.data
+
+        signal activated()
+
+        Layout.fillWidth: true
+        Layout.preferredHeight: 24
+        spacing: 10
+
+        Text {
+            Layout.fillWidth: true
+            color: settingsPopout.root.primaryTextColor(0.92)
+            elide: Text.ElideRight
+            font.family: settingsPopout.root.uiFont
+            font.pixelSize: 13
+            textFormat: Text.PlainText
+            text: toggleRow.label
+        }
+
+        RowLayout {
+            id: extraSlot
+
+            visible: children.length > 0
+            spacing: 10
+        }
+
+        ToggleSwitch {
+            // Layout.preferred*, not width/height: this ToggleSwitch is a direct child of
+            // the RowLayout above, which owns its geometry — setting width/height on a
+            // layout-managed item is undefined behaviour (Quick.layout-positioning).
+            Layout.preferredWidth: 40
+            Layout.preferredHeight: 24
+            checked: toggleRow.checked
+            accessibleName: toggleRow.accessibleName
+            onActivated: toggleRow.activated()
+        }
+    }
+
     mainItem: Item {
         id: settingsCard
 
@@ -532,11 +648,7 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Quota display mode --------------------------------------------
-            Text {
-                color: root.mutedTextColor(0.55)
-                font.family: root.uiFont
-                font.pixelSize: 10
-                font.weight: Font.DemiBold
+            SectionHeader {
                 text: i18n("QUOTA DISPLAY")
             }
 
@@ -768,19 +880,14 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Notifications on/off + test ------------------------------------
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 24
-                spacing: 10
+            ToggleRow {
+                id: notifToggle
 
-                Text {
-                    Layout.fillWidth: true
-                    color: root.primaryTextColor(0.92)
-                    elide: Text.ElideRight
-                    font.family: root.uiFont
-                    font.pixelSize: 13
-                    text: i18n("Usage notifications")
-                }
+                label: i18n("Usage notifications")
+                checked: root.notificationsEnabledValue()
+                onActivated: root.configChangeRequested({
+                    "notificationsEnabled": !notifToggle.checked
+                })
 
                 Rectangle {
                     Layout.minimumWidth: 50
@@ -817,23 +924,6 @@ PlasmaCore.PopupPlasmaWindow {
                         Accessible.role: Accessible.Button
                         Accessible.name: i18n("Send a test notification")
                     }
-                }
-
-                ToggleSwitch {
-                    id: notifToggle
-
-                    // Layout.preferred*, not width/height: this ToggleSwitch is a direct child of
-                    // the RowLayout above, which owns its geometry — setting width/height on a
-                    // layout-managed item is undefined behaviour (Quick.layout-positioning).
-                    // Matches the sibling toggle at the "50 x 24" pill above. The knob inside
-                    // reads parent.width, which the layout still resolves to 40 at runtime.
-                    Layout.preferredWidth: 40
-                    Layout.preferredHeight: 24
-                    checked: root.notificationsEnabledValue()
-                    accessibleName: i18n("Usage notifications")
-                    onActivated: root.configChangeRequested({
-                        "notificationsEnabled": !notifToggle.checked
-                    })
                 }
             }
 
@@ -883,31 +973,14 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Warning pulse animation on/off --------------------------------
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 24
-                spacing: 10
+            ToggleRow {
+                id: pulseToggle
 
-                Text {
-                    Layout.fillWidth: true
-                    color: root.primaryTextColor(0.92)
-                    elide: Text.ElideRight
-                    font.family: root.uiFont
-                    font.pixelSize: 13
-                    text: i18n("Warning pulse animation")
-                }
-
-                ToggleSwitch {
-                    id: pulseToggle
-
-                    Layout.preferredWidth: 40
-                    Layout.preferredHeight: 24
-                    checked: root.warningPulseEnabledValue()
-                    accessibleName: i18n("Warning pulse animation")
-                    onActivated: root.configChangeRequested({
-                        "warningPulseEnabled": !pulseToggle.checked
-                    })
-                }
+                label: i18n("Warning pulse animation")
+                checked: root.warningPulseEnabledValue()
+                onActivated: root.configChangeRequested({
+                    "warningPulseEnabled": !pulseToggle.checked
+                })
             }
 
             // --- Monthly cost budget -------------------------------------------
@@ -1069,6 +1142,158 @@ PlasmaCore.PopupPlasmaWindow {
                 color: root.separatorColor(0.12)
             }
 
+            // --- Per-provider data sources --------------------------------------
+            SectionHeader {
+                text: i18n("DATA SOURCES")
+            }
+
+            ColumnLayout {
+                id: dataSourcesSection
+                Layout.fillWidth: true
+                spacing: 8
+
+                // Claude data source
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.primaryTextColor(0.86)
+                        font.family: root.uiFont
+                        font.pixelSize: 12
+                        text: i18n("Claude")
+                    }
+
+                    Row {
+                        id: claudeSourceRow
+                        Layout.fillWidth: true
+                        spacing: 5
+
+                        Repeater {
+                            model: [
+                                { "v": "auto", "l": i18n("Auto") },
+                                { "v": "browser", "l": i18n("Browser") },
+                                { "v": "oauth", "l": i18n("OAuth") },
+                                { "v": "statusline", "l": i18n("StatusLine") }
+                            ]
+
+                            delegate: OptionChip {
+                                required property var modelData
+
+                                width: (root.settingsWidth - 28 - 15) / 4
+                                chipHeight: 28
+                                elideLabel: true
+                                label: modelData.l
+                                selected: root.providerSourceValue("claude") === modelData.v
+                                accessibleRole: Accessible.RadioButton
+                                accessibleName: i18n("Claude data source: %1", modelData.l)
+                                onActivated: root.setProviderSource("claude", modelData.v)
+                            }
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.mutedTextColor(0.55)
+                        font.family: root.uiFont
+                        font.pixelSize: 10
+                        wrapMode: Text.WordWrap
+                        text: i18n("OAuth uses Claude Code's local sign-in token. Anthropic's terms limit plan sign-in to its own apps, so OAuth is an explicit opt-in.")
+                    }
+                }
+
+                // Codex data source
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.primaryTextColor(0.86)
+                        font.family: root.uiFont
+                        font.pixelSize: 12
+                        text: i18n("Codex")
+                    }
+
+                    Row {
+                        id: codexSourceRow
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Repeater {
+                            model: [
+                                { "v": "auto", "l": i18n("Auto") },
+                                { "v": "cli", "l": i18n("CLI") },
+                                { "v": "browser", "l": i18n("Browser") }
+                            ]
+
+                            delegate: OptionChip {
+                                required property var modelData
+
+                                width: (root.settingsWidth - 28 - 12) / 3
+                                chipHeight: 28
+                                elideLabel: true
+                                label: modelData.l
+                                selected: root.providerSourceValue("codex") === modelData.v
+                                accessibleRole: Accessible.RadioButton
+                                accessibleName: i18n("Codex data source: %1", modelData.l)
+                                onActivated: root.setProviderSource("codex", modelData.v)
+                            }
+                        }
+                    }
+                }
+
+                // Grok data source
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.primaryTextColor(0.86)
+                        font.family: root.uiFont
+                        font.pixelSize: 12
+                        text: i18n("Grok")
+                    }
+
+                    Row {
+                        id: grokSourceRow
+                        Layout.fillWidth: true
+                        spacing: 5
+
+                        Repeater {
+                            model: [
+                                { "v": "auto", "l": i18n("Auto") },
+                                { "v": "billing", "l": i18n("Billing") },
+                                { "v": "local", "l": i18n("Local log") },
+                                { "v": "grok-bot", "l": i18n("Grok Bot") }
+                            ]
+
+                            delegate: OptionChip {
+                                required property var modelData
+
+                                width: (root.settingsWidth - 28 - 15) / 4
+                                chipHeight: 28
+                                elideLabel: true
+                                label: modelData.l
+                                selected: root.providerSourceValue("grok") === modelData.v
+                                accessibleRole: Accessible.RadioButton
+                                accessibleName: i18n("Grok data source: %1", modelData.l)
+                                onActivated: root.setProviderSource("grok", modelData.v)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                Layout.preferredHeight: 1
+                color: root.separatorColor(0.12)
+            }
+
             // --- Browser profiles (per-provider pinning) -------------------------
             Text {
                 color: root.mutedTextColor(0.55)
@@ -1185,7 +1410,6 @@ PlasmaCore.PopupPlasmaWindow {
                 wrapMode: Text.WordWrap
                 text: i18n("Pinned per provider. Never switches silently.")
             }
-
             Rectangle {
                 Layout.fillWidth: true
                 Layout.topMargin: 2
@@ -1194,31 +1418,14 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Claude Code sign-in fallback (off by default) -------------------
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 24
-                spacing: 10
+            ToggleRow {
+                id: signInToggle
 
-                Text {
-                    Layout.fillWidth: true
-                    color: root.primaryTextColor(0.92)
-                    elide: Text.ElideRight
-                    font.family: root.uiFont
-                    font.pixelSize: 13
-                    text: i18n("Claude Code sign-in fallback")
-                }
-
-                ToggleSwitch {
-                    id: signInToggle
-
-                    Layout.preferredWidth: 40
-                    Layout.preferredHeight: 24
-                    checked: root.claudeSignInFallbackValue()
-                    accessibleName: i18n("Claude Code sign-in fallback")
-                    onActivated: root.configChangeRequested({
-                        "claudeSignInFallback": !signInToggle.checked
-                    })
-                }
+                label: i18n("Claude Code sign-in fallback")
+                checked: root.claudeSignInFallbackValue()
+                onActivated: root.configChangeRequested({
+                    "claudeSignInFallback": !signInToggle.checked
+                })
             }
 
             Text {
@@ -1227,7 +1434,123 @@ PlasmaCore.PopupPlasmaWindow {
                 font.family: root.uiFont
                 font.pixelSize: 10
                 wrapMode: Text.WordWrap
-                text: i18n("When the browser route has no Claude reading, ask Anthropic's usage endpoint with the access token Claude Code keeps on this computer. Anthropic's terms limit plan sign-in to its own apps, so this is off unless you turn it on.")
+                text: i18n("When Claude is on Auto and the browser route has no reading, ask Anthropic's usage endpoint with the access token Claude Code keeps on this computer. Anthropic's terms limit plan sign-in to its own apps, so this is off unless you turn it on.")
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                Layout.preferredHeight: 1
+                color: root.separatorColor(0.12)
+            }
+
+            // --- Read-only statusLine integrations ------------------------------
+            SectionHeader {
+                text: i18n("INTEGRATIONS")
+            }
+
+            ColumnLayout {
+                id: integrationsSection
+                Layout.fillWidth: true
+                spacing: 6
+
+                Repeater {
+                    model: [
+                        { "key": "claudeStatusline", "title": i18n("Claude Code statusLine") },
+                        { "key": "antigravityCliStatusline", "title": i18n("Antigravity CLI statusLine") }
+                    ]
+
+                    delegate: Rectangle {
+                        id: hookCard
+                        required property var modelData
+                        readonly property var info: root.integrationInfo(modelData.key)
+                        readonly property string hookStatus: (info && typeof info.status === "string") ? info.status : "not-configured"
+
+                        Layout.fillWidth: true
+                        implicitHeight: hookColumn.implicitHeight + 14
+                        radius: 7
+                        color: Qt.rgba(1, 1, 1, 0.04)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.08)
+
+                        ColumnLayout {
+                            id: hookColumn
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 7
+                            spacing: 5
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    color: root.primaryTextColor(0.9)
+                                    font.family: root.uiFont
+                                    font.pixelSize: 11
+                                    font.weight: Font.Medium
+                                    textFormat: Text.PlainText
+                                    text: hookCard.modelData.title
+                                }
+
+                                Text {
+                                    color: settingsPopout.integrationStatusColor(hookCard.hookStatus)
+                                    font.family: root.uiFont
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                    textFormat: Text.PlainText
+                                    text: settingsPopout.integrationStatusLabel(hookCard.hookStatus)
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideMiddle
+                                    color: root.mutedTextColor(0.58)
+                                    font.family: root.uiFont
+                                    font.pixelSize: 10
+                                    textFormat: Text.PlainText
+                                    text: settingsPopout.integrationSettingsPath(hookCard.modelData.key)
+                                }
+
+                                OptionChip {
+                                    Layout.preferredWidth: 92
+                                    Layout.preferredHeight: 26
+                                    chipHeight: 26
+                                    labelPixelSize: 10
+                                    elideLabel: true
+                                    label: settingsPopout.copiedIntegrationKey === hookCard.modelData.key
+                                        ? i18n("Copied")
+                                        : i18n("Copy snippet")
+                                    selected: settingsPopout.copiedIntegrationKey === hookCard.modelData.key
+                                    accessibleRole: Accessible.Button
+                                    accessibleName: i18n("Copy %1 setup snippet", hookCard.modelData.title)
+                                    accessibleChecked: false
+                                    onActivated: settingsPopout.copyIntegrationSnippet(
+                                        hookCard.modelData.key,
+                                        settingsPopout.integrationSnippet(hookCard.modelData.key)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    color: root.mutedTextColor(0.55)
+                    font.family: root.uiFont
+                    font.pixelSize: 10
+                    wrapMode: Text.WordWrap
+                    text: i18n("Read-only status. Paste the copied JSON into the external settings file; TallyBar never edits files outside ~/.tallybar.")
+                }
             }
 
             Rectangle {
