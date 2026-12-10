@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
-import tempfile
+import time
 import urllib.parse
 from http.cookiejar import CookieJar
 from pathlib import Path
@@ -20,46 +20,76 @@ CURSOR_PERIOD_URL = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurr
 
 # Module-level Path so tests/conftest.py isolates it under the per-test home.
 CURSOR_STATE_DB = Path.home() / ".config" / "Cursor" / "User" / "globalStorage" / "state.vscdb"
+_CURSOR_STATE_SUFFIX = Path("Cursor") / "User" / "globalStorage" / "state.vscdb"
 
 
-def discover_cursor_token(db_path: Path | None = None) -> str | None:
-    """Copy Cursor's live state.vscdb into a 0700 temp directory, open it read-only with
-    ``PRAGMA busy_timeout = 3000``, and return ``cursorAuth/accessToken`` (or None)."""
-    db = CURSOR_STATE_DB if db_path is None else db_path
-    if not db.is_file():
-        return None
-    with tempfile.TemporaryDirectory(prefix="tallybar-cursor-") as tmp:
-        os.chmod(tmp, 0o700)
-        copy = Path(tmp) / "state.vscdb"
-        try:
-            copy.write_bytes(db.read_bytes())
-        except OSError:
-            return None
-        for suffix in ("-wal", "-shm"):
-            sidecar = Path(f"{db}{suffix}")
-            if sidecar.is_file():
-                try:
-                    (Path(tmp) / f"state.vscdb{suffix}").write_bytes(sidecar.read_bytes())
-                except OSError:
-                    pass
-        try:
-            con = sqlite3.connect(f"file:{urllib.parse.quote(str(copy))}?mode=ro", uri=True)
-            try:
-                con.execute("PRAGMA busy_timeout = 3000")
-                row = con.execute(
-                    "SELECT value FROM ItemTable WHERE key = ?",
-                    ("cursorAuth/accessToken",),
-                ).fetchone()
-            finally:
-                con.close()
-        except sqlite3.Error:
-            return None
+def _cursor_state_db_candidates(db_path: Path | None = None) -> list[Path]:
+    if db_path is not None:
+        return [db_path]
+    candidates: list[Path] = []
+    seen: set[Path] = set()
+
+    def _add(p: Path) -> None:
+        if p not in seen:
+            seen.add(p)
+            candidates.append(p)
+
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if xdg:
+        _add(Path(xdg).expanduser() / _CURSOR_STATE_SUFFIX)
+    _add(CURSOR_STATE_DB)
+    _add(Path.home() / ".config" / _CURSOR_STATE_SUFFIX)
+
+    flatpak_root = Path.home() / ".var" / "app"
+    try:
+        if flatpak_root.is_dir():
+            for match in sorted(flatpak_root.glob("*/config/Cursor/User/globalStorage/state.vscdb")):
+                _add(match)
+    except OSError:
+        pass
+    return candidates
+
+
+def _read_cursor_token_from_sqlite(db: Path, *, immutable: bool = False) -> str | None:
+    uri = f"file:{urllib.parse.quote(str(db.absolute()))}?mode=ro"
+    if immutable:
+        uri += "&immutable=1"
+    con = sqlite3.connect(uri, uri=True)
+    try:
+        con.execute("PRAGMA busy_timeout = 3000")
+        con.execute("PRAGMA query_only = ON")
+        row = con.execute(
+            "SELECT value FROM ItemTable WHERE key = ?",
+            ("cursorAuth/accessToken",),
+        ).fetchone()
+    finally:
+        con.close()
     if not row or not row[0]:
         return None
     raw = row[0]
     token = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
     token = token.strip()
     return token or None
+
+
+def discover_cursor_token(db_path: Path | None = None) -> str | None:
+    """Open Cursor's ``state.vscdb`` directly in read-only SQLite URI mode (retrying once
+    with ``immutable=1`` on lock contention) and return ``cursorAuth/accessToken`` (or None)."""
+    for db in _cursor_state_db_candidates(db_path):
+        if not db.is_file():
+            continue
+        try:
+            token = _read_cursor_token_from_sqlite(db, immutable=False)
+        except sqlite3.OperationalError:
+            try:
+                token = _read_cursor_token_from_sqlite(db, immutable=True)
+            except sqlite3.Error:
+                continue
+        except sqlite3.Error:
+            continue
+        if token:
+            return token
+    return None
 
 
 def _base_result(**overrides: Any) -> dict[str, Any]:
@@ -70,6 +100,7 @@ def _base_result(**overrides: Any) -> dict[str, Any]:
 
 def run_cursor_api(timeout: float) -> dict[str, Any]:
     """Query Cursor's GetCurrentPeriodUsage endpoint with the local access token."""
+    deadline = time.monotonic() + max(0.1, float(timeout))
     token = discover_cursor_token()
     if not token:
         return _base_result(
@@ -77,18 +108,26 @@ def run_cursor_api(timeout: float) -> dict[str, Any]:
             message="No local Cursor credentials found",
         )
 
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-    }
-    status, payload = http_json(
-        CURSOR_PERIOD_URL,
-        CookieJar(),
-        timeout=timeout,
-        method="POST",
-        body=b"{}",
-        headers=headers,
-    )
+    def _call(access_token: str) -> tuple[int, Any]:
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+        }
+        return http_json(
+            CURSOR_PERIOD_URL,
+            CookieJar(),
+            timeout=max(0.1, deadline - time.monotonic()),
+            method="POST",
+            body=b"{}",
+            headers=headers,
+        )
+
+    status, payload = _call(token)
+
+    if status in (401, 403):
+        refreshed = discover_cursor_token()
+        if refreshed and refreshed != token and (deadline - time.monotonic()) > 0.05:
+            status, payload = _call(refreshed)
 
     if status in (401, 403):
         return _base_result(

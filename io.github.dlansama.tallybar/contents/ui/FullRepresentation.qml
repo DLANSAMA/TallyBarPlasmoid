@@ -980,7 +980,7 @@ Item {
         case "codex": return i18n("Codex isn't running — start the Codex app to read usage.");
         case "antigravity": return i18n("Antigravity isn't running — open it to read live session usage.");
         case "grok": return i18n("No Grok usage found — use the grok CLI or sign in to the Grok Bot app to see the shared weekly limit.");
-        case "copilot": return i18n("No GitHub Copilot credentials found — sign in to Copilot in VS Code or your editor, then refresh.");
+        case "copilot": return i18n("No GitHub Copilot credentials found — sign in with Copilot editor config or run gh auth login, then refresh.");
         case "cursor": return i18n("No Cursor credentials found — open Cursor and sign in, then refresh.");
         default: return i18n("%1 isn't running.", root.tabLabel(providerKey));
         }

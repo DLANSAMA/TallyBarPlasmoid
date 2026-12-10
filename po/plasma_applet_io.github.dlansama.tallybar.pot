@@ -733,10 +733,10 @@ msgid ""
 "the shared weekly limit."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:962
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:983
 msgid ""
-"No GitHub Copilot credentials found — sign in to Copilot in VS Code or your "
-"editor, then refresh."
+"No GitHub Copilot credentials found — sign in with Copilot editor config or "
+"run gh auth login, then refresh."
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:963

@@ -5,6 +5,7 @@ import argparse
 import datetime as dt
 import json
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -371,3 +372,327 @@ def test_legacy_five_provider_config_auto_enables_copilot_and_cursor():
     assert backend.public_config(legacy_five_catalog)["providers"] == [
         "codex", "claude", "gemini", "copilot", "cursor",
     ]
+
+
+# --- Copilot multi-source fallback & XDG / gh CLI tests ---------------------
+
+def test_copilot_tokens_prioritize_github_com_and_deduplicate_fifo(tmp_path):
+    apps = tmp_path / "apps.json"
+    hosts = tmp_path / "hosts.json"
+    cfg = tmp_path / "config.json"
+
+    apps.write_text(json.dumps({
+        "ghe.corp.com:Iv1.aaa": {"oauth_token": "ghu_enterprise"},
+        "github.com:Iv1.bbb": {"oauth_token": "ghu_github_primary"},
+        "github.com:Iv1.ccc": {"oauth_token": "ghu_github_second"},
+    }), encoding="utf-8")
+    hosts.write_text(json.dumps({
+        "github.com": {"oauth_token": "ghu_github_primary"},  # duplicate
+        "other.example.com": {"oauth_token": "ghu_other"},
+    }), encoding="utf-8")
+    cfg.write_text(json.dumps({"token": "gho_flat_config"}), encoding="utf-8")
+
+    tokens = copilot.discover_copilot_tokens((apps, hosts, cfg))
+    assert tokens == [
+        "ghu_github_primary",
+        "ghu_github_second",
+        "gho_flat_config",
+        "ghu_enterprise",
+        "ghu_other",
+    ]
+    assert copilot.discover_copilot_token((apps, hosts, cfg)) == "ghu_github_primary"
+
+
+def test_copilot_tokens_respect_xdg_config_home(tmp_path, monkeypatch):
+    xdg = tmp_path / "custom_xdg"
+    (xdg / "github-copilot").mkdir(parents=True)
+    (xdg / "github-copilot" / "apps.json").write_text(
+        json.dumps({"github.com:Iv1.x": {"oauth_token": "ghu_xdg_apps"}}),
+        encoding="utf-8",
+    )
+    (xdg / "github-copilot" / "hosts.json").write_text(
+        json.dumps({"github.com": {"oauth_token": "ghu_xdg_hosts"}}),
+        encoding="utf-8",
+    )
+    cfg = copilot.COPILOT_CREDENTIAL_PATHS[2]
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(json.dumps({"token": "gho_home_cfg"}), encoding="utf-8")
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    assert copilot.discover_copilot_tokens() == [
+        "ghu_xdg_apps",
+        "ghu_xdg_hosts",
+        "gho_home_cfg",
+    ]
+
+
+def test_copilot_gh_cli_and_hosts_yml_fallback(tmp_path, monkeypatch):
+    xdg = tmp_path / "xdg_gh"
+    (xdg / "gh").mkdir(parents=True)
+    (xdg / "gh" / "hosts.yml").write_text(
+        "ghe.corp.com:\n"
+        "    oauth_token: 'gho_from_ghe_yml'\n"
+        "github.com:\n"
+        "    user: dev\n"
+        "    oauth_token: gho_from_hosts_yml # inline comment\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    monkeypatch.setattr(copilot, "GH_CLI_BINARY", "gh")
+
+    seen_kwargs: dict = {}
+
+    def fake_run(cmd, **kwargs):
+        seen_kwargs["cmd"] = cmd
+        seen_kwargs.update(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, stdout="gho_from_gh_cli\n", stderr="")
+
+    monkeypatch.setattr(copilot.subprocess, "run", fake_run)
+    tokens = copilot.discover_copilot_tokens()
+    assert tokens == ["gho_from_gh_cli", "gho_from_hosts_yml", "gho_from_ghe_yml"]
+    assert seen_kwargs["cmd"] == ["gh", "auth", "token"]
+    assert seen_kwargs["stdin"] is subprocess.DEVNULL
+    assert seen_kwargs["stderr"] is subprocess.DEVNULL
+    assert seen_kwargs["env"]["GH_PROMPT_DISABLED"] == "1"
+    assert seen_kwargs["timeout"] <= copilot.GH_CLI_TIMEOUT
+
+    # Subprocess timeout still falls back cleanly to hosts.yml
+    def raise_timeout(*a, **kw):
+        raise subprocess.TimeoutExpired(cmd=["gh", "auth", "token"], timeout=2.0)
+
+    monkeypatch.setattr(copilot.subprocess, "run", raise_timeout)
+    assert copilot.discover_gh_tokens(timeout=1.5) == ["gho_from_hosts_yml", "gho_from_ghe_yml"]
+
+
+def test_run_copilot_api_retries_401_403_and_falls_back_to_gh(monkeypatch):
+    apps = copilot.COPILOT_CREDENTIAL_PATHS[0]
+    hosts = copilot.COPILOT_CREDENTIAL_PATHS[1]
+    apps.parent.mkdir(parents=True, exist_ok=True)
+    apps.write_text(json.dumps({"github.com:Iv1.a": {"oauth_token": "ghu_stale_401"}}), encoding="utf-8")
+    hosts.write_text(json.dumps({"github.com": {"oauth_token": "ghu_stale_403"}}), encoding="utf-8")
+
+    monkeypatch.setattr(copilot, "GH_CLI_BINARY", "gh")
+    monkeypatch.setattr(
+        copilot.subprocess, "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="gho_good_gh_token\n", stderr=""),
+    )
+
+    attempted: list[str] = []
+
+    def fake_http_json(url, jar, timeout, method="GET", body=None, headers=None):
+        auth = (headers or {}).get("Authorization", "")
+        attempted.append(auth)
+        if auth == "token ghu_stale_401":
+            return 401, {"message": "Bad credentials"}
+        if auth == "token ghu_stale_403":
+            return 403, {"message": "Forbidden"}
+        return 200, {
+            "copilot_plan": "individual",
+            "quota_reset_date": "2030-01-01",
+            "quota_snapshots": {
+                "premium_interactions": {"percent_remaining": 80.0, "unlimited": False},
+            },
+        }
+
+    monkeypatch.setattr(copilot, "http_json", fake_http_json)
+    res = copilot.run_copilot_api(5.0)
+    assert res["status"] == "ok"
+    assert res["tier"] == "Pro"
+    assert attempted == [
+        "token ghu_stale_401",
+        "token ghu_stale_403",
+        "token gho_good_gh_token",
+    ]
+
+
+def test_run_copilot_api_skips_gh_when_json_token_succeeds(monkeypatch):
+    apps = copilot.COPILOT_CREDENTIAL_PATHS[0]
+    apps.parent.mkdir(parents=True, exist_ok=True)
+    apps.write_text(json.dumps({"github.com": {"oauth_token": "ghu_valid_json"}}), encoding="utf-8")
+
+    gh_called = False
+
+    def fail_if_gh_called(*a, **kw):
+        nonlocal gh_called
+        gh_called = True
+        raise AssertionError("gh CLI should not be invoked when local JSON token works")
+
+    monkeypatch.setattr(copilot, "GH_CLI_BINARY", "gh")
+    monkeypatch.setattr(copilot.subprocess, "run", fail_if_gh_called)
+    monkeypatch.setattr(
+        copilot, "http_json",
+        lambda *a, **kw: (200, {
+            "copilot_plan": "individual",
+            "quota_reset_date": "2030-01-01",
+            "quota_snapshots": {"chat": {"percent_remaining": 50.0, "unlimited": False}},
+        }),
+    )
+
+    res = copilot.run_copilot_api(5.0)
+    assert res["status"] == "ok"
+    assert gh_called is False
+
+
+def test_run_copilot_api_caps_attempts_and_redacts_secrets(monkeypatch):
+    apps = copilot.COPILOT_CREDENTIAL_PATHS[0]
+    apps.parent.mkdir(parents=True, exist_ok=True)
+    secrets = [f"gho_secret_token_{i}" for i in range(6)]
+    apps.write_text(
+        json.dumps({f"github.com:Iv1.{i}": {"oauth_token": tok} for i, tok in enumerate(secrets)}),
+        encoding="utf-8",
+    )
+
+    calls = 0
+
+    def fake_http_json(url, jar, timeout, method="GET", body=None, headers=None):
+        nonlocal calls
+        calls += 1
+        return 401, {"message": f"rejected {headers['Authorization']}"}
+
+    monkeypatch.setattr(copilot, "http_json", fake_http_json)
+    res = copilot.run_copilot_api(5.0)
+    assert res["status"] == "unauthorized"
+    assert calls == copilot.MAX_COPILOT_TOKEN_ATTEMPTS
+    for secret in secrets:
+        assert secret not in res["message"]
+
+
+def test_copilot_qml_empty_state_hint_names_supported_sources():
+    qml = (
+        Path(__file__).parent.parent
+        / "io.github.dlansama.tallybar"
+        / "contents"
+        / "ui"
+        / "FullRepresentation.qml"
+    ).read_text(encoding="utf-8")
+    copilot_lines = [ln for ln in qml.splitlines() if 'case "copilot":' in ln]
+    assert len(copilot_lines) == 1
+    assert "gh auth login" in copilot_lines[0]
+    assert "VS Code" not in copilot_lines[0]
+
+
+# --- Cursor XDG/Flatpak, direct read-only SQLite, and 401 re-query tests ----
+
+def test_cursor_token_discovery_xdg_default_and_flatpak_order(tmp_path, monkeypatch):
+    flatpak_db = (
+        Path.home()
+        / ".var"
+        / "app"
+        / "com.cursor.Cursor"
+        / "config"
+        / "Cursor"
+        / "User"
+        / "globalStorage"
+        / "state.vscdb"
+    )
+    _write_cursor_db(flatpak_db, "eyJ.flatpak.jwt")
+    assert cursor.discover_cursor_token() == "eyJ.flatpak.jwt"
+
+    _write_cursor_db(cursor.CURSOR_STATE_DB, "eyJ.default.jwt")
+    assert cursor.discover_cursor_token() == "eyJ.default.jwt"
+
+    xdg = tmp_path / "xdg_cursor"
+    xdg_db = xdg / "Cursor" / "User" / "globalStorage" / "state.vscdb"
+    _write_cursor_db(xdg_db, "eyJ.xdg.jwt")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    assert cursor.discover_cursor_token() == "eyJ.xdg.jwt"
+
+
+def test_cursor_token_discovery_direct_readonly_wal_without_copy(tmp_path, monkeypatch):
+    db = tmp_path / "state.vscdb"
+    _write_cursor_db(db, "eyJ.wal.jwt")
+
+    # Enable WAL mode and leave an uncheckpointed write so WAL sidecars exist.
+    con = sqlite3.connect(str(db))
+    try:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute(
+            "INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)",
+            ("cursorAuth/accessToken", "eyJ.wal.updated.jwt"),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    before_mtime = db.stat().st_mtime_ns
+    before_size = db.stat().st_size
+
+    def forbid_read_bytes(self):
+        raise AssertionError("discover_cursor_token must not copy state.vscdb via read_bytes()")
+
+    monkeypatch.setattr(Path, "read_bytes", forbid_read_bytes)
+    assert cursor.discover_cursor_token(db) == "eyJ.wal.updated.jwt"
+    assert db.stat().st_mtime_ns == before_mtime
+    assert db.stat().st_size == before_size
+
+
+def test_cursor_token_discovery_retries_immutable_on_operational_error(tmp_path, monkeypatch):
+    db = tmp_path / "state.vscdb"
+    _write_cursor_db(db, "eyJ.immutable.jwt")
+
+    real_connect = sqlite3.connect
+    seen_uris: list[str] = []
+
+    def flaky_connect(database, *args, **kwargs):
+        seen_uris.append(str(database))
+        if len(seen_uris) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(cursor.sqlite3, "connect", flaky_connect)
+    assert cursor.discover_cursor_token(db) == "eyJ.immutable.jwt"
+    assert len(seen_uris) == 2
+    assert seen_uris[0].endswith("?mode=ro")
+    assert seen_uris[1].endswith("?mode=ro&immutable=1")
+
+
+def test_run_cursor_api_requeries_on_401_and_succeeds_with_fresher_token(monkeypatch):
+    stale = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzdGFsZSJ9.sig1"
+    fresh = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmcmVzaCJ9.sig2"
+    _write_cursor_db(cursor.CURSOR_STATE_DB, stale)
+
+    seen_auth: list[str] = []
+
+    def fake_http_json(url, jar, timeout, method="GET", body=None, headers=None):
+        auth = (headers or {}).get("Authorization", "")
+        seen_auth.append(auth)
+        if auth == f"Bearer {stale}":
+            # Simulate Cursor desktop writing a refreshed access token to disk.
+            con = sqlite3.connect(str(cursor.CURSOR_STATE_DB))
+            try:
+                con.execute(
+                    "UPDATE ItemTable SET value = ? WHERE key = ?",
+                    (fresh, "cursorAuth/accessToken"),
+                )
+                con.commit()
+            finally:
+                con.close()
+            return 401, {"message": f"expired {stale}"}
+        return 200, {
+            "membershipType": "pro",
+            "planUsage": {"totalPercentUsed": 33.0, "includedSpend": 660, "limit": 2000},
+        }
+
+    monkeypatch.setattr(cursor, "http_json", fake_http_json)
+    res = cursor.run_cursor_api(5.0)
+    assert res["status"] == "ok"
+    assert seen_auth == [f"Bearer {stale}", f"Bearer {fresh}"]
+
+
+def test_run_cursor_api_401_unchanged_token_does_not_retry_http(monkeypatch):
+    secret = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzYW1lIn0.sig_same"
+    _write_cursor_db(cursor.CURSOR_STATE_DB, secret)
+
+    calls = 0
+
+    def fake_http_json(url, jar, timeout, method="GET", body=None, headers=None):
+        nonlocal calls
+        calls += 1
+        return 403, {"message": f"denied {secret}"}
+
+    monkeypatch.setattr(cursor, "http_json", fake_http_json)
+    res = cursor.run_cursor_api(5.0)
+    assert res["status"] == "unauthorized"
+    assert calls == 1
+    assert secret not in res["message"]
+
