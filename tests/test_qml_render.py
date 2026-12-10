@@ -659,8 +659,8 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
         assert _layout_int(block, "preferredWidth") >= 24, f"{name} width < 24"
         assert _layout_int(block, "preferredHeight") >= 24, f"{name} height < 24"
 
-    # SettingsPopout toggles: notifToggle and signInToggle must be at least 24 px tall & wide.
-    for toggle_id in ("notifToggle", "signInToggle"):
+    # SettingsPopout toggles: notifToggle, resetAlertsToggle, and signInToggle must be at least 24 px tall & wide.
+    for toggle_id in ("notifToggle", "resetAlertsToggle", "signInToggle"):
         block = _object_block_for_id(settings, toggle_id)
         assert _layout_int(block, "preferredWidth") >= 24, f"{toggle_id} width < 24"
         assert _layout_int(block, "preferredHeight") >= 24, f"{toggle_id} height < 24"
@@ -977,4 +977,31 @@ Window {{
     assert "linkFocus ring=true underline=true role=true" in err, err
     assert err.count("openExternalUrlSafe https://example.com/signin") == 2, err
     assert "noLink tab=false visible=false staticRole=true" in err, err
+
+
+def test_quota_reset_alerts_toggle_and_notification_formatter():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert re.search(
+        r'function resetAlertsEnabledValue\(\)\s*\{\s*return root\.configValue\("resetAlertsEnabled",\s*true\)\s*!==\s*false;',
+        full,
+        re.S,
+    )
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    toggle_comp = _inline_component_block(settings, "ToggleSwitch")[2]
+    assert "property bool controlEnabled: true" in toggle_comp
+    assert "enabled: toggle.controlEnabled" in toggle_comp
+
+    toggle = _object_block_for_id(settings, "resetAlertsToggle")
+    assert "checked: root.resetAlertsEnabledValue()" in toggle
+    assert "controlEnabled: root.notificationsEnabledValue()" in toggle
+    assert 'accessibleName: i18n("Quota reset alerts")' in toggle
+    assert '"resetAlertsEnabled": !resetAlertsToggle.checked' in toggle
+    assert 'text: i18n("Quota reset alerts")' in settings
+
+    main = (UI / "main.qml").read_text(encoding="utf-8")
+    assert 'if (kind === "quota-reset")' in main
+    assert 'i18n("%1: %2 quota reset", plabel, label)' in main
+    assert 'i18n("%1 usage reset (%2% used) — ready to resume.", label, pct)' in main
+
 

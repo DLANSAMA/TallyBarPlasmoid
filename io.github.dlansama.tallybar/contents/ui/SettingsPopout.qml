@@ -181,6 +181,7 @@ PlasmaCore.PopupPlasmaWindow {
         id: toggle
 
         property bool checked: false
+        property bool controlEnabled: true
         property string accessibleName: ""
 
         signal activated()
@@ -207,8 +208,9 @@ PlasmaCore.PopupPlasmaWindow {
 
         ActivateArea {
             anchors.fill: parent
+            enabled: toggle.controlEnabled
             ringRadius: 12
-            cursorShape: Qt.PointingHandCursor
+            cursorShape: toggle.controlEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
             onActivated: toggle.activated()
             Accessible.role: Accessible.CheckBox
             Accessible.name: toggle.accessibleName
@@ -726,6 +728,36 @@ PlasmaCore.PopupPlasmaWindow {
                         accessibleName: i18n("Alert at %1 percent usage", modelData)
                         onActivated: root.toggleThreshold(modelData)
                     }
+                }
+            }
+
+            // --- Quota reset alerts on/off -------------------------------------
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 24
+                spacing: 10
+                opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
+
+                Text {
+                    Layout.fillWidth: true
+                    color: root.primaryTextColor(0.92)
+                    elide: Text.ElideRight
+                    font.family: root.uiFont
+                    font.pixelSize: 13
+                    text: i18n("Quota reset alerts")
+                }
+
+                ToggleSwitch {
+                    id: resetAlertsToggle
+
+                    Layout.preferredWidth: 40
+                    Layout.preferredHeight: 24
+                    checked: root.resetAlertsEnabledValue()
+                    controlEnabled: root.notificationsEnabledValue()
+                    accessibleName: i18n("Quota reset alerts")
+                    onActivated: root.configChangeRequested({
+                        "resetAlertsEnabled": !resetAlertsToggle.checked
+                    })
                 }
             }
 
