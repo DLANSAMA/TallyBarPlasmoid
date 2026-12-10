@@ -18,7 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from accounting import (
     antigravity_credit_state,
@@ -619,30 +619,6 @@ def _open_local_request(request: urllib.request.Request, timeout: float) -> Any:
     return opener.open(request, timeout=timeout)
 
 
-def post_local_json(url: str, token: str, timeout: float) -> tuple[int, Any]:
-    body = json.dumps(
-        {
-            "metadata": {
-                "ideName": "antigravity",
-                "extensionName": "antigravity",
-                "ideVersion": "unknown",
-                "locale": "en",
-            }
-        }
-    ).encode("utf-8")
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-        "Connect-Protocol-Version": "1",
-    }
-    if token:
-        headers["X-Codeium-Csrf-Token"] = token
-    request = urllib.request.Request(url, data=body, method="POST", headers=headers)
-    with _open_local_request(request, timeout) as response:
-        text = response.read(2_000_000).decode("utf-8", errors="replace")
-        return int(response.status), json.loads(text)
-
-
 # Connect-RPC surface on the local language server used for token telemetry.
 _LS_RPC_BASE = "/exa.language_server_pb.LanguageServerService"
 _LS_RPC_METADATA = {
@@ -655,56 +631,14 @@ _LS_RPC_METADATA = {
 }
 
 
-def _as_int(value: Any) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return 0
-
-
-def _rpc_local_date(iso: str) -> str:
-    """Convert an RPC ISO-8601 UTC timestamp to a *local* ``YYYY-MM-DD``.
-
-    The language server emits ``createdAt`` as a UTC instant with 9-digit (nanosecond)
-    fractional seconds and a trailing ``Z`` (e.g. ``2026-05-30T00:30:48.137443809Z``).
-    ``datetime.fromisoformat`` only accepts <=6 fractional digits, so trim first; then
-    convert to the local day — naive ``[:10]`` slicing would bucket a generation made at
-    17:30 local on the 29th onto the 30th (UTC), the exact off-by-one that misdates
-    near-midnight usage. Returns ``""`` if unparseable so the caller falls back to today.
-    """
-    s = (iso or "").strip()
-    if not s:
-        return ""
-    s = re.sub(r"(\.\d{6})\d+", r"\1", s)  # trim ns -> us so fromisoformat accepts it
-    try:
-        return dt.datetime.fromisoformat(s).astimezone().date().isoformat()
-    except ValueError:
-        return ""
-
-
-def _rpc_local_hour(iso: str) -> int | None:
-    """Local hour-of-day (0..23) for an RPC ``createdAt`` UTC instant, else ``None``.
-
-    Mirrors :func:`_rpc_local_date`'s parsing (ns->us trim, UTC->local) but yields the
-    hour, so the cost popout's Day view can bucket *today's* generations by when they
-    occurred. ``None`` for an unparseable/empty stamp (the entry then carries no hour).
-    """
-    s = (iso or "").strip()
-    if not s:
-        return None
-    s = re.sub(r"(\.\d{6})\d+", r"\1", s)
-    try:
-        return dt.datetime.fromisoformat(s).astimezone().hour
-    except ValueError:
-        return None
-
-
-def _post_local_rpc(url: str, token: str, body: dict[str, Any], timeout: float) -> tuple[int, Any]:
-    """POST a Connect-RPC request to the local language server and parse the JSON reply.
-
-    Same loopback + CSRF contract as ``post_local_json`` but with a caller-supplied body
-    (the trajectory endpoints need a ``cascadeId``, not just the metadata envelope).
-    """
+def _post_local_connect_json(
+    url: str,
+    token: str,
+    body: dict[str, Any],
+    timeout: float,
+    *,
+    max_bytes: int,
+) -> tuple[int, Any]:
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
@@ -719,8 +653,65 @@ def _post_local_rpc(url: str, token: str, body: dict[str, Any], timeout: float) 
         headers=headers,
     )
     with _open_local_request(request, timeout) as response:
-        text = response.read(16_000_000).decode("utf-8", errors="replace")
+        text = response.read(max_bytes).decode("utf-8", errors="replace")
         return int(response.status), json.loads(text)
+
+
+def post_local_json(url: str, token: str, timeout: float) -> tuple[int, Any]:
+    return _post_local_connect_json(url, token, _LS_RPC_METADATA, timeout, max_bytes=2_000_000)
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_rpc_local_dt(iso: str) -> dt.datetime | None:
+    """Parse an RPC ISO-8601 timestamp into a local-timezone ``datetime``, else ``None``."""
+    s = (iso or "").strip()
+    if not s:
+        return None
+    s = re.sub(r"(\.\d{6})\d+", r"\1", s)  # trim ns -> us so fromisoformat accepts it
+    try:
+        return dt.datetime.fromisoformat(s).astimezone()
+    except ValueError:
+        return None
+
+
+def _rpc_local_date(iso: str) -> str:
+    """Convert an RPC ISO-8601 UTC timestamp to a *local* ``YYYY-MM-DD``.
+
+    The language server emits ``createdAt`` as a UTC instant with 9-digit (nanosecond)
+    fractional seconds and a trailing ``Z`` (e.g. ``2026-05-30T00:30:48.137443809Z``).
+    ``datetime.fromisoformat`` only accepts <=6 fractional digits, so trim first; then
+    convert to the local day — naive ``[:10]`` slicing would bucket a generation made at
+    17:30 local on the 29th onto the 30th (UTC), the exact off-by-one that misdates
+    near-midnight usage. Returns ``""`` if unparseable so the caller falls back to today.
+    """
+    local_dt = _parse_rpc_local_dt(iso)
+    return local_dt.date().isoformat() if local_dt is not None else ""
+
+
+def _rpc_local_hour(iso: str) -> int | None:
+    """Local hour-of-day (0..23) for an RPC ``createdAt`` UTC instant, else ``None``.
+
+    Mirrors :func:`_rpc_local_date`'s parsing (ns->us trim, UTC->local) but yields the
+    hour, so the cost popout's Day view can bucket *today's* generations by when they
+    occurred. ``None`` for an unparseable/empty stamp (the entry then carries no hour).
+    """
+    local_dt = _parse_rpc_local_dt(iso)
+    return local_dt.hour if local_dt is not None else None
+
+
+def _post_local_rpc(url: str, token: str, body: dict[str, Any], timeout: float) -> tuple[int, Any]:
+    """POST a Connect-RPC request to the local language server and parse the JSON reply.
+
+    Same loopback + CSRF contract as ``post_local_json`` but with a caller-supplied body
+    (the trajectory endpoints need a ``cascadeId``, not just the metadata envelope).
+    """
+    return _post_local_connect_json(url, token, body, timeout, max_bytes=16_000_000)
 
 
 @dataclasses.dataclass
@@ -807,50 +798,34 @@ def collect_antigravity_rpc_usage(
             break
         daemon_targets = list(_daemon_endpoints.get(pid) or ())
         schemes = (scheme, "http" if scheme == "https" else "https")
-        base = None
-        summaries: Any = {}
         tried: set[tuple[str, int]] = set()
-        for s, port in daemon_targets:
-            if deadline_passed(deadline, inclusive=True):
-                break
-            tried.add((s, port))
-            per_call = clamp_to_deadline(min(timeout, 3.0), deadline)
-            try:
-                status, data = _post_local_rpc(
-                    f"{s}://127.0.0.1:{port}{_LS_RPC_BASE}/GetAllCascadeTrajectories",
-                    token, _LS_RPC_METADATA, per_call,
-                )
-            except Exception:
-                continue
-            if status == 200 and isinstance(data, dict):
-                base = f"{s}://127.0.0.1:{port}"
-                summaries = data.get("trajectorySummaries") or {}
-                break
+
+        def _probe_targets(targets: Iterable[tuple[str, int]]) -> tuple[str | None, Any]:
+            for s, port in targets:
+                if deadline_passed(deadline, inclusive=True):
+                    break
+                if (s, port) in tried:
+                    continue
+                tried.add((s, port))
+                per_call = clamp_to_deadline(min(timeout, 3.0), deadline)
+                try:
+                    status, data = _post_local_rpc(
+                        f"{s}://127.0.0.1:{port}{_LS_RPC_BASE}/GetAllCascadeTrajectories",
+                        token, _LS_RPC_METADATA, per_call,
+                    )
+                except Exception:
+                    continue
+                if status == 200 and isinstance(data, dict):
+                    return f"{s}://127.0.0.1:{port}", data.get("trajectorySummaries") or {}
+            return None, {}
+
+        base, summaries = _probe_targets(daemon_targets)
         if not base and not deadline_passed(deadline, inclusive=True):
             ports, _ = antigravity_ports(pid)
             if not ports and not daemon_targets:
                 unlistable(pid)
                 continue
-            for port in ports:
-                if deadline_passed(deadline, inclusive=True):
-                    break
-                for s in schemes:
-                    if (s, port) in tried:
-                        continue
-                    per_call = clamp_to_deadline(min(timeout, 3.0), deadline)
-                    try:
-                        status, data = _post_local_rpc(
-                            f"{s}://127.0.0.1:{port}{_LS_RPC_BASE}/GetAllCascadeTrajectories",
-                            token, _LS_RPC_METADATA, per_call,
-                        )
-                    except Exception:
-                        continue
-                    if status == 200 and isinstance(data, dict):
-                        base = f"{s}://127.0.0.1:{port}"
-                        summaries = data.get("trajectorySummaries") or {}
-                        break
-                if base:
-                    break
+            base, summaries = _probe_targets((s, port) for port in ports for s in schemes)
         if not base or not isinstance(summaries, dict):
             if deadline_passed(deadline, inclusive=True):
                 listing_complete = False
