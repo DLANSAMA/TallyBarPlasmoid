@@ -211,9 +211,9 @@ def test_duration_parts_structured_output():
 def test_limit_card_and_panel_read_the_live_countdown():
     assert "limitResetText(modelData)" in (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
     assert "UIHelpers.resetParts(" in (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
-    assert "UIHelpers.resetParts(" in (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "UIHelpers.formatResetText(" in (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     main = (UI / "main.qml").read_text(encoding="utf-8")
-    assert "UIHelpers.resetParts(" in main and 'limit.reset || ""' not in main
+    assert "UIHelpers.formatResetText(" in main and 'limit.reset || ""' not in main
 
 
 def test_qml_localization_invariants_and_pot_coverage():
@@ -232,7 +232,10 @@ def test_qml_localization_invariants_and_pot_coverage():
     assert 'i18nc("short minutes", "%1m", modelData)' in settings
 
     # make pot extracts the .pot from these sources.
-    ui_src = "\n".join(f.read_text(encoding="utf-8") for f in UI.rglob("*.qml"))
+    ui_src = "\n".join(
+        f.read_text(encoding="utf-8")
+        for f in (*UI.rglob("*.qml"), *(UI / "lib").glob("*.js"))
+    )
     pot_src = (REPO / "po" / "plasma_applet_io.github.dlansama.tallybar.pot").read_text(encoding="utf-8")
     for expected in (
         'msgid "Reset due"',
@@ -1483,6 +1486,77 @@ def test_probe_extra_usage_section_remaining_mode_idle_and_credit_only(tmp_path)
     assert scroller is not None and scroller[0] is False, scroller
 
 
+def test_ui_helpers_consolidated_provider_and_telemetry_lookups():
+    keys = _node(UI_HELPERS_JS, "console.log(JSON.stringify(m.ALL_PROVIDER_KEYS))")
+    assert keys == ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+
+    # isRemainingUsageMode handles null/missing telemetry/config cleanly
+    assert _js("isRemainingUsageMode", None) is False
+    assert _js("isRemainingUsageMode", {}) is False
+    assert _js("isRemainingUsageMode", {"config": None}) is False
+    assert _js("isRemainingUsageMode", {"config": {"usageDisplayMode": "used"}}) is False
+    assert _js("isRemainingUsageMode", {"config": {"usageDisplayMode": "remaining"}}) is True
+
+    # mutedProviders guards null telemetry/config and non-array values
+    assert _js("mutedProviders", None) == []
+    assert _js("mutedProviders", {}) == []
+    assert _js("mutedProviders", {"config": {"mutedProviders": "codex"}}) == []
+    assert _js("mutedProviders", {"config": {"mutedProviders": ["codex", "grok"]}}) == ["codex", "grok"]
+
+    # neverWorkedProviders and isProviderNeverWorked guard null telemetry/diagnostics
+    assert _js("neverWorkedProviders", None) == []
+    assert _js("neverWorkedProviders", {"diagnostics": None}) == []
+    tel = {"diagnostics": {"neverWorked": ["copilot", "cursor"]}}
+    assert _js("neverWorkedProviders", tel) == ["copilot", "cursor"]
+    assert _js("isProviderNeverWorked", None, "copilot") is False
+    assert _js("isProviderNeverWorked", {}, "copilot") is False
+    assert _js("isProviderNeverWorked", tel, "copilot") is True
+    assert _js("isProviderNeverWorked", tel, "claude") is False
+
+
+def test_ui_helpers_format_reset_text():
+    now = NOW_MS
+    dh = {"reset": "Resets in 9h 0m", "resetAt": (NOW + dt.timedelta(days=2, hours=5, minutes=30)).isoformat()}
+    hm = {"reset": "Resets in 9h 0m", "resetAt": (NOW + dt.timedelta(hours=2, minutes=5)).isoformat()}
+    m = {"reset": "", "resetAt": (NOW + dt.timedelta(minutes=12, seconds=40)).isoformat()}
+    due = {"reset": "Resets in 1m", "resetAt": (NOW - dt.timedelta(seconds=5)).isoformat()}
+
+    # Default passthrough fallback when i18n is omitted
+    assert _js("formatResetText", dh, now) == "Resets in 2d 5h"
+    assert _js("formatResetText", hm, now) == "Resets in 2h 5m"
+    assert _js("formatResetText", m, now) == "Resets in 12m"
+    assert _js("formatResetText", due, now) == "Reset due"
+    assert _js("formatResetText", {"resetKey": "monthly-credit-pool"}, now) == "Monthly credit pool"
+    assert _js("formatResetText", {"reset": "Monthly credit pool"}, now) == "Monthly credit pool"
+    assert _js("formatResetText", {"reset": "Enterprise spend limit"}, now) == "Enterprise spend limit"
+    assert _js("formatResetText", None, now) == ""
+    assert _js("formatResetText", {}, now) == ""
+
+    # Custom i18n callback receives exact message templates and positional args
+    translated = _node(
+        UI_HELPERS_JS,
+        "const [lim, now] = process.argv.slice(2).map(JSON.parse);"
+        "const calls = [];"
+        "const fakeI18n = (tpl, ...rest) => { calls.push([tpl, ...rest]); return 'TR:' + tpl + ':' + rest.join(','); };"
+        "const out = m.formatResetText(lim, now, fakeI18n);"
+        "console.log(JSON.stringify({ out, calls }));",
+        hm,
+        now,
+    )
+    assert translated == {"out": "TR:Resets in %1h %2m:2,5", "calls": [["Resets in %1h %2m", 2, 5]]}
+
+
+def test_ui_helpers_format_locale_usd():
+    assert _js("formatLocaleUsd", 12.345, 2) == "$12.35"
+    assert _js("formatLocaleUsd", 50, 0) == "$50"
+    assert _js("formatLocaleUsd", 0, 2) == "$0.00"
+    assert _js("formatLocaleUsd", -7.5, 2) == "$0.00"
+    assert _js("formatLocaleUsd", None, 2) == "$0.00"
+    assert _js("formatLocaleUsd", "not-a-number", 2) == "$0.00"
+    assert _js("formatLocaleUsd", 12.5) == "$12.50"
+    assert _js("formatLocaleUsd", 1234.5, 2, "en-US") == "$1,234.50"
+
+
 def test_provider_dock_add_button_chevrons_and_focus_reveal_contracts():
     tab_bar = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
@@ -1559,5 +1633,3 @@ def test_probe_provider_dock_inline_add_button_and_chevron_gutters(tmp_path):
     assert left_c["w"] >= 24 and right_c["w"] >= 24
     assert left_c["x"] + left_c["w"] <= all_geom["flickX"]
     assert all_geom["flickX"] + all_geom["flickW"] <= right_c["x"]
-
-

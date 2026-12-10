@@ -162,6 +162,131 @@ def test_cursor_token_discovery_reads_copy_without_modifying_original(tmp_path):
     assert cursor.discover_cursor_token(db_empty) is None
 
 
+def test_cursor_token_discovery_direct_wal_read_with_open_writer(tmp_path, monkeypatch):
+    db = tmp_path / "state.vscdb"
+    writer = sqlite3.connect(str(db))
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)")
+        writer.execute(
+            "INSERT INTO ItemTable (key, value) VALUES (?, ?)",
+            ("cursorAuth/accessToken", b"eyJ.wal.token"),
+        )
+        writer.commit()
+        # Hold an active writer transaction to verify concurrent direct read-only lookup
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute(
+            "INSERT INTO ItemTable (key, value) VALUES (?, ?)",
+            ("other/key", b"pending"),
+        )
+
+        def fail_if_copied(*args, **kwargs):
+            raise AssertionError("direct WAL read should not copy state.vscdb")
+
+        monkeypatch.setattr(cursor.shutil, "copyfile", fail_if_copied)
+        monkeypatch.setattr(cursor.tempfile, "TemporaryDirectory", fail_if_copied)
+        assert cursor.discover_cursor_token(db) == "eyJ.wal.token"
+    finally:
+        writer.rollback()
+        writer.close()
+
+
+@pytest.mark.parametrize(
+    "error_code",
+    [
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_BUSY | (1 << 8),  # extended SQLITE_BUSY_RECOVERY
+        sqlite3.SQLITE_LOCKED,
+        sqlite3.SQLITE_READONLY,
+    ],
+)
+def test_cursor_token_discovery_lock_error_falls_back_to_streaming_copy(tmp_path, monkeypatch, error_code):
+    db = tmp_path / "state.vscdb"
+    _write_cursor_db(db, "eyJ.fallback.jwt")
+    # Create dummy sidecar to verify sidecars are also streamed via shutil.copyfile
+    wal = Path(f"{db}-wal")
+    wal.write_bytes(b"")
+
+    real_query = cursor._query_cursor_token_row
+    real_copyfile = cursor.shutil.copyfile
+    copied: list[tuple[Path, Path]] = []
+    calls = 0
+
+    def flaky_query(path: Path):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            err = sqlite3.OperationalError("database is locked")
+            err.sqlite_errorcode = error_code  # type: ignore[attr-defined]
+            raise err
+        return real_query(path)
+
+    def tracking_copyfile(src, dst, *args, **kwargs):
+        copied.append((Path(src), Path(dst)))
+        return real_copyfile(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(cursor, "_query_cursor_token_row", flaky_query)
+    monkeypatch.setattr(cursor.shutil, "copyfile", tracking_copyfile)
+
+    assert cursor.discover_cursor_token(db) == "eyJ.fallback.jwt"
+    assert calls == 2
+    assert [src.name for src, _ in copied] == ["state.vscdb", "state.vscdb-wal"]
+
+
+def test_cursor_token_discovery_readonly_wal_dir_falls_back_to_streaming_copy(tmp_path, monkeypatch):
+    ro_dir = tmp_path / "ro_storage"
+    ro_dir.mkdir()
+    db = ro_dir / "state.vscdb"
+    con = sqlite3.connect(str(db))
+    try:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)")
+        con.execute(
+            "INSERT INTO ItemTable (key, value) VALUES (?, ?)",
+            ("cursorAuth/accessToken", "eyJ.readonly.dir.jwt"),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    real_copyfile = cursor.shutil.copyfile
+    copied: list[Path] = []
+
+    def tracking_copyfile(src, dst, *args, **kwargs):
+        copied.append(Path(src))
+        return real_copyfile(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(cursor.shutil, "copyfile", tracking_copyfile)
+    ro_dir.chmod(0o555)
+    try:
+        assert cursor.discover_cursor_token(db) == "eyJ.readonly.dir.jwt"
+    finally:
+        ro_dir.chmod(0o755)
+    assert copied and copied[0] == db
+
+
+def test_cursor_token_discovery_no_such_table_and_corrupt_db_do_not_copy(tmp_path, monkeypatch):
+    db_missing_table = tmp_path / "no_table.vscdb"
+    con = sqlite3.connect(str(db_missing_table))
+    try:
+        con.execute("CREATE TABLE OtherTable (id INTEGER)")
+        con.commit()
+    finally:
+        con.close()
+
+    db_corrupt = tmp_path / "corrupt.vscdb"
+    db_corrupt.write_bytes(b"not a valid sqlite database")
+
+    def fail_if_copied(*args, **kwargs):
+        raise AssertionError("non-lock SQLite error should not trigger copy fallback")
+
+    monkeypatch.setattr(cursor.shutil, "copyfile", fail_if_copied)
+    monkeypatch.setattr(cursor.tempfile, "TemporaryDirectory", fail_if_copied)
+
+    assert cursor.discover_cursor_token(db_missing_table) is None
+    assert cursor.discover_cursor_token(db_corrupt) is None
+
+
 def test_parse_cursor_period_usage_maps_plan_and_on_demand():
     now_ms = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
     start_ms = now_ms - 10 * 86400 * 1000
