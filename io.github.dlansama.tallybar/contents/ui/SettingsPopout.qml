@@ -152,7 +152,7 @@ PlasmaCore.PopupPlasmaWindow {
 
         signal activated()
 
-        radius: 11
+        radius: 12
         color: toggle.checked ? settingsPopout.root.accentTintColor(0.55) : Qt.rgba(1, 1, 1, 0.12)
 
         Behavior on color {
@@ -160,9 +160,9 @@ PlasmaCore.PopupPlasmaWindow {
         }
 
         Rectangle {
-            width: 18
-            height: 18
-            radius: 9
+            width: 20
+            height: 20
+            radius: 10
             y: 2
             x: toggle.checked ? parent.width - width - 2 : 2
             color: "#f5f6f8"
@@ -174,7 +174,7 @@ PlasmaCore.PopupPlasmaWindow {
 
         ActivateArea {
             anchors.fill: parent
-            ringRadius: 11
+            ringRadius: 12
             cursorShape: Qt.PointingHandCursor
             onActivated: toggle.activated()
             Accessible.role: Accessible.CheckBox
@@ -227,7 +227,7 @@ PlasmaCore.PopupPlasmaWindow {
             // --- Header: title + saving/error status + close --------------------
             RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 22
+                Layout.preferredHeight: 24
 
                 Text {
                     Layout.fillWidth: true
@@ -255,8 +255,8 @@ PlasmaCore.PopupPlasmaWindow {
                 }
 
                 Text {
-                    Layout.preferredWidth: 22
-                    Layout.preferredHeight: 22
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
                     color: closeSettingsMouse.containsMouse ? root.primaryTextColor() : root.mutedTextColor(0.7)
                     font.family: root.uiFont
                     font.pixelSize: 21
@@ -549,7 +549,7 @@ PlasmaCore.PopupPlasmaWindow {
                     // Matches the sibling toggle at the "50 x 24" pill above. The knob inside
                     // reads parent.width, which the layout still resolves to 40 at runtime.
                     Layout.preferredWidth: 40
-                    Layout.preferredHeight: 22
+                    Layout.preferredHeight: 24
                     checked: root.notificationsEnabledValue()
                     accessibleName: i18n("Usage notifications")
                     onActivated: root.configChangeRequested({
@@ -716,7 +716,7 @@ PlasmaCore.PopupPlasmaWindow {
                     id: signInToggle
 
                     Layout.preferredWidth: 40
-                    Layout.preferredHeight: 22
+                    Layout.preferredHeight: 24
                     checked: root.claudeSignInFallbackValue()
                     accessibleName: i18n("Claude Code sign-in fallback")
                     onActivated: root.configChangeRequested({

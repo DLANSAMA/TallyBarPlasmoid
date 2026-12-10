@@ -478,3 +478,106 @@ def test_month_calendar_labels_day_numbers_and_today_ring():
     assert "root.monthCellIsToday(bucket)" in cost
     assert "border.width: 1.5" in cost
     assert "interval: 700" in cost
+
+
+def _object_block_for_id(src: str, item_id: str) -> str:
+    """Return the brace-delimited QML object block declaring ``id: <item_id>``."""
+    m = re.search(rf"\bid\s*:\s*{re.escape(item_id)}\b", src)
+    assert m, f"id: {item_id} not found"
+    depth, open_brace = 0, m.start()
+    while open_brace >= 0:
+        ch = src[open_brace]
+        if ch == "}":
+            depth += 1
+        elif ch == "{":
+            if depth == 0:
+                break
+            depth -= 1
+        open_brace -= 1
+    assert open_brace >= 0, f"no enclosing block for id: {item_id}"
+    depth, i = 1, open_brace + 1
+    while i < len(src) and depth:
+        depth += {"{": 1, "}": -1}.get(src[i], 0)
+        i += 1
+    return src[open_brace + 1:i - 1]
+
+
+def _layout_int(block: str, prop: str) -> int:
+    m = re.search(rf"\bLayout\.{re.escape(prop)}\s*:\s*(\d+)\b", block)
+    assert m, f"Layout.{prop} integer binding not found in block"
+    return int(m.group(1))
+
+
+def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
+    """WCAG 2.2 SC 2.5.8: popout close buttons and toggles must be at least 24x24 px."""
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+
+    # Close buttons: the Text parent of closeCostDrawerMouse / closeSettingsMouse owns the size.
+    for name, src, mouse_id in [
+        ("CostPopout close button", cost, "closeCostDrawerMouse"),
+        ("SettingsPopout close button", settings, "closeSettingsMouse"),
+    ]:
+        # Walk one block out from the MouseArea/ActivateArea to its enclosing Text.
+        m = re.search(rf"\bid\s*:\s*{mouse_id}\b", src)
+        assert m, f"{name}: {mouse_id} missing"
+        # Find the Text { ... } enclosing this mouse area.
+        text_matches = [tm for tm in re.finditer(r"\bText\s*\{", src[:m.start()])]
+        assert text_matches, f"{name}: enclosing Text not found"
+        start = text_matches[-1].end()
+        depth, i = 1, start
+        while i < len(src) and depth:
+            depth += {"{": 1, "}": -1}.get(src[i], 0)
+            i += 1
+        block = src[start:i - 1]
+        assert _layout_int(block, "preferredWidth") >= 24, f"{name} width < 24"
+        assert _layout_int(block, "preferredHeight") >= 24, f"{name} height < 24"
+
+    # SettingsPopout toggles: notifToggle and signInToggle must be at least 24 px tall & wide.
+    for toggle_id in ("notifToggle", "signInToggle"):
+        block = _object_block_for_id(settings, toggle_id)
+        assert _layout_int(block, "preferredWidth") >= 24, f"{toggle_id} width < 24"
+        assert _layout_int(block, "preferredHeight") >= 24, f"{toggle_id} height < 24"
+
+
+def test_day_mode_hour_stepper_targets_and_height_mirror():
+    """Day mode provides 24px+ equivalent stepper controls and mirrors their height in drawerHeightFor()."""
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+
+    assert 'import "components"' in cost
+
+    stepper = _object_block_for_id(cost, "hourStepperRow")
+    assert 'visible: root.costGraphMode === "day"' in stepper
+    assert "Layout.preferredHeight: root.costHourControlHeight" in stepper
+
+    for btn_id in ("prevHourButton", "inspectHourButton", "nextHourButton", "copyHourButton"):
+        btn = _object_block_for_id(cost, btn_id)
+        assert _layout_int(btn, "preferredWidth") >= 24, f"{btn_id} width < 24"
+        assert _layout_int(btn, "preferredHeight") >= 24, f"{btn_id} height < 24"
+        assert "ActivateArea {" in btn, f"{btn_id} must use ActivateArea"
+        assert "Accessible.role: Accessible.Button" in btn, f"{btn_id} missing Accessible.role"
+        assert "Accessible.name:" in btn, f"{btn_id} missing Accessible.name"
+
+    inspect_btn = _object_block_for_id(cost, "inspectHourButton")
+    assert "Layout.fillWidth: true" in inspect_btn
+    assert "textFormat: Text.PlainText" in inspect_btn
+
+    # Tab-switch cleanup prevents a Day-mode stepper tooltip from lingering on Week/Month tabs.
+    mode_changed = re.search(r"function\s+onCostGraphModeChanged\s*\(\)\s*\{([^}]*)\}", cost, re.S)
+    assert mode_changed, "CostPopout must handle onCostGraphModeChanged"
+    assert "chartArea.clearTip()" in mode_changed.group(1)
+    clear_tip = re.search(r"function\s+clearTip\s*\(\)\s*\{([^}]*)\}", cost, re.S)
+    assert clear_tip and "chartArea.tipShown = false" in clear_tip.group(1)
+    assert 'chartArea.expandedKey = ""' in clear_tip.group(1)
+
+    # FullRepresentation height mirror must include costHourControlHeight in Day mode.
+    prop = re.search(r"readonly\s+property\s+int\s+costHourControlHeight\s*:\s*(\d+)", full)
+    assert prop and int(prop.group(1)) >= 24, "FullRepresentation must define costHourControlHeight >= 24"
+    drawer_fn = re.search(r"function\s+drawerHeightFor\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert drawer_fn, "drawerHeightFor() not found"
+    assert re.search(
+        r'if\s*\(\s*root\.costGraphMode\s*===\s*"day"\s*\)\s*h\s*\+=\s*root\.costHourControlHeight\s*\+\s*10\s*;',
+        drawer_fn.group(1),
+    ), "drawerHeightFor() must add root.costHourControlHeight + 10 in Day mode"
+

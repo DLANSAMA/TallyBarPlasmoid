@@ -72,6 +72,8 @@ Item {
     readonly property int costDrawerBaseHeight: 360
     // Weekday header row above the Month calendar grid, mirrored in drawerHeightFor().
     readonly property int costMonthHeaderHeight: 18
+    // Day-mode hour-stepper bar below chartArea (mirrored in drawerHeightFor()).
+    readonly property int costHourControlHeight: 28
     // The estimate note under the footer: its height plus the column spacing (10) above it.
     readonly property int costEstimateNoteHeight: 14
     // "BY TYPE": separator (3 top margin + 1 + 5 spacing) plus the header.
@@ -91,6 +93,8 @@ Item {
         let h = root.costDrawerBaseHeight + root.costEstimateNoteHeight + 10;
         if (root.costGraphMode === "month")
             h += root.costMonthHeaderHeight;
+        if (root.costGraphMode === "day")
+            h += root.costHourControlHeight + 10;
         if (Number(cost.burnRatePerDay || 0) > 0)
             h += root.costBurnRowHeight + root.costFooterSpacing;
         const types = root.costTypeRows(root.costTypePeriod()).length;
