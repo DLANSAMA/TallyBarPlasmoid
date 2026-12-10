@@ -96,6 +96,8 @@ Item {
     // source of truth here). A row contributes its preferredHeight + the footer ColumnLayout
     // spacing (5). Change a row's height in ONE place and both the row and the mirror follow.
     readonly property int costFooterSpacing: 5
+    readonly property int costSummaryRowHeight: 18
+    readonly property int costHistoryNoteHeight: 14
     readonly property int costBurnRowHeight: 18
     readonly property int costBudgetPaceRowHeight: 18
     readonly property int costModelRowHeight: 16
@@ -132,13 +134,20 @@ Item {
             h += root.costMonthHeaderHeight;
         if (root.costGraphMode === "day")
             h += root.costHourControlHeight + 10;
-        if (Number(cost.burnRatePerDay || 0) > 0)
-            h += root.costBurnRowHeight + root.costFooterSpacing;
-        if (root.monthlyBudgetValue() > 0)
-            h += root.costBudgetPaceRowHeight + root.costFooterSpacing;
-        const types = root.costTypeRows(root.costTypePeriod()).length;
-        if (types > 0)
-            h += root.costTypeSeparatorHeight + root.costTypeHeaderHeight + types * (root.costTypeRowHeight + root.costFooterSpacing);
+        if (root.isViewingHistory()) {
+            // History mode replaces the three Today/7d/30d rows with one selected-period row.
+            h -= 2 * (root.costSummaryRowHeight + root.costFooterSpacing);
+            if (root.costHistoryProvenanceNote().length > 0)
+                h += root.costHistoryNoteHeight + root.costFooterSpacing;
+        } else {
+            if (Number(cost.burnRatePerDay || 0) > 0)
+                h += root.costBurnRowHeight + root.costFooterSpacing;
+            if (root.monthlyBudgetValue() > 0)
+                h += root.costBudgetPaceRowHeight + root.costFooterSpacing;
+            const types = root.costTypeRows(root.costTypePeriod()).length;
+            if (types > 0)
+                h += root.costTypeSeparatorHeight + root.costTypeHeaderHeight + types * (root.costTypeRowHeight + root.costFooterSpacing);
+        }
         const models = root.costModelBreakdown().length;
         if (models > 0)
             h += root.costModelSeparatorHeight + root.costModelHeaderHeight + models * (root.costModelRowHeight + root.costFooterSpacing);
@@ -1590,6 +1599,49 @@ Item {
         return date.toLocaleDateString(Qt.locale(), "MMMM yyyy");
     }
 
+    function costHistoryPeriodLabel() {
+        if (!root.isViewingHistory())
+            return "";
+        const match = root.activeHistoryMatch();
+        if (root.costGraphMode === "day")
+            return root.shortMonthDate(root.costHistoryDate) || root.costHistoryDate;
+        if (root.costGraphMode === "month")
+            return root.monthGraphNameWithYear(root.costHistoryDate) || root.monthGraphName() || root.costHistoryDate;
+        const startLabel = root.shortMonthDate(match ? match.periodStart : UIHelpers.stepPeriodDate(root.costHistoryDate, "day", -6));
+        const endLabel = root.shortMonthDate(match ? match.periodEnd : root.costHistoryDate);
+        if (startLabel.length > 0 && endLabel.length > 0)
+            return i18n("%1 – %2", startLabel, endLabel);
+        return startLabel || endLabel || root.costHistoryDate;
+    }
+
+    function costHistorySummaryValue() {
+        if (root.costHistoryLoading)
+            return i18n("Loading…");
+        if (root.costHistoryError.length > 0)
+            return i18n("Unavailable");
+        const match = root.activeHistoryMatch();
+        const totalTokens = match ? Number(match.totalTokens || 0) : root.costGraphTotal();
+        const totalCost = match ? Number(match.totalCost || 0) : 0;
+        return i18n("%1 · %2 tok", root.compactUsd(totalCost), Fmt.compactCount(totalTokens));
+    }
+
+    function costHistoryProvenanceNote() {
+        if (root.costHistoryLoading || root.costHistoryError.length > 0)
+            return "";
+        const match = root.activeHistoryMatch();
+        if (!match)
+            return "";
+        const archived = match.fromArchive === true;
+        const partial = match.partial === true;
+        if (archived && partial)
+            return i18n("Archived history · partial coverage");
+        if (archived)
+            return i18n("Archived history");
+        if (partial)
+            return i18n("Partial history coverage");
+        return "";
+    }
+
     function costGraphSubtitle() {
         if (root.isViewingHistory()) {
             if (root.costHistoryLoading)
@@ -1598,20 +1650,22 @@ Item {
                 return root.costHistoryError;
             const match = root.activeHistoryMatch();
             const totalTokens = match ? Number(match.totalTokens || 0) : root.costGraphTotal();
+            const totalCost = match ? Number(match.totalCost || 0) : 0;
             const total = Fmt.compactCount(totalTokens);
+            const costText = root.compactUsd(totalCost);
             if (root.costGraphMode === "day") {
                 const label = root.longMonthDate(root.costHistoryDate) || root.costHistoryDate;
-                return i18n("%1 · %2 tokens", label, total);
+                return i18n("%1 · %2 · %3 tok", label, costText, total);
             }
             if (root.costGraphMode === "month") {
                 const label = root.monthGraphNameWithYear(root.costHistoryDate) || root.monthGraphName();
                 if (root.isHistoryPartial())
-                    return i18n("%1 · %2 tokens · partial", label, total);
-                return i18n("%1 · %2 tokens", label, total);
+                    return i18n("%1 · %2 · %3 tok · partial", label, costText, total);
+                return i18n("%1 · %2 · %3 tok", label, costText, total);
             }
             const startLabel = root.shortMonthDate(match ? match.periodStart : UIHelpers.stepPeriodDate(root.costHistoryDate, "day", -6));
             const endLabel = root.shortMonthDate(match ? match.periodEnd : root.costHistoryDate);
-            return i18n("%1 – %2 · %3 tokens", startLabel, endLabel, total);
+            return i18n("%1 – %2 · %3 · %4 tok", startLabel, endLabel, costText, total);
         }
 
         const total = Fmt.compactCount(root.costGraphTotal());
@@ -2465,6 +2519,21 @@ Item {
         if (root.costGraphMode === "week" && Array.isArray(cost.modelBreakdown7d))
             return "week";
         return "month";
+    }
+
+    function costModelBreakdownHeader() {
+        if (root.isViewingHistory()) {
+            const label = root.costHistoryPeriodLabel();
+            return label.length > 0
+                ? i18n("TOP MODELS · %1", label.toLocaleUpperCase())
+                : i18n("TOP MODELS");
+        }
+        const period = root.costModelBreakdownPeriod();
+        if (period === "day")
+            return i18n("TOP MODELS · TODAY");
+        if (period === "week")
+            return i18n("TOP MODELS · 7 DAYS");
+        return i18n("TOP MODELS · 30 DAYS");
     }
 
     // Top per-model cost rows for costModelBreakdownPeriod() (from the backend's
