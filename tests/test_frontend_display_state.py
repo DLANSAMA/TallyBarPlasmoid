@@ -935,11 +935,11 @@ def test_settings_error_reopen_is_guarded_and_surfaces_in_degraded_strip_and_pop
 
     popout = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", popout)
-    detail = re.search(r"Text\s*\{\s*id:\s*configErrorDetail\b(.*?)\n            \}", popout, re.S)
-    assert detail, "configErrorDetail Text block not found"
+    detail = re.search(r"AccessibleAlertText\s*\{\s*id:\s*configErrorDetail\b(.*?)\n            \}", popout, re.S)
+    assert detail, "configErrorDetail AccessibleAlertText block not found"
     assert "textFormat: Text.PlainText" in detail.group(1)
     assert "text: root.configError" in detail.group(1)
-    assert "Accessible.role: Accessible.StaticText" in detail.group(1)
+    assert 'accessibleName: i18n("Save failed: %1", root.configError)' in detail.group(1)
     assert "PlainToolTip {" in popout and "HoverHandler {" in popout
 
 

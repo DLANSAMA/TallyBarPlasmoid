@@ -1619,7 +1619,7 @@ epsilon: 0.01
                 NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
             }
 
-            Text {
+            AccessibleAlertText {
                 id: copiedLabel
 
                 anchors.centerIn: parent
@@ -1628,6 +1628,7 @@ epsilon: 0.01
                 font.pixelSize: 11
                 font.weight: Font.Medium
                 text: i18n("Copied")
+                active: tokenCard.copiedVisible
             }
         }
 
