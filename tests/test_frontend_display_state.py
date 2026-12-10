@@ -128,7 +128,7 @@ def _python_relative_reset(value: str) -> str:
         def now(cls, tz=None):
             return cls.fromtimestamp(NOW.timestamp(), tz)
 
-    shim = types.SimpleNamespace(datetime=Fixed, timezone=dt.timezone, timedelta=dt.timedelta)
+    shim = types.SimpleNamespace(datetime=Fixed, timezone=dt.timezone, timedelta=dt.timedelta, UTC=dt.UTC)
     real = parsers.dt
     parsers.dt = shim
     try:

@@ -7,6 +7,7 @@
 import QtQuick
 import QtQuick.Layouts
 import org.kde.plasma.core as PlasmaCore
+import "components"
 import "lib/format.js" as Fmt
 
 PlasmaCore.PopupPlasmaWindow {
@@ -190,16 +191,15 @@ PlasmaCore.PopupPlasmaWindow {
                                     text: modelData.label
                                 }
 
-                                MouseArea {
+                                AccessibleTabButton {
                                     id: graphModeMouse
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: modelData.label
-                                    Accessible.description: i18n("Show %1 token usage", modelData.label)
 
                                     anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    hoverEnabled: true
-                                    onClicked: root.costGraphMode = modelData.mode
+                                    ringRadius: 7
+                                    selected: parent.selected
+                                    accessibleName: modelData.label
+                                    accessibleDescription: i18n("Show %1 token usage", modelData.label)
+                                    onActivated: root.costGraphMode = modelData.mode
                                 }
 
                                 Behavior on color {
@@ -734,15 +734,18 @@ epsilon: 0.01
 
                                         MouseArea {
                                             id: monthCellMouse
+                                            readonly property bool inMonthCell: Boolean(modelData && modelData.inMonth === true)
                                             anchors.fill: parent
-                                            hoverEnabled: true
-                                            activeFocusOnTab: Boolean(modelData && modelData.inMonth === true)
+                                            enabled: inMonthCell
+                                            hoverEnabled: inMonthCell
+                                            activeFocusOnTab: inMonthCell
                                             // Only the real month days are clickable; blank padding
-                                            // cells keep the arrow cursor.
-                                            cursorShape: (modelData && modelData.inMonth === true) ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                            // cells keep the arrow cursor and stay out of the a11y tree.
+                                            cursorShape: inMonthCell ? Qt.PointingHandCursor : Qt.ArrowCursor
                                             acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                            Accessible.role: Accessible.Button
-                                            Accessible.name: root.monthCellTooltipText(modelData).replace(/\n/g, ", ")
+                                            Accessible.ignored: !inMonthCell
+                                            Accessible.role: inMonthCell ? Accessible.Button : Accessible.NoRole
+                                            Accessible.name: inMonthCell ? root.monthCellTooltipText(modelData).replace(/\n/g, ", ") : ""
                                             function tipKey() {
                                                 return "m:" + String(modelData.date);
                                             }

@@ -237,7 +237,6 @@ def token_summary(
     source: str,
     today_cost: float = 0.0,
     month_cost: float = 0.0,
-    tier: str | None = None,
     breakdown: tuple[int, int, int] | None = None,
     daily: list[dict[str, Any]] | None = None,
     monthly: list[dict[str, Any]] | None = None,

@@ -2151,7 +2151,7 @@ def test_structured_notification_payloads_preserve_fallbacks(tmp_path, monkeypat
     assert status_notif["title"] == "Claude: sign-in needed"
     assert status_notif["body"] == "Session expired"
 
-    # 2. Weekly + usage threshold + budget projected notifications
+    # 2. Usage threshold (session + weekly) + budget + budget projected notifications
     day15 = _time.strptime("2026-06-15", "%Y-%m-%d")
     providers = {
         "claude": {
@@ -2168,11 +2168,7 @@ def test_structured_notification_payloads_preserve_fallbacks(tmp_path, monkeypat
     }
     notifs = backend.compute_notifications(providers, cfg, now=day15)
     by_kind = {n["kind"]: n for n in notifs}
-    assert set(by_kind) >= {"weekly-threshold", "usage-threshold", "budget-threshold", "budget-projected"}
-
-    weekly = by_kind["weekly-threshold"]
-    assert weekly["threshold"] == 80 and weekly["percent"] == 85.0
-    assert "weekly usage past 80%" in weekly["title"]
+    assert set(by_kind) == {"usage-threshold", "budget-threshold", "budget-projected"}
 
     usage_by_label = {n["label"]: n for n in notifs if n["kind"] == "usage-threshold"}
     assert usage_by_label["Session"]["threshold"] == 100
