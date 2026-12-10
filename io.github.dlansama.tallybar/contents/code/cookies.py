@@ -274,38 +274,63 @@ def _decrypt_chromium_value_with_keys(
     host_digest: bytes,
     encrypted: bytes,
     derived_keys: list[_DerivedChromiumKeys],
-) -> str | None:
+    preferred: tuple[int, str] | None = None,
+) -> tuple[str | None, tuple[int, str] | None]:
     if not encrypted:
-        return ""
+        return "", None
     if not (encrypted.startswith(b"v10") or encrypted.startswith(b"v11")):
-        return _decode_plaintext_with_digest(encrypted, host_digest)
+        return _decode_plaintext_with_digest(encrypted, host_digest), None
 
     body = encrypted[3:]
+    can_cbc = len(body) >= 16 and len(body) % 16 == 0
     can_gcm = len(body) > 12 + GCM_TAG_LEN
     if can_gcm:
         nonce = body[:12]
         ciphertext = body[12:-GCM_TAG_LEN]
         tag = body[-GCM_TAG_LEN:]
 
-    for keys in derived_keys:
+    def _try_mode(key_index: int, mode: str) -> str | None:
+        keys = derived_keys[key_index]
         try:
-            plaintext = decryptor.decrypt_aes_128_cbc(keys.key_128, LINUX_IV, body)
-            decoded = _decode_plaintext_with_digest(plaintext, host_digest)
-            if decoded is not None:
-                return decoded
+            if mode == "cbc":
+                if not can_cbc:
+                    return None
+                plaintext = decryptor.decrypt_aes_128_cbc(keys.key_128, LINUX_IV, body)
+            elif mode == "gcm_sha1":
+                if not can_gcm:
+                    return None
+                plaintext = decryptor.decrypt_aes_256_gcm(keys.key_256_sha1, nonce, ciphertext, tag)
+            elif mode == "gcm_sha256":
+                if not can_gcm:
+                    return None
+                plaintext = decryptor.decrypt_aes_256_gcm(keys.key_256_sha256, nonce, ciphertext, tag)
+            else:
+                return None
+            return _decode_plaintext_with_digest(plaintext, host_digest)
         except Exception:
-            pass
+            return None
 
-        if can_gcm:
-            for key_256 in (keys.key_256_sha1, keys.key_256_sha256):
-                try:
-                    plaintext = decryptor.decrypt_aes_256_gcm(key_256, nonce, ciphertext, tag)
-                    decoded = _decode_plaintext_with_digest(plaintext, host_digest)
-                    if decoded is not None:
-                        return decoded
-                except Exception:
-                    pass
-    return None
+    tried_preferred: tuple[int, str] | None = None
+    if preferred is not None:
+        pref_idx, pref_mode = preferred
+        if 0 <= pref_idx < len(derived_keys):
+            tried_preferred = preferred
+            decoded = _try_mode(pref_idx, pref_mode)
+            if decoded is not None:
+                return decoded, preferred
+
+    modes: tuple[str, ...] = (
+        (("cbc",) if can_cbc else ())
+        + (("gcm_sha1", "gcm_sha256") if can_gcm else ())
+    )
+    for idx in range(len(derived_keys)):
+        for mode in modes:
+            if tried_preferred is not None and idx == tried_preferred[0] and mode == tried_preferred[1]:
+                continue
+            decoded = _try_mode(idx, mode)
+            if decoded is not None:
+                return decoded, (idx, mode)
+    return None, None
 
 
 def decrypt_chromium_value(
@@ -450,6 +475,7 @@ def read_chromium_cookies(
             derived_keys: list[_DerivedChromiumKeys] | None = None
             evp_session: Any = None
             host_digests: dict[str, bytes] = {}
+            preferred_by_prefix: dict[bytes, tuple[int, str]] = {}
             with contextlib.ExitStack() as stack:
                 for row in rows:
                     if not where_sql:
@@ -476,9 +502,16 @@ def read_chromium_cookies(
                                 derived_keys = _derive_chromium_keys(store.family, passwords)
                             if evp_session is None:
                                 evp_session = stack.enter_context(crypto.session())
-                            decrypted = _decrypt_chromium_value_with_keys(
-                                evp_session, host_digest, encrypted, derived_keys
+                            prefix = encrypted[:3]
+                            decrypted, winning_hint = _decrypt_chromium_value_with_keys(
+                                evp_session,
+                                host_digest,
+                                encrypted,
+                                derived_keys,
+                                preferred=preferred_by_prefix.get(prefix),
                             )
+                            if winning_hint is not None:
+                                preferred_by_prefix[prefix] = winning_hint
                         else:
                             decrypted = decrypt_chromium_value(crypto, host, encrypted, store.family, passwords)
                         if decrypted is None:
