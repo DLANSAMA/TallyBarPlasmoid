@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import "components"
 import "lib/format.js" as Fmt
 import "lib/ui_helpers.js" as UIHelpers
 
@@ -248,11 +249,19 @@ Item {
         return "";
     }
 
-    Accessible.role: Accessible.Button
-    Accessible.name: i18n("%1 usage monitor", providerData().label)
-    Accessible.description: root.statusBad
-        ? i18n("%1 — %2", providerData().label, root.statusText())
-        : providerData().label + " " + usageSummary() + (root.readingStale ? i18n(" (cached)") : "")
+    function panelModeLabel() {
+        switch (root.panelMode) {
+        case "reset":
+            return i18n("Reset");
+        case "cost":
+            return i18n("Cost");
+        case "pace":
+            return i18n("Pace");
+        default:
+            return i18n("Bars");
+        }
+    }
+
     // In text mode the icon sizes to the value (e.g. "$1.2k" / "3d 18h"); in percent
     // mode it keeps the original compact bar-glyph width.
     Layout.minimumWidth: root.textMode ? (panelLabel.implicitWidth + 8) : (vertical ? 24 : 32)
@@ -407,26 +416,47 @@ Item {
         anchors.rightMargin: 1
     }
 
-    MouseArea {
+    ActivateArea {
+        id: compactArea
+
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+        stepWithArrows: false
+        focusOnPress: false
+        keyboardOnlyRing: true
+
+        Accessible.role: Accessible.Button
+        Accessible.name: i18n("%1 usage monitor", root.providerData().label)
+        Accessible.description: root.statusBad
+            ? i18n("%1 — %2, display mode: %3", root.providerData().label, root.statusText(), root.panelModeLabel())
+            : i18n("%1 %2, display mode: %3", root.providerData().label, root.usageSummary() + (root.readingStale ? i18n(" (cached)") : ""), root.panelModeLabel())
+
         onEntered: () => {
             root.hovered = true;
         }
         onExited: () => {
             root.hovered = false;
         }
-        onPressed: (mouse) => {
-            mouse.accepted = true;
-        }
+        onActivated: root.toggleRequested()
         onClicked: (mouse) => {
-            // Middle-click cycles the panel display mode; left-click keeps expand/collapse.
+            // Middle-click cycles the panel display mode; left-click is handled via onActivated.
             if (mouse.button === Qt.MiddleButton)
                 root.cycleModeRequested(1);
-            else
-                root.toggleRequested();
+        }
+        Keys.onPressed: (event) => {
+            // Cycle display mode with Up/Down in horizontal panels and PageUp/PageDown in any
+            // panel; leave Left/Right (and Up/Down in vertical panels) unconsumed for Plasma.
+            if (event.key === Qt.Key_PageUp || (!root.vertical && event.key === Qt.Key_Up)) {
+                event.accepted = true;
+                if (!event.isAutoRepeat)
+                    root.cycleModeRequested(1);
+            } else if (event.key === Qt.Key_PageDown || (!root.vertical && event.key === Qt.Key_Down)) {
+                event.accepted = true;
+                if (!event.isAutoRepeat)
+                    root.cycleModeRequested(-1);
+            }
         }
         onWheel: (wheel) => {
             root.wheelAccumulator += wheel.angleDelta.y;
