@@ -2199,7 +2199,7 @@ def _fixture_gemini(tmp_path):
 # (version, fingerprint of the parser's output on the fixture above)
 _PARSE_PINS = {
     "claude": (7, "7a27587609cb9edd"),
-    "codex": (3, "c78d70d4941f28c1"),
+    "codex": (4, "817c53347d7add9d"),
     "grok": (3, "610763b0f302ac40"),
     "gemini": (4, "08a92be3066fcd9c"),
 }

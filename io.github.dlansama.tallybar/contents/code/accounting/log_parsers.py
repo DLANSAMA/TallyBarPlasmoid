@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import time
+import urllib.parse
 import zlib
 from pathlib import Path
 from typing import Any
@@ -46,7 +47,7 @@ _CACHE_SCHEMA_VERSION = 1          # bump to invalidate ALL parse caches at once
 # A cached record is only valid for the output shape that wrote it, so a shape change
 # bumps its version. → tests/test_accounting.py::test_parse_cache_versions_track_output_shape
 _CLAUDE_PARSE_VERSION = 7
-_CODEX_PARSE_VERSION = 3
+_CODEX_PARSE_VERSION = 4
 _GROK_PARSE_VERSION = 3
 _GEMINI_PARSE_VERSION = 4
 # The shape of a Claude file's folded state (_claude_state) in the Claude store; bump it
@@ -175,12 +176,16 @@ def _tail_parse(path: Path, prev: dict[str, Any], parser, size: int,
 
 def _cached_log_records(root: Path, pattern: str, cache_path: Path | None,
                         parser, parse_version: int, walker=None,
-                        deadline: float | None = None) -> list[dict[str, Any]]:
+                        deadline: float | None = None,
+                        with_paths: bool = False) -> list[Any]:
     """Every record under ``root``, re-parsing only files whose bytes changed since the
     cached parse. Each changed file is parsed whole: these parsers carry per-line state
     (Codex's current model, Grok's model per session), so resuming mid-file would
     mis-attribute models. The Claude logs, whose parser is stateless, go through
     _cached_claude_states instead.
+
+    When ``with_paths=True``, returns ``[(path, records), ...]`` per file so callers
+    can derive path-based attribution without changing cached record shapes.
 
     A walk cut by ``deadline`` CHECKPOINTS what it parsed and raises LogScanIncomplete. It
     stops ``_CHECKPOINT_MARGIN_SECONDS`` early so the save lands before the backend exits.
@@ -191,7 +196,7 @@ def _cached_log_records(root: Path, pattern: str, cache_path: Path | None,
     safe, hence the raise."""
     old_files = _load_parse_cache(cache_path, parse_version) if cache_path is not None else {}
     new_files: dict[str, dict[str, Any]] = {}
-    records: list[dict[str, Any]] = []
+    records: list[Any] = []
     changed = False
     complete = True
     stop_at = None if deadline is None else deadline - _CHECKPOINT_MARGIN_SECONDS
@@ -217,7 +222,10 @@ def _cached_log_records(root: Path, pattern: str, cache_path: Path | None,
             recs = parsed
             changed = True
         new_files[key] = {"mtime": st.st_mtime_ns, "size": st.st_size, "records": recs}
-        records.extend(recs)
+        if with_paths:
+            records.append((path, recs))
+        else:
+            records.extend(recs)
     if cache_path is not None and complete and (changed or len(new_files) != len(old_files)):
         _save_parse_cache(cache_path, parse_version, new_files)
     elif cache_path is not None and not complete and changed:
@@ -227,6 +235,63 @@ def _cached_log_records(root: Path, pattern: str, cache_path: Path | None,
     if not complete:
         raise LogScanIncomplete(f"log scan of {root.name or root} ran out of time; progress saved")
     return records
+
+
+_HEX_HASH_RE = re.compile(r"^[0-9a-fA-F]{16,}$")
+
+
+def _project_display_name(raw_path: str) -> str:
+    """Short readable leaf directory name for a project path or hash."""
+    cleaned = str(raw_path or "").strip().rstrip("/\\")
+    if not cleaned:
+        return ""
+    leaf = Path(cleaned).name or cleaned
+    if _HEX_HASH_RE.match(leaf):
+        return leaf[:12]
+    return leaf
+
+
+def _claude_path_attribution(path: Path, roots: tuple[Path, ...]) -> tuple[str, str, str]:
+    """Derive ``(project_name, project_path, session_id)`` from a Claude transcript path
+    using the same two-part relative path convention as ``_ClaudeLogStore._shard_of``."""
+    parts = path.parts
+    for root in roots:
+        try:
+            parts = path.relative_to(root).parts
+            break
+        except ValueError:
+            continue
+    if len(parts) >= 2:
+        slug = parts[0]
+        session_id = parts[1].removesuffix(".jsonl")
+    elif len(parts) == 1:
+        slug = ""
+        session_id = parts[0].removesuffix(".jsonl")
+    else:
+        slug = ""
+        session_id = ""
+    if slug.startswith("-") and len(slug) > 1:
+        project_path = "/" + slug[1:].replace("-", "/")
+    else:
+        project_path = slug
+    project_name = _project_display_name(project_path)
+    return project_name, project_path, session_id
+
+
+def _gemini_path_attribution(path: Path, root: Path) -> tuple[str, str, str]:
+    """Derive ``(project_name, project_path, session_id)`` from a Gemini session file path."""
+    session_id = path.stem.removeprefix("session-") or path.stem
+    try:
+        rel_parts = path.relative_to(root).parts
+    except ValueError:
+        rel_parts = path.parts
+    project_hash = ""
+    if len(rel_parts) >= 3 and rel_parts[0] == "tmp":
+        project_hash = rel_parts[1]
+    elif len(rel_parts) >= 2 and rel_parts[0] not in ("tmp", "chats"):
+        project_hash = rel_parts[0]
+    project_name = _project_display_name(project_hash)
+    return project_name, project_hash, session_id
 
 
 # --- Claude: per-file folded state, hot/cold store ------------------------------------
@@ -1049,8 +1114,23 @@ def _parse_codex_file(path: Path) -> list[dict[str, Any]] | None:
     out: list[dict[str, Any]] = []
     with handle:
         current_model: str | None = None
+        session_cwd: str | None = None
+        session_id: str | None = None
         prev_total: dict[str, Any] | None = None
         for line in handle:
+            if '"session_meta"' in line:
+                try:
+                    smeta = json.loads(line)
+                except json.JSONDecodeError:
+                    smeta = None
+                if isinstance(smeta, dict) and smeta.get("type") == "session_meta":
+                    spayload = as_dict(smeta.get("payload"), smeta)
+                    cwd = spayload.get("cwd")
+                    if isinstance(cwd, str) and cwd.strip():
+                        session_cwd = cwd.strip()
+                    sid = spayload.get("id")
+                    if isinstance(sid, str) and sid.strip():
+                        session_id = sid.strip()
             if '"model"' in line:
                 try:
                     meta = json.loads(line)
@@ -1084,7 +1164,15 @@ def _parse_codex_file(path: Path) -> list[dict[str, Any]] | None:
                 prev_total = total
             if usage_token_total(usage) <= 0:
                 continue
-            out.append({"t": record.get("timestamp"), "m": current_model, "u": slim_usage(usage)})
+            rec: dict[str, Any] = {
+                "t": record.get("timestamp"),
+                "m": current_model,
+                "u": slim_usage(usage),
+                "s": session_id or path.stem,
+            }
+            if session_cwd:
+                rec["p"] = session_cwd
+            out.append(rec)
     return out
 
 
@@ -1288,9 +1376,61 @@ class _SummaryAccumulator:
         self.split_week = empty_type_split()
         self.split_month = empty_type_split()
         self.model_costs: dict[str, dict[str, Any]] = {}
+        self.project_costs: dict[str, dict[str, Any]] = {}
+        self.project_costs_7d: dict[str, dict[str, Any]] = {}
+        self.project_costs_1d: dict[str, dict[str, Any]] = {}
+        self.session_costs: dict[str, dict[str, Any]] = {}
+        self.session_costs_7d: dict[str, dict[str, Any]] = {}
+        self.session_costs_1d: dict[str, dict[str, Any]] = {}
         self.daily = empty_weekly_token_buckets(self.current)
         self.monthly_buckets = empty_monthly_token_buckets(self.current)
         self.hourly = empty_hourly_token_buckets(self.current)
+
+    @staticmethod
+    def _add_project(
+        target: dict[str, dict[str, Any]],
+        project: str,
+        project_path: str,
+        tokens: int,
+        cost: float,
+    ) -> None:
+        if not project:
+            return
+        key = project_path or project
+        slot = target.get(key)
+        if slot is None:
+            target[key] = {"project": project, "path": project_path or project, "cost": 0.0 + cost, "tokens": tokens}
+        else:
+            slot["cost"] += cost
+            slot["tokens"] += tokens
+
+    @staticmethod
+    def _add_session(
+        target: dict[str, dict[str, Any]],
+        session: str,
+        project: str,
+        project_path: str,
+        tokens: int,
+        cost: float,
+    ) -> None:
+        if not session:
+            return
+        slot = target.get(session)
+        if slot is None:
+            target[session] = {
+                "session": session,
+                "project": project,
+                "path": project_path,
+                "cost": 0.0 + cost,
+                "tokens": tokens,
+            }
+        else:
+            slot["cost"] += cost
+            slot["tokens"] += tokens
+            if not slot["project"] and project:
+                slot["project"] = project
+            if not slot["path"] and project_path:
+                slot["path"] = project_path
 
     def add_hourly(self, hour: int, split: UsageSplit, model: str) -> None:
         bucket_add(self.hourly[hour], split.tokens, split.cost, model)
@@ -1305,6 +1445,9 @@ class _SummaryAccumulator:
         in_30d: bool,
         is_today: bool,
         include_hourly: bool = True,
+        project: str = "",
+        project_path: str = "",
+        session: str = "",
     ) -> None:
         tokens, cost = split.tokens, split.cost
         if in_30d:
@@ -1314,15 +1457,21 @@ class _SummaryAccumulator:
             slot = self.model_costs.setdefault(str(model), {"cost": 0.0, "tokens": 0})
             slot["cost"] += cost
             slot["tokens"] += tokens
+            self._add_project(self.project_costs, project, project_path, tokens, cost)
+            self._add_session(self.session_costs, session, project, project_path, tokens, cost)
         if day_key in self.daily:
             bucket_add(self.daily[day_key], tokens, cost, model)
             type_split_add(self.split_week, split)
+            self._add_project(self.project_costs_7d, project, project_path, tokens, cost)
+            self._add_session(self.session_costs_7d, session, project, project_path, tokens, cost)
         if day_key in self.monthly_buckets and self.monthly_buckets[day_key].get("inMonth"):
             bucket_add(self.monthly_buckets[day_key], tokens, cost, model)
         if is_today:
             self.today_tokens += tokens
             self.today_cost += cost
             type_split_add(self.split_today, split)
+            self._add_project(self.project_costs_1d, project, project_path, tokens, cost)
+            self._add_session(self.session_costs_1d, session, project, project_path, tokens, cost)
             if include_hourly:
                 bucket_add(self.hourly[hour], tokens, cost, model)
 
@@ -1384,6 +1533,12 @@ class _SummaryAccumulator:
             model_costs=self.model_costs,
             model_costs_7d=buckets_model_costs(self.daily),
             model_costs_1d=self.daily.get(self.today.isoformat(), {}).get("models"),
+            project_costs=self.project_costs,
+            project_costs_7d=self.project_costs_7d,
+            project_costs_1d=self.project_costs_1d,
+            session_costs=self.session_costs,
+            session_costs_7d=self.session_costs_7d,
+            session_costs_1d=self.session_costs_1d,
             estimated_output_tokens=estimated_output_tokens,
         )
         return _with_unpriced(summary, self.model_costs if unpriced_models is None else unpriced_models)
@@ -1413,6 +1568,7 @@ def local_claude_token_summary(
     visible_chars: dict[str, dict[str, int]] = {}
     estimated_output = 0
 
+    all_roots = (root, *extra_roots)
     for path, off, state in _cached_claude_states(root, cache_path, deadline=deadline,
                                                     extra_roots=extra_roots,
                                                     window_start=acc.window_start):
@@ -1420,6 +1576,7 @@ def local_claude_token_summary(
             continue
         if state["lo"] < acc.window_start:
             state = _claude_state_in_window(path, off, state, acc.window_start)
+        project_name, project_path, session_id = _claude_path_attribution(path, all_roots)
         for request_key, (t, model, usage, _lo, hi, final, visible) in state["g"].items():
             if hi < acc.window_start:
                 continue
@@ -1430,10 +1587,10 @@ def local_claude_token_summary(
             out = _out_tokens(usage)
             prev = best.get(request_key)
             if prev is None or out > prev[3]:
-                best[request_key] = [usage, model or default_model, t, out]
+                best[request_key] = [usage, model or default_model, t, out, project_name, project_path, session_id]
         for t, model, usage in state["k"]:
             if t >= acc.window_start:
-                keyless.append([usage, model or default_model, t, _out_tokens(usage)])
+                keyless.append([usage, model or default_model, t, _out_tokens(usage), project_name, project_path, session_id])
 
     # A subagent request with no final-usage line bills max(logged output, visible
     # characters // 4): a lower bound, since thinking tokens are not visible. Main-session
@@ -1453,7 +1610,7 @@ def local_claude_token_summary(
     # Local day and hour per epoch MINUTE: every zone's offset is a whole number of
     # minutes, so all seconds of a minute share them.
     local_slots: dict[int, tuple[str, int, bool]] = {}
-    for usage, model, t, _out in (*best.values(), *keyless):
+    for usage, model, t, _out, project_name, project_path, session_id in (*best.values(), *keyless):
         slot = local_slots.get(t // 60)
         if slot is None:
             local = dt.datetime.fromtimestamp(t // 60 * 60)
@@ -1469,7 +1626,17 @@ def local_claude_token_summary(
         in_30d = t >= acc.month_window_start
         for part_usage, part_model in parts:
             split = usage_split(part_usage, part_model, day_key)
-            acc.add_split(split, part_model, day_key, hour, in_30d=in_30d, is_today=is_today)
+            acc.add_split(
+                split,
+                part_model,
+                day_key,
+                hour,
+                in_30d=in_30d,
+                is_today=is_today,
+                project=project_name,
+                project_path=project_path,
+                session=session_id,
+            )
 
     return acc.build("local-claude-logs", estimated_output_tokens=estimated_output)
 
@@ -1498,6 +1665,9 @@ def local_codex_token_summary(
         split = usage_split(record["u"], model, day_key)
         if split.tokens <= 0:
             continue
+        project_path = str(record.get("p") or "")
+        project_name = _project_display_name(project_path)
+        session_id = str(record.get("s") or "")
         acc.add_split(
             split,
             model,
@@ -1505,20 +1675,25 @@ def local_codex_token_summary(
             timestamp.hour,
             in_30d=timestamp >= acc.thirty_days_ago,
             is_today=timestamp.date() == acc.today,
+            project=project_name,
+            project_path=project_path,
+            session=session_id,
         )
 
     return acc.build("local-codex-logs")
 
 
-def _load_grok_session_models(sessions_dir: Path | None = None) -> dict[str, str]:
+def _load_grok_session_meta(sessions_dir: Path | None = None) -> tuple[dict[str, str], dict[str, str]]:
+    """Return ``(models_by_sid, projects_by_sid)`` from ``~/.grok/sessions/<urlenc-cwd>/<sid>/summary.json``."""
     root = sessions_dir or (Path.home() / ".grok" / "sessions")
     if not root.is_dir():
-        return {}
-    out: dict[str, str] = {}
+        return {}, {}
+    models: dict[str, str] = {}
+    projects: dict[str, str] = {}
     try:
         paths = root.rglob("summary.json")
     except OSError:
-        return {}
+        return {}, {}
     for path in paths:
         try:
             with path.open("r", encoding="utf-8") as handle:
@@ -1527,16 +1702,26 @@ def _load_grok_session_models(sessions_dir: Path | None = None) -> dict[str, str
             continue
         if not isinstance(data, dict):
             continue
-        model = data.get("current_model_id")
-        if not isinstance(model, str) or not model.strip():
-            continue
         info = as_dict(data.get("info"))
         sid = info.get("id") if isinstance(info, dict) else None
         if not isinstance(sid, str) or not sid:
             sid = path.parent.name
-        if isinstance(sid, str) and sid:
-            out[sid] = model.strip()
-    return out
+        if not isinstance(sid, str) or not sid:
+            continue
+        proj_dir = path.parent.parent
+        if proj_dir != root:
+            decoded = urllib.parse.unquote(proj_dir.name).strip()
+            if decoded:
+                projects[sid] = decoded
+        model = data.get("current_model_id")
+        if isinstance(model, str) and model.strip():
+            models[sid] = model.strip()
+    return models, projects
+
+
+def _load_grok_session_models(sessions_dir: Path | None = None) -> dict[str, str]:
+    models, _projects = _load_grok_session_meta(sessions_dir)
+    return models
 
 
 def local_grok_token_summary(
@@ -1567,9 +1752,9 @@ def local_grok_token_summary(
         sessions_root = sibling if sibling.is_dir() else Path.home() / ".grok" / "sessions"
     else:
         sessions_root = Path.home() / ".grok" / "sessions"
-    session_models = _load_grok_session_models(sessions_root)
+    session_models, session_projects = _load_grok_session_meta(sessions_root)
 
-    rows: list[tuple[dt.datetime, str, Any, str, str]] = []
+    rows: list[tuple[dt.datetime, str, Any, str, str, str, str, str]] = []
     live_week: dict[str, list[Any]] = {}
     for record in _cached_log_records(root, "unified.jsonl*", cache_path,
                                        _parse_grok_file, _GROK_PARSE_VERSION,
@@ -1582,10 +1767,12 @@ def local_grok_token_summary(
             if request_key in seen:
                 continue
             seen.add(request_key)
+        sid = request_key.split(":", 1)[0] if request_key else ""
         raw_model = record.get("m")
-        if not raw_model and request_key:
-            sid = request_key.split(":", 1)[0]
+        if not raw_model and sid:
             raw_model = session_models.get(sid)
+        project_path = session_projects.get(sid, "") if sid else ""
+        project_name = _project_display_name(project_path)
         display_model = _display_grok_model(raw_model)
         day_key = timestamp.date().isoformat()
         pricing_model = _grok_cli_pricing_model(raw_model or display_model)
@@ -1593,7 +1780,7 @@ def local_grok_token_summary(
         if split.tokens <= 0:
             continue
         tokens, cost = split.tokens, split.cost
-        rows.append((timestamp, day_key, split, display_model, pricing_model))
+        rows.append((timestamp, day_key, split, display_model, pricing_model, project_name, project_path, sid))
         lrec = live_days.get(day_key)
         if lrec is None:
             lrec = {"tokens": 0, "cost": 0.0, "in": 0, "out": 0,
@@ -1640,7 +1827,7 @@ def local_grok_token_summary(
             archived = {}
     archive_wins = {day for day in archived if day in live_days}
 
-    for timestamp, day_key, split, display_model, pricing_model in rows:
+    for timestamp, day_key, split, display_model, pricing_model, project_name, project_path, sid in rows:
         is_today = timestamp.date() == acc.today
         if is_today:
             acc.add_hourly(timestamp.hour, split, display_model)
@@ -1657,6 +1844,9 @@ def local_grok_token_summary(
             in_30d=in_30d,
             is_today=is_today,
             include_hourly=False,
+            project=project_name,
+            project_path=project_path,
+            session=sid,
         )
 
     try:
@@ -1859,32 +2049,38 @@ def local_gemini_token_summary(
     acc = _SummaryAccumulator(now)
 
     seen_ids: set[str] = set()
-    for record in _cached_log_records(root, "session-*.json", cache_path,
-                                       _parse_gemini_file, _GEMINI_PARSE_VERSION,
-                                       walker=_gemini_session_files, deadline=deadline):
-        timestamp = parse_timestamp(record.get("t") or "")
-        if timestamp is None or timestamp < acc.history_start:
-            continue
-        msg_id = record.get("r")
-        if msg_id:
-            if msg_id in seen_ids:
+    for path, recs in _cached_log_records(root, "session-*.json", cache_path,
+                                          _parse_gemini_file, _GEMINI_PARSE_VERSION,
+                                          walker=_gemini_session_files, deadline=deadline,
+                                          with_paths=True):
+        project_name, project_path, session_id = _gemini_path_attribution(path, root)
+        for record in recs:
+            timestamp = parse_timestamp(record.get("t") or "")
+            if timestamp is None or timestamp < acc.history_start:
                 continue
-            seen_ids.add(msg_id)
-        tokens_data = record.get("u")
-        if not isinstance(tokens_data, dict):
-            continue
-        model = record.get("m") or DEFAULT_MODEL_FOR_PROVIDER["gemini"]
-        day_key = timestamp.date().isoformat()
-        split = usage_split(tokens_data, model, day_key)
-        if split.tokens <= 0:
-            continue
-        acc.add_split(
-            split,
-            model,
-            day_key,
-            timestamp.hour,
-            in_30d=timestamp >= acc.thirty_days_ago,
-            is_today=timestamp.date() == acc.today,
-        )
+            msg_id = record.get("r")
+            if msg_id:
+                if msg_id in seen_ids:
+                    continue
+                seen_ids.add(msg_id)
+            tokens_data = record.get("u")
+            if not isinstance(tokens_data, dict):
+                continue
+            model = record.get("m") or DEFAULT_MODEL_FOR_PROVIDER["gemini"]
+            day_key = timestamp.date().isoformat()
+            split = usage_split(tokens_data, model, day_key)
+            if split.tokens <= 0:
+                continue
+            acc.add_split(
+                split,
+                model,
+                day_key,
+                timestamp.hour,
+                in_30d=timestamp >= acc.thirty_days_ago,
+                is_today=timestamp.date() == acc.today,
+                project=project_name,
+                project_path=project_path,
+                session=session_id,
+            )
 
     return acc.build("local-gemini-logs")

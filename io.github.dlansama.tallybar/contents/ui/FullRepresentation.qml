@@ -75,6 +75,7 @@ Item {
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
     property string costGraphMode: "week"
+    property string costBreakdownTab: "models"
     property string costHistoryDate: ""
     property bool costHistoryLoading: false
     property string costHistoryError: ""
@@ -2474,8 +2475,10 @@ Item {
 
     // Top per-model cost rows for costModelBreakdownPeriod() (from the backend's
     // modelBreakdown1d / modelBreakdown7d / modelBreakdown, already top-6 by $), capped to
-    // a handful for the popout.
-    function costModelBreakdown(limit) {
+    // a handful for the popout. When the user switches the breakdown header to Projects or
+    // Sessions (and data exists for that tab), returns the active tab's rows so both the
+    // single 4-row Repeater and drawerHeightFor() stay deterministically synchronized.
+    function costModelOnlyBreakdown(limit) {
         if (root.isViewingHistory()) {
             const match = root.activeHistoryMatch();
             const rows = (match && match.models) ? match.models : [];
@@ -2486,6 +2489,94 @@ Item {
         const rows = period === "day" ? cost.modelBreakdown1d
             : (period === "week" ? cost.modelBreakdown7d : cost.modelBreakdown);
         return (Array.isArray(rows) ? rows : []).slice(0, limit || 4);
+    }
+
+    function costProjectBreakdownPeriod() {
+        const cost = root.costSummary() || ({});
+        if (root.costGraphMode === "day" && Array.isArray(cost.projectBreakdown1d))
+            return "day";
+        if (root.costGraphMode === "week" && Array.isArray(cost.projectBreakdown7d))
+            return "week";
+        return "month";
+    }
+
+    function costProjectBreakdown(limit) {
+        if (root.isViewingHistory())
+            return [];
+        const cost = root.costSummary() || ({});
+        const period = root.costProjectBreakdownPeriod();
+        const rows = period === "day" ? cost.projectBreakdown1d
+            : (period === "week" ? cost.projectBreakdown7d : cost.projectBreakdown);
+        return (Array.isArray(rows) ? rows : []).slice(0, limit || 4);
+    }
+
+    function costSessionBreakdownPeriod() {
+        const cost = root.costSummary() || ({});
+        if (root.costGraphMode === "day" && Array.isArray(cost.sessionBreakdown1d))
+            return "day";
+        if (root.costGraphMode === "week" && Array.isArray(cost.sessionBreakdown7d))
+            return "week";
+        return "month";
+    }
+
+    function costSessionBreakdown(limit) {
+        if (root.isViewingHistory())
+            return [];
+        const cost = root.costSummary() || ({});
+        const period = root.costSessionBreakdownPeriod();
+        const rows = period === "day" ? cost.sessionBreakdown1d
+            : (period === "week" ? cost.sessionBreakdown7d : cost.sessionBreakdown);
+        return (Array.isArray(rows) ? rows : []).slice(0, limit || 4);
+    }
+
+    function effectiveCostBreakdownTab() {
+        if (root.costBreakdownTab === "projects" && root.costProjectBreakdown(1).length > 0)
+            return "projects";
+        if (root.costBreakdownTab === "sessions" && root.costSessionBreakdown(1).length > 0)
+            return "sessions";
+        return "models";
+    }
+
+    function costModelBreakdown(limit) {
+        const tab = root.effectiveCostBreakdownTab();
+        if (tab === "projects")
+            return root.costProjectBreakdown(limit);
+        if (tab === "sessions")
+            return root.costSessionBreakdown(limit);
+        return root.costModelOnlyBreakdown(limit);
+    }
+
+    function shortSessionLabel(sid) {
+        const s = String(sid || "").trim();
+        if (s.length <= 12)
+            return s;
+        return s.slice(0, 8);
+    }
+
+    function costBreakdownRowLabel(row) {
+        const tab = root.effectiveCostBreakdownTab();
+        if (tab === "projects")
+            return String(row && row.project || "");
+        if (tab === "sessions") {
+            const proj = String(row && row.project || "").trim();
+            const shortSid = root.shortSessionLabel(row && row.session);
+            return proj.length > 0 ? (proj + " · " + shortSid) : shortSid;
+        }
+        return root.prettyModelName(row && row.model);
+    }
+
+    function costBreakdownRowTooltip(row) {
+        const tab = root.effectiveCostBreakdownTab();
+        if (tab === "projects") {
+            const p = String(row && row.path || "").trim();
+            return p.length > 0 ? p : String(row && row.project || "");
+        }
+        if (tab === "sessions") {
+            const proj = String(row && (row.path || row.project) || "").trim();
+            const sid = String(row && row.session || "").trim();
+            return proj.length > 0 ? (proj + "\n" + sid) : sid;
+        }
+        return "";
     }
 
     // Prettify a pricing-catalog key for display: "claude-opus-4-7" -> "Claude Opus 4.7",

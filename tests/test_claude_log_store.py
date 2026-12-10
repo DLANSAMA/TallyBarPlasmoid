@@ -56,13 +56,15 @@ def _reference_summary(root: Path, now: dt.datetime):
         return int(v) if isinstance(v, (int, float)) and v > 0 else 0
 
     for path in root.rglob("*.jsonl"):
+        project_name, project_path, session_id = lp._claude_path_attribution(path, (root,))
         for record in lp._parse_claude_file(path) or []:
             timestamp = parse_timestamp(record["t"])
             if timestamp is None or timestamp < history_start:
                 continue
             usage = record["u"]
             entry = {"usage": usage, "model": record["m"] or DEFAULT_MODEL_FOR_PROVIDER["claude"],
-                     "timestamp": timestamp, "out": out_tokens(usage)}
+                     "timestamp": timestamp, "out": out_tokens(usage),
+                     "project": project_name, "project_path": project_path, "session": session_id}
             key = record["r"]
             if not key:
                 keyless.append(entry)
@@ -85,11 +87,14 @@ def _reference_summary(root: Path, now: dt.datetime):
             estimated_output += estimate - entry["out"]
         entry["usage"] = {**entry["usage"], "output_tokens": estimate}
         entry["out"] = estimate
+    project_costs, project_costs_7d, project_costs_1d = {}, {}, {}
+    session_costs, session_costs_7d, session_costs_1d = {}, {}, {}
     for entry in (*best.values(), *keyless):
         model, timestamp = entry["model"], entry["timestamp"]
         split = usage_split(entry["usage"], model)
         tokens, cost = split.tokens, split.cost
         day_key = timestamp.date().isoformat()
+        proj, ppath, sid = entry["project"], entry["project_path"], entry["session"]
         if timestamp >= thirty_days_ago:
             month_tokens += tokens
             month_cost += cost
@@ -97,9 +102,13 @@ def _reference_summary(root: Path, now: dt.datetime):
             slot = model_costs.setdefault(str(model), {"cost": 0.0, "tokens": 0})
             slot["cost"] += cost
             slot["tokens"] += tokens
+            lp._SummaryAccumulator._add_project(project_costs, proj, ppath, tokens, cost)
+            lp._SummaryAccumulator._add_session(session_costs, sid, proj, ppath, tokens, cost)
         if day_key in daily:
             bucket_add(daily[day_key], tokens, cost, model)
             type_split_add(split_week, split)
+            lp._SummaryAccumulator._add_project(project_costs_7d, proj, ppath, tokens, cost)
+            lp._SummaryAccumulator._add_session(session_costs_7d, sid, proj, ppath, tokens, cost)
         if day_key in monthly_buckets and monthly_buckets[day_key].get("inMonth"):
             bucket_add(monthly_buckets[day_key], tokens, cost, model)
         if timestamp.date() == today:
@@ -107,6 +116,8 @@ def _reference_summary(root: Path, now: dt.datetime):
             today_cost += cost
             type_split_add(split_today, split)
             bucket_add(hourly[timestamp.hour], tokens, cost, model)
+            lp._SummaryAccumulator._add_project(project_costs_1d, proj, ppath, tokens, cost)
+            lp._SummaryAccumulator._add_session(session_costs_1d, sid, proj, ppath, tokens, cost)
     return token_summary(today_tokens, month_tokens, "local-claude-logs", today_cost, month_cost,
                          now=current,
                          type_split={"today": split_today, "7d": split_week, "30d": split_month},
@@ -114,6 +125,9 @@ def _reference_summary(root: Path, now: dt.datetime):
                          hourly=hourly_token_usage(hourly), model_costs=model_costs,
                          model_costs_7d=buckets_model_costs(daily),
                          model_costs_1d=daily.get(today.isoformat(), {}).get("models"),
+                         project_costs=project_costs, project_costs_7d=project_costs_7d,
+                         project_costs_1d=project_costs_1d, session_costs=session_costs,
+                         session_costs_7d=session_costs_7d, session_costs_1d=session_costs_1d,
                          estimated_output_tokens=estimated_output)
 
 
