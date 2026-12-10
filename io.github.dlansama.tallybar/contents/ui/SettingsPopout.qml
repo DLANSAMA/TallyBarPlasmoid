@@ -82,6 +82,7 @@ PlasmaCore.PopupPlasmaWindow {
     property bool keyNavigating: false
     property string pendingReorderFocusKey: ""
     property int pendingReorderFocusDelta: 0
+    property bool pendingScrollToBrowserProfiles: false
 
     Connections {
         target: root
@@ -97,6 +98,16 @@ PlasmaCore.PopupPlasmaWindow {
                 settingsPopout.pendingReorderFocusDelta = 0;
             }
         }
+
+        function onSettingsTargetSectionChanged() {
+            if (settingsPopout.visible && root.settingsTargetSection === "browserProfiles") {
+                root.settingsTargetSection = "";
+                if (root.cookieSourceProviderKeys.indexOf(root.selectedProvider) >= 0)
+                    settingsPopout.profileProvider = root.selectedProvider;
+                settingsPopout.pendingScrollToBrowserProfiles = true;
+                Qt.callLater(settingsPopout.focusBrowserProfiles);
+            }
+        }
     }
 
     onActiveChanged: {
@@ -110,12 +121,23 @@ PlasmaCore.PopupPlasmaWindow {
                 settingsPopout.profileProvider = root.selectedProvider;
             settingsPopout.keyNavigating = root.settingsOpenedByKeyboard === true;
             root.settingsOpenedByKeyboard = false;
-            Qt.callLater(settingsPopout.focusFirstControl);
+            const targetSection = root.settingsTargetSection;
+            root.settingsTargetSection = "";
+            if (targetSection === "browserProfiles") {
+                settingsPopout.pendingScrollToBrowserProfiles = true;
+                Qt.callLater(settingsPopout.focusBrowserProfiles);
+            } else {
+                settingsPopout.pendingScrollToBrowserProfiles = false;
+                settingsScroller.contentY = 0;
+                Qt.callLater(settingsPopout.focusFirstControl);
+            }
         } else {
             settingsPopout.budgetEditing = false;
             settingsPopout.budgetError = "";
             settingsPopout.pendingReorderFocusKey = "";
             settingsPopout.pendingReorderFocusDelta = 0;
+            settingsPopout.pendingScrollToBrowserProfiles = false;
+            root.settingsTargetSection = "";
             // Hand focus back to the control that opened Settings (the footer button when
             // opened from the keyboard) or a visible fallback so the next Tab continues in order.
             const opener = root.settingsOpener;
@@ -174,6 +196,43 @@ PlasmaCore.PopupPlasmaWindow {
         const first = closeSettingsMouse.nextItemInFocusChain(true);
         if (settingsPopout.visible && first && first !== closeSettingsMouse)
             first.forceActiveFocus(Qt.TabFocusReason);
+    }
+
+    function activeProfileChip() {
+        let fallback = null;
+        for (let i = 0; i < browserProfileRepeater.count; ++i) {
+            const item = browserProfileRepeater.itemAt(i);
+            if (!item)
+                continue;
+            if (!fallback)
+                fallback = item;
+            if (item.sel)
+                return item;
+        }
+        return fallback;
+    }
+
+    function scrollToBrowserProfiles() {
+        const view = settingsScroller;
+        if (!settingsPopout.visible || view.height <= 0)
+            return false;
+        const headerTop = browserProfilesHeader.mapToItem(view.contentItem, 0, 0).y;
+        const maxY = Math.max(0, view.contentHeight - view.height);
+        view.contentY = Math.min(maxY, Math.max(0, headerTop - 12));
+        const chip = settingsPopout.activeProfileChip();
+        if (chip)
+            settingsPopout.reveal(chip);
+        settingsPopout.pendingScrollToBrowserProfiles = false;
+        return true;
+    }
+
+    function focusBrowserProfiles() {
+        if (!settingsPopout.visible)
+            return;
+        const chip = settingsPopout.activeProfileChip();
+        if (chip && chip.takeFocus)
+            chip.takeFocus();
+        settingsPopout.scrollToBrowserProfiles();
     }
 
     function inColumn(item) {
@@ -348,6 +407,16 @@ PlasmaCore.PopupPlasmaWindow {
             interactive: contentHeight > height
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+
+            onHeightChanged: {
+                if (settingsPopout.pendingScrollToBrowserProfiles && height > 0)
+                    settingsPopout.scrollToBrowserProfiles();
+            }
+
+            onContentHeightChanged: {
+                if (settingsPopout.pendingScrollToBrowserProfiles && height > 0)
+                    settingsPopout.scrollToBrowserProfiles();
+            }
 
             HoverHandler {
                 id: settingsHover
@@ -1021,6 +1090,7 @@ PlasmaCore.PopupPlasmaWindow {
 
             // --- Browser profiles (per-provider pinning) -------------------------
             Text {
+                id: browserProfilesHeader
                 color: root.mutedTextColor(0.55)
                 font.family: root.uiFont
                 font.pixelSize: 10
@@ -1071,18 +1141,25 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             Grid {
+                id: browserProfileGrid
                 Layout.fillWidth: true
                 columns: 2
                 columnSpacing: 6
                 rowSpacing: 6
 
                 Repeater {
+                    id: browserProfileRepeater
                     model: settingsPopout.profileOptions()
 
                     delegate: Rectangle {
+                        id: bpChip
                         required property var modelData
 
                         property bool sel: settingsPopout.isProfileOptionSelected(modelData)
+
+                        function takeFocus() {
+                            bpChipMouse.forceActiveFocus(Qt.OtherFocusReason);
+                        }
 
                         width: (root.settingsWidth - 28 - 6) / 2
                         height: 28
@@ -1105,11 +1182,22 @@ PlasmaCore.PopupPlasmaWindow {
                             text: modelData.label
                         }
 
+                        PlainToolTip {
+                            id: bpChipTip
+                            parent: bpChip
+                            delay: 350
+                            text: modelData.label
+                            enabledCondition: !modelData.auto
+                            triggerHovered: bpChipMouse.containsMouse
+                            triggerFocused: bpChipMouse.activeFocus
+                        }
+
                         ActivateArea {
                             id: bpChipMouse
                             anchors.fill: parent
                             busy: root.configSaving
                             hoverEnabled: true
+                            gridColumns: 2
                             onActivated: root.setCookieSource(
                                 settingsPopout.profileProvider,
                                 modelData.auto ? "auto" : {
@@ -1117,6 +1205,12 @@ PlasmaCore.PopupPlasmaWindow {
                                     "profile": modelData.profile
                                 }
                             )
+                            Keys.onPressed: (event) => {
+                                if (event.key === Qt.Key_Escape && (bpChipTip.visible || bpChipTip.shouldShow)) {
+                                    event.accepted = true;
+                                    bpChipTip.dismiss();
+                                }
+                            }
                             Accessible.role: Accessible.RadioButton
                             Accessible.name: modelData.auto
                                 ? i18n("Auto browser profile for %1", root.providerShortLabel(settingsPopout.profileProvider))

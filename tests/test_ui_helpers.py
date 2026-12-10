@@ -444,3 +444,31 @@ def test_bad_status_provider_keys_and_any_status_bad_delegation():
     m = re.search(r"function anyStatusBad\([^)]*\)\s*\{(.*?)\n\}", src, re.S)
     assert m and "badStatusProviderKeys(" in m.group(1)
 
+
+def test_changed_cookie_source_providers():
+    # Single provider pinned from auto.
+    prev = {"cookieSources": {"claude": "auto", "gemini": "auto", "codex": "auto"}}
+    nxt = {"cookieSources": {"claude": {"browser": "Chrome", "profile": "Profile 1"}, "gemini": "auto", "codex": "auto"}}
+    assert _run_js_fn("changedCookieSourceProviders", prev, nxt) == ["claude"]
+
+    # Switching a pinned provider back to auto.
+    assert _run_js_fn("changedCookieSourceProviders", nxt, prev) == ["claude"]
+
+    # Multiple providers changed at once.
+    nxt_multi = {
+        "cookieSources": {
+            "claude": {"browser": "Chrome", "profile": "Profile 2"},
+            "gemini": {"browser": "Firefox", "profile": "default-release"},
+            "codex": "auto",
+        }
+    }
+    assert _run_js_fn("changedCookieSourceProviders", prev, nxt_multi) == ["claude", "gemini"]
+
+    # Unrelated config change (identical cookieSources) -> empty list.
+    assert _run_js_fn("changedCookieSourceProviders", prev, {"panelDisplayMode": "cost", **prev}) == []
+
+    # Missing previous config with all-auto next config -> empty list; non-auto -> detected.
+    assert _run_js_fn("changedCookieSourceProviders", None, prev) == []
+    assert _run_js_fn("changedCookieSourceProviders", None, nxt) == ["claude"]
+
+
