@@ -814,7 +814,19 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
     assert settings_w_m and providers_m
     settings_w = int(settings_w_m.group(1))
     provider_count = len(re.findall(r'"[^"]+"', providers_m.group(1)))
-    slot_count = provider_count * 2
+    cap_m = re.search(
+        r"slotCount\s*:\s*Math\.min\(\s*root\.allProviderKeys\.length\s*,\s*(\d+)\s*\)\s*\*\s*2\b",
+        reorder_delegate,
+    )
+    if cap_m:
+        # Capped slotCount only avoids horizontal overflow when hosted in a wrapping Flow.
+        containers = list(re.finditer(r"\b(Flow|Row)\s*\{", settings[:reorder_m.start()]))
+        assert containers and containers[-1].group(1) == "Flow", (
+            "wrapped provider reorder buttons must be inside a Flow container"
+        )
+        slot_count = min(provider_count, int(cap_m.group(1))) * 2
+    else:
+        slot_count = provider_count * 2
     reorder_w = (settings_w - 28 - 2 * (slot_count - 1)) / slot_count
     assert reorder_w >= min_target, f"provider reorder button width ({reorder_w:.2f}) < {min_target}"
 
