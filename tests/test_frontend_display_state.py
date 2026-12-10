@@ -979,3 +979,246 @@ def test_probe_config_error_never_reopens_settings_when_popup_closed(tmp_path):
     assert "Settings save failed" in res[0][1] and "<b>disk full</b>" in res[0][1]
     assert res[1] is False
 
+
+# ---- shared status helpers, loading tooltips & All-tab incidents -----------------------
+
+def _extract_qml_function(path: Path, name: str) -> str:
+    src = path.read_text(encoding="utf-8")
+    m = re.search(r"function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{", src)
+    assert m, f"{name} not found in {path.name}"
+    depth, i = 1, m.end()
+    while depth:
+        ch = src[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        i += 1
+    return src[m.start():i]
+
+
+def _eval_main_tooltip(state: dict) -> str:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    status_fn = _extract_qml_function(UI / "main.qml", "statusLabel")
+    tooltip_fn = _extract_qml_function(UI / "main.qml", "tooltipText")
+    ago_fn = _extract_qml_function(UI / "main.qml", "agoText")
+    reset_fn = _extract_qml_function(UI / "main.qml", "formatResetText")
+    script = f"""
+    const UIHelpers = require(process.argv[1]);
+    const st = JSON.parse(process.argv[2]);
+    function i18n(s, ...args) {{
+        let out = String(s);
+        for (let i = 0; i < args.length; ++i)
+            out = out.split("%" + (i + 1)).join(String(args[i]));
+        return out;
+    }}
+    const root = {{
+        nowTick: 0,
+        selectedProvider: st.selectedProvider || "claude",
+        activeProviders: st.activeProviders || ["codex", "claude"],
+        loading: Boolean(st.loading),
+        refreshingProvider: st.refreshingProvider || "",
+        telemetry: st.telemetry || {{ timestamp: "", config: {{}}, providers: {{}} }},
+        showRemainingUsage: () => Boolean(st.showRemaining),
+        providerData: (k) => (st.telemetry && st.telemetry.providers && st.telemetry.providers[k])
+            || {{ label: k, limits: [], status: "" }},
+    }};
+    {ago_fn}
+    {reset_fn}
+    {status_fn}
+    {tooltip_fn}
+    root.agoText = agoText;
+    root.formatResetText = formatResetText;
+    root.statusLabel = statusLabel;
+    console.log(JSON.stringify(tooltipText()));
+    """
+    proc = subprocess.run(
+        [node, "-e", script, str(UI_HELPERS_JS), json.dumps(state)],
+        capture_output=True, text=True, timeout=20, check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def _eval_full_tab_status(providers: dict, enabled: list[str], muted: list[str], never_worked: list[str], key: str):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    status_fn = _extract_qml_function(UI / "FullRepresentation.qml", "statusLabel")
+    inc_fn = _extract_qml_function(UI / "FullRepresentation.qml", "providerIncident")
+    bad_fn = _extract_qml_function(UI / "FullRepresentation.qml", "tabStatusBad")
+    msg_fn = _extract_qml_function(UI / "FullRepresentation.qml", "tabStatusMessage")
+    payload = {
+        "providers": providers,
+        "enabled": enabled,
+        "muted": muted,
+        "neverWorked": never_worked,
+        "key": key,
+    }
+    script = f"""
+    const UIHelpers = require(process.argv[1]);
+    const st = JSON.parse(process.argv[2]);
+    function i18n(s, ...args) {{
+        let out = String(s);
+        for (let i = 0; i < args.length; ++i)
+            out = out.split("%" + (i + 1)).join(String(args[i]));
+        return out;
+    }}
+    const root = {{
+        selectedProvider: st.key,
+        telemetry: {{ providers: st.providers }},
+        overviewProviders: () => st.enabled,
+        mutedProvidersValue: () => st.muted,
+        providerMuted: (k) => st.muted.indexOf(k) >= 0,
+        providerNeverWorked: (k) => st.neverWorked.indexOf(k) >= 0,
+        statusIsBad: (s) => UIHelpers.statusIsBad(s),
+        tabLabel: (k) => UIHelpers.tabLabel(k),
+    }};
+    {status_fn}
+    {inc_fn}
+    {bad_fn}
+    {msg_fn}
+    root.statusLabel = statusLabel;
+    root.providerIncident = providerIncident;
+    root.tabStatusBad = tabStatusBad;
+    root.tabStatusMessage = tabStatusMessage;
+    console.log(JSON.stringify({{
+        bad: tabStatusBad(st.key),
+        msg: tabStatusMessage(st.key),
+    }}));
+    """
+    proc = subprocess.run(
+        [node, "-e", script, str(UI_HELPERS_JS), json.dumps(payload)],
+        capture_output=True, text=True, timeout=20, check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def test_panel_tooltip_preserves_cached_limits_while_loading_and_localizes_status_slugs():
+    providers = {
+        "claude": {
+            "label": "Claude",
+            "status": "ok",
+            "limits": [{"label": "Session", "percent": 68, "reset": "Resets in 1h 12m"}],
+            "incident": {"title": "Elevated API errors on Claude"},
+        },
+        "codex": {
+            "label": "Codex",
+            "status": "wallet-locked",
+            "message": "",
+            "limits": [],
+        },
+    }
+    # Single provider with cached limits while loading: keeps limits + countdown + incident and appends Refreshing…
+    loading_single = _eval_main_tooltip({
+        "selectedProvider": "claude",
+        "loading": True,
+        "refreshingProvider": "",
+        "telemetry": {"timestamp": "", "providers": providers},
+    })
+    assert "Session 68% · Resets in 1h 12m" in loading_single
+    assert "Elevated API errors on Claude" in loading_single
+    assert loading_single.endswith("\nRefreshing…")
+
+    # Single provider with no limits while loading: falls back to "Refreshing <provider> usage".
+    loading_empty = _eval_main_tooltip({
+        "selectedProvider": "codex",
+        "loading": True,
+        "refreshingProvider": "codex",
+        "telemetry": {"timestamp": "", "providers": providers},
+    })
+    assert loading_empty == "Refreshing Codex usage"
+
+    # Single provider with no limits when idle: localized copy, never raw slug.
+    idle_empty = _eval_main_tooltip({
+        "selectedProvider": "codex",
+        "loading": False,
+        "telemetry": {"timestamp": "", "providers": providers},
+    })
+    assert idle_empty == "Codex: KWallet locked"
+    assert "wallet-locked" not in idle_empty
+
+    # All tab while loading with cached readings: keeps readings, localized bad status, incident, and Refreshing…
+    loading_all = _eval_main_tooltip({
+        "selectedProvider": "all",
+        "activeProviders": ["claude", "codex"],
+        "loading": True,
+        "telemetry": {"timestamp": "", "providers": providers},
+    })
+    assert "Claude 68% · Resets in 1h 12m · Elevated API errors on Claude" in loading_all
+    assert "Codex: KWallet locked" in loading_all
+    assert "wallet-locked" not in loading_all
+    assert loading_all.endswith("\nRefreshing…")
+
+    # All tab while loading with zero readings: falls back to "Refreshing usage".
+    loading_all_empty = _eval_main_tooltip({
+        "selectedProvider": "all",
+        "activeProviders": ["codex"],
+        "loading": True,
+        "telemetry": {"timestamp": "", "providers": providers},
+    })
+    assert loading_all_empty == "Refreshing usage"
+
+
+def test_all_tab_status_surfaces_active_incidents_and_never_prints_raw_slugs_or_ok():
+    providers = {
+        "claude": {
+            "label": "Claude",
+            "status": "ok",
+            "message": "",
+            "incident": {"title": "Elevated API errors on Claude"},
+        },
+        "codex": {
+            "label": "Codex",
+            "status": "ok",
+            "message": "",
+        },
+        "gemini": {
+            "label": "Gemini",
+            "status": "missing-cookies",
+            "message": "",
+        },
+    }
+    res = _eval_full_tab_status(providers, ["codex", "claude"], [], [], "all")
+    assert res["bad"] is True
+    assert res["msg"] == "Claude: Elevated API errors on Claude"
+    assert "Claude: ok" not in res["msg"]
+
+    res_with_bad = _eval_full_tab_status(providers, ["codex", "claude", "gemini"], [], [], "all")
+    assert res_with_bad["bad"] is True
+    assert res_with_bad["msg"] == "Claude: Elevated API errors on Claude\nGemini: Sign-in needed"
+    assert "missing-cookies" not in res_with_bad["msg"]
+
+    # Muted provider with active incident is excluded from All tab status.
+    res_muted = _eval_full_tab_status(providers, ["codex", "claude"], ["claude"], [], "all")
+    assert res_muted == {"bad": False, "msg": ""}
+
+    # Healthy provider never prints "ok".
+    res_healthy = _eval_full_tab_status(providers, ["codex"], [], [], "codex")
+    assert res_healthy == {"bad": False, "msg": ""}
+
+
+def test_all_tab_incident_aggregation_probe(tmp_path):
+    snap = _snapshot(
+        claude={
+            "status": "ok",
+            "stale": True,
+            "incident": {
+                "level": "major",
+                "title": "Elevated API errors on Claude",
+                "updatedAt": "2026-12-09T12:00:00Z",
+                "url": "https://status.claude.com/",
+            },
+        },
+    )
+    all_bad, all_msg = _probe(
+        tmp_path,
+        snap,
+        ["item.tabStatusBad('all')", "item.tabStatusMessage('all')"],
+        provider="all",
+    )
+    assert all_bad is True
+    assert all_msg == "Claude: Elevated API errors on Claude"
+
+

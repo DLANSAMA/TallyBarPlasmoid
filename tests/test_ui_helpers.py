@@ -316,3 +316,42 @@ def test_all_tab_ignores_never_worked_providers():
     }
     assert _run_js_fn("anyNeedsAttention", providers, ["claude", "gemini"], [], False, ["gemini"]) is False
     assert _run_js_fn("anyStatusBad", providers, ["claude", "gemini"], [], ["gemini"]) is False
+
+
+def test_has_active_incident():
+    assert _run_js_fn("hasActiveIncident", {"incident": {"title": "Elevated API errors on Claude"}}) is True
+    assert _run_js_fn("hasActiveIncident", {"incident": {"title": "   "}}) is False
+    assert _run_js_fn("hasActiveIncident", {"incident": {"title": ""}}) is False
+    assert _run_js_fn("hasActiveIncident", {"incident": None}) is False
+    assert _run_js_fn("hasActiveIncident", {"status": "ok"}) is False
+    assert _run_js_fn("hasActiveIncident", None) is False
+
+
+def test_any_status_bad_includes_active_incidents_and_respects_exclusions():
+    providers = {
+        "claude": {
+            "status": "ok",
+            "limits": [{"label": "Session", "percent": 68}],
+            "incident": {"title": "Elevated API errors on Claude"},
+        },
+        "codex": {"status": "ok", "limits": [{"label": "Session", "percent": 42}]},
+    }
+    assert _run_js_fn("anyStatusBad", providers, ["codex", "claude"], [], []) is True
+    assert _run_js_fn("anyStatusBad", providers, ["codex", "claude"], ["claude"], []) is False
+    assert _run_js_fn("anyStatusBad", providers, ["codex", "claude"], [], ["claude"]) is False
+    assert _run_js_fn("anyStatusBad", providers, ["codex"], [], []) is False
+
+
+def test_status_label_key_maps_every_bad_status_and_excludes_healthy():
+    bad_statuses = [
+        "missing-cookies", "cookie-decrypt-failed", "missing-dependency", "missing-cli",
+        "unauthorized", "api-error", "api-empty", "partial", "error", "timeout",
+        "wallet-locked", "wallet-state-unknown", "not-running", "no-port",
+        "missing-oauth", "oauth-expired", "oauth-unavailable",
+    ]
+    for status in bad_statuses:
+        key = _run_js_fn("statusLabelKey", status)
+        assert isinstance(key, str) and len(key) > 0, f"missing statusLabelKey for {status}"
+    for healthy in ("ok", "loading", "idle", "cookies-ready", "", "unknown"):
+        assert _run_js_fn("statusLabelKey", healthy) == ""
+

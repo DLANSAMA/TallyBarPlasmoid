@@ -25,6 +25,7 @@ Item {
     property real pulse: 1.0
     property string providerLabel: String(provider.label || ((root && root.tabLabel) ? root.tabLabel(providerKey) : providerKey))
     property string statusCue: (root && root.overviewStatusCue) ? root.overviewStatusCue(providerKey) : ""
+    readonly property string statusTipText: (root && root.tabStatusMessage) ? root.tabStatusMessage(row.providerKey) : ""
 
     function summaryText() {
         if (!row.hasLimit)
@@ -252,12 +253,24 @@ Item {
         text: "›"
     }
 
+    PlainToolTip {
+        id: rowStatusTip
+        parent: row
+        delay: 350
+        text: row.statusTipText
+        enabledCondition: row.statusBad && row.statusTipText.length > 0
+        triggerHovered: rowMouse.containsMouse
+        triggerFocused: rowMouse.activeFocus
+    }
+
     MouseArea {
         id: rowMouse
 
         Accessible.role: Accessible.Button
         Accessible.name: row.providerLabel
-        Accessible.description: i18n("Open %1 details", row.providerLabel)
+        Accessible.description: (row.statusBad && row.statusTipText.length > 0)
+            ? i18n("Open %1 details. %2", row.providerLabel, row.statusTipText)
+            : i18n("Open %1 details", row.providerLabel)
 
         anchors.fill: rowSurface
         hoverEnabled: true
@@ -270,6 +283,11 @@ Item {
             }
         }
         Keys.onPressed: (event) => {
+            if (event.key === Qt.Key_Escape && (rowStatusTip.visible || rowStatusTip.shouldShow)) {
+                event.accepted = true;
+                rowStatusTip.dismiss();
+                return;
+            }
             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                 event.accepted = true;
                 if (root) {

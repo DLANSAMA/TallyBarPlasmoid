@@ -959,6 +959,31 @@ Item {
         return UIHelpers.statusIsBad(status);
     }
 
+    function statusLabel(status) {
+        switch (UIHelpers.statusLabelKey(status)) {
+        case "sign-in":
+            return i18n("Sign-in needed");
+        case "cookie-error":
+            return i18n("Cookie decryption failed");
+        case "not-installed":
+            return i18n("Not installed");
+        case "missing-dependency":
+            return i18n("PyGObject missing");
+        case "wallet-locked":
+            return i18n("KWallet locked");
+        case "not-running":
+            return i18n("Not running");
+        case "timed-out":
+            return i18n("Timed out");
+        case "partial":
+            return i18n("Partial data");
+        case "unavailable":
+            return i18n("Unavailable");
+        default:
+            return "";
+        }
+    }
+
     function providerIncident(providerKey) {
         const key = providerKey !== undefined ? providerKey : root.selectedProvider;
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
@@ -1010,7 +1035,9 @@ Item {
                 const k = enabled[i];
                 if (root.tabStatusBad(k)) {
                     const p = providers[k] || {};
-                    msgs.push((p.label || root.tabLabel(k)) + ": " + (String(p.message || "") || String(p.status || "")));
+                    const detail = root.tabStatusMessage(k);
+                    if (detail.length > 0)
+                        msgs.push((p.label || root.tabLabel(k)) + ": " + detail);
                 }
             }
             return msgs.join("\n");
@@ -1021,13 +1048,14 @@ Item {
         const inc = root.providerIncident(providerKey);
         const incTitle = inc ? String(inc.title || "").trim() : "";
         const statusBad = root.statusIsBad(String(p.status || ""));
-        if (incTitle.length > 0 && statusBad) {
-            const msg = String(p.message || "") || String(p.status || "");
-            return msg ? (incTitle + " · " + msg) : incTitle;
-        }
+        const statusFallback = statusBad
+            ? (String(p.message || "").trim() || root.statusLabel(String(p.status || "")))
+            : "";
+        if (incTitle.length > 0 && statusFallback.length > 0)
+            return incTitle + " · " + statusFallback;
         if (incTitle.length > 0)
             return incTitle;
-        return String(p.message || "") || String(p.status || "");
+        return statusFallback;
     }
 
     // The cost block's title, marked "as of" when the backend kept previous totals because
@@ -2204,11 +2232,26 @@ Item {
                 Accessible.name: i18n("Service incident: %1. Open status page.", root.incidentBannerText())
                 onClicked: root.openExternalUrlSafe(root.incidentBannerUrl())
                 Keys.onPressed: (event) => {
+                    if (event.key === Qt.Key_Escape && (incidentTip.visible || incidentTip.shouldShow)) {
+                        event.accepted = true;
+                        incidentTip.dismiss();
+                        return;
+                    }
                     if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                         event.accepted = true;
                         root.openExternalUrlSafe(root.incidentBannerUrl());
                     }
                 }
+            }
+
+            PlainToolTip {
+                id: incidentTip
+                parent: incidentBanner
+                delay: 300
+                text: root.incidentBannerText()
+                enabledCondition: root.incidentBannerText().length > 0
+                triggerHovered: incidentMouse.containsMouse
+                triggerFocused: incidentMouse.activeFocus
             }
         }
 
@@ -2224,16 +2267,29 @@ Item {
             radius: 7
             color: Qt.rgba(0.92, 0.6, 0.2, 0.16)
             border.width: 1
-            border.color: Qt.rgba(0.96, 0.7, 0.3, 0.32)
+            border.color: degradedBanner.activeFocus ? root.accentColor() : Qt.rgba(0.96, 0.7, 0.3, 0.32)
+            activeFocusOnTab: visible
+            Accessible.role: Accessible.StaticText
+            Accessible.name: root.degradedText()
+            Keys.onPressed: (event) => {
+                if (event.key === Qt.Key_Escape && (degradedTip.visible || degradedTip.shouldShow)) {
+                    event.accepted = true;
+                    degradedTip.dismiss();
+                }
+            }
 
             HoverHandler {
                 id: degradedBannerHover
             }
 
             PlainToolTip {
-                visible: degradedBannerHover.hovered && root.degradedText().length > 0
+                id: degradedTip
+                parent: degradedBanner
                 delay: 300
                 text: root.degradedText()
+                enabledCondition: root.degradedText().length > 0
+                triggerHovered: degradedBannerHover.hovered
+                triggerFocused: degradedBanner.activeFocus || degradedActionMouse.activeFocus
             }
 
             RowLayout {
@@ -2299,6 +2355,11 @@ Item {
                         activeFocusOnTab: !root.loading
                         onClicked: root.triggerDegradedAction()
                         Keys.onPressed: (event) => {
+                            if (event.key === Qt.Key_Escape && (degradedTip.visible || degradedTip.shouldShow)) {
+                                event.accepted = true;
+                                degradedTip.dismiss();
+                                return;
+                            }
                             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                                 event.accepted = true;
                                 root.triggerDegradedAction();

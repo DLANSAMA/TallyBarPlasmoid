@@ -325,22 +325,54 @@ PlasmoidItem {
         return cfg && String(cfg.usageDisplayMode || "used") === "remaining";
     }
 
+    function statusLabel(status) {
+        switch (UIHelpers.statusLabelKey(status)) {
+        case "sign-in":
+            return i18n("Sign-in needed");
+        case "cookie-error":
+            return i18n("Cookie decryption failed");
+        case "not-installed":
+            return i18n("Not installed");
+        case "missing-dependency":
+            return i18n("PyGObject missing");
+        case "wallet-locked":
+            return i18n("KWallet locked");
+        case "not-running":
+            return i18n("Not running");
+        case "timed-out":
+            return i18n("Timed out");
+        case "partial":
+            return i18n("Partial data");
+        case "unavailable":
+            return i18n("Unavailable");
+        default:
+            return "";
+        }
+    }
+
     function tooltipText() {
         const _ = root.nowTick;  // re-evaluate with the shared tick
         if (root.selectedProvider === "all") {
-            if (root.loading)
-                return i18n("Refreshing usage");
             const showRemaining = root.showRemainingUsage();
             const tabs = root.activeProviders || [];
             let lines = [i18n("All Providers")];
+            let hasAnyReading = false;
             for (let i = 0; i < tabs.length; ++i) {
                 const key = tabs[i];
                 const p = root.providerData(key);
                 const primary = UIHelpers.providerPrimaryLimit(p);
+                const incTitle = UIHelpers.hasActiveIncident(p) ? String(p.incident.title || "").trim() : "";
                 if (!primary) {
-                    lines.push((p.label || key) + ": " + (p.message || p.status || i18n("No usage data")));
+                    const msg = String(p.message || "").trim();
+                    const statusText = root.statusLabel(String(p.status || ""));
+                    const extra = msg.length > 0 ? msg : statusText;
+                    const fallback = incTitle.length > 0
+                        ? (extra.length > 0 ? i18n("%1 · %2", incTitle, extra) : incTitle)
+                        : (extra.length > 0 ? extra : i18n("No usage data"));
+                    lines.push((p.label || key) + ": " + fallback);
                     continue;
                 }
+                hasAnyReading = true;
                 const pct = Math.max(0, Math.min(100, Number(primary.percent || 0)));
                 const metric = showRemaining
                     ? i18n("%1% left", UIHelpers.displayQuotaPercent(pct, true))
@@ -351,17 +383,33 @@ PlasmoidItem {
                     line = i18n("%1 · %2", line, reset);
                 if (p.stale === true)
                     line = i18n("%1 (cached)", line);
+                if (incTitle.length > 0)
+                    line = i18n("%1 · %2", line, incTitle);
                 lines.push(line);
+            }
+            if (root.loading) {
+                if (!hasAnyReading)
+                    return i18n("Refreshing usage");
+                lines.push(i18n("Refreshing…"));
             }
             return lines.join("\n");
         }
         const provider = root.providerData(root.selectedProvider);
         const limits = provider.limits || [];
-        if (root.loading && (root.refreshingProvider === "" || root.refreshingProvider === root.selectedProvider))
-            return i18n("Refreshing %1 usage", provider.label);
+        const isRefreshing = root.loading && (root.refreshingProvider === "" || root.refreshingProvider === root.selectedProvider);
+        const incTitle = UIHelpers.hasActiveIncident(provider) ? String(provider.incident.title || "").trim() : "";
 
-        if (limits.length === 0)
-            return provider.label + ": " + (provider.message || provider.status || i18n("No usage data"));
+        if (limits.length === 0) {
+            if (isRefreshing)
+                return i18n("Refreshing %1 usage", provider.label);
+            const msg = String(provider.message || "").trim();
+            const statusText = root.statusLabel(String(provider.status || ""));
+            const extra = msg.length > 0 ? msg : statusText;
+            const detail = incTitle.length > 0
+                ? (extra.length > 0 ? i18n("%1 · %2", incTitle, extra) : incTitle)
+                : (extra.length > 0 ? extra : i18n("No usage data"));
+            return provider.label + ": " + detail;
+        }
 
         // One line per usage window — "<label> <pct>% · <reset>" — so the tooltip
         // shows the pace/reset breakdown for the selected provider without opening the popup.
@@ -382,11 +430,15 @@ PlasmoidItem {
                 line += " · " + reset;
             lines.push(line);
         }
+        if (incTitle.length > 0)
+            lines.push(incTitle);
         // A carried-forward / logged reading says how old it really is.
         if (provider.stale === true) {
             const age = UIHelpers.readingAgeSeconds(provider, root.telemetry ? root.telemetry.timestamp : "", Date.now());
             lines.push(age >= 0 ? i18n("Cached reading · updated %1", root.agoText(age)) : i18n("Cached reading"));
         }
+        if (isRefreshing)
+            lines.push(i18n("Refreshing…"));
         return lines.join("\n");
     }
 

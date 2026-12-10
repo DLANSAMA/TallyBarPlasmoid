@@ -94,6 +94,49 @@ function statusIsBad(status) {
     }
 }
 
+// Structured localization key for every bad status in statusIsBad(), so QML surfaces
+// render localized i18n() copy instead of raw status slugs. Healthy / unknown statuses
+// return "" so they never render as "Claude: ok".
+function statusLabelKey(status) {
+    switch (String(status || "")) {
+    case "missing-cookies":
+    case "unauthorized":
+    case "missing-oauth":
+    case "oauth-expired":
+        return "sign-in";
+    case "cookie-decrypt-failed":
+        return "cookie-error";
+    case "missing-cli":
+        return "not-installed";
+    case "missing-dependency":
+        return "missing-dependency";
+    case "wallet-locked":
+    case "wallet-state-unknown":
+        return "wallet-locked";
+    case "not-running":
+    case "no-port":
+        return "not-running";
+    case "timeout":
+        return "timed-out";
+    case "partial":
+        return "partial";
+    case "api-error":
+    case "api-empty":
+    case "error":
+    case "oauth-unavailable":
+        return "unavailable";
+    default:
+        return "";
+    }
+}
+
+// True when a provider has an active service incident (a non-empty incident.title).
+function hasActiveIncident(provider) {
+    if (!provider || !provider.incident || typeof provider.incident !== "object")
+        return false;
+    return String(provider.incident.title || "").trim().length > 0;
+}
+
 // The limit rows that are real capacity windows — everything except the extra-usage /
 // credit / spend rows the backend flags isExtraUsage (Claude overage, Codex/Antigravity
 // credit pools). Badges, pulses and panel bars key off these only, matching the backend's
@@ -216,7 +259,8 @@ function anyNeedsAttention(providers, enabledKeys, mutedKeys, isBudgetOverrun, n
     return false;
 }
 
-// True when any enabled, non-muted provider that has ever worked is in a bad status.
+// True when any enabled, non-muted provider that has ever worked is in a bad status
+// or has an active service incident.
 function anyStatusBad(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
     const map = providers || {};
     const keys = enabledKeys || [];
@@ -227,7 +271,7 @@ function anyStatusBad(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
         if (!key || muted.indexOf(key) >= 0 || never.indexOf(key) >= 0)
             continue;
         const p = map[key];
-        if (p && statusIsBad(String(p.status || "")))
+        if (p && (statusIsBad(String(p.status || "")) || hasActiveIncident(p)))
             return true;
     }
     return false;
@@ -644,6 +688,8 @@ if (typeof module !== 'undefined') {
         dashboardUrl: dashboardUrl,
         statusUrl: statusUrl,
         statusIsBad: statusIsBad,
+        statusLabelKey: statusLabelKey,
+        hasActiveIncident: hasActiveIncident,
         usageLimits: usageLimits,
         budgetOverrun: budgetOverrun,
         needsAttention: needsAttention,
