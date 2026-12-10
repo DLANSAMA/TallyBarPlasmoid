@@ -257,7 +257,9 @@ def test_every_settings_control_is_keyboard_reachable():
         + body_without_defs.count("OptionChip {")
         + body_without_defs.count("ToggleSwitch {")
     )
-    assert controls >= 12
+    assert controls >= 14
+    assert 'i18n("BROWSER PROFILES")' in src
+    assert "root.setCookieSource(" in src
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "activeFocusOnTab: true" in area and "Qt.Key_Space" in area and "border.width: 2" in area
 
@@ -302,6 +304,51 @@ def test_a_mouse_click_moves_focus_to_the_clicked_control(tmp_path):
 def test_activate_area_takes_focus_on_press():
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "area.forceActiveFocus(Qt.MouseFocusReason)" in area
+
+
+def test_cost_popout_chart_views_share_bucket_mouse_and_hover_key_guard():
+    # Static, so it runs in CI without QtQuick: all three chart views (Week, Day, Month)
+    # must route hover/exit/focus/activate/copy through ChartBucketMouse (inheriting
+    # ActivateArea) and chartArea's shared helpers, keeping the hoverKey exit guard,
+    # split tip position/content updates, and non-empty baseText guards in one place.
+    src = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    inline_comp = re.search(r"component\s+ChartBucketMouse\s*:\s*ActivateArea\s*\{(.*?)\n    \}", src, re.S)
+    assert inline_comp, "ChartBucketMouse inline component not found in CostPopout.qml"
+    comp_body = inline_comp.group(1)
+    assert "chartHost.exitBucket(" in comp_body
+    assert "chartHost.enterBucket(" in comp_body
+    assert "chartHost.updateBucketTipPosition(" in comp_body
+    assert "chartHost.updateBucketTipContent(" in comp_body
+    assert "chartHost.focusBucket(" in comp_body
+    assert "chartHost.blurBucket(" in comp_body
+    assert "chartHost.activateBucket(" in comp_body
+    assert "chartHost.copyBucket(" in comp_body
+    assert "Accessible.role: bucketMouse.interactive ? Accessible.Button : Accessible.NoRole" in comp_body
+    assert "Accessible.name:" in comp_body
+
+    exit_fn = re.search(r"function\s+exitBucket\s*\(\s*(\w+)\s*\)\s*\{(.*?)\n                    \}", src, re.S)
+    assert exit_fn, "chartArea.exitBucket helper not found"
+    key_param, exit_body = exit_fn.group(1), exit_fn.group(2)
+    assert re.search(rf"if\s*\(\s*chartArea\.hoverKey\s*!==\s*{re.escape(key_param)}\s*\)\s*return\s*;", exit_body), (
+        "exitBucket must guard teardown on chartArea.hoverKey !== key"
+    )
+
+    activate_fn = re.search(r"function\s+activateBucket\s*\([^)]*\)\s*\{(.*?)\n                    \}", src, re.S)
+    assert activate_fn, "chartArea.activateBucket helper not found"
+    assert "base.length === 0" in activate_fn.group(1)
+
+    copy_fn = re.search(r"function\s+copyBucket\s*\([^)]*\)\s*\{(.*?)\n                    \}", src, re.S)
+    assert copy_fn, "chartArea.copyBucket helper not found"
+    assert "base.length > 0" in copy_fn.group(1)
+
+    for mouse_id in ("weekBarMouse", "hourBarMouse", "monthCellMouse"):
+        m = re.search(rf"ChartBucketMouse\s*\{{[^{{}}]*\bid\s*:\s*{mouse_id}\b([^{{}}]*)\}}", src, re.S)
+        assert m, f"{mouse_id} must be a ChartBucketMouse instance"
+        assert "chartHost: chartArea" in m.group(1), f"{mouse_id} must pass chartHost: chartArea"
+        if mouse_id == "monthCellMouse":
+            assert "inMonth === true" in m.group(1), "monthCellMouse must gate interactive on inMonth === true"
+            assert "interactive: inMonthCell" in m.group(1)
 
 
 def test_cost_popout_tooltip_wrapping_copy_feedback_and_baseline_rule():
@@ -356,7 +403,12 @@ def test_cost_section_collapses_hidden_week_line_spacing():
 
 def test_overview_provider_row_uses_provider_accent_and_emits_provider_requested():
     row = (UI / "components" / "OverviewProviderRow.qml").read_text(encoding="utf-8")
-    assert "root.tabAccentColor(row.providerKey)" in row
+    assert "UsageProgressBar {" in row
+    assert re.search(
+        r"fillColor:\s*\(root && root\.tabAccentColor\) \? root\.tabAccentColor\(row\.providerKey\) : \"#[0-9a-fA-F]+\"",
+        row,
+    )
+    assert "pulseEnabled: row.hasLimit && !row.muted" in row
     assert "root.providerRequested(row.providerKey)" in row
     assert "root.overviewRowHeight" in row
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
@@ -384,9 +436,14 @@ def test_provider_header_refresh_button_is_accessible_and_elides_text():
 
 def test_accessible_text_field_and_budget_field_semantics():
     field = (UI / "components" / "AccessibleTextField.qml").read_text(encoding="utf-8")
+    assert 'property string errorText: ""' in field
     assert "Accessible.role: Accessible.EditableText" in field
     assert "Accessible.name: field.accessibleName" in field
-    assert "Accessible.description: field.accessibleDescription" in field
+    assert re.search(
+        r"Accessible\.description:\s*field\.errorText\.length\s*>\s*0.*?field\.accessibleDescription",
+        field,
+        re.S,
+    )
     assert "border.width: 2" in field
     assert "Qt.rgba(1, 1, 1, 0.9)" in field
 
@@ -396,6 +453,7 @@ def test_accessible_text_field_and_budget_field_semantics():
     body = budget.group(1)
     assert re.search(r"accessibleName:\s*i18n\(", body)
     assert re.search(r"accessibleDescription:\s*i18n\(", body)
+    assert "errorText: settingsPopout.budgetError" in body
 
 
 def test_accessible_tab_buttons_expose_page_tab_and_checked_state():
@@ -415,38 +473,95 @@ def test_accessible_tab_buttons_expose_page_tab_and_checked_state():
     assert gm_block and "selected: parent.selected" in gm_block.group(1)
 
 
+def test_disclosure_toggles_expose_checkable_and_checked_state():
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    all_ai = _object_block_for_id(footer, "allAiMouse")
+    assert "Accessible.checkable: true" in all_ai
+    assert "Accessible.checked: root.allAiExpanded" in all_ai
+
+    quick_action = _object_block_for_id(footer, "quickActionMouse")
+    assert 'Accessible.checkable: quickAction.modelData.command === "settings"' in quick_action
+    assert 'Accessible.checked: quickAction.modelData.command === "settings" && root.settingsDrawerOpen' in quick_action
+
+    cost_section = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
+    cost_mouse = _object_block_for_id(cost_section, "costMouse")
+    assert "Accessible.checkable: true" in cost_mouse
+    assert "Accessible.checked: root.costDrawerOpen" in cost_mouse
+
+
+def test_accessible_alert_text_and_live_status_semantics():
+    alert = (UI / "components" / "AccessibleAlertText.qml").read_text(encoding="utf-8")
+    assert re.search(r"\bText\s*\{", alert)
+    assert "textFormat: Text.PlainText" in alert
+    assert "Accessible.role: Accessible.AlertMessage" in alert
+    assert "Accessible.name: alertText.accessibleName.length > 0 ? alertText.accessibleName : alertText.text" in alert
+    assert "Accessible.ignored: !alertText.alertActive" in alert
+    assert "alertText.visible && alertText.text.length > 0" in alert
+    assert 'typeof Accessible.announce === "function"' in alert
+    assert "Accessible.announce(msg, Accessible.Polite)" in alert
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    config_err = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*configErrorDetail\b")
+    assert "Accessible.StaticText" not in config_err
+    assert 'accessibleName: i18n("Save failed: %1", root.configError)' in config_err
+
+    notify_err = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*notifyErrorText\b")
+    assert "visible: root.notifyError.length > 0" in notify_err
+    assert "text: root.notifyError" in notify_err
+
+    budget_err = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*budgetErrorText\b")
+    assert "visible: settingsPopout.budgetEditing && settingsPopout.budgetError.length > 0" in budget_err
+    assert "text: settingsPopout.budgetError" in budget_err
+
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    badge = _object_block_for_id(cost, "copiedBadge")
+    assert "AccessibleAlertText {" in badge
+    copied_label = _qml_block(badge, r"AccessibleAlertText\s*\{\s*id:\s*copiedLabel\b")
+    assert 'text: i18n("Copied")' in copied_label
+    assert "active: tokenCard.copiedVisible" in copied_label
+
+
 def test_month_calendar_padding_cells_are_ignored_for_accessibility():
     cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
-    cell = re.search(r"ActivateArea\s*\{\s*id:\s*monthCellMouse\b(.*?)\n                                        \}", cost, re.S)
+    comp = re.search(r"component\s+ChartBucketMouse\s*:\s*ActivateArea\s*\{(.*?)\n    \}", cost, re.S)
+    assert comp, "ChartBucketMouse inline component not found"
+    comp_body = comp.group(1)
+    assert "enabled: bucketMouse.interactive" in comp_body
+    assert "Accessible.ignored: !bucketMouse.interactive" in comp_body
+    assert "Accessible.role: bucketMouse.interactive ? Accessible.Button : Accessible.NoRole" in comp_body
+
+    cell = re.search(r"ChartBucketMouse\s*\{\s*id:\s*monthCellMouse\b(.*?)\n                                        \}", cost, re.S)
     assert cell, "monthCellMouse block not found"
     body = cell.group(1)
     assert "monthCell.bucket.inMonth === true" in body
-    assert "enabled: inMonthCell" in body
-    assert "Accessible.ignored: !inMonthCell" in body
-    assert "Accessible.role: inMonthCell ? Accessible.Button : Accessible.NoRole" in body
+    assert "interactive: inMonthCell" in body
 
 
 def test_warning_pulses_respect_reduced_motion_and_settings_toggle():
     # Static checks (run in CI as well as locally): both infinite pulse animations must gate
     # on Plasma's animation speed (Kirigami.Units.longDuration > 0) and warningPulseEnabled,
     # and reset opacity to 1.0 immediately when pulsing stops.
-    card = (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
-    assert "import org.kde.kirigami as Kirigami" in card
+    bar = (UI / "components" / "UsageProgressBar.qml").read_text(encoding="utf-8")
+    assert "import org.kde.kirigami as Kirigami" in bar
     assert re.search(
-        r"readonly property bool pulseActive:.*row\.warning.*Kirigami\.Units\.longDuration\s*>\s*0.*warningPulseEnabledValue",
-        card,
+        r"readonly property bool pulseActive:.*bar\.warning.*Kirigami\.Units\.longDuration\s*>\s*0.*warningPulseEnabledValue",
+        bar,
         re.S,
     )
     assert re.search(
-        r"id:\s*rowPulseAnim\b.*?running:\s*!!\(root && root\.visible && root\.hostExpanded && row\.pulseActive\)",
-        card,
+        r"id:\s*rowPulseAnim\b.*?running:\s*!!\(root && root\.visible && root\.hostExpanded && bar\.pulseActive\)",
+        bar,
         re.S,
     )
     assert re.search(
-        r"id:\s*rowPulseAnim\b.*?onRunningChanged:\s*\{\s*if\s*\(\s*!running\s*\)\s*row\.pulse\s*=\s*1\.0\s*;",
-        card,
+        r"id:\s*rowPulseAnim\b.*?onRunningChanged:\s*\{\s*if\s*\(\s*!running\s*\)\s*bar\.pulse\s*=\s*1\.0\s*;",
+        bar,
         re.S,
     )
+    for comp in ("UsageLimitCard.qml", "OverviewProviderRow.qml"):
+        src = (UI / "components" / comp).read_text(encoding="utf-8")
+        assert "UsageProgressBar {" in src, f"{comp} must use UsageProgressBar"
+        assert "rowPulseAnim" not in src, f"{comp} must not duplicate rowPulseAnim"
 
     compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
     assert "import org.kde.kirigami as Kirigami" in compact
@@ -478,13 +593,17 @@ def test_usage_limit_card_gates_pulse_animation_on_host_expanded():
     # Static, so it runs in CI (which has no QtQuick modules).
     # In Plasma 6, closing the popup leaves root.visible true while hostExpanded goes false;
     # gating rowPulseAnim on hostExpanded prevents 60 FPS background animation while closed.
-    card = (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
-    anim = re.search(r"SequentialAnimation\s*\{\s*id:\s*rowPulseAnim\b(.*?)\n    \}", card, re.S)
-    assert anim, "rowPulseAnim SequentialAnimation not found in UsageLimitCard.qml"
+    bar = (UI / "components" / "UsageProgressBar.qml").read_text(encoding="utf-8")
+    anim = re.search(r"SequentialAnimation\s*\{\s*id:\s*rowPulseAnim\b(.*?)\n    \}", bar, re.S)
+    assert anim, "rowPulseAnim SequentialAnimation not found in UsageProgressBar.qml"
     body = anim.group(1)
-    assert re.search(r"running\s*:[^\n]*root\.visible[^\n]*root\.hostExpanded[^\n]*row\.pulseActive", body), body
-    assert re.search(r"onRunningChanged\s*:\s*\{\s*if\s*\(\s*!running\s*\)\s*row\.pulse\s*=\s*1\.0\s*;", body, re.S), body
-    assert "rowPulseAnim.stop()" not in card
+    assert re.search(r"running\s*:[^\n]*root\.visible[^\n]*root\.hostExpanded[^\n]*bar\.pulseActive", body), body
+    assert re.search(r"onRunningChanged\s*:\s*\{\s*if\s*\(\s*!running\s*\)\s*bar\.pulse\s*=\s*1\.0\s*;", body, re.S), body
+    assert "rowPulseAnim.stop()" not in bar
+    for comp in ("UsageLimitCard.qml", "OverviewProviderRow.qml"):
+        src = (UI / "components" / comp).read_text(encoding="utf-8")
+        assert "UsageProgressBar {" in src, f"{comp} must use UsageProgressBar"
+        assert "rowPulseAnim" not in src, f"{comp} must not duplicate rowPulseAnim"
 
 
 def test_every_cost_popout_control_is_keyboard_reachable():
@@ -498,8 +617,10 @@ def test_every_cost_popout_control_is_keyboard_reachable():
     assert "Qt.callLater(costPopout.focusSelectedTab)" in src
     assert "AccessibleTabButton {" in src
     assert "gridColumns: 7" in src
-    assert "Accessible.ignored: !inMonthCell" in src
-    assert src.count("onCopyRequested:") == 3
+    assert "Accessible.ignored: !bucketMouse.interactive" in src
+    assert "component ChartBucketMouse: ActivateArea" in src
+    assert "onCopyRequested:" in src
+    assert src.count("ChartBucketMouse {") == 3
     assert src.count("activeFocusOnTab:") == 3
 
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
@@ -635,9 +756,17 @@ def _layout_int(block: str, prop: str) -> int:
 
 
 def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
-    """WCAG 2.2 SC 2.5.8: popout close buttons and toggles must be at least 24x24 px."""
+    """WCAG 2.2 SC 2.5.8: interactive pointer targets must be at least 24x24 px with synced height mirrors."""
     cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+
+    # Shared minimum pointer target constant in FullRepresentation.qml.
+    min_target_m = re.search(r"readonly\s+property\s+int\s+minPointerTargetSize\s*:\s*(\d+)", full)
+    assert min_target_m, "FullRepresentation.qml must define readonly property int minPointerTargetSize"
+    min_target = int(min_target_m.group(1))
+    assert min_target >= 24, f"minPointerTargetSize ({min_target}) < 24"
 
     # Close buttons: the Text parent of closeCostDrawerMouse / closeSettingsMouse owns the size.
     for name, src, mouse_id in [
@@ -656,14 +785,79 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
             depth += {"{": 1, "}": -1}.get(src[i], 0)
             i += 1
         block = src[start:i - 1]
-        assert _layout_int(block, "preferredWidth") >= 24, f"{name} width < 24"
-        assert _layout_int(block, "preferredHeight") >= 24, f"{name} height < 24"
+        assert _layout_int(block, "preferredWidth") >= min_target, f"{name} width < {min_target}"
+        assert _layout_int(block, "preferredHeight") >= min_target, f"{name} height < {min_target}"
 
-    # SettingsPopout toggles: notifToggle, resetAlertsToggle, and signInToggle must be at least 24 px tall & wide.
-    for toggle_id in ("notifToggle", "resetAlertsToggle", "signInToggle"):
+    # Shared ToggleSwitch component enforces 24 px defaults and Layout minimums.
+    toggle_comp = _qml_block(settings, r"component\s+ToggleSwitch\s*:\s*Rectangle")
+    impl_w = re.search(r"\bimplicitWidth\s*:\s*(\d+)\b", toggle_comp)
+    assert impl_w and int(impl_w.group(1)) >= min_target, "ToggleSwitch implicitWidth must be >= 24"
+    assert re.search(r"\bimplicitHeight\s*:\s*settingsPopout\.root\.minPointerTargetSize\b", toggle_comp)
+    assert re.search(r"\bLayout\.minimumWidth\s*:\s*settingsPopout\.root\.minPointerTargetSize\b", toggle_comp)
+    assert re.search(r"\bLayout\.minimumHeight\s*:\s*settingsPopout\.root\.minPointerTargetSize\b", toggle_comp)
+
+    # SettingsPopout toggles: notifToggle, resetAlertsToggle, pulseToggle, and signInToggle must all be at least 24 px tall & wide.
+    for toggle_id in ("notifToggle", "resetAlertsToggle", "pulseToggle", "signInToggle"):
         block = _object_block_for_id(settings, toggle_id)
-        assert _layout_int(block, "preferredWidth") >= 24, f"{toggle_id} width < 24"
-        assert _layout_int(block, "preferredHeight") >= 24, f"{toggle_id} height < 24"
+        assert _layout_int(block, "preferredWidth") >= min_target, f"{toggle_id} width < {min_target}"
+        assert _layout_int(block, "preferredHeight") >= min_target, f"{toggle_id} height < {min_target}"
+
+    # Provider reorder buttons in SettingsPopout.qml: 24 px height and >= 24 px computed width.
+    reorder_m = re.search(r"model\s*:\s*root\.providerReorderButtons\(\)", settings)
+    assert reorder_m, "providerReorderButtons() Repeater not found in SettingsPopout.qml"
+    reorder_delegate = _qml_block(settings[reorder_m.start():], r"delegate\s*:\s*Rectangle")
+    assert re.search(r"\bheight\s*:\s*root\.minPointerTargetSize\b", reorder_delegate), (
+        "provider reorder button height must bind root.minPointerTargetSize"
+    )
+    settings_w_m = re.search(r"readonly\s+property\s+real\s+settingsWidth\s*:\s*(\d+)", full)
+    providers_m = re.search(r"readonly\s+property\s+var\s+allProviderKeys\s*:\s*\[([^\]]+)\]", full)
+    assert settings_w_m and providers_m
+    settings_w = int(settings_w_m.group(1))
+    provider_count = len(re.findall(r'"[^"]+"', providers_m.group(1)))
+    slot_count = provider_count * 2
+    reorder_w = (settings_w - 28 - 2 * (slot_count - 1)) / slot_count
+    assert reorder_w >= min_target, f"provider reorder button width ({reorder_w:.2f}) < {min_target}"
+
+    # Degraded banner strip + degradedActionButton target size and popupChromeHeight mirror.
+    strip_m = re.search(r"readonly\s+property\s+int\s+degradedBannerStripHeight\s*:\s*(\d+)", full)
+    assert strip_m and int(strip_m.group(1)) >= min_target + 8, (
+        "degradedBannerStripHeight must be >= 32 px to pad the 24 px action pill"
+    )
+    assert re.search(
+        r"readonly\s+property\s+int\s+degradedBannerHeight\s*:\s*root\.degradedBannerStripHeight\s*\+\s*8\b",
+        full,
+    ), "degradedBannerHeight must be root.degradedBannerStripHeight + 8"
+    assert re.search(
+        r"readonly\s+property\s+real\s+popupChromeHeight\s*:[^\n]*root\.actionFooterHeight\(\)[^\n]*root\.degradedText\(\)\.length\s*>\s*0\s*\?\s*root\.degradedBannerHeight\s*:\s*0",
+        full,
+    ), "popupChromeHeight must mirror actionFooterHeight() and degradedBannerHeight"
+    degraded_banner = _object_block_for_id(full, "degradedBanner")
+    assert re.search(
+        r"Layout\.preferredHeight\s*:\s*visible\s*\?\s*root\.degradedBannerStripHeight\s*:\s*0\b",
+        degraded_banner,
+    ), "degradedBanner Layout.preferredHeight must bind root.degradedBannerStripHeight"
+    degraded_btn = _object_block_for_id(full, "degradedActionButton")
+    assert re.search(r"Layout\.preferredHeight\s*:\s*root\.minPointerTargetSize\b", degraded_btn)
+    assert re.search(
+        r"Layout\.preferredWidth\s*:\s*Math\.max\(\s*root\.minPointerTargetSize\s*,\s*degradedActionText\.implicitWidth\s*\+\s*16\s*\)",
+        degraded_btn,
+    )
+    assert re.search(r"\bradius\s*:\s*12\b", degraded_btn)
+
+    # All-AI breakdown rows: >= 24 px height mirrored through allAiBreakdownHeight() and actionFooterHeight().
+    row_h_m = re.search(
+        r"readonly\s+property\s+int\s+allAiBreakdownRowHeight\s*:\s*(root\.minPointerTargetSize|\d+)\b",
+        full,
+    )
+    assert row_h_m, "allAiBreakdownRowHeight not found in FullRepresentation.qml"
+    row_h = min_target if row_h_m.group(1) == "root.minPointerTargetSize" else int(row_h_m.group(1))
+    assert row_h >= min_target, f"allAiBreakdownRowHeight ({row_h}) < {min_target}"
+    entry_row = _object_block_for_id(footer, "entryRow")
+    assert re.search(r"\bheight\s*:\s*actionFooter\.root\.allAiBreakdownRowHeight\b", entry_row)
+    breakdown_fn = re.search(r"function\s+allAiBreakdownHeight\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert breakdown_fn and "entries.length * root.allAiBreakdownRowHeight + root.allAiBreakdownPadding" in breakdown_fn.group(1)
+    footer_fn = re.search(r"function\s+actionFooterHeight\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert footer_fn and "root.allAiSectionHeight()" in footer_fn.group(1)
 
 
 def test_day_mode_hour_stepper_targets_and_height_mirror():
@@ -810,6 +1004,19 @@ def test_empty_state_section_uses_activate_area_for_link_and_buttons():
     assert "Accessible.role: Accessible.StaticText" in src
     assert "onActivated: root.openExternalUrlSafe(root.providerLoginUrl(root.selectedProvider))" in src
     assert "Qt.openUrlExternally" not in src
+
+
+def test_action_footer_uses_activate_area_for_all_controls():
+    src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", src)
+    assert src.count("ActivateArea {") == 4
+    for area_id in ("allAiMouse", "entryMouse", "quickActionMouse", "actionMouse"):
+        assert re.search(r"ActivateArea\s*\{\s*id:\s*%s\b" % area_id, src), area_id
+    assert src.count("stepWithArrows: false") == 4
+    assert src.count("focusOnPress: false") == 4
+    assert src.count("keyboardOnlyRing: true") == 4
+    assert "allAiTip.dismiss()" in src
+    assert "quickActionTip.dismiss()" in src
 
 
 def _run_qml_probe(tmp_path, name, qml_source):
@@ -1003,5 +1210,105 @@ def test_quota_reset_alerts_toggle_and_notification_formatter():
     assert 'if (kind === "quota-reset")' in main
     assert 'i18n("%1: %2 quota reset", plabel, label)' in main
     assert 'i18n("%1 usage reset (%2% used) — ready to resume.", label, pct)' in main
+
+
+def test_activate_area_derives_accessible_checkable_from_role():
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    m = re.search(r"Accessible\.checkable\s*:\s*([^\n]+(?:\n\s+\|\|[^\n]+)*)", area)
+    assert m, "ActivateArea.qml must define a default Accessible.checkable binding"
+    expr = m.group(1)
+    for role in ("Accessible.CheckBox", "Accessible.RadioButton", "Accessible.PageTab"):
+        assert f"Accessible.role === {role}" in expr, f"ActivateArea Accessible.checkable default must include {role}"
+
+
+def _strip_nested_braces(body: str) -> str:
+    """Remove nested brace blocks so only direct bindings of an object remain."""
+    out = []
+    depth = 0
+    for ch in body:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            out.append(ch)
+    return "".join(out)
+
+
+def test_no_qml_control_sets_accessible_checked_without_checkable_semantics():
+    """Every QML control that binds Accessible.checked must also expose checkable semantics."""
+    checkable_roles = {"Accessible.CheckBox", "Accessible.RadioButton", "Accessible.PageTab"}
+    offenders = []
+    checked_count = 0
+
+    for path in sorted(UI.rglob("*.qml")):
+        src = path.read_text(encoding="utf-8")
+        src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+        src = re.sub(r"//[^\n]*", "", src)
+        for m in re.finditer(r"\bAccessible\.checked\s*:", src):
+            checked_count += 1
+            depth, open_brace = 0, m.start() - 1
+            while open_brace >= 0:
+                ch = src[open_brace]
+                if ch == "}":
+                    depth += 1
+                elif ch == "{":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                open_brace -= 1
+            assert open_brace >= 0, f"{path.relative_to(REPO)}: unclosed block around Accessible.checked"
+            type_match = re.search(r"([A-Za-z_][\w.]*)\s*$", src[:open_brace])
+            obj_type = type_match.group(1) if type_match else ""
+            depth, i = 1, open_brace + 1
+            while i < len(src) and depth:
+                depth += {"{": 1, "}": -1}.get(src[i], 0)
+                i += 1
+            direct = _strip_nested_braces(src[open_brace + 1:i - 1])
+            has_explicit_checkable = bool(re.search(r"\bAccessible\.checkable\s*:", direct))
+            role_match = re.search(r"\bAccessible\.role\s*:\s*(Accessible\.\w+)", direct)
+            inherits_checkable = obj_type == "ActivateArea" and role_match is not None and role_match.group(1) in checkable_roles
+            if not (has_explicit_checkable or inherits_checkable):
+                offenders.append(f"{path.relative_to(REPO)}: {obj_type or '<unknown>'} sets Accessible.checked without checkable semantics")
+
+    assert checked_count >= 5, f"expected at least 5 Accessible.checked bindings, found {checked_count}"
+    assert not offenders, "Accessible.checked without checkable semantics:\n" + "\n".join(offenders)
+
+
+def test_settings_option_chips_quota_display_and_custom_budget_a11y():
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+
+    # OptionChip derives accessibleCheckable from CheckBox/RadioButton and binds it on chipArea.
+    _, _, option_chip = _inline_component_block(settings, "OptionChip")
+    checkable_prop = re.search(r"property\s+bool\s+accessibleCheckable\s*:\s*([^\n]+(?:\n\s+\|\|[^\n]+)*)", option_chip)
+    assert checkable_prop, "OptionChip must define property bool accessibleCheckable"
+    assert "chip.accessibleRole === Accessible.CheckBox" in checkable_prop.group(1)
+    assert "chip.accessibleRole === Accessible.RadioButton" in checkable_prop.group(1)
+    chip_area = _qml_block(option_chip, r"ActivateArea\s*\{\s*id:\s*chipArea\b")
+    assert "Accessible.checkable: chip.accessibleCheckable" in chip_area
+
+    # Non-checkable action chips stay non-checkable.
+    for btn_id in ("budgetApplyButton", "budgetCancelButton"):
+        btn = _qml_block(settings, rf"OptionChip\s*\{{\s*id:\s*{btn_id}\b")
+        assert "accessibleRole: Accessible.Button" in btn
+        assert "accessibleCheckable: true" not in btn
+
+    # Quota Display uses OptionChip instead of the inline Rectangle/udMouse delegate.
+    assert "udMouse" not in settings
+    quota_chip = _qml_block(settings, r"delegate:\s*OptionChip\s*\{[^}]*usageDisplayModeValue\(\)")
+    assert "selected: root.usageDisplayModeValue() === modelData.m" in quota_chip
+    assert "accessibleRole: Accessible.RadioButton" in quota_chip
+    assert 'accessibleName: i18n("Quota display %1", modelData.l)' in quota_chip
+
+    # customBudgetChip exposes dynamic name with dollar amount, checkable, checked, and editor description.
+    custom = _qml_block(settings, r"OptionChip\s*\{\s*id:\s*customBudgetChip\b")
+    assert "accessibleRole: Accessible.Button" in custom
+    assert "accessibleCheckable: true" in custom
+    assert "accessibleChecked: settingsPopout.budgetIsCustom" in custom
+    assert re.search(r"accessibleName\s*:\s*settingsPopout\.budgetIsCustom\b", custom)
+    assert '"$" + root.monthlyBudgetValue()' in custom
+    assert 'i18n("Set a custom monthly budget")' in custom
+    assert re.search(r'accessibleName\s*:.*i18n\([^)]*"\$"\s*\+\s*root\.monthlyBudgetValue\(\)', custom, re.S)
+    assert re.search(r"accessibleDescription\s*:\s*i18n\(", custom)
 
 
