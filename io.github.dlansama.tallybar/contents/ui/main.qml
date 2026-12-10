@@ -154,6 +154,31 @@ PlasmoidItem {
         return copy;
     }
 
+    function telemetryWithClaudeStatusLine(statusLine) {
+        const copy = JSON.parse(JSON.stringify(root.telemetry || ({
+        })));
+        if (!copy.diagnostics || typeof copy.diagnostics !== "object")
+            copy.diagnostics = {};
+        copy.diagnostics.claudeStatusLine = statusLine;
+        return copy;
+    }
+
+    function claudeStatusLineCommand(action) {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        const flag = action === "remove" ? "--remove-claude-statusline" : "--install-claude-statusline";
+        return root.pythonExec + " " + root.shellQuote(backend) + " " + flag;
+    }
+
+    function runClaudeStatusLineAction(action) {
+        if (root.configSaving)
+            return ;
+
+        root.configSaving = true;
+        root.configError = "";
+        configWatchdog.restart();
+        configExecutable.exec(root.claudeStatusLineCommand(action));
+    }
+
     function writeRefreshInterval(minutes) {
         if (root.configSaving)
             return ;
@@ -592,6 +617,12 @@ PlasmoidItem {
                     if ((root.configSaving || configWriteLandedMidRefresh) && root.telemetry && root.telemetry.config) {
                         parsed.config = root.telemetry.config;
                     }
+                    if ((root.configSaving || configWriteLandedMidRefresh)
+                            && root.telemetry && root.telemetry.diagnostics && root.telemetry.diagnostics.claudeStatusLine) {
+                        if (!parsed.diagnostics || typeof parsed.diagnostics !== "object")
+                            parsed.diagnostics = {};
+                        parsed.diagnostics.claudeStatusLine = root.telemetry.diagnostics.claudeStatusLine;
+                    }
                     root.telemetry = parsed;
                     // A backend fatal (or post-snapshot-processing error) reprints a stale
                     // cached/degraded snapshot rather than fresh live data — ok stays true and
@@ -830,6 +861,9 @@ PlasmoidItem {
                         // selectedProvider to a visible tab so the body/tab/popout/icon
                         // follow immediately instead of orphaning until the next refresh.
                         root.syncActiveProviders();
+                    } else if (parsed && parsed.claudeStatusLine) {
+                        root.telemetry = root.telemetryWithClaudeStatusLine(parsed.claudeStatusLine);
+                        root.configWriteSeq++;
                     }
                 } catch (e) {
                     console.error("io.github.dlansama.tallybar: failed to parse/process config JSON in configExecutable: " + e + "\n" + e.stack);
@@ -917,6 +951,9 @@ PlasmoidItem {
         }
         onConfigChangeRequested: (changes) => {
             root.writeConfig(changes);
+        }
+        onClaudeStatusLineActionRequested: (action) => {
+            root.runClaudeStatusLineAction(action);
         }
         onTestNotificationRequested: () => {
             root.notifyError = "";

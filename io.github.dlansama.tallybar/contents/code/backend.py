@@ -25,7 +25,13 @@ from typing import Any
 
 import cost_worker
 import pricing_data
+import providers.claude as _claude_provider
 from accounting import default_provider, enrich_ui_formatting, now_iso
+from claude_statusline import (
+    inspect_claude_statusline,
+    install_claude_statusline,
+    remove_claude_statusline,
+)
 from cookies import (
     collect_browser_sessions,
     has_undecrypted_cookies,
@@ -98,6 +104,8 @@ __all__ = [
     "flock_with_timeout",
     "google_one_credit_fresh",
     "host_matches_any",
+    "inspect_claude_statusline",
+    "install_claude_statusline",
     "load_claude_statusline",
     "load_config",
     "load_snapshot",
@@ -106,6 +114,7 @@ __all__ = [
     "poll_provider_statuses",
     "public_config",
     "refresh_worst_case_seconds",
+    "remove_claude_statusline",
     "run_antigravity_local",
     "run_antigravity_remote",
     "claude_needs_oauth",
@@ -1830,6 +1839,9 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
 
     mark("total", phase_start)
     diagnostics["timings"] = timings
+    diagnostics["claudeStatusLine"] = inspect_claude_statusline(
+        state_path=_claude_provider.CLAUDE_STATUSLINE_PATH,
+    )
     build = read_build_info()
     if build:
         diagnostics["build"] = build
@@ -1977,10 +1989,30 @@ def main() -> int:
     parser.add_argument("--last-snapshot", action="store_true", help="print the cached last snapshot (no network) and exit")
     parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON) and exit")
     parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, refreshIntervalMinutes) and exit")
+    parser.add_argument("--install-claude-statusline", action="store_true", help="explicitly configure ~/.claude/settings.json to run TallyBar's packaged Claude Code statusLine script (creates .bak backup) and exit")
+    parser.add_argument("--remove-claude-statusline", action="store_true", help="explicitly remove TallyBar's Claude Code statusLine hook from ~/.claude/settings.json (restoring any chained command) and exit")
     args = parser.parse_args()
 
     if args.version:
         print(version_line())
+        return 0
+
+    if args.install_claude_statusline:
+        try:
+            status = install_claude_statusline(state_path=_claude_provider.CLAUDE_STATUSLINE_PATH)
+        except (ValueError, OSError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps({"ok": True, "claudeStatusLine": status}, indent=2 if args.pretty else None))
+        return 0
+
+    if args.remove_claude_statusline:
+        try:
+            status = remove_claude_statusline(state_path=_claude_provider.CLAUDE_STATUSLINE_PATH)
+        except (ValueError, OSError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps({"ok": True, "claudeStatusLine": status}, indent=2 if args.pretty else None))
         return 0
 
     if args.set_config is not None:

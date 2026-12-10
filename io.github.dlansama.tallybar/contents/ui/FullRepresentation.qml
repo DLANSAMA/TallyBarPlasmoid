@@ -58,6 +58,7 @@ Item {
     // Set by the host (the panel's right-click "Settings" action) to ask for the Settings view;
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
+    property bool settingsScrollToStatusLine: false
     property string costGraphMode: "week"
     readonly property real settingsWidth: 300
     // QML font.family takes a single family name (not a CSS fallback stack), so
@@ -133,6 +134,7 @@ Item {
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
     signal configChangeRequested(var changes)
+    signal claudeStatusLineActionRequested(string action)
     signal testNotificationRequested()
     // Request a FOREGROUND refresh (backend run without --background) so a locked
     // KWallet pops its native unlock dialog. main.qml builds the flag conditionally.
@@ -877,7 +879,52 @@ Item {
     function emptyStateCompactHeight() {
         return root.emptyStateCompactMessageHeight
             + (root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0)
+            + (root.emptyStateShowsStatusLineSetup() ? root.emptyStateCompactButtonHeight : 0)
             + (root.emptyStateShowsHide() ? root.emptyStateCompactButtonHeight : 0);
+    }
+
+    function claudeStatusLineDiagnostics() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        return (d && d.claudeStatusLine && typeof d.claudeStatusLine === "object") ? d.claudeStatusLine : null;
+    }
+
+    function claudeStatusLineScriptPath() {
+        const sl = root.claudeStatusLineDiagnostics();
+        if (sl && typeof sl.scriptPath === "string" && sl.scriptPath.length > 0)
+            return sl.scriptPath;
+        const url = String(Qt.resolvedUrl("../code/claude_statusline.py"));
+        return url.indexOf("file://") === 0 ? decodeURIComponent(url.substring(7)) : url;
+    }
+
+    function claudeStatusLineStatusText() {
+        const _ = root.nowTick;
+        const sl = root.claudeStatusLineDiagnostics();
+        if (!sl || sl.configured !== true)
+            return i18n("Not configured");
+        const ts = UIHelpers.parseIsoMs(sl.lastCapturedAt);
+        if (isNaN(ts))
+            return i18n("Configured · waiting for Claude Code");
+        const age = UIHelpers.ageParts(Math.max(0, (Date.now() - ts) / 1000));
+        if (age.unit === "now")
+            return i18n("Connected · just now");
+        if (age.unit === "m")
+            return i18n("Connected · %1m ago", age.n);
+        if (age.unit === "h")
+            return i18n("Connected · %1h ago", age.n);
+        return i18n("Connected · %1d ago", age.n);
+    }
+
+    // Secondary button on Claude api-error/unauthorized empty states when statusLine isn't wired yet.
+    function emptyStateShowsStatusLineSetup() {
+        if (root.selectedProvider !== "claude")
+            return false;
+        if (root.emptyStateMode() === "none")
+            return false;
+        const s = String(root.providerData().status || "");
+        if (s !== "api-error" && s !== "unauthorized")
+            return false;
+        const sl = root.claudeStatusLineDiagnostics();
+        return !(sl && sl.configured === true);
     }
 
     // Inline secondary "Hide <Provider>" button for a never-worked tab with a bad status,
@@ -1429,6 +1476,16 @@ Item {
             root.settingsOpener = win ? win.activeFocusItem : null;
         }
         root.settingsDrawerOpen = !root.settingsDrawerOpen;
+    }
+
+    function openSettingsToStatusLine() {
+        root.costDrawerOpen = false;
+        if (!root.settingsDrawerOpen) {
+            const win = root.Window.window;
+            root.settingsOpener = win ? win.activeFocusItem : null;
+        }
+        root.settingsScrollToStatusLine = true;
+        root.settingsDrawerOpen = true;
     }
 
     function openRequestedSettings() {
