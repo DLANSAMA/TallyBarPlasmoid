@@ -18,8 +18,13 @@ from .formatting import parse_timestamp
 from .pricing import (
     DEFAULT_MODEL_FOR_PROVIDER,
     UsageSplit,
+    _ResolvedRates,
+    _resolve_rates,
+    _split_from_lanes,
+    _usage_counts,
     has_catalog_price,
     slim_usage,
+    slim_usage_if_nonzero,
     usage_split,
     usage_token_total,
 )
@@ -93,7 +98,7 @@ def _save_parse_cache(cache_path: Path, parse_version: int,
     except (TypeError, ValueError):
         return
     try:
-        atomic_write_text(cache_path, body)
+        atomic_write_text(cache_path, body, fsync=False)
     except OSError:
         pass
 
@@ -244,9 +249,14 @@ def _epoch_seconds(value: Any) -> int | None:
     """parse_timestamp's instant as whole seconds since the epoch, rounded down. Every
     window and day boundary the summary compares against is a whole second, so the
     rounded value lands on the same side of each as the exact instant."""
-    parsed = parse_timestamp(value)
-    if parsed is None:
+    if not isinstance(value, str) or not value:
         return None
+    try:
+        parsed = dt.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.UTC)
     delta = parsed - _EPOCH
     return delta.days * 86400 + delta.seconds
 
@@ -365,6 +375,23 @@ def _valid_index_row(row: Any) -> bool:
             and isinstance(row[0], str) and bool(_BUCKET_RE.match(row[0]))
             and type(row[1]) is int and type(row[2]) is int
             and (row[3] is None or type(row[3]) is int))
+
+
+def _estimate_hot_bytes(hot: dict[str, dict[str, Any]]) -> int:
+    """Conservative lower-bound estimate of ``len(_ClaudeLogStore._dump(hot))`` in O(len(hot))
+    time so compaction can skip a discarded JSON serialization of ``hot``."""
+    total = 45  # JSON envelope overhead
+    for key, entry in hot.items():
+        total += len(key) + 80
+        state = entry.get("s")
+        if isinstance(state, dict):
+            groups = state.get("g")
+            if isinstance(groups, dict):
+                total += len(groups) * 140
+            keyless = state.get("k")
+            if isinstance(keyless, list):
+                total += len(keyless) * 90
+    return total
 
 
 class _ClaudeLogStore:
@@ -637,8 +664,11 @@ class _ClaudeLogStore:
                 elif entry["delta"] is not None:
                     hot[key] = {**meta, "s": entry["delta"], "base": entry["cold"]["off"],
                                 "bfp": entry["cold"]["fp"]}
-            body = self._dump(hot)
-            if complete and len(body) > _CLAUDE_HOT_LIMIT:
+            compact = complete and bool(hot) and _estimate_hot_bytes(hot) > _CLAUDE_HOT_LIMIT
+            if not compact:
+                body = self._dump(hot)
+                compact = complete and bool(hot) and len(body) > _CLAUDE_HOT_LIMIT
+            if compact:
                 for key in hot:
                     folded = updated.get(key)
                     if folded is None:
@@ -663,11 +693,12 @@ class _ClaudeLogStore:
                 body = self._dump({})
         try:
             for bucket in sorted(dirty):
-                atomic_write_text(self._path(bucket), self._dump(self.cold.get(bucket, {})))
+                atomic_write_text(self._path(bucket), self._dump(self.cold.get(bucket, {})),
+                                  fsync=False)
             if body is not None:
-                atomic_write_text(self._path("hot"), body)
+                atomic_write_text(self._path("hot"), body, fsync=False)
             if complete and index_dirty:
-                atomic_write_text(self._path("idx"), self._dump(self.index))
+                atomic_write_text(self._path("idx"), self._dump(self.index), fsync=False)
             if complete:
                 for old_path in self.migrated_hash_shards:
                     try:
@@ -876,10 +907,11 @@ def _advisor_usages(usage: Any) -> list[list[Any]]:
     for entry in iterations:
         if not isinstance(entry, dict) or entry.get("type") != "advisor_message":
             continue
-        if usage_token_total(entry) <= 0:
+        slim = slim_usage_if_nonzero(entry)
+        if slim is None:
             continue
         model = entry.get("model")
-        out.append([model if isinstance(model, str) and model else None, slim_usage(entry)])
+        out.append([model if isinstance(model, str) and model else None, slim])
     return out
 
 
@@ -904,8 +936,9 @@ def _parse_claude_file(path: Path, start: int = 0,
     why only this one is parsed incrementally (``_cached_claude_states``).
 
     Opened in binary so ``start`` is a real byte offset: text-mode ``seek()`` only accepts
-    opaque cookies from ``tell()``. ``json.loads`` takes bytes directly, and decoding a
-    mangled line raises UnicodeDecodeError, which is skipped alongside JSONDecodeError.
+    opaque cookies from ``tell()``. Candidate lines are decoded as UTF-8 (stripping any
+    leading BOM) before ``json.loads``; a mangled line raises UnicodeDecodeError, which is
+    skipped alongside JSONDecodeError.
 
     The dedup key ``r`` is the API message id, falling back to ``requestId`` and then the
     line uuid. Every line of one message (one per content block, each carrying the full
@@ -943,10 +976,16 @@ def _parse_claude_file(path: Path, start: int = 0,
                 remaining -= len(line)
                 if remaining < 0:
                     break
-            if (b'"assistant"' not in line or b'"usage"' not in line) and b"\\u" not in line:
+            if (
+                (b'"assistant"' not in line or b'"usage"' not in line)
+                and b"\\u006" not in line
+                and b"\\u007" not in line
+            ):
                 continue
+            if line.startswith(b"\xef\xbb\xbf"):
+                line = line[3:]
             try:
-                record = json.loads(line)
+                record = json.loads(line.decode("utf-8"))
             except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
             if not isinstance(record, dict):
@@ -955,9 +994,9 @@ def _parse_claude_file(path: Path, start: int = 0,
                 continue
             message = as_dict(record.get("message"))
             usage = message.get("usage") or record.get("usage")
-            if usage_token_total(usage) <= 0:
+            slim = slim_usage_if_nonzero(usage)
+            if slim is None:
                 continue
-            slim = slim_usage(usage)
             advisor = _advisor_usages(usage)
             if advisor:
                 slim["advisor"] = advisor
@@ -1354,6 +1393,130 @@ class _SummaryAccumulator:
         return _with_unpriced(summary, self.model_costs if unpriced_models is None else unpriced_models)
 
 
+def _accumulate_claude_records(
+    acc: _SummaryAccumulator,
+    records: Any,
+) -> None:
+    """Price and accumulate deduplicated Claude records ``(usage, model, t, _out)``.
+
+    Resolves per-MTok model rates once per distinct ``(model, day_key)`` pair for this
+    refresh, classifies each request's (and advisor sub-inference's) prompt tier
+    individually, and sums integer token lanes per bucket-and-rate group before pricing
+    and calling ``acc.add_split``."""
+    # Local day and hour per epoch MINUTE: every zone's offset is a whole number of
+    # minutes, so all seconds of a minute share them.
+    local_slots: dict[int, tuple[str, int, bool, int]] = {}
+    rate_cache: dict[tuple[Any, str], _ResolvedRates] = {}
+    groups: dict[tuple[str, bool, int, Any, bool, bool], list[int]] = {}
+
+    def _accum_part(
+        part_usage: Any,
+        part_model: Any,
+        day_key: str,
+        hour: int,
+        in_30d: bool,
+        is_today: bool,
+        hour_key: int,
+    ) -> None:
+        if not isinstance(part_usage, dict):
+            split = usage_split(part_usage, part_model, day_key)
+            acc.add_split(split, part_model, day_key, hour, in_30d=in_30d, is_today=is_today)
+            return
+        n = _usage_counts(part_usage)
+        typed_total = (
+            n.uncached_input + n.tool + n.output
+            + n.cache_read_separate + n.cached_within_input
+            + n.cache_create_tokens
+        )
+        if n.explicit_total is not None:
+            unsplit = n.explicit_total - typed_total
+            if unsplit < 0:
+                split = usage_split(part_usage, part_model, day_key)
+                acc.add_split(split, part_model, day_key, hour, in_30d=in_30d, is_today=is_today)
+                return
+        else:
+            unsplit = 0
+        rate_key = (part_model, day_key)
+        rates = rate_cache.get(rate_key)
+        if rates is None:
+            rates = rate_cache[rate_key] = _resolve_rates(part_model, day_key)
+        prompt = n.input + n.tool + n.cache_create + n.cache_read_separate
+        is_long = bool(rates.threshold and prompt > rates.threshold)
+        is_fast = n.fast and rates.is_claude
+        group_key = (day_key, in_30d, hour_key, part_model, is_long, is_fast)
+        lanes = groups.get(group_key)
+        if lanes is None:
+            groups[group_key] = [
+                n.uncached_input,
+                n.output,
+                n.tool,
+                n.cache_create_1h,
+                n.cache_create - n.cache_create_1h,
+                n.cache_read_separate,
+                n.cached_within_input,
+                n.cache_create_tokens,
+                unsplit,
+            ]
+        else:
+            lanes[0] += n.uncached_input
+            lanes[1] += n.output
+            lanes[2] += n.tool
+            lanes[3] += n.cache_create_1h
+            lanes[4] += n.cache_create - n.cache_create_1h
+            lanes[5] += n.cache_read_separate
+            lanes[6] += n.cached_within_input
+            lanes[7] += n.cache_create_tokens
+            lanes[8] += unsplit
+
+    for usage, model, t, _out in records:
+        minute = t // 60
+        slot = local_slots.get(minute)
+        if slot is None:
+            local = dt.datetime.fromtimestamp(minute * 60)
+            is_today = local.date() == acc.today
+            slot = local_slots[minute] = (
+                local.date().isoformat(),
+                local.hour,
+                is_today,
+                local.hour if is_today else -1,
+            )
+        day_key, hour, is_today, hour_key = slot
+        in_30d = t >= acc.month_window_start
+        # The request itself, then each advisor sub-inference it carried: every part is
+        # one inference, priced alone (its own prompt picks its own tier) under its own
+        # model. → tests/test_claude_advisor.py
+        _accum_part(usage, model, day_key, hour, in_30d, is_today, hour_key)
+        if type(usage) is dict and "advisor" in usage:
+            for part_usage, part_model in _advisor_parts(usage, model):
+                _accum_part(part_usage, part_model, day_key, hour, in_30d, is_today, hour_key)
+
+    for (day_key, in_30d, hour_key, part_model, is_long, is_fast), lanes in groups.items():
+        rates = rate_cache[(part_model, day_key)]
+        split = _split_from_lanes(
+            rates,
+            is_long=is_long,
+            is_fast=is_fast,
+            uncached_input=lanes[0],
+            output=lanes[1],
+            tool=lanes[2],
+            cache_create_1h=lanes[3],
+            cache_create_5m=lanes[4],
+            cache_read_separate=lanes[5],
+            cached_within_input=lanes[6],
+            cache_create_tokens=lanes[7],
+            unsplit_tokens=lanes[8],
+        )
+        is_today = hour_key >= 0
+        acc.add_split(
+            split,
+            part_model,
+            day_key,
+            hour_key if is_today else 0,
+            in_30d=in_30d,
+            is_today=is_today,
+        )
+
+
 def local_claude_token_summary(
     projects_dir: Path | None = None,
     now: dt.datetime | None = None,
@@ -1415,26 +1578,7 @@ def local_claude_token_summary(
         entry[0] = {**entry[0], "output_tokens": estimate}
         entry[3] = estimate
 
-    # Local day and hour per epoch MINUTE: every zone's offset is a whole number of
-    # minutes, so all seconds of a minute share them.
-    local_slots: dict[int, tuple[str, int, bool]] = {}
-    for usage, model, t, _out in (*best.values(), *keyless):
-        slot = local_slots.get(t // 60)
-        if slot is None:
-            local = dt.datetime.fromtimestamp(t // 60 * 60)
-            slot = local_slots[t // 60] = (local.date().isoformat(), local.hour,
-                                           local.date() == acc.today)
-        day_key, hour, is_today = slot
-        # The request itself, then each advisor sub-inference it carried: every part is
-        # one inference, priced alone (its own prompt picks its own tier) under its own
-        # model. → tests/test_claude_advisor.py
-        parts = [(usage, model)]
-        if type(usage) is dict and "advisor" in usage:
-            parts += _advisor_parts(usage, model)
-        in_30d = t >= acc.month_window_start
-        for part_usage, part_model in parts:
-            split = usage_split(part_usage, part_model, day_key)
-            acc.add_split(split, part_model, day_key, hour, in_30d=in_30d, is_today=is_today)
+    _accumulate_claude_records(acc, (*best.values(), *keyless))
 
     return acc.build("local-claude-logs", estimated_output_tokens=estimated_output)
 

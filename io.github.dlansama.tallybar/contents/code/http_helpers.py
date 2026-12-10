@@ -6,6 +6,7 @@ import email.utils
 import json
 import re
 import socket
+import sys
 import urllib.error
 import urllib.request
 from http.cookiejar import CookieJar
@@ -29,11 +30,12 @@ def scrub_credentials(text: str) -> str:
 
     Covers the credentials this backend actually handles: HTTP bearer tokens, OpenAI keys,
     Claude browser session cookies (sessionKey=sk-ant-sid01-…), Google OAuth access/refresh
-    tokens + client secrets (Antigravity Cloud Code), Google API-key literals (AIza…), OAuth
-    body k/v forms (access_token/refresh_token=…), the Antigravity CSRF token (--csrf_token=…
-    in process cmdlines), and the Gemini/Google-One batchexecute session tokens (at=SNlM0e /
-    sid=FdrFJe). Also covers Google browser session cookies (SID/HSID/APISID/SAPISID/OSID and
-    their __Secure- variants) and generic JWTs (eyJ.eyJ.sig, e.g. the Antigravity id_token).
+    tokens + client secrets (Antigravity Cloud Code), Google API-key literals (AIza…), GitHub
+    tokens (ghu_/gho_/ghp_/ghs_/ghr_/github_pat_), OAuth body k/v and JSON forms
+    (access_token/refresh_token), the Antigravity CSRF token (--csrf_token=… in process
+    cmdlines), and the Gemini/Google-One batchexecute session tokens (at=SNlM0e / sid=FdrFJe).
+    Also covers Google browser session cookies (SID/HSID/APISID/SAPISID/OSID and their
+    __Secure- variants) and generic JWTs (eyJ.eyJ.sig, e.g. the Antigravity id_token).
     urllib's exception strings don't currently echo request URLs/bodies, so these are
     defense-in-depth against a future code path that does interpolate a token into a
     surfaced message."""
@@ -43,13 +45,15 @@ def scrub_credentials(text: str) -> str:
     text = re.sub(r"(?i)(authorization\s*[:=]\s*token\s+)[a-zA-Z0-9_\-\.~+/=]+", r"\1[REDACTED]", text)
     text = re.sub(r"\b(gh[oup]_|github_pat_)[A-Za-z0-9_]+", r"\1[REDACTED]", text)
     text = re.sub(r"(?<![a-zA-Z0-9_\-])sk-[a-zA-Z0-9_\-]{8,}", "sk-[REDACTED]", text)
-    text = re.sub(r"ya29\.[a-zA-Z0-9_\-]+", "ya29.[REDACTED]", text)
+    text = re.sub(r"ya29\.[a-zA-Z0-9_\-]+(?:\.[a-zA-Z0-9_\-]+)*", "ya29.[REDACTED]", text)
     text = re.sub(r"GOCSPX-[a-zA-Z0-9_\-]+", "GOCSPX-[REDACTED]", text)
     text = re.sub(r"1//[a-zA-Z0-9_\-]{20,}", "1//[REDACTED]", text)
     text = re.sub(r"AIza[0-9A-Za-z_\-]{35}", "AIza[REDACTED]", text)
+    text = re.sub(r"\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]+", r"\1[REDACTED]", text)
     text = re.sub(r"sessionKey=[^&\s\"']+", "sessionKey=[REDACTED]", text)
     text = re.sub(r"csrf_token[\"']?\s*[=:]\s*[\"']?[^&\s\"']+", "csrf_token=[REDACTED]", text)
-    text = re.sub(r"\b(access_token|refresh_token)=[^&\s\"']+", r"\1=[REDACTED]", text)
+    text = re.sub(r"\b(access_token|refresh_token)([\"']?\s*[=:]\s*[\"']?)[^&\s\"',}\]]+",
+                  r"\1\2[REDACTED]", text)
     text = re.sub(r"\b(at|f\.sid|sid)=[^&\s\"']+", r"\1=[REDACTED]", text)
     # Google browser session cookies (SID/HSID/APISID/SAPISID/OSID + __Secure- variants).
     # '_' is a word char, so __Secure- has no leading \b; anchor on start-or-non-word instead.
@@ -93,6 +97,16 @@ class _HttpsOnlyRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """Never follow a 3xx. CPython's redirect handler copies every request header —
+    ``Authorization`` included — onto the redirect target, with no same-origin check and no
+    https check (``_require_https`` only sees the first URL). Refusing makes urllib raise the
+    3xx as an HTTPError, which the caller already turns into an error status."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 # http_json puts a 429's Retry-After (seconds) in the error dict under this key.
 RETRY_AFTER_KEY = "retryAfterSeconds"
 
@@ -114,6 +128,34 @@ def retry_after_seconds(value: Any) -> float | None:
     return max(0.0, (when - dt.datetime.now(dt.UTC)).total_seconds())
 
 
+def _prepare_request(
+    url: str,
+    jar: CookieJar,
+    *,
+    method: str,
+    body: bytes | None,
+    headers: dict[str, str] | None,
+    default_accept: str,
+) -> tuple[urllib.request.OpenerDirector, urllib.request.Request]:
+    _require_https(url)
+    # A bearer-carrying request must not follow redirects (see _RefuseRedirects); cookie-only
+    # callers still do, to https only (the jar scopes cookies to their own domain on every hop).
+    # → tests/test_http_helpers.py::test_http_helpers_refuse_redirects_only_for_bearer_requests
+    bearer = any(k.lower() == "authorization" for k in (headers or {}))
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(jar),
+        _RefuseRedirects() if bearer else _HttpsOnlyRedirects(),
+    )
+    request_headers = {
+        "Accept": default_accept,
+        "User-Agent": "Mozilla/5.0 TallyBar Plasma/0.1",
+    }
+    if headers:
+        request_headers.update(headers)
+    request = urllib.request.Request(url, data=body, method=method, headers=request_headers)
+    return opener, request
+
+
 def http_json(
     url: str,
     jar: CookieJar,
@@ -122,22 +164,14 @@ def http_json(
     body: bytes | None = None,
     headers: dict[str, str] | None = None,
 ) -> tuple[int, Any]:
-    _require_https(url)
-    # A bearer-carrying request must not follow redirects (see _RefuseRedirects); cookie-only
-    # callers still do, to https only.
-    # → tests/test_http_helpers.py::test_http_json_refuses_redirects_only_for_bearer_requests
-    bearer = any(k.lower() == "authorization" for k in (headers or {}))
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(jar),
-        _RefuseRedirects() if bearer else _HttpsOnlyRedirects(),
+    opener, request = _prepare_request(
+        url,
+        jar,
+        method=method,
+        body=body,
+        headers=headers,
+        default_accept="application/json, text/plain, */*",
     )
-    request_headers = {
-        "Accept": "application/json, text/plain, */*",
-        "User-Agent": "Mozilla/5.0 TallyBar Plasma/0.1",
-    }
-    if headers:
-        request_headers.update(headers)
-    request = urllib.request.Request(url, data=body, method=method, headers=request_headers)
     try:
         with opener.open(request, timeout=timeout) as response:
             raw = response.read(MAX_JSON_BODY_BYTES)
@@ -159,16 +193,6 @@ def http_json(
         return int(exc.code), data
 
 
-class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
-    """Never follow a 3xx. CPython's redirect handler copies every request header —
-    ``Authorization`` included — onto the redirect target, with no same-origin check and no
-    https check (``_require_https`` only sees the first URL). Refusing makes urllib raise the
-    3xx as an HTTPError, which the caller already turns into an error status."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def http_text(
     url: str,
     jar: CookieJar,
@@ -177,22 +201,14 @@ def http_text(
     body: bytes | None = None,
     headers: dict[str, str] | None = None,
 ) -> tuple[int, str]:
-    _require_https(url)
-    handlers: list[Any] = [urllib.request.HTTPCookieProcessor(jar)]
-    # A bearer-carrying request must not follow redirects; cookie-only callers still do, to
-    # https only (the jar scopes cookies to their own domain on every hop).
-    if any(k.lower() == "authorization" for k in (headers or {})):
-        handlers.append(_RefuseRedirects())
-    else:
-        handlers.append(_HttpsOnlyRedirects())
-    opener = urllib.request.build_opener(*handlers)
-    request_headers = {
-        "Accept": "*/*",
-        "User-Agent": "Mozilla/5.0 TallyBar Plasma/0.1",
-    }
-    if headers:
-        request_headers.update(headers)
-    request = urllib.request.Request(url, data=body, method=method, headers=request_headers)
+    opener, request = _prepare_request(
+        url,
+        jar,
+        method=method,
+        body=body,
+        headers=headers,
+        default_accept="*/*",
+    )
     try:
         with opener.open(request, timeout=timeout) as response:
             raw = response.read(MAX_TEXT_BODY_BYTES)
@@ -213,40 +229,37 @@ async def http_json_async(
     return await to_daemon_thread(http_json, url, jar, timeout, method, body, headers)
 
 
+def _timeout_fallback(fallback: dict[str, Any]) -> dict[str, Any]:
+    result = dict(fallback)
+    result.update(status="timeout", message=f"{fallback['label']} telemetry timed out")
+    return result
+
+
+def _error_fallback(fallback: dict[str, Any], exc: Exception, message_template: str) -> dict[str, Any]:
+    label = str(fallback.get("label") or "Provider")
+    print(f"tallybar: {label} error: {scrub_credentials(str(exc))[:160]}", file=sys.stderr)
+    result = dict(fallback)
+    result.update(status="api-error", message=message_template.format(label=label))
+    return result
+
+
 async def run_threaded_provider(
     func: Any,
     *args: Any,
     timeout: float,
     fallback: dict[str, Any],
 ) -> dict[str, Any]:
-    try:
-        return await asyncio.wait_for(to_daemon_thread(func, *args), timeout=timeout)
-    except TimeoutError:
-        result = dict(fallback)
-        result.update(status="timeout", message=f"{fallback['label']} telemetry timed out")
-        return result
-    except urllib.error.URLError as exc:
-        if isinstance(exc.reason, TimeoutError):
-            result = dict(fallback)
-            result.update(status="timeout", message=f"{fallback['label']} telemetry timed out")
-            return result
-        result = dict(fallback)
-        result.update(status="api-error", message=scrub_credentials(str(exc))[:160])
-        return result
-    except Exception as exc:
-        result = dict(fallback)
-        result.update(status="api-error", message=scrub_credentials(str(exc))[:160])
-        return result
+    return await bounded_provider(to_daemon_thread(func, *args), timeout, fallback)
 
 
 async def bounded_provider(coro: Any, timeout: float, fallback: dict[str, Any]) -> dict[str, Any]:
     try:
         return await asyncio.wait_for(coro, timeout=timeout)
     except TimeoutError:
-        result = dict(fallback)
-        result.update(status="timeout", message=f"{fallback['label']} telemetry timed out")
-        return result
+        return _timeout_fallback(fallback)
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            return _timeout_fallback(fallback)
+        return _error_fallback(fallback, exc, "Couldn't reach {label} — try again soon.")
     except Exception as exc:
-        result = dict(fallback)
-        result.update(status="api-error", message=scrub_credentials(str(exc))[:160])
-        return result
+        return _error_fallback(fallback, exc, "Couldn't load {label} usage — try again soon.")

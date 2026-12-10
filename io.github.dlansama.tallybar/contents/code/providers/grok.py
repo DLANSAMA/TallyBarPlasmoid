@@ -341,13 +341,15 @@ def run_grok_local(
     now: dt.datetime | None = None,
     network: bool = False,
     http: Callable[..., tuple[int, str]] | None = None,
+    billing_only: bool = False,
 ) -> dict[str, Any]:
     """Build a Grok provider dict from Grok Build's billing reading.
 
     The bar is the weekly SuperGrok credit pool (``creditUsagePercent``, tier,
     period). With ``network`` it is read live from the billing endpoint using the
-    CLI's unexpired access token; otherwise, or when that fails, it comes from the
-    newest ``billing: fetched credits config`` event in ``~/.grok/logs/unified.jsonl``.
+    CLI's unexpired access token; otherwise, or when that fails (unless
+    ``billing_only`` is True), it comes from the newest
+    ``billing: fetched credits config`` event in ``~/.grok/logs/unified.jsonl``.
     ``log_path`` / ``grok_home`` / ``http`` override the defaults for tests.
 
     Statuses:
@@ -359,16 +361,16 @@ def run_grok_local(
     path = log_path if log_path is not None else (home / "logs" / "unified.jsonl")
 
     result = {
-        **default_provider("Grok", "local-grok-build"),
+        **default_provider("Grok", _LIVE_SOURCE if billing_only else "local-grok-build"),
         "status": "api-empty",
-        "message": "No Grok Build usage data yet",
+        "message": "No recent Grok Build usage yet.",
         "limits": [],
     }
 
     if not home.is_dir():
         result.update(
             status="not-running",
-            message="Grok Build data dir (~/.grok) not found",
+            message="Grok Build isn't set up yet — install and sign in to Grok Build to see usage.",
         )
         return result
 
@@ -380,20 +382,44 @@ def run_grok_local(
         )
         if live is not None:
             event, source = live, _LIVE_SOURCE
+        elif billing_only:
+            auth = home / "auth.json"
+            if not auth.is_file():
+                result.update(
+                    status="not-running",
+                    message="Grok Build installed but not authenticated",
+                )
+            elif _grok_access_token(home) is None:
+                result.update(
+                    status="unauthorized",
+                    message="Grok CLI sign-in expired — run grok in a terminal to renew it",
+                )
+            else:
+                result.update(
+                    status="api-error",
+                    message="Couldn't read live Grok billing usage",
+                )
+            return result
+    elif billing_only:
+        result.update(
+            status="idle",
+            message="Network skipped (--no-network)",
+        )
+        return result
     if event is None:
         auth = home / "auth.json"
         if auth.is_file():
-            result["message"] = "Logged in; no credit usage snapshot in recent logs"
+            result["message"] = "Signed in to Grok Build, but no recent usage was found yet."
         else:
             result.update(
                 status="not-running",
-                message="Grok Build installed but not authenticated",
+                message="Sign in to Grok Build to see your usage.",
             )
         return result
 
     parsed = parse_grok_billing_config(event)
     if parsed is None:
-        result["message"] = "Billing event present but unparseable"
+        result["message"] = "Couldn't read recent Grok Build usage — try again after your next session."
         return result
 
     # fetchedAt is when the NUMBER was captured (by the CLI into the log, or by our live
@@ -495,14 +521,19 @@ def fold_grok_bot(grok: dict[str, Any], bot: Any) -> dict[str, Any]:
                 out["tier"] = bot["tier"]
         if bot.get("extraUsageText"):
             out["extraUsageText"] = bot["extraUsageText"]
+        if isinstance(bot.get("prepaidSpentCents"), (int, float)) and bot["prepaidSpentCents"] > 0:
+            out["prepaidSpentCents"] = bot["prepaidSpentCents"]
         return out
     if bot_ok and bot_limits:
+        out.pop("messageKey", None)
         out.update(status="ok", message="Grok usage", source=bot.get("source") or out.get("source"),
                    limits=bot_limits, fetchedAt=bot.get("fetchedAt") or out.get("fetchedAt"))
-        for key in ("tier", "extraUsageText"):
+        for key in ("tier", "extraUsageText", "prepaidSpentCents"):
             if bot.get(key):
                 out[key] = bot[key]
         return out
     if grok.get("status") == "not-running" and bot.get("status") in _GROK_BOT_REMEDIES:
         out.update(status=bot["status"], message=bot.get("message") or out.get("message"))
+        if bot.get("messageKey"):
+            out["messageKey"] = bot["messageKey"]
     return out

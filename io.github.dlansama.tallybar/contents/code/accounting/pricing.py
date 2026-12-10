@@ -258,6 +258,111 @@ def _usage_counts(usage: dict[str, Any]) -> _UsageCounts:
 
 FAST_MODE_MULTIPLIER = 2.0
 
+_RateTuple = tuple[float, float, float, float, float]
+
+
+class _ResolvedRates(NamedTuple):
+    """Per-MTok rates resolved once for a ``(model, usage_date)`` pair:
+    ``(input, output, cache_read, cache_write, cache_write_1h)`` for base and long-prompt
+    tiers, the prompt threshold that selects the long tier, and whether Anthropic fast-mode
+    multiplication applies."""
+    base: _RateTuple | None
+    long: _RateTuple | None
+    threshold: float
+    is_claude: bool
+
+
+def _extract_rates(prices: dict[str, float]) -> _RateTuple:
+    input_rate = prices.get("input", 0.0)
+    output_rate = prices.get("output", 0.0)
+    cache_read_rate = prices.get("cache_read", input_rate)
+    cache_write_rate = prices.get("cache_write", input_rate)
+    cache_write_1h_rate = prices.get("cache_write_1h", cache_write_rate)
+    return (input_rate, output_rate, cache_read_rate, cache_write_rate, cache_write_1h_rate)
+
+
+def _resolve_rates(model: str | None, usage_date: str | None = None) -> _ResolvedRates:
+    """Resolve per-MTok base and long-context rates once for a ``(model, usage_date)`` pair."""
+    prices = _dated_pricing(model, usage_date)
+    if not prices and model:
+        prices = _family_default_pricing(model, usage_date)
+    if not prices:
+        return _ResolvedRates(None, None, 0.0, False)
+    base = _extract_rates(prices)
+    threshold = float(prices.get("long_context_threshold") or 0.0)
+    if threshold > 0.0:
+        long_rates: _RateTuple | None = _extract_rates(prompt_tier_prices(prices, threshold + 1.0))
+    else:
+        long_rates = None
+    return _ResolvedRates(base, long_rates, threshold, _provider_family_for_model(model) == "claude")
+
+
+def _split_from_lanes(
+    rates: _ResolvedRates,
+    *,
+    is_long: bool,
+    is_fast: bool,
+    uncached_input: int,
+    output: int,
+    tool: int,
+    cache_create_1h: int,
+    cache_create_5m: int,
+    cache_read_separate: int,
+    cached_within_input: int,
+    cache_create_tokens: int,
+    unsplit_tokens: int = 0,
+) -> UsageSplit:
+    """Price pre-aggregated integer token lanes for one rate-and-bucket group.
+
+    The seven billed lanes are added left-to-right in their exact historical order (never
+    ``sum()``, which Python 3.12+ compensates by an ulp)."""
+    in_tok = uncached_input + tool
+    out_tok = output
+    cr_tok = cache_read_separate + cached_within_input
+    cw_tok = cache_create_tokens
+    total_tokens = in_tok + out_tok + cr_tok + cw_tok + unsplit_tokens
+
+    tier = rates.long if is_long and rates.long is not None else rates.base
+    if tier is None:
+        return UsageSplit(
+            total_tokens,
+            0.0,
+            (in_tok, out_tok, cr_tok, cw_tok),
+            (0.0, 0.0, 0.0, 0.0),
+        )
+
+    input_rate, output_rate, cache_read_rate, cache_write_rate, cache_write_1h_rate = tier
+    c0 = uncached_input * input_rate
+    c1 = output * output_rate
+    c2 = tool * input_rate
+    c3 = cache_create_1h * cache_write_1h_rate
+    c4 = cache_create_5m * cache_write_rate
+    c5 = cache_read_separate * cache_read_rate
+    c6 = cached_within_input * cache_read_rate
+
+    if is_fast and rates.is_claude:
+        c0 *= FAST_MODE_MULTIPLIER
+        c1 *= FAST_MODE_MULTIPLIER
+        c2 *= FAST_MODE_MULTIPLIER
+        c3 *= FAST_MODE_MULTIPLIER
+        c4 *= FAST_MODE_MULTIPLIER
+        c5 *= FAST_MODE_MULTIPLIER
+        c6 *= FAST_MODE_MULTIPLIER
+
+    # Left-to-right addition in exact lane order — never sum() (Python 3.12+ compensates).
+    total_scaled = c0 + c1 + c2 + c3 + c4 + c5 + c6
+    return UsageSplit(
+        total_tokens,
+        total_scaled / 1_000_000.0,
+        (in_tok, out_tok, cr_tok, cw_tok),
+        (
+            (c0 + c2) / 1_000_000.0,
+            c1 / 1_000_000.0,
+            (c5 + c6) / 1_000_000.0,
+            (c3 + c4) / 1_000_000.0,
+        ),
+    )
+
 
 def _compute_costs(n: _UsageCounts, model: str | None,
                    usage_date: str | None = None) -> tuple[float, float, float, float, float]:
@@ -405,6 +510,38 @@ def slim_usage(usage: Any) -> Any:
         k: v for k, v in usage.items()
         if k in _USAGE_SCALAR_FIELDS and isinstance(v, (int, float)) and v > 0
     }
+    detail = usage.get("cache_creation")
+    if isinstance(detail, dict):
+        kept = {
+            k: v for k, v in detail.items()
+            if k in _USAGE_CACHE_CREATION_FIELDS and isinstance(v, (int, float)) and v > 0
+        }
+        if kept:
+            out["cache_creation"] = kept
+    if usage.get("speed") == "fast":
+        out["speed"] = "fast"
+    return out
+
+
+def slim_usage_if_nonzero(usage: Any) -> dict[str, Any] | None:
+    """Single-pass ``slim_usage`` that returns ``None`` when no scalar token field is >= 1.
+
+    Equivalent to checking ``usage_token_total(usage) <= 0`` before calling ``slim_usage``,
+    without traversing ``usage.items()`` twice. Nested ``cache_creation`` fields alone and
+    fractional floats below ``1`` do not count as nonzero tokens.
+    """
+    if not isinstance(usage, dict):
+        return None
+    out: dict[str, Any] = {}
+    has_tokens = False
+    scalar_fields = _USAGE_SCALAR_FIELDS
+    for k, v in usage.items():
+        if k in scalar_fields and isinstance(v, (int, float)) and v > 0:
+            out[k] = v
+            if v >= 1:
+                has_tokens = True
+    if not has_tokens:
+        return None
     detail = usage.get("cache_creation")
     if isinstance(detail, dict):
         kept = {

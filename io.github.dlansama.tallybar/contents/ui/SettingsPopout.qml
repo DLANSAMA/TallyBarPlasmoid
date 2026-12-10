@@ -23,6 +23,79 @@ PlasmaCore.PopupPlasmaWindow {
                                            && budgetPresets.indexOf(root.monthlyBudgetValue()) < 0
     property bool budgetEditing: false
     property string budgetError: ""
+    property string copiedIntegrationKey: ""
+
+    Timer {
+        id: copiedIntegrationTimer
+        interval: 1400
+        repeat: false
+        onTriggered: settingsPopout.copiedIntegrationKey = ""
+    }
+
+    // QML has no direct clipboard API; route snippet copy through a hidden TextEdit.
+    TextEdit {
+        id: snippetClipboardHelper
+        visible: false
+        width: 0
+        height: 0
+    }
+
+    function copyIntegrationSnippet(hookKey, text) {
+        const s = String(text || "");
+        if (s.length === 0)
+            return;
+        snippetClipboardHelper.text = s;
+        snippetClipboardHelper.selectAll();
+        snippetClipboardHelper.copy();
+        snippetClipboardHelper.deselect();
+        settingsPopout.copiedIntegrationKey = hookKey;
+        copiedIntegrationTimer.restart();
+    }
+
+    function integrationStatusLabel(status) {
+        if (status === "active")
+            return i18n("Active");
+        if (status === "stale")
+            return i18n("Stale");
+        if (status === "configured-waiting")
+            return i18n("Waiting");
+        return i18n("Not configured");
+    }
+
+    function integrationStatusColor(status) {
+        if (status === "active")
+            return "#30b795";
+        if (status === "stale")
+            return "#f0a73a";
+        if (status === "configured-waiting")
+            return "#2f74f5";
+        return root.mutedTextColor(0.65);
+    }
+
+    function integrationSettingsPath(hookKey) {
+        const info = root.integrationInfo(hookKey);
+        if (info && typeof info.settingsPath === "string" && info.settingsPath.length > 0)
+            return info.settingsPath;
+        return hookKey === "claudeStatusline"
+            ? "~/.claude/settings.json"
+            : "~/.gemini/antigravity-cli/settings.json";
+    }
+
+    function integrationSnippet(hookKey) {
+        const info = root.integrationInfo(hookKey);
+        if (info && typeof info.snippet === "string" && info.snippet.length > 0)
+            return info.snippet;
+        const cmd = hookKey === "claudeStatusline"
+            ? "/path/to/TallyBarPlasmoid/integrations/claude_code/statusline_capture.py"
+            : "/path/to/TallyBarPlasmoid/integrations/antigravity_cli/cli_statusline_capture.py";
+        return JSON.stringify({
+            "statusLine": {
+                "type": "command",
+                "command": cmd
+            }
+        }, null, 2);
+    }
+
     // Provider currently selected in the BROWSER PROFILES picker.
     property string profileProvider: "claude"
 
@@ -80,6 +153,24 @@ PlasmaCore.PopupPlasmaWindow {
     // False until a key is used in this window: ActivateArea hides its focus ring until then,
     // so the control focused on open doesn't look like a selected chip to a mouse user.
     property bool keyNavigating: false
+    property string pendingReorderFocusKey: ""
+    property int pendingReorderFocusDelta: 0
+
+    Connections {
+        target: root
+
+        function onTelemetryChanged() {
+            if (settingsPopout.pendingReorderFocusKey.length > 0)
+                Qt.callLater(settingsPopout.focusMovedProviderButton);
+        }
+
+        function onConfigErrorChanged() {
+            if (root.configError.length > 0) {
+                settingsPopout.pendingReorderFocusKey = "";
+                settingsPopout.pendingReorderFocusDelta = 0;
+            }
+        }
+    }
 
     onActiveChanged: {
         if (!active)
@@ -90,17 +181,50 @@ PlasmaCore.PopupPlasmaWindow {
         if (visible) {
             if (root.cookieSourceProviderKeys.indexOf(root.selectedProvider) >= 0)
                 settingsPopout.profileProvider = root.selectedProvider;
-            settingsPopout.keyNavigating = false;
+            settingsPopout.keyNavigating = root.settingsOpenedByKeyboard === true;
+            root.settingsOpenedByKeyboard = false;
             Qt.callLater(settingsPopout.focusFirstControl);
         } else {
             settingsPopout.budgetEditing = false;
             settingsPopout.budgetError = "";
+            settingsPopout.pendingReorderFocusKey = "";
+            settingsPopout.pendingReorderFocusDelta = 0;
             // Hand focus back to the control that opened Settings (the footer button when
-            // opened from the keyboard) so the next Tab continues from there.
+            // opened from the keyboard) or a visible fallback so the next Tab continues in order.
             const opener = root.settingsOpener;
             root.settingsOpener = null;
-            if (opener)
+            if (root && root.restoreFocusOrFallback)
+                root.restoreFocusOrFallback(opener);
+            else if (opener)
                 opener.forceActiveFocus(Qt.OtherFocusReason);
+        }
+    }
+
+    function focusMovedProviderButton() {
+        const key = settingsPopout.pendingReorderFocusKey;
+        const delta = settingsPopout.pendingReorderFocusDelta;
+        settingsPopout.pendingReorderFocusKey = "";
+        settingsPopout.pendingReorderFocusDelta = 0;
+        if (!settingsPopout.visible || key.length === 0)
+            return;
+        const buttons = root.providerReorderButtons();
+        let targetIdx = -1;
+        let fallbackIdx = -1;
+        for (let i = 0; i < buttons.length; ++i) {
+            if (buttons[i].key === key) {
+                if (buttons[i].delta === delta && buttons[i].enabled) {
+                    targetIdx = i;
+                    break;
+                }
+                if (buttons[i].enabled)
+                    fallbackIdx = i;
+            }
+        }
+        const idx = targetIdx >= 0 ? targetIdx : fallbackIdx;
+        if (idx >= 0 && idx < reorderRepeater.count) {
+            const item = reorderRepeater.itemAt(idx);
+            if (item && item.takeFocus)
+                item.takeFocus();
         }
     }
 
@@ -175,6 +299,7 @@ PlasmaCore.PopupPlasmaWindow {
         property color activeBorderColor: settingsPopout.root.accentTintColor(0.4)
         property real inactiveTextAlpha: 0.7
         property bool controlEnabled: true
+        property bool busy: settingsPopout.root.configSaving
         property int controlCursorShape: Qt.PointingHandCursor
         property int accessibleRole: Accessible.RadioButton
         property string accessibleName: ""
@@ -215,7 +340,8 @@ PlasmaCore.PopupPlasmaWindow {
             id: chipArea
             anchors.fill: parent
             enabled: chip.controlEnabled
-            cursorShape: chip.controlCursorShape
+            busy: chip.busy
+            idleCursorShape: chip.controlCursorShape
             hoverEnabled: true
             onActivated: chip.activated()
             Accessible.role: chip.accessibleRole
@@ -230,12 +356,19 @@ PlasmaCore.PopupPlasmaWindow {
         id: toggle
 
         property bool checked: false
+        property bool busy: settingsPopout.root.configSaving
         property string accessibleName: ""
 
         signal activated()
 
+        implicitWidth: 40
+        implicitHeight: settingsPopout.root.minPointerTargetSize
+        Layout.minimumWidth: settingsPopout.root.minPointerTargetSize
+        Layout.minimumHeight: settingsPopout.root.minPointerTargetSize
         radius: 12
         color: toggle.checked ? settingsPopout.root.accentTintColor(0.55) : Qt.rgba(1, 1, 1, 0.12)
+        border.width: toggle.checked ? 0 : 1
+        border.color: toggle.checked ? "transparent" : settingsPopout.root.controlBorderColor()
 
         Behavior on color {
             ColorAnimation { duration: 140 }
@@ -257,7 +390,7 @@ PlasmaCore.PopupPlasmaWindow {
         ActivateArea {
             anchors.fill: parent
             ringRadius: 12
-            cursorShape: Qt.PointingHandCursor
+            busy: toggle.busy
             onActivated: toggle.activated()
             Accessible.role: Accessible.CheckBox
             Accessible.name: toggle.accessibleName
@@ -265,8 +398,57 @@ PlasmaCore.PopupPlasmaWindow {
         }
     }
 
+    component ToggleRow: RowLayout {
+        id: toggleRow
+
+        property string label: ""
+        property bool checked: false
+        property string accessibleName: toggleRow.label
+        default property alias trailingContent: extraSlot.data
+
+        signal activated()
+
+        Layout.fillWidth: true
+        Layout.preferredHeight: 24
+        spacing: 10
+
+        Text {
+            Layout.fillWidth: true
+            color: settingsPopout.root.primaryTextColor(0.92)
+            elide: Text.ElideRight
+            font.family: settingsPopout.root.uiFont
+            font.pixelSize: 13
+            textFormat: Text.PlainText
+            text: toggleRow.label
+        }
+
+        RowLayout {
+            id: extraSlot
+
+            visible: children.length > 0
+            spacing: 10
+        }
+
+        ToggleSwitch {
+            // Layout.preferred*, not width/height: this ToggleSwitch is a direct child of
+            // the RowLayout above, which owns its geometry — setting width/height on a
+            // layout-managed item is undefined behaviour (Quick.layout-positioning).
+            Layout.preferredWidth: 40
+            Layout.preferredHeight: 24
+            checked: toggleRow.checked
+            accessibleName: toggleRow.accessibleName
+            onActivated: toggleRow.activated()
+        }
+    }
+
     mainItem: Item {
         id: settingsCard
+
+        // Empty while the popout is hidden so background refreshes and config writes
+        // instantiate no provider or reorder delegates.
+        readonly property var orderedKeys: settingsPopout.visible ? root.orderedProviderKeys() : []
+        readonly property var reorderButtons: settingsPopout.visible ? root.providerReorderButtons() : []
+        readonly property var openOnKeys: settingsPopout.visible ? ["all"].concat(root.orderedProviderKeys()) : []
 
         implicitWidth: root.settingsWidth
         // Content-sized (+ 14px top/bottom margins), CAPPED to the screen: a popout taller
@@ -304,10 +486,8 @@ PlasmaCore.PopupPlasmaWindow {
             anchors.margins: 14
             spacing: 11
 
-            // Dim and disable every control while a config write is in flight.
-            // Escape (settingsCard.Keys) and click-away (window onActiveChanged) still
-            // dismiss the popout, so the close × being briefly inert is harmless.
-            enabled: !root.configSaving
+            // Dim controls visually while a config write is in flight, but keep the column
+            // enabled so keyboard focus is never stripped; ActivateArea.busy gates input.
             opacity: root.configSaving ? 0.55 : 1.0
 
             // --- Header: title + saving/error status + close --------------------
@@ -375,7 +555,7 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            Text {
+            AccessibleAlertText {
                 id: configErrorDetail
                 Layout.fillWidth: true
                 visible: !root.configSaving && root.configError.length > 0
@@ -387,8 +567,7 @@ PlasmaCore.PopupPlasmaWindow {
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: root.configError
-                Accessible.role: Accessible.StaticText
-                Accessible.name: i18n("Save failed: %1", root.configError)
+                accessibleName: i18n("Save failed: %1", root.configError)
             }
 
             // --- Panel icon shows ----------------------------------------------
@@ -427,11 +606,7 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Quota display mode --------------------------------------------
-            Text {
-                color: root.mutedTextColor(0.55)
-                font.family: root.uiFont
-                font.pixelSize: 10
-                font.weight: Font.DemiBold
+            SectionHeader {
                 text: i18n("QUOTA DISPLAY")
             }
 
@@ -496,49 +671,62 @@ PlasmaCore.PopupPlasmaWindow {
                 spacing: 6
 
                 Repeater {
-                    model: root.orderedProviderKeys()
+                    id: showProvidersRepeater
+                    model: settingsCard.orderedKeys.length
 
                     delegate: OptionChip {
                         id: provChip
-                        required property var modelData
+                        required property int index
+                        readonly property string providerKey: String(settingsCard.orderedKeys[index] || "")
 
                         // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
-                        label: root.providerShortLabel(modelData)
-                        selected: root.providerEnabled(modelData)
-                        activeColor: root.tabAccentTintColor(modelData, 0.24)
-                        activeBorderColor: root.tabAccentTintColor(modelData, 0.45)
+                        label: root.providerShortLabel(provChip.providerKey)
+                        selected: root.providerEnabled(provChip.providerKey)
+                        activeColor: root.tabAccentTintColor(provChip.providerKey, 0.24)
+                        activeBorderColor: root.tabAccentTintColor(provChip.providerKey, 0.45)
                         inactiveTextAlpha: 0.55
                         // The protected last-on provider reads as non-deselectable.
                         controlCursorShape: (provChip.selected && root.providersValue().length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
                         accessibleRole: Accessible.CheckBox
-                        accessibleName: i18n("Show %1", root.providerShortLabel(modelData))
-                        onActivated: root.toggleProvider(modelData)
+                        accessibleName: i18n("Show %1", root.providerShortLabel(provChip.providerKey))
+                        onActivated: root.toggleProvider(provChip.providerKey)
                     }
                 }
             }
 
-            // Reorder enabled providers left/right; flat Row so ActivateArea Left/Right
-            // arrow keys step across every move button in the row.
-            Row {
+            // Reorder enabled providers left/right; flat Flow so ActivateArea Left/Right
+            // arrow keys step across every move button while matching the 4-provider Flow above.
+            Flow {
                 Layout.fillWidth: true
                 Layout.topMargin: -5
                 visible: root.providersValue().length >= 2
                 spacing: 2
 
                 Repeater {
-                    model: root.providerReorderButtons()
+                    id: reorderRepeater
+                    model: settingsCard.reorderButtons.length
 
                     delegate: Rectangle {
-                        required property var modelData
+                        id: reorderBtn
+                        required property int index
+                        readonly property var entry: settingsCard.reorderButtons[index] || ({ "key": "", "delta": -1, "enabled": false })
+                        readonly property string providerKey: String(entry.key || "")
+                        readonly property int moveDelta: Number(entry.delta || 0)
+                        readonly property bool moveEnabled: Boolean(entry.enabled)
 
-                        readonly property int slotCount: root.allProviderKeys.length * 2
+                        function takeFocus() {
+                            moveMouse.forceActiveFocus(Qt.OtherFocusReason);
+                        }
+
+                        // 4 providers (8 buttons) per row across the 300px settings card, matching SHOW PROVIDERS above.
+                        readonly property int slotCount: Math.min(root.allProviderKeys.length, 4) * 2
                         width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
-                        height: 20
+                        height: root.minPointerTargetSize
                         radius: 5
-                        opacity: modelData.enabled ? 1.0 : 0.28
-                        color: (modelData.enabled && moveMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.04)
+                        opacity: reorderBtn.moveEnabled ? 1.0 : 0.28
+                        color: (reorderBtn.moveEnabled && moveMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.04)
 
                         Text {
                             anchors.centerIn: parent
@@ -546,7 +734,7 @@ PlasmaCore.PopupPlasmaWindow {
                             font.family: root.uiFont
                             font.pixelSize: 12
                             textFormat: Text.PlainText
-                            text: modelData.delta < 0 ? "‹" : "›"
+                            text: reorderBtn.moveDelta < 0 ? "‹" : "›"
                         }
 
                         ActivateArea {
@@ -554,13 +742,18 @@ PlasmaCore.PopupPlasmaWindow {
                             anchors.fill: parent
                             ringRadius: 5
                             hoverEnabled: true
-                            enabled: modelData.enabled
-                            cursorShape: modelData.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onActivated: root.moveProvider(modelData.key, modelData.delta)
+                            busy: root.configSaving
+                            enabled: reorderBtn.moveEnabled
+                            idleCursorShape: reorderBtn.moveEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: {
+                                settingsPopout.pendingReorderFocusKey = reorderBtn.providerKey;
+                                settingsPopout.pendingReorderFocusDelta = reorderBtn.moveDelta;
+                                root.moveProvider(reorderBtn.providerKey, reorderBtn.moveDelta);
+                            }
                             Accessible.role: Accessible.Button
-                            Accessible.name: modelData.delta < 0
-                                ? i18n("Move %1 left", root.providerShortLabel(modelData.key))
-                                : i18n("Move %1 right", root.providerShortLabel(modelData.key))
+                            Accessible.name: reorderBtn.moveDelta < 0
+                                ? i18n("Move %1 left", root.providerShortLabel(reorderBtn.providerKey))
+                                : i18n("Move %1 right", root.providerShortLabel(reorderBtn.providerKey))
                         }
                     }
                 }
@@ -576,26 +769,28 @@ PlasmaCore.PopupPlasmaWindow {
                 spacing: 6
 
                 Repeater {
-                    model: ["all"].concat(root.orderedProviderKeys())
+                    id: openOnRepeater
+                    model: settingsCard.openOnKeys.length
 
                     delegate: OptionChip {
                         id: openChip
-                        required property var modelData
+                        required property int index
+                        readonly property string targetKey: String(settingsCard.openOnKeys[index] || "all")
 
                         // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
                         labelPixelSize: 10
                         elideLabel: true
-                        label: modelData === "all" ? i18n("All") : root.providerShortLabel(modelData)
-                        selected: root.defaultProviderValue() === modelData
+                        label: openChip.targetKey === "all" ? i18n("All") : root.providerShortLabel(openChip.targetKey)
+                        selected: root.defaultProviderValue() === openChip.targetKey
                         accessibleRole: Accessible.RadioButton
-                        accessibleName: modelData === "all"
+                        accessibleName: openChip.targetKey === "all"
                             ? i18n("Open on All")
-                            : i18n("Open on %1", root.providerShortLabel(modelData))
+                            : i18n("Open on %1", root.providerShortLabel(openChip.targetKey))
                         // Clicking the chosen one again clears it.
                         onActivated: root.configChangeRequested({
-                            "defaultProvider": openChip.selected ? "" : modelData
+                            "defaultProvider": openChip.selected ? "" : openChip.targetKey
                         })
                     }
                 }
@@ -640,19 +835,14 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Notifications on/off + test ------------------------------------
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 24
-                spacing: 10
+            ToggleRow {
+                id: notifToggle
 
-                Text {
-                    Layout.fillWidth: true
-                    color: root.primaryTextColor(0.92)
-                    elide: Text.ElideRight
-                    font.family: root.uiFont
-                    font.pixelSize: 13
-                    text: i18n("Usage notifications")
-                }
+                label: i18n("Usage notifications")
+                checked: root.notificationsEnabledValue()
+                onActivated: root.configChangeRequested({
+                    "notificationsEnabled": !notifToggle.checked
+                })
 
                 Rectangle {
                     Layout.minimumWidth: 50
@@ -683,33 +873,17 @@ PlasmaCore.PopupPlasmaWindow {
                         id: testMouse
                         anchors.fill: parent
                         enabled: root.notificationsEnabledValue()
-                        cursorShape: Qt.PointingHandCursor
+                        busy: root.configSaving
                         hoverEnabled: true
                         onActivated: root.testNotificationRequested()
                         Accessible.role: Accessible.Button
                         Accessible.name: i18n("Send a test notification")
                     }
                 }
-
-                ToggleSwitch {
-                    id: notifToggle
-
-                    // Layout.preferred*, not width/height: this ToggleSwitch is a direct child of
-                    // the RowLayout above, which owns its geometry — setting width/height on a
-                    // layout-managed item is undefined behaviour (Quick.layout-positioning).
-                    // Matches the sibling toggle at the "50 x 24" pill above. The knob inside
-                    // reads parent.width, which the layout still resolves to 40 at runtime.
-                    Layout.preferredWidth: 40
-                    Layout.preferredHeight: 24
-                    checked: root.notificationsEnabledValue()
-                    accessibleName: i18n("Usage notifications")
-                    onActivated: root.configChangeRequested({
-                        "notificationsEnabled": !notifToggle.checked
-                    })
-                }
             }
 
-            Text {
+            AccessibleAlertText {
+                id: notifyErrorText
                 Layout.fillWidth: true
                 visible: root.notifyError.length > 0
                 color: "#ff665d"
@@ -754,31 +928,14 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Warning pulse animation on/off --------------------------------
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 24
-                spacing: 10
+            ToggleRow {
+                id: pulseToggle
 
-                Text {
-                    Layout.fillWidth: true
-                    color: root.primaryTextColor(0.92)
-                    elide: Text.ElideRight
-                    font.family: root.uiFont
-                    font.pixelSize: 13
-                    text: i18n("Warning pulse animation")
-                }
-
-                ToggleSwitch {
-                    id: pulseToggle
-
-                    Layout.preferredWidth: 40
-                    Layout.preferredHeight: 22
-                    checked: root.warningPulseEnabledValue()
-                    accessibleName: i18n("Warning pulse animation")
-                    onActivated: root.configChangeRequested({
-                        "warningPulseEnabled": !pulseToggle.checked
-                    })
-                }
+                label: i18n("Warning pulse animation")
+                checked: root.warningPulseEnabledValue()
+                onActivated: root.configChangeRequested({
+                    "warningPulseEnabled": !pulseToggle.checked
+                })
             }
 
             // --- Monthly cost budget -------------------------------------------
@@ -860,13 +1017,16 @@ PlasmaCore.PopupPlasmaWindow {
                         fontFamily: root.uiFont
                         fontPixelSize: 12
                         placeholderText: i18n("0–1,000,000")
-                        placeholderColor: root.mutedTextColor(0.55)
-                        borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : Qt.rgba(1, 1, 1, 0.14)
+                        placeholderColor: root.mutedTextColor(0.60)
+                        borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : root.controlBorderColor()
                         accessibleName: i18n("Custom monthly budget")
                         accessibleDescription: i18n("Enter a monthly budget in US dollars between 0 and 1,000,000")
+                        errorText: settingsPopout.budgetError
                         inputMethodHints: Qt.ImhFormattedNumbersOnly
 
                         function commit() {
+                            if (root.configSaving)
+                                return;
                             // Parse with the RUNTIME locale's separators, the ones the user types.
                             const loc = Qt.locale();
                             const v = UIHelpers.parseLocaleAmount(budgetField.text, loc.decimalPoint, loc.groupSeparator);
@@ -917,7 +1077,7 @@ PlasmaCore.PopupPlasmaWindow {
                     }
                 }
 
-                Text {
+                AccessibleAlertText {
                     id: budgetErrorText
                     visible: settingsPopout.budgetEditing && settingsPopout.budgetError.length > 0
                     Layout.fillWidth: true
@@ -927,6 +1087,158 @@ PlasmaCore.PopupPlasmaWindow {
                     wrapMode: Text.WordWrap
                     textFormat: Text.PlainText
                     text: settingsPopout.budgetError
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                Layout.preferredHeight: 1
+                color: root.separatorColor(0.12)
+            }
+
+            // --- Per-provider data sources --------------------------------------
+            SectionHeader {
+                text: i18n("DATA SOURCES")
+            }
+
+            ColumnLayout {
+                id: dataSourcesSection
+                Layout.fillWidth: true
+                spacing: 8
+
+                // Claude data source
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.primaryTextColor(0.86)
+                        font.family: root.uiFont
+                        font.pixelSize: 12
+                        text: i18n("Claude")
+                    }
+
+                    Row {
+                        id: claudeSourceRow
+                        Layout.fillWidth: true
+                        spacing: 5
+
+                        Repeater {
+                            model: [
+                                { "v": "auto", "l": i18n("Auto") },
+                                { "v": "browser", "l": i18n("Browser") },
+                                { "v": "oauth", "l": i18n("OAuth") },
+                                { "v": "statusline", "l": i18n("StatusLine") }
+                            ]
+
+                            delegate: OptionChip {
+                                required property var modelData
+
+                                width: (root.settingsWidth - 28 - 15) / 4
+                                chipHeight: 28
+                                elideLabel: true
+                                label: modelData.l
+                                selected: root.providerSourceValue("claude") === modelData.v
+                                accessibleRole: Accessible.RadioButton
+                                accessibleName: i18n("Claude data source: %1", modelData.l)
+                                onActivated: root.setProviderSource("claude", modelData.v)
+                            }
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.mutedTextColor(0.55)
+                        font.family: root.uiFont
+                        font.pixelSize: 10
+                        wrapMode: Text.WordWrap
+                        text: i18n("OAuth uses Claude Code's local sign-in token. Anthropic's terms limit plan sign-in to its own apps, so OAuth is an explicit opt-in.")
+                    }
+                }
+
+                // Codex data source
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.primaryTextColor(0.86)
+                        font.family: root.uiFont
+                        font.pixelSize: 12
+                        text: i18n("Codex")
+                    }
+
+                    Row {
+                        id: codexSourceRow
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Repeater {
+                            model: [
+                                { "v": "auto", "l": i18n("Auto") },
+                                { "v": "cli", "l": i18n("CLI") },
+                                { "v": "browser", "l": i18n("Browser") }
+                            ]
+
+                            delegate: OptionChip {
+                                required property var modelData
+
+                                width: (root.settingsWidth - 28 - 12) / 3
+                                chipHeight: 28
+                                elideLabel: true
+                                label: modelData.l
+                                selected: root.providerSourceValue("codex") === modelData.v
+                                accessibleRole: Accessible.RadioButton
+                                accessibleName: i18n("Codex data source: %1", modelData.l)
+                                onActivated: root.setProviderSource("codex", modelData.v)
+                            }
+                        }
+                    }
+                }
+
+                // Grok data source
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.primaryTextColor(0.86)
+                        font.family: root.uiFont
+                        font.pixelSize: 12
+                        text: i18n("Grok")
+                    }
+
+                    Row {
+                        id: grokSourceRow
+                        Layout.fillWidth: true
+                        spacing: 5
+
+                        Repeater {
+                            model: [
+                                { "v": "auto", "l": i18n("Auto") },
+                                { "v": "billing", "l": i18n("Billing") },
+                                { "v": "local", "l": i18n("Local log") },
+                                { "v": "grok-bot", "l": i18n("Grok Bot") }
+                            ]
+
+                            delegate: OptionChip {
+                                required property var modelData
+
+                                width: (root.settingsWidth - 28 - 15) / 4
+                                chipHeight: 28
+                                elideLabel: true
+                                label: modelData.l
+                                selected: root.providerSourceValue("grok") === modelData.v
+                                accessibleRole: Accessible.RadioButton
+                                accessibleName: i18n("Grok data source: %1", modelData.l)
+                                onActivated: root.setProviderSource("grok", modelData.v)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -977,8 +1289,8 @@ PlasmaCore.PopupPlasmaWindow {
                         ActivateArea {
                             id: bpProvMouse
                             anchors.fill: parent
+                            busy: root.configSaving
                             hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
                             onActivated: settingsPopout.profileProvider = modelData
                             Accessible.role: Accessible.RadioButton
                             Accessible.name: i18n("Browser profile for %1", root.providerShortLabel(modelData))
@@ -1026,8 +1338,8 @@ PlasmaCore.PopupPlasmaWindow {
                         ActivateArea {
                             id: bpChipMouse
                             anchors.fill: parent
+                            busy: root.configSaving
                             hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
                             onActivated: root.setCookieSource(
                                 settingsPopout.profileProvider,
                                 modelData.auto ? "auto" : {
@@ -1053,7 +1365,6 @@ PlasmaCore.PopupPlasmaWindow {
                 wrapMode: Text.WordWrap
                 text: i18n("Pinned per provider. Never switches silently.")
             }
-
             Rectangle {
                 Layout.fillWidth: true
                 Layout.topMargin: 2
@@ -1062,31 +1373,14 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Claude Code sign-in fallback (off by default) -------------------
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 24
-                spacing: 10
+            ToggleRow {
+                id: signInToggle
 
-                Text {
-                    Layout.fillWidth: true
-                    color: root.primaryTextColor(0.92)
-                    elide: Text.ElideRight
-                    font.family: root.uiFont
-                    font.pixelSize: 13
-                    text: i18n("Claude Code sign-in fallback")
-                }
-
-                ToggleSwitch {
-                    id: signInToggle
-
-                    Layout.preferredWidth: 40
-                    Layout.preferredHeight: 24
-                    checked: root.claudeSignInFallbackValue()
-                    accessibleName: i18n("Claude Code sign-in fallback")
-                    onActivated: root.configChangeRequested({
-                        "claudeSignInFallback": !signInToggle.checked
-                    })
-                }
+                label: i18n("Claude Code sign-in fallback")
+                checked: root.claudeSignInFallbackValue()
+                onActivated: root.configChangeRequested({
+                    "claudeSignInFallback": !signInToggle.checked
+                })
             }
 
             Text {
@@ -1095,7 +1389,123 @@ PlasmaCore.PopupPlasmaWindow {
                 font.family: root.uiFont
                 font.pixelSize: 10
                 wrapMode: Text.WordWrap
-                text: i18n("When the browser route has no Claude reading, ask Anthropic's usage endpoint with the access token Claude Code keeps on this computer. Anthropic's terms limit plan sign-in to its own apps, so this is off unless you turn it on.")
+                text: i18n("When Claude is on Auto and the browser route has no reading, ask Anthropic's usage endpoint with the access token Claude Code keeps on this computer. Anthropic's terms limit plan sign-in to its own apps, so this is off unless you turn it on.")
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                Layout.preferredHeight: 1
+                color: root.separatorColor(0.12)
+            }
+
+            // --- Read-only statusLine integrations ------------------------------
+            SectionHeader {
+                text: i18n("INTEGRATIONS")
+            }
+
+            ColumnLayout {
+                id: integrationsSection
+                Layout.fillWidth: true
+                spacing: 6
+
+                Repeater {
+                    model: [
+                        { "key": "claudeStatusline", "title": i18n("Claude Code statusLine") },
+                        { "key": "antigravityCliStatusline", "title": i18n("Antigravity CLI statusLine") }
+                    ]
+
+                    delegate: Rectangle {
+                        id: hookCard
+                        required property var modelData
+                        readonly property var info: root.integrationInfo(modelData.key)
+                        readonly property string hookStatus: (info && typeof info.status === "string") ? info.status : "not-configured"
+
+                        Layout.fillWidth: true
+                        implicitHeight: hookColumn.implicitHeight + 14
+                        radius: 7
+                        color: Qt.rgba(1, 1, 1, 0.04)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.08)
+
+                        ColumnLayout {
+                            id: hookColumn
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 7
+                            spacing: 5
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    color: root.primaryTextColor(0.9)
+                                    font.family: root.uiFont
+                                    font.pixelSize: 11
+                                    font.weight: Font.Medium
+                                    textFormat: Text.PlainText
+                                    text: hookCard.modelData.title
+                                }
+
+                                Text {
+                                    color: settingsPopout.integrationStatusColor(hookCard.hookStatus)
+                                    font.family: root.uiFont
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                    textFormat: Text.PlainText
+                                    text: settingsPopout.integrationStatusLabel(hookCard.hookStatus)
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideMiddle
+                                    color: root.mutedTextColor(0.58)
+                                    font.family: root.uiFont
+                                    font.pixelSize: 10
+                                    textFormat: Text.PlainText
+                                    text: settingsPopout.integrationSettingsPath(hookCard.modelData.key)
+                                }
+
+                                OptionChip {
+                                    Layout.preferredWidth: 92
+                                    Layout.preferredHeight: 26
+                                    chipHeight: 26
+                                    labelPixelSize: 10
+                                    elideLabel: true
+                                    label: settingsPopout.copiedIntegrationKey === hookCard.modelData.key
+                                        ? i18n("Copied")
+                                        : i18n("Copy snippet")
+                                    selected: settingsPopout.copiedIntegrationKey === hookCard.modelData.key
+                                    accessibleRole: Accessible.Button
+                                    accessibleName: i18n("Copy %1 setup snippet", hookCard.modelData.title)
+                                    accessibleChecked: false
+                                    onActivated: settingsPopout.copyIntegrationSnippet(
+                                        hookCard.modelData.key,
+                                        settingsPopout.integrationSnippet(hookCard.modelData.key)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    color: root.mutedTextColor(0.55)
+                    font.family: root.uiFont
+                    font.pixelSize: 10
+                    wrapMode: Text.WordWrap
+                    text: i18n("Read-only status. Paste the copied JSON into the external settings file; TallyBar never edits files outside ~/.tallybar.")
+                }
             }
         }
         }

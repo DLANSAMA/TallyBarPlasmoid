@@ -2342,6 +2342,8 @@ def test_claude_parser_prefilter_skips_json_loads_on_non_assistant_lines(tmp_pat
         json.dumps({"type": "system", "timestamp": ts, "content": "init"}),
         json.dumps({"type": "summary", "timestamp": ts, "summary": "done"}),
         json.dumps({"type": "assistant", "timestamp": ts, "message": {"id": "msg_no_usage", "content": []}}),
+        '{"type": "user", "timestamp": "' + ts + '", "text": "\\u001b[32mok\\u001b[0m"}',
+        '{"type": "user", "timestamp": "' + ts + '", "text": "em\\u2014dash"}',
     ]
     valid_assistant = json.dumps({
         "type": "assistant",
@@ -2356,7 +2358,6 @@ def test_claude_parser_prefilter_skips_json_loads_on_non_assistant_lines(tmp_pat
     # False positives: fall through to json.loads and are discarded by record.get("type") != "assistant".
     false_positives = [
         json.dumps({"type": "user", "timestamp": ts, "role": "assistant", "usage": {"input_tokens": 1}}),
-        '{"type": "user", "timestamp": "' + ts + '", "text": "\\u001b[32mok\\u001b[0m"}',
     ]
     f = tmp_path / "session.jsonl"
     f.write_text("\n".join(skipped_lines + [valid_assistant] + false_positives) + "\n", encoding="utf-8")
@@ -2454,4 +2455,313 @@ def test_claude_parser_prefilter_preserves_whitespace_escapes_advisor_subagent_a
     assert len(sub_recs) == 2
     assert sub_recs[0]["v"] == 400 and sub_recs[0]["i"] == "u-sub-1" and "f" not in sub_recs[0]
     assert sub_recs[1]["f"] == 1 and "v" not in sub_recs[1]
+
+
+def test_claude_summary_caches_model_pricing_per_model_and_day(tmp_path):
+    """local_claude_token_summary resolves model_pricing once per distinct (model, day_key)
+    pair per refresh, even across many requests, tiers, fast mode, and advisor calls."""
+    now = dt.datetime(2026, 12, 1, 15, 0).astimezone()
+    day1 = dt.datetime(2026, 11, 30, 10, 0).astimezone()
+    day2_h10 = dt.datetime(2026, 12, 1, 10, 0).astimezone()
+    day2_h14 = dt.datetime(2026, 12, 1, 14, 0).astimezone()
+
+    lines = []
+    idx = 0
+    for ts in (day1, day2_h10, day2_h14):
+        for i in range(4):
+            idx += 1
+            usage: dict = {
+                "input_tokens": 60_000 if i % 2 == 0 else 120_000,
+                "output_tokens": 500,
+                "cache_read_input_tokens": 1_000,
+                "cache_creation_input_tokens": 2_000,
+            }
+            if i == 1:
+                usage["speed"] = "fast"
+            if i == 2:
+                usage["iterations"] = [
+                    {"type": "advisor_message", "model": "claude-opus-4-6",
+                     "input_tokens": 3_000, "output_tokens": 400},
+                ]
+            lines.append(json.dumps({
+                "type": "assistant",
+                "timestamp": ts.isoformat(),
+                "requestId": f"req_{idx}",
+                "message": {"id": f"msg_{idx}", "model": "claude-haiku-5-5", "usage": usage},
+            }))
+        for i in range(3):
+            idx += 1
+            lines.append(json.dumps({
+                "type": "assistant",
+                "timestamp": ts.isoformat(),
+                "requestId": f"req_{idx}",
+                "message": {
+                    "id": f"msg_{idx}",
+                    "model": "gemini-4-argon",
+                    "usage": {"input_tokens": 10_000, "output_tokens": 200},
+                },
+            }))
+
+    (tmp_path / "session.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    from accounting import pricing
+
+    real_model_pricing = pricing.model_pricing
+    dated_calls: list[tuple[str | None, str]] = []
+
+    def spy_model_pricing(model, usage_date=None):
+        if usage_date is not None:
+            dated_calls.append((model, usage_date))
+        return real_model_pricing(model, usage_date)
+
+    with patch("accounting.pricing.model_pricing", side_effect=spy_model_pricing):
+        summary = accounting.local_claude_token_summary(
+            projects_dir=tmp_path, now=now, cache_dir=None
+        )
+
+    assert summary is not None
+    # 3 models x 2 distinct days = 6 distinct (model, day_key) pairs.
+    expected_pairs = {
+        ("claude-haiku-5-5", "2026-11-30"),
+        ("claude-haiku-5-5", "2026-12-01"),
+        ("claude-opus-4-6", "2026-11-30"),
+        ("claude-opus-4-6", "2026-12-01"),
+        ("gemini-4-argon", "2026-11-30"),
+        ("gemini-4-argon", "2026-12-01"),
+    }
+    assert set(dated_calls) == expected_pairs
+    assert len(dated_calls) == len(expected_pairs)
+
+
+def test_claude_summary_lane_aggregation_matches_per_request_pricing(tmp_path, monkeypatch):
+    """Aggregated lane pricing in local_claude_token_summary matches per-request usage_split
+    across mixed base/long prompt tiers, dated intro-to-list transitions, fast mode, 5m/1h
+    cache writes, and advisor sub-inferences."""
+    import pricing_data
+    from accounting import pricing
+
+    monkeypatch.setattr(pricing_data, "PRICING_CACHE_PATH", tmp_path / "missing" / "pricing_cache.json")
+    monkeypatch.setattr(pricing_data, "_today", lambda: "2026-12-15")
+    pricing_data.invalidate_cache()
+    try:
+        now = dt.datetime(2026, 12, 2, 16, 30).astimezone()
+        timestamps = [
+            dt.datetime(2026, 11, 20, 9, 15).astimezone(),   # in 30d, outside 7d & month
+            dt.datetime(2026, 11, 30, 11, 0).astimezone(),   # intro rate day (in 7d)
+            dt.datetime(2026, 12, 1, 14, 0).astimezone(),    # list rate day (in 7d & month)
+            dt.datetime(2026, 12, 2, 9, 10).astimezone(),    # today hour 9
+            dt.datetime(2026, 12, 2, 15, 45).astimezone(),   # today hour 15
+        ]
+        entries = [
+            # Base-tier Haiku 5.5 (60K <= 100K) with 5m+1h cache writes
+            (timestamps[3], "claude-haiku-5-5", {
+                "input_tokens": 50_000, "output_tokens": 1_200,
+                "cache_read_input_tokens": 5_000, "cache_creation_input_tokens": 5_000,
+                "cache_creation": {"ephemeral_1h_input_tokens": 2_000, "ephemeral_5m_input_tokens": 3_000},
+            }),
+            # Second base-tier Haiku 5.5 in same hour (sum > 100K, each <= 100K -> both base)
+            (timestamps[3], "claude-haiku-5-5", {
+                "input_tokens": 55_000, "output_tokens": 800,
+                "cache_read_input_tokens": 4_000,
+            }),
+            # Long-tier Haiku 5.5 (120K > 100K) in same hour
+            (timestamps[3], "claude-haiku-5-5", {
+                "input_tokens": 110_000, "output_tokens": 900,
+                "cache_read_input_tokens": 10_000,
+            }),
+            # Fast-mode Opus 4.6 + advisor sub-inference (advisor must NOT carry fast mode)
+            (timestamps[4], "claude-opus-4-6", {
+                "input_tokens": 12_000, "output_tokens": 2_500,
+                "cache_read_input_tokens": 40_000,
+                "speed": "fast",
+                "iterations": [
+                    {"type": "message", "input_tokens": 12_000, "output_tokens": 2_500},
+                    {"type": "advisor_message", "model": "claude-haiku-5-5",
+                     "input_tokens": 105_000, "output_tokens": 600},
+                    {"type": "advisor_message", "model": "claude-haiku-5-5",
+                     "input_tokens": 40_000, "output_tokens": 300},
+                ],
+            }),
+            # Standard-mode Opus 4.6 in same hour
+            (timestamps[4], "claude-opus-4-6", {
+                "input_tokens": 8_000, "output_tokens": 1_100,
+            }),
+            # Dated intro-to-list transition: gemini-4-argon before and on 2026-12-01
+            (timestamps[1], "gemini-4-argon", {"input_tokens": 250_000, "output_tokens": 5_000}),
+            (timestamps[1], "gemini-4-argon", {"input_tokens": 150_000, "output_tokens": 3_000}),
+            (timestamps[2], "gemini-4-argon", {"input_tokens": 250_000, "output_tokens": 5_000}),
+            (timestamps[2], "gemini-4-argon", {"input_tokens": 150_000, "output_tokens": 3_000}),
+            # Older 30d entry outside 7d and current calendar month
+            (timestamps[0], "claude-sonnet-4-5", {
+                "input_tokens": 30_000, "output_tokens": 4_000,
+                "cache_creation": {"ephemeral_1h_input_tokens": 10_000},
+            }),
+        ]
+
+        jsonl_lines = [
+            json.dumps({
+                "type": "assistant",
+                "timestamp": ts.isoformat(),
+                "requestId": f"req_{i}",
+                "message": {"id": f"msg_{i}", "model": model, "usage": usage},
+            })
+            for i, (ts, model, usage) in enumerate(entries)
+        ]
+        f = tmp_path / "session.jsonl"
+        f.write_text("\n".join(jsonl_lines) + "\n", encoding="utf-8")
+
+        actual = accounting.local_claude_token_summary(
+            projects_dir=tmp_path, now=now, cache_dir=None
+        )
+        assert actual is not None
+
+        # Reference: per-request usage_split + _SummaryAccumulator.add_split
+        ref_acc = _lp._SummaryAccumulator(now)
+        parsed = _lp._parse_claude_file(f)
+        assert parsed is not None
+        for rec in parsed:
+            local = _lp.parse_timestamp(rec["t"])
+            assert local is not None
+            day_key = local.date().isoformat()
+            hour = local.hour
+            is_today = local.date() == ref_acc.today
+            in_30d = int(local.timestamp()) >= ref_acc.month_window_start
+            u = rec["u"]
+            m = rec["m"] or pricing.DEFAULT_MODEL_FOR_PROVIDER["claude"]
+            parts = [(u, m)]
+            if isinstance(u, dict) and "advisor" in u:
+                parts += _lp._advisor_parts(u, m)
+            for pu, pm in parts:
+                ref_acc.add_split(
+                    pricing.usage_split(pu, pm, day_key),
+                    pm, day_key, hour, in_30d=in_30d, is_today=is_today,
+                )
+        expected = ref_acc.build("local-claude-logs")
+        assert actual == expected
+    finally:
+        pricing_data.invalidate_cache()
+
+
+def test_claude_summary_explicit_total_edge_cases(tmp_path):
+    """Records with explicit total_tokens both smaller and larger than their typed sum
+    preserve exact per-request usage_split and unsplit accounting."""
+    now = dt.datetime(2026, 12, 2, 12, 0).astimezone()
+    ts = now.isoformat()
+    records = [
+        # explicit_total > typed sum -> unsplit = 500
+        {"input_tokens": 1_000, "output_tokens": 200, "total_tokens": 1_700},
+        # explicit_total < typed sum -> routed directly through usage_split
+        {"input_tokens": 1_000, "output_tokens": 200, "total_tokens": 900},
+        # normal record in same group
+        {"input_tokens": 500, "output_tokens": 100},
+    ]
+    lines = [
+        json.dumps({
+            "type": "assistant",
+            "timestamp": ts,
+            "requestId": f"r_{i}",
+            "message": {"id": f"m_{i}", "model": "claude-sonnet-4", "usage": u},
+        })
+        for i, u in enumerate(records)
+    ]
+    (tmp_path / "edge.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    actual = accounting.local_claude_token_summary(projects_dir=tmp_path, now=now, cache_dir=None)
+    assert actual is not None
+
+    from accounting import pricing
+
+    ref_acc = _lp._SummaryAccumulator(now)
+    day_key = now.date().isoformat()
+    for u in records:
+        ref_acc.add_split(
+            pricing.usage_split(u, "claude-sonnet-4", day_key),
+            "claude-sonnet-4", day_key, now.hour, in_30d=True, is_today=True,
+        )
+    expected = ref_acc.build("local-claude-logs")
+    assert actual == expected
+
+
+def test_slim_usage_if_nonzero_matches_total_and_slim():
+    import accounting.pricing as pricing
+
+    cases = [
+        None,
+        "bad",
+        {},
+        {"input_tokens": 0, "output_tokens": -3},
+        {"input_tokens": 100, "output_tokens": 25, "service_tier": "standard"},
+        {
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 500,
+            "cache_creation": {
+                "ephemeral_1h_input_tokens": 300,
+                "ephemeral_5m_input_tokens": 200,
+                "ignored": 99,
+            },
+            "speed": "fast",
+        },
+        {"input_tokens": 10, "speed": "standard"},
+        {"total_tokens": 42},
+        # Nested-only cache_creation must return None (matches usage_token_total == 0).
+        {"cache_creation": {"ephemeral_5m_input_tokens": 1000}},
+        {"input_tokens": 0, "cache_creation": {"ephemeral_1h_input_tokens": 400}},
+        # Fractional floats below 1 truncate to 0 in usage_token_total, so must return None.
+        {"input_tokens": 0.5},
+        {"input_tokens": 0.99, "output_tokens": 0.1},
+        # Mixed fractional + >= 1 scalar keeps all positive scalar fields like slim_usage.
+        {"input_tokens": 0.5, "output_tokens": 2},
+    ]
+    for usage in cases:
+        expected = pricing.slim_usage(usage) if pricing.usage_token_total(usage) > 0 else None
+        assert pricing.slim_usage_if_nonzero(usage) == expected, f"mismatch for {usage!r}"
+
+
+def test_claude_parser_handles_utf8_bom(tmp_path):
+    ts = _NOW.isoformat()
+    line = json.dumps({
+        "type": "assistant",
+        "timestamp": ts,
+        "requestId": "req_bom",
+        "message": {
+            "id": "msg_bom",
+            "model": "claude-sonnet-4-5-20250929",
+            "usage": {"input_tokens": 50, "output_tokens": 12},
+        },
+    })
+    f = tmp_path / "bom.jsonl"
+    f.write_bytes(b"\xef\xbb\xbf" + line.encode("utf-8") + b"\n")
+    records = _lp._parse_claude_file(f)
+    assert records is not None
+    assert len(records) == 1
+    assert records[0]["r"] == "msg_bom"
+    assert records[0]["u"] == {"input_tokens": 50, "output_tokens": 12}
+
+
+def test_epoch_seconds_parity_with_parse_timestamp():
+    samples = [
+        None,
+        "",
+        12345,
+        "not-a-timestamp",
+        "2026-04-01T12:34:56Z",
+        "2026-04-01T12:34:56.789123Z",
+        "2026-04-01T12:34:56+05:30",
+        "2026-04-01T12:34:56-07:00",
+        "2026-04-01T12:34:56",
+        "1970-01-01T00:00:00Z",
+        "1969-12-31T23:59:59.500000Z",
+        "1969-12-31T23:59:59Z",
+    ]
+    for value in samples:
+        parsed = accounting.parse_timestamp(value)
+        if parsed is None:
+            expected = None
+        else:
+            delta = parsed - _lp._EPOCH
+            expected = delta.days * 86400 + delta.seconds
+        assert _lp._epoch_seconds(value) == expected, f"mismatch for {value!r}"
+    # Explicitly confirm pre-1970 sub-second timestamps round down to -1, not 0.
+    assert _lp._epoch_seconds("1969-12-31T23:59:59.500000Z") == -1
+
 
