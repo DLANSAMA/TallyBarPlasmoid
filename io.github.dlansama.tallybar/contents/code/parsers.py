@@ -1207,6 +1207,7 @@ def parse_cursor_spend_limit_usage(period: Any) -> dict[str, Any] | None:
         return None
     return {
         "label": "On-demand",
+        "labelKey": "on-demand",
         "percent": max(0.0, min(100.0, used_cents / limit_cents * 100.0)),
         "used": used_cents / 100.0,
         "limit": limit_cents / 100.0,
