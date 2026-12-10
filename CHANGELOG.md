@@ -10,6 +10,16 @@ Notable changes to TallyBar. Format follows
 - Warning pulse animations on the panel icon and usage bars now stop automatically when
   KDE Plasma disables animations (`Kirigami.Units.longDuration === 0`), and a new
   **Warning pulse animation** toggle in Settings lets you pause or resume pulsing at any time.
+- A new **Quota display** setting (**Used** / **Remaining**) switches usage cards, provider
+  tab preview bars, panel bars/pace text, and tooltips between consumed usage (`% used`) and
+  remaining capacity (`% left`), inverting bar fills and pace markers while keeping warning
+  pulses and desktop alerts keyed off consumed usage.
+- Inline recovery actions and plain-language error messages: the degraded banner now shows a
+  right-aligned **Unlock** or **Retry** chip with a full-message hover tooltip, the empty state
+  offers a keyboard-accessible **Retry** button for recoverable errors, expired Claude Code
+  OAuth hides the contradictory browser sign-in button, missing Codex CLI falls back to browser
+  sign-in, Chromium cookie decryption failures report `cookie-decrypt-failed` instead of signed
+  out, and provider errors avoid raw exceptions, `lsof` output, HTTP codes, and RPC jargon.
 - Settings works from the keyboard: Tab and Shift+Tab move through every control, Space
   or Enter activates it, the arrow keys step along a row, and a focus ring shows where you
   are. The panel's right-click menu has a **Settings** entry that opens it directly.

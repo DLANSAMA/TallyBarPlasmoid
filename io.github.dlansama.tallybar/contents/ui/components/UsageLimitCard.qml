@@ -12,6 +12,9 @@ Item {
     // model-provided role, so the persistent delegate refreshes in place.
     property var modelData: (root && root.usageLimits) ? (root.usageLimits()[index] || ({})) : ({})
     property real pct: (root && root.safePercent) ? root.safePercent(modelData ? (modelData.percent || 0) : 0) : 0
+    readonly property real barPct: (root && root.showRemainingUsage && root.showRemainingUsage())
+        ? (modelData && modelData.idle ? 0 : Math.max(0, 100 - pct))
+        : pct
     // Claude sends its own severity per window; it can flag a bar below these thresholds.
     property string severity: String(modelData && modelData.severity ? modelData.severity : "")
     property bool warning: pct >= 72 || severity === "warning" || severity === "critical"
@@ -24,8 +27,13 @@ Item {
     SequentialAnimation {
         id: rowPulseAnim
 
-        running: (root && root.visible) ? row.pulseActive : false
+        running: !!(root && root.visible && root.hostExpanded && row.pulseActive)
         loops: Animation.Infinite
+
+        onRunningChanged: {
+            if (!running)
+                row.pulse = 1.0;
+        }
 
         NumberAnimation {
             target: row
@@ -41,13 +49,6 @@ Item {
             to: 1.0
             duration: row.critical ? 450 : 1250
             easing.type: Easing.InOutSine
-        }
-    }
-
-    onPulseActiveChanged: {
-        if (!pulseActive) {
-            rowPulseAnim.stop();
-            pulse = 1.0;
         }
     }
 
@@ -108,7 +109,7 @@ Item {
         Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             height: parent.height
-            width: row.pct > 0 ? Math.max(parent.height, parent.width * row.pct / 100) : 0
+            width: row.barPct > 0 ? Math.max(parent.height, parent.width * row.barPct / 100) : 0
             radius: parent.radius
             color: (root && root.accentColor) ? root.accentColor() : "#3daee9"
             opacity: row.warning ? row.pulse : ((root && root.usageOpacityFromPercent) ? root.usageOpacityFromPercent(row.pct, 0.72, 0.96) : 0.8)

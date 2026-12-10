@@ -194,12 +194,14 @@ def test_update_config_values_whitelist_and_validate(tmp_path, monkeypatch):
         "notificationsEnabled": False,
         "warningPulseEnabled": False,
         "panelDisplayMode": "cost",
+        "usageDisplayMode": "remaining",
         "notificationThresholds": [95, 80, 80],
         "bogusKey": "ignored",
     })
     assert out["notificationsEnabled"] is False
     assert out["warningPulseEnabled"] is False
     assert out["panelDisplayMode"] == "cost"
+    assert out["usageDisplayMode"] == "remaining"
     assert out["notificationThresholds"] == [80, 95]
     assert "bogusKey" not in out
 
@@ -211,9 +213,13 @@ def test_update_config_values_whitelist_and_validate(tmp_path, monkeypatch):
     assert out_pulse_off["warningPulseEnabled"] is False
     assert backend.load_config()["warningPulseEnabled"] is False
 
-    # Invalid panel mode is ignored (prior value retained).
-    out2 = backend.update_config_values({"panelDisplayMode": "nonsense"})
+    # Invalid panel/usage display modes are ignored (prior values retained).
+    out2 = backend.update_config_values({"panelDisplayMode": "nonsense", "usageDisplayMode": "bogus"})
     assert out2["panelDisplayMode"] == "cost"
+    assert out2["usageDisplayMode"] == "remaining"
+
+    out_used = backend.update_config_values({"usageDisplayMode": "used"})
+    assert out_used["usageDisplayMode"] == "used"
 
     # providers: canonical order, unknowns dropped, empty list ignored (never 0 tabs).
     out3 = backend.update_config_values({"providers": ["claude", "codex", "bogus"]})
@@ -226,8 +232,11 @@ def test_update_config_values_whitelist_and_validate(tmp_path, monkeypatch):
     assert pub["notificationsEnabled"] is True
     assert pub["warningPulseEnabled"] is True
     assert pub["panelDisplayMode"] == "percent"
+    assert pub["usageDisplayMode"] == "used"
     assert pub["notificationThresholds"] == list(backend.DEFAULT_NOTIFY_THRESHOLDS)
     assert backend.public_config({"warningPulseEnabled": False})["warningPulseEnabled"] is False
+    assert backend.public_config({"usageDisplayMode": "remaining"})["usageDisplayMode"] == "remaining"
+    assert backend.public_config({"usageDisplayMode": "invalid"})["usageDisplayMode"] == "used"
 
 
 def test_main_saves_snapshot_before_attaching_notifications(tmp_path, monkeypatch, capsys):
