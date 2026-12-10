@@ -21,10 +21,7 @@ Item {
     readonly property real secondaryPercent: percentAt(1)
     readonly property real primaryDisplayPercent: displayPercentAt(0)
     readonly property real secondaryDisplayPercent: displayPercentAt(1)
-    readonly property bool showRemaining: {
-        const cfg = root.telemetry && root.telemetry.config;
-        return cfg && String(cfg.usageDisplayMode || "used") === "remaining";
-    }
+    readonly property bool showRemaining: UIHelpers.isRemainingUsageMode(root.telemetry)
     // Worst of EVERY capacity window, not just the two drawn: Antigravity's Claude · GPT lanes
     // and Claude's per-model caps sit at index 2+, and a near-exhausted one must still pulse.
     readonly property real worstPercent: worstUsagePercent()
@@ -46,12 +43,11 @@ Item {
             return cfg.providers;
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         const keys = Object.keys(providers);
-        return keys.length > 0 ? keys : ["codex", "claude", "gemini", "antigravity", "grok"];
+        return keys.length > 0 ? keys : UIHelpers.ALL_PROVIDER_KEYS;
     }
 
     function mutedProviders() {
-        const cfg = root.telemetry && root.telemetry.config;
-        return cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
+        return UIHelpers.mutedProviders(root.telemetry);
     }
 
     function effectiveProviderKey() {
@@ -97,11 +93,7 @@ Item {
     }
 
     function worstUsagePercent() {
-        const limits = root.usageRows();
-        let worst = 0;
-        for (let i = 0; i < limits.length; ++i)
-            worst = Math.max(worst, Math.min(100, Number(limits[i].percent || 0)));
-        return worst;
+        return UIHelpers.providerWorstPercent(root.providerData());
     }
 
     function usageSummary() {
@@ -153,16 +145,10 @@ Item {
     // A provider that has never returned a live reading on this machine does not raise
     // the panel bad-status badge on first run (matching backend.compute_notifications).
     function neverWorkedProviders() {
-        const d = root.telemetry && root.telemetry.diagnostics;
-        const list = d && d.neverWorked;
-        const out = [];
-        if (list)
-            for (let i = 0; i < list.length; ++i)
-                out.push(list[i]);
-        return out;
+        return UIHelpers.neverWorkedProviders(root.telemetry);
     }
     function isNeverWorked() {
-        return root.neverWorkedProviders().indexOf(root.selectedProvider) >= 0;
+        return UIHelpers.isProviderNeverWorked(root.telemetry, root.selectedProvider);
     }
     readonly property bool statusBad: root.selectedProvider === "all"
         ? UIHelpers.anyStatusBad(root.telemetry && root.telemetry.providers, root.enabledProviders(), root.mutedProviders(), root.neverWorkedProviders())
