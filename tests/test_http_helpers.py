@@ -207,6 +207,45 @@ async def test_run_threaded_provider_url_error_plain_message_and_scrubbed_stderr
     assert "Bearer [REDACTED]" in err and "tokSECRET123" not in err
 
 
+@pytest.mark.asyncio
+async def test_bounded_provider_url_error_plain_message_and_scrubbed_stderr(capsys):
+    async def _net_fail():
+        raise urllib.error.URLError("dial failed with Bearer tokSECRET123")
+
+    out = await http_helpers.bounded_provider(_net_fail(), timeout=1.0, fallback={"label": "Claude"})
+    assert out["status"] == "api-error"
+    assert out["message"] == "Couldn't reach Claude — try again soon."
+    assert "tokSECRET123" not in out["message"] and "dial failed" not in out["message"]
+    err = capsys.readouterr().err
+    assert "Bearer [REDACTED]" in err and "tokSECRET123" not in err
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["bounded", "threaded"])
+async def test_provider_wrappers_treat_url_error_timeout_as_timeout_without_stderr(mode, capsys):
+    if mode == "bounded":
+        async def _timeout_coro():
+            raise urllib.error.URLError(TimeoutError("read timed out"))
+        out = await http_helpers.bounded_provider(_timeout_coro(), timeout=1.0, fallback={"label": "Codex"})
+    else:
+        def _timeout_sync():
+            raise urllib.error.URLError(TimeoutError("read timed out"))
+        out = await http_helpers.run_threaded_provider(_timeout_sync, timeout=1.0, fallback={"label": "Codex"})
+
+    assert out["status"] == "timeout"
+    assert out["message"] == "Codex telemetry timed out"
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.asyncio
+async def test_bounded_provider_propagates_cancelled_error():
+    async def _cancel():
+        raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await http_helpers.bounded_provider(_cancel(), timeout=1.0, fallback={"label": "Claude"})
+
+
 # --- scheme gate -----------------------------------------------------------------
 # http_json/http_text are the CREDENTIALED path: every caller passes a CookieJar of real
 # browser session cookies, and urllib's default opener follows redirects. _require_https
@@ -254,18 +293,22 @@ def test_http_helpers_reject_non_https_before_opening(monkeypatch):
 
 # --- bearer requests never follow a redirect --------------------------------------
 
-def test_http_text_refuses_redirects_only_for_bearer_requests():
+@pytest.mark.parametrize("fn", [http_helpers.http_json, http_helpers.http_text])
+def test_http_helpers_refuse_redirects_only_for_bearer_requests(fn):
     seen = []
 
     def fake_build_opener(*handlers):
         seen.append(handlers)
-        return _FakeOpener(_FakeResp(200, b"ok"))
+        return _FakeOpener(_FakeResp(200, b"{}"))
 
     with patch.object(http_helpers.urllib.request, "build_opener", side_effect=fake_build_opener):
-        http_helpers.http_text("https://x", CookieJar(), 1.0, "POST", b"{}", {"Authorization": "Bearer t"})
-        http_helpers.http_text("https://x", CookieJar(), 1.0, headers={"Accept": "*/*"})
+        fn("https://x", CookieJar(), 1.0, "POST", b"{}", {"Authorization": "Bearer t"})
+        fn("https://x", CookieJar(), 1.0, "POST", b"{}", {"authorization": "Bearer t"})
+        fn("https://x", CookieJar(), 1.0, headers={"Accept": "*/*"})
     assert any(isinstance(h, http_helpers._RefuseRedirects) for h in seen[0])
-    assert not any(isinstance(h, http_helpers._RefuseRedirects) for h in seen[1])   # cookie callers unchanged
+    assert any(isinstance(h, http_helpers._RefuseRedirects) for h in seen[1])
+    assert not any(isinstance(h, http_helpers._RefuseRedirects) for h in seen[2])   # cookie callers unchanged
+    assert any(isinstance(h, http_helpers._HttpsOnlyRedirects) for h in seen[2])
 
 
 def test_refuse_redirects_never_forwards_the_bearer():
@@ -338,10 +381,12 @@ def test_cookie_requests_refuse_a_plaintext_redirect(monkeypatch):
                  lambda: http_helpers.http_text("https://x.test/", CookieJar(), 1)):
         with pytest.raises(RuntimeError):
             call()
-    with pytest.raises(RuntimeError):
-        http_helpers.http_text("https://x.test/", CookieJar(), 1, headers={"Authorization": "Bearer t"})
-    assert [http_helpers._HttpsOnlyRedirects in s for s in seen] == [True, True, False]
-    assert http_helpers._RefuseRedirects in seen[2]
+    for call in (lambda: http_helpers.http_json("https://x.test/", CookieJar(), 1, headers={"Authorization": "Bearer t"}),
+                 lambda: http_helpers.http_text("https://x.test/", CookieJar(), 1, headers={"Authorization": "Bearer t"})):
+        with pytest.raises(RuntimeError):
+            call()
+    assert [http_helpers._HttpsOnlyRedirects in s for s in seen] == [True, True, False, False]
+    assert [http_helpers._RefuseRedirects in s for s in seen] == [False, False, True, True]
 
 
 def test_retry_after_reads_seconds_and_http_dates():
