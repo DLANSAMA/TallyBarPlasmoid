@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import functools
 import glob
 import json
 import os
@@ -578,6 +579,29 @@ def _is_loopback_https(url: str) -> bool:
     return parts.scheme == "https" and parts.hostname in ("127.0.0.1", "localhost")
 
 
+@functools.lru_cache(maxsize=1)
+def _loopback_ssl_context() -> ssl.SSLContext:
+    """Unverified client context for the language server's self-signed loopback cert; skips the OS CA bundle load."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+@functools.lru_cache(maxsize=1)
+def _verified_ssl_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    context.check_hostname = True
+    context.verify_mode = ssl.CERT_REQUIRED
+    return context
+
+
+def _local_ssl_context(url: str) -> ssl.SSLContext:
+    if _is_loopback_https(url):
+        return _loopback_ssl_context()
+    return _verified_ssl_context()
+
+
 def _open_local_request(request: urllib.request.Request, timeout: float) -> Any:
     """Open a local RPC request with loopback-only TLS relaxation and strict 3xx refusal.
 
@@ -587,17 +611,11 @@ def _open_local_request(request: urllib.request.Request, timeout: float) -> Any:
     targets. Building a dedicated opener with ``_RefuseRedirects`` keeps self-signed loopback
     TLS working while turning any 3xx into an ``HTTPError``.
     """
-    context = ssl.create_default_context()
-    if _is_loopback_https(request.full_url):
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
+    if urllib.parse.urlsplit(request.full_url).scheme == "https":
+        handlers: list[Any] = [_RefuseRedirects(), urllib.request.HTTPSHandler(context=_local_ssl_context(request.full_url))]
     else:
-        context.check_hostname = True
-        context.verify_mode = ssl.CERT_REQUIRED
-    opener = urllib.request.build_opener(
-        _RefuseRedirects(),
-        urllib.request.HTTPSHandler(context=context),
-    )
+        handlers = [_RefuseRedirects()]
+    opener = urllib.request.build_opener(*handlers)
     return opener.open(request, timeout=timeout)
 
 
@@ -657,8 +675,6 @@ def _rpc_local_date(iso: str) -> str:
     s = (iso or "").strip()
     if not s:
         return ""
-    if s.endswith("Z"):
-        s = s[:-1] + "+00:00"
     s = re.sub(r"(\.\d{6})\d+", r"\1", s)  # trim ns -> us so fromisoformat accepts it
     try:
         return dt.datetime.fromisoformat(s).astimezone().date().isoformat()
@@ -676,8 +692,6 @@ def _rpc_local_hour(iso: str) -> int | None:
     s = (iso or "").strip()
     if not s:
         return None
-    if s.endswith("Z"):
-        s = s[:-1] + "+00:00"
     s = re.sub(r"(\.\d{6})\d+", r"\1", s)
     try:
         return dt.datetime.fromisoformat(s).astimezone().hour
@@ -1076,9 +1090,7 @@ def antigravity_token_expiry_seconds(credentials: dict[str, Any]) -> float | Non
         text = str(value).strip()
         if not text:
             return None
-        if text.endswith("Z"):
-            text = text[:-1] + "+00:00"
-        match = re.match(r"^(.*\.\d{6})\d+([+-]\d\d:\d\d)$", text)
+        match = re.match(r"^(.*\.\d{6})\d+(Z|[+-]\d\d:\d\d)$", text)
         if match:
             text = match.group(1) + match.group(2)
         try:
@@ -1086,7 +1098,7 @@ def antigravity_token_expiry_seconds(credentials: dict[str, Any]) -> float | Non
         except Exception:
             return None
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+            parsed = parsed.replace(tzinfo=dt.UTC)
         return parsed.timestamp()
     if seconds > 10_000_000_000:
         seconds /= 1000.0
@@ -1269,7 +1281,7 @@ def refresh_antigravity_credentials(
             credentials["id_token"] = data["id_token"]
         expires_in = data.get("expires_in")
         if isinstance(expires_in, (int, float)):
-            expiry = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=float(expires_in))
+            expiry = dt.datetime.now(dt.UTC) + dt.timedelta(seconds=float(expires_in))
             if isinstance(raw_data.get("token"), dict):
                 credentials["expiry"] = expiry.isoformat()
             else:
@@ -1467,12 +1479,12 @@ def _gemini_quota_is_five_hour(models: Any) -> bool:
         return False
     reset = min(gemini, key=lambda e: e[2])[3]
     try:
-        ts = dt.datetime.fromisoformat(reset.replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(reset)
     except ValueError:
         return False
     if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=dt.timezone.utc)
-    left = (ts - dt.datetime.now(dt.timezone.utc)).total_seconds()
+        ts = ts.replace(tzinfo=dt.UTC)
+    left = (ts - dt.datetime.now(dt.UTC)).total_seconds()
     return 0 < left <= _FIVE_HOUR_WINDOW_SECONDS
 
 

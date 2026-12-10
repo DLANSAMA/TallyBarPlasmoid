@@ -156,7 +156,7 @@ def main() -> int:
     if found:
         try:
             _atomic_write(STATE_PATH, _json.dumps({
-                "capturedAt": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+                "capturedAt": _dt.datetime.now(_dt.UTC).isoformat(),
                 "rateLimits": found,
             }, indent=2, sort_keys=True))
         except Exception:

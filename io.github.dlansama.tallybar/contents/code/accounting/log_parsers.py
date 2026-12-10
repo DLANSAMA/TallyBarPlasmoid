@@ -17,6 +17,7 @@ from . import pricing as _pricing
 from .formatting import parse_timestamp
 from .pricing import (
     DEFAULT_MODEL_FOR_PROVIDER,
+    UsageSplit,
     has_catalog_price,
     slim_usage,
     usage_split,
@@ -236,7 +237,7 @@ def _cached_log_records(root: Path, pattern: str, cache_path: Path | None,
 # changed (_ClaudeLogStore). Both stay pure functions of file bytes: the state holds token
 # counts and timestamps, never a price.
 
-_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
 def _epoch_seconds(value: Any) -> int | None:
@@ -942,6 +943,8 @@ def _parse_claude_file(path: Path, start: int = 0,
                 remaining -= len(line)
                 if remaining < 0:
                     break
+            if (b'"assistant"' not in line or b'"usage"' not in line) and b"\\u" not in line:
+                continue
             try:
                 record = json.loads(line)
             except (json.JSONDecodeError, UnicodeDecodeError):
@@ -1225,10 +1228,135 @@ def _with_unpriced(summary: dict[str, Any] | None, models: Any) -> dict[str, Any
     return summary
 
 
+class _SummaryAccumulator:
+    """Shared 30-day window setup, bucket/type-split accumulation, and summary assembly
+    for the four local-log token summarizers."""
+
+    def __init__(self, now: dt.datetime | None) -> None:
+        self.current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
+        self.today = self.current.date()
+        # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
+        # subtracting a timedelta from now keeps it 30 across a DST change.
+        # → tests/test_log_windows.py
+        self.thirty_days_ago = dt.datetime.combine(self.today - dt.timedelta(days=29), dt.time.min).astimezone()
+        self.current_month_start = self.current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        self.history_start = min(self.thirty_days_ago, self.current_month_start)
+        self.first_day = self.thirty_days_ago.date()
+        self.window_start = int(self.history_start.timestamp())
+        self.month_window_start = int(self.thirty_days_ago.timestamp())
+
+        self.today_tokens = 0
+        self.month_tokens = 0
+        self.today_cost = 0.0
+        self.month_cost = 0.0
+        self.split_today = empty_type_split()
+        self.split_week = empty_type_split()
+        self.split_month = empty_type_split()
+        self.model_costs: dict[str, dict[str, Any]] = {}
+        self.daily = empty_weekly_token_buckets(self.current)
+        self.monthly_buckets = empty_monthly_token_buckets(self.current)
+        self.hourly = empty_hourly_token_buckets(self.current)
+
+    def add_hourly(self, hour: int, split: UsageSplit, model: str) -> None:
+        bucket_add(self.hourly[hour], split.tokens, split.cost, model)
+
+    def add_split(
+        self,
+        split: UsageSplit,
+        model: str,
+        day_key: str,
+        hour: int,
+        *,
+        in_30d: bool,
+        is_today: bool,
+        include_hourly: bool = True,
+    ) -> None:
+        tokens, cost = split.tokens, split.cost
+        if in_30d:
+            self.month_tokens += tokens
+            self.month_cost += cost
+            type_split_add(self.split_month, split)
+            slot = self.model_costs.setdefault(str(model), {"cost": 0.0, "tokens": 0})
+            slot["cost"] += cost
+            slot["tokens"] += tokens
+        if day_key in self.daily:
+            bucket_add(self.daily[day_key], tokens, cost, model)
+            type_split_add(self.split_week, split)
+        if day_key in self.monthly_buckets and self.monthly_buckets[day_key].get("inMonth"):
+            bucket_add(self.monthly_buckets[day_key], tokens, cost, model)
+        if is_today:
+            self.today_tokens += tokens
+            self.today_cost += cost
+            type_split_add(self.split_today, split)
+            if include_hourly:
+                bucket_add(self.hourly[hour], tokens, cost, model)
+
+    def add_archived_day(
+        self,
+        day: str,
+        dday: dt.date,
+        tokens: int,
+        cost: float,
+        day_split: dict[str, dict[str, Any]],
+        models: dict[str, Any],
+        default_model: str = "Grok Build",
+    ) -> None:
+        if dday >= self.first_day:
+            self.month_tokens += tokens
+            self.month_cost += cost
+            type_split_merge(self.split_month, day_split)
+            for mname, mrec in models.items():
+                slot = self.model_costs.setdefault(str(mname), {"cost": 0.0, "tokens": 0})
+                slot["cost"] += float(mrec.get("cost") or 0.0)
+                slot["tokens"] += int(mrec.get("tokens") or 0)
+        if day in self.daily:
+            type_split_merge(self.split_week, day_split)
+        if dday == self.today:
+            self.today_tokens += tokens
+            self.today_cost += cost
+            type_split_merge(self.split_today, day_split)
+        for bucket_map in (self.daily, self.monthly_buckets):
+            if day not in bucket_map:
+                continue
+            if bucket_map is self.monthly_buckets and not bucket_map[day].get("inMonth"):
+                continue
+            for mname, mrec in (models or {default_model: {"cost": cost, "tokens": tokens}}).items():
+                bucket_add(
+                    bucket_map[day],
+                    int(mrec.get("tokens") or 0),
+                    float(mrec.get("cost") or 0.0),
+                    str(mname),
+                )
+
+    def build(
+        self,
+        source: str,
+        *,
+        estimated_output_tokens: int = 0,
+        unpriced_models: Any = None,
+    ) -> dict[str, Any] | None:
+        summary = token_summary(
+            self.today_tokens,
+            self.month_tokens,
+            source,
+            self.today_cost,
+            self.month_cost,
+            now=self.current,
+            type_split={"today": self.split_today, "7d": self.split_week, "30d": self.split_month},
+            daily=weekly_token_usage(self.daily),
+            monthly=monthly_token_usage(self.monthly_buckets),
+            hourly=hourly_token_usage(self.hourly),
+            model_costs=self.model_costs,
+            model_costs_7d=buckets_model_costs(self.daily),
+            model_costs_1d=self.daily.get(self.today.isoformat(), {}).get("models"),
+            estimated_output_tokens=estimated_output_tokens,
+        )
+        return _with_unpriced(summary, self.model_costs if unpriced_models is None else unpriced_models)
+
+
 def local_claude_token_summary(
     projects_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
 ) -> dict[str, str] | None:
@@ -1238,25 +1366,7 @@ def local_claude_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, projects_dir, "claude_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
-    today = current.date()
-    # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
-    # subtracting a timedelta from now keeps it 30 across a DST change.
-    # → tests/test_log_windows.py
-    thirty_days_ago = dt.datetime.combine(today - dt.timedelta(days=29), dt.time.min).astimezone()
-    current_month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    history_start = min(thirty_days_ago, current_month_start)
-    today_tokens = 0
-    month_tokens = 0
-    today_cost = 0.0
-    month_cost = 0.0
-    split_today, split_week, split_month = empty_type_split(), empty_type_split(), empty_type_split()
-    model_costs: dict[str, dict[str, Any]] = {}
-    daily = empty_weekly_token_buckets(current)
-    monthly_buckets = empty_monthly_token_buckets(current)
-    hourly = empty_hourly_token_buckets(current)
-    window_start = int(history_start.timestamp())
-    month_window_start = int(thirty_days_ago.timestamp())
+    acc = _SummaryAccumulator(now)
     default_model = DEFAULT_MODEL_FOR_PROVIDER["claude"]
     # Each request kept as [usage, model, epoch second, output tokens].
     best: dict[str, list[Any]] = {}
@@ -1270,13 +1380,13 @@ def local_claude_token_summary(
 
     for path, off, state in _cached_claude_states(root, cache_path, deadline=deadline,
                                                     extra_roots=extra_roots,
-                                                    window_start=window_start):
-        if state["hi"] is None or state["hi"] < window_start:
+                                                    window_start=acc.window_start):
+        if state["hi"] is None or state["hi"] < acc.window_start:
             continue
-        if state["lo"] < window_start:
-            state = _claude_state_in_window(path, off, state, window_start)
+        if state["lo"] < acc.window_start:
+            state = _claude_state_in_window(path, off, state, acc.window_start)
         for request_key, (t, model, usage, _lo, hi, final, visible) in state["g"].items():
-            if hi < window_start:
+            if hi < acc.window_start:
                 continue
             if final:
                 final_requests.add(request_key)
@@ -1287,7 +1397,7 @@ def local_claude_token_summary(
             if prev is None or out > prev[3]:
                 best[request_key] = [usage, model or default_model, t, out]
         for t, model, usage in state["k"]:
-            if t >= window_start:
+            if t >= acc.window_start:
                 keyless.append([usage, model or default_model, t, _out_tokens(usage)])
 
     # A subagent request with no final-usage line bills max(logged output, visible
@@ -1300,7 +1410,7 @@ def local_claude_token_summary(
         estimate = sum(chars.values()) // 4
         if estimate <= entry[3]:
             continue
-        if entry[2] >= month_window_start:
+        if entry[2] >= acc.month_window_start:
             estimated_output += estimate - entry[3]
         entry[0] = {**entry[0], "output_tokens": estimate}
         entry[3] = estimate
@@ -1313,7 +1423,7 @@ def local_claude_token_summary(
         if slot is None:
             local = dt.datetime.fromtimestamp(t // 60 * 60)
             slot = local_slots[t // 60] = (local.date().isoformat(), local.hour,
-                                           local.date() == today)
+                                           local.date() == acc.today)
         day_key, hour, is_today = slot
         # The request itself, then each advisor sub-inference it carried: every part is
         # one inference, priced alone (its own prompt picks its own tier) under its own
@@ -1321,48 +1431,17 @@ def local_claude_token_summary(
         parts = [(usage, model)]
         if type(usage) is dict and "advisor" in usage:
             parts += _advisor_parts(usage, model)
+        in_30d = t >= acc.month_window_start
         for part_usage, part_model in parts:
             split = usage_split(part_usage, part_model, day_key)
-            tokens, cost = split.tokens, split.cost
-            if t >= month_window_start:
-                month_tokens += tokens
-                month_cost += cost
-                type_split_add(split_month, split)
-                model_key = part_model if type(part_model) is str else str(part_model)
-                model_slot = model_costs.get(model_key)
-                if model_slot is None:
-                    model_costs[model_key] = {"cost": 0.0 + cost, "tokens": tokens}
-                else:
-                    model_slot["cost"] += cost
-                    model_slot["tokens"] += tokens
-            if day_key in daily:
-                bucket_add(daily[day_key], tokens, cost, part_model)
-                type_split_add(split_week, split)
-            if day_key in monthly_buckets and monthly_buckets[day_key].get("inMonth"):
-                bucket_add(monthly_buckets[day_key], tokens, cost, part_model)
-            if is_today:
-                today_tokens += tokens
-                today_cost += cost
-                type_split_add(split_today, split)
-                bucket_add(hourly[hour], tokens, cost, part_model)
+            acc.add_split(split, part_model, day_key, hour, in_30d=in_30d, is_today=is_today)
 
-    summary = token_summary(today_tokens, month_tokens, "local-claude-logs", today_cost, month_cost, tier,
-                            now=current,
-                            type_split={"today": split_today, "7d": split_week, "30d": split_month},
-                            daily=weekly_token_usage(daily),
-                            monthly=monthly_token_usage(monthly_buckets),
-                            hourly=hourly_token_usage(hourly),
-                            model_costs=model_costs,
-                            model_costs_7d=buckets_model_costs(daily),
-                            model_costs_1d=daily.get(today.isoformat(), {}).get("models"),
-                            estimated_output_tokens=estimated_output)
-    return _with_unpriced(summary, model_costs)
+    return acc.build("local-claude-logs", estimated_output_tokens=estimated_output)
 
 
 def local_codex_token_summary(
     sessions_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
 ) -> dict[str, str] | None:
@@ -1371,68 +1450,29 @@ def local_codex_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, sessions_dir, "codex_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
-    today = current.date()
-    # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
-    # subtracting a timedelta from now keeps it 30 across a DST change.
-    # → tests/test_log_windows.py
-    thirty_days_ago = dt.datetime.combine(today - dt.timedelta(days=29), dt.time.min).astimezone()
-    current_month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    history_start = min(thirty_days_ago, current_month_start)
-    today_tokens = 0
-    month_tokens = 0
-    today_cost = 0.0
-    month_cost = 0.0
-    split_today, split_week, split_month = empty_type_split(), empty_type_split(), empty_type_split()
-    model_costs: dict[str, dict[str, Any]] = {}
-    daily = empty_weekly_token_buckets(current)
-    monthly_buckets = empty_monthly_token_buckets(current)
-    hourly = empty_hourly_token_buckets(current)
+    acc = _SummaryAccumulator(now)
 
     for record in _cached_log_records(root, "*.jsonl", cache_path,
                                        _parse_codex_file, _CODEX_PARSE_VERSION,
                                        deadline=deadline):
         timestamp = parse_timestamp(record["t"])
-        if timestamp is None or timestamp < history_start:
+        if timestamp is None or timestamp < acc.history_start:
             continue
         model = record["m"] or DEFAULT_MODEL_FOR_PROVIDER["codex"]
         day_key = timestamp.date().isoformat()
         split = usage_split(record["u"], model, day_key)
         if split.tokens <= 0:
             continue
-        tokens, cost = split.tokens, split.cost
-        if timestamp >= thirty_days_ago:
-            month_tokens += tokens
-            month_cost += cost
-            type_split_add(split_month, split)
-            model_key = model if type(model) is str else str(model)
-            slot = model_costs.get(model_key)
-            if slot is None:
-                model_costs[model_key] = {"cost": 0.0 + cost, "tokens": tokens}
-            else:
-                slot["cost"] += cost
-                slot["tokens"] += tokens
-        if day_key in daily:
-            bucket_add(daily[day_key], tokens, cost, model)
-            type_split_add(split_week, split)
-        if day_key in monthly_buckets and monthly_buckets[day_key].get("inMonth"):
-            bucket_add(monthly_buckets[day_key], tokens, cost, model)
-        if timestamp.date() == today:
-            today_tokens += tokens
-            today_cost += cost
-            type_split_add(split_today, split)
-            bucket_add(hourly[timestamp.hour], tokens, cost, model)
+        acc.add_split(
+            split,
+            model,
+            day_key,
+            timestamp.hour,
+            in_30d=timestamp >= acc.thirty_days_ago,
+            is_today=timestamp.date() == acc.today,
+        )
 
-    summary = token_summary(today_tokens, month_tokens, "local-codex-logs", today_cost, month_cost, tier,
-                            now=current,
-                            type_split={"today": split_today, "7d": split_week, "30d": split_month},
-                            daily=weekly_token_usage(daily),
-                            monthly=monthly_token_usage(monthly_buckets),
-                            hourly=hourly_token_usage(hourly),
-                            model_costs=model_costs,
-                            model_costs_7d=buckets_model_costs(daily),
-                            model_costs_1d=daily.get(today.isoformat(), {}).get("models"))
-    return _with_unpriced(summary, model_costs)
+    return acc.build("local-codex-logs")
 
 
 def _load_grok_session_models(sessions_dir: Path | None = None) -> dict[str, str]:
@@ -1468,7 +1508,6 @@ def local_grok_token_summary(
     logs_dir: Path | None = None,
     sessions_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
     week_start: dt.datetime | None = None,
@@ -1479,24 +1518,7 @@ def local_grok_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, logs_dir, "grok_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
-    today = current.date()
-    # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
-    # subtracting a timedelta from now keeps it 30 across a DST change.
-    # → tests/test_log_windows.py
-    thirty_days_ago = dt.datetime.combine(today - dt.timedelta(days=29), dt.time.min).astimezone()
-    current_month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    history_start = min(thirty_days_ago, current_month_start)
-    first_day = thirty_days_ago.date()
-    today_tokens = 0
-    month_tokens = 0
-    today_cost = 0.0
-    month_cost = 0.0
-    split_today, split_week, split_month = empty_type_split(), empty_type_split(), empty_type_split()
-    model_costs: dict[str, dict[str, Any]] = {}
-    daily = empty_weekly_token_buckets(current)
-    monthly_buckets = empty_monthly_token_buckets(current)
-    hourly = empty_hourly_token_buckets(current)
+    acc = _SummaryAccumulator(now)
     week_tokens_billing = 0
     week_cost_billing = 0.0
     grok_priced: set[str] = set()
@@ -1518,7 +1540,7 @@ def local_grok_token_summary(
                                        _parse_grok_file, _GROK_PARSE_VERSION,
                                        deadline=deadline):
         timestamp = parse_timestamp(record["t"])
-        if timestamp is None or timestamp < history_start:
+        if timestamp is None or timestamp < acc.history_start:
             continue
         request_key = str(record.get("r") or "")
         if request_key:
@@ -1576,7 +1598,7 @@ def local_grok_token_summary(
     fixture_driven = logs_dir is not None or cache_dir is not _UNSET
     if not fixture_driven:
         try:
-            for day, rec in merge_grok_archive(live_days, today.isoformat()).items():
+            for day, rec in merge_grok_archive(live_days, acc.today.isoformat()).items():
                 if rec is not live_days.get(day):
                     archived[day] = rec
         except Exception:
@@ -1584,32 +1606,23 @@ def local_grok_token_summary(
     archive_wins = {day for day in archived if day in live_days}
 
     for timestamp, day_key, split, display_model, pricing_model in rows:
-        tokens, cost = split.tokens, split.cost
-        if timestamp.date() == today:
-            bucket_add(hourly[timestamp.hour], tokens, cost, display_model)
+        is_today = timestamp.date() == acc.today
+        if is_today:
+            acc.add_hourly(timestamp.hour, split, display_model)
         if day_key in archive_wins:
             continue
-        if timestamp.date() >= first_day:
+        in_30d = timestamp.date() >= acc.first_day
+        if in_30d:
             grok_priced.add(pricing_model)
-            month_tokens += tokens
-            month_cost += cost
-            type_split_add(split_month, split)
-            dm_key = display_model if type(display_model) is str else str(display_model)
-            slot = model_costs.get(dm_key)
-            if slot is None:
-                model_costs[dm_key] = {"cost": 0.0 + cost, "tokens": tokens}
-            else:
-                slot["cost"] += cost
-                slot["tokens"] += tokens
-        if day_key in daily:
-            bucket_add(daily[day_key], tokens, cost, display_model)
-            type_split_add(split_week, split)
-        if day_key in monthly_buckets and monthly_buckets[day_key].get("inMonth"):
-            bucket_add(monthly_buckets[day_key], tokens, cost, display_model)
-        if timestamp.date() == today:
-            today_tokens += tokens
-            today_cost += cost
-            type_split_add(split_today, split)
+        acc.add_split(
+            split,
+            display_model,
+            day_key,
+            timestamp.hour,
+            in_30d=in_30d,
+            is_today=is_today,
+            include_hourly=False,
+        )
 
     try:
         for day, rec in archived.items():
@@ -1623,35 +1636,7 @@ def local_grok_token_summary(
                 continue
             models = as_dict(rec.get("models"))
             day_split = _grok_archive_split(rec, d_tokens, d_cost, day)
-            if dday >= first_day:
-                month_tokens += d_tokens
-                month_cost += d_cost
-                type_split_merge(split_month, day_split)
-                for mname, mrec in models.items():
-                    mkey = mname if type(mname) is str else str(mname)
-                    m_cost = float(mrec.get("cost") or 0.0)
-                    m_tokens = int(mrec.get("tokens") or 0)
-                    slot = model_costs.get(mkey)
-                    if slot is None:
-                        model_costs[mkey] = {"cost": m_cost, "tokens": m_tokens}
-                    else:
-                        slot["cost"] += m_cost
-                        slot["tokens"] += m_tokens
-            if day in daily:
-                type_split_merge(split_week, day_split)
-            if dday == today:
-                today_tokens += d_tokens
-                today_cost += d_cost
-                type_split_merge(split_today, day_split)
-            for bucket_map in (daily, monthly_buckets):
-                if day not in bucket_map:
-                    continue
-                if bucket_map is monthly_buckets and not bucket_map[day].get("inMonth"):
-                    continue
-                for mname, mrec in (models or {"Grok Build": {"cost": d_cost,
-                                                              "tokens": d_tokens}}).items():
-                    bucket_add(bucket_map[day], int(mrec.get("tokens") or 0),
-                               float(mrec.get("cost") or 0.0), str(mname))
+            acc.add_archived_day(day, dday, d_tokens, d_cost, day_split, models)
             if week_start is not None:
                 # A whole local day inside the billing week is replaced by the archived
                 # figure; a day the week starts or ends in can't be split from a total.
@@ -1664,17 +1649,8 @@ def local_grok_token_summary(
     except Exception:
         pass
 
-    summary = token_summary(today_tokens, month_tokens, "local-grok-logs", today_cost, month_cost, tier,
-                            now=current,
-                            type_split={"today": split_today, "7d": split_week, "30d": split_month},
-                            daily=weekly_token_usage(daily),
-                            monthly=monthly_token_usage(monthly_buckets),
-                            hourly=hourly_token_usage(hourly),
-                            model_costs=model_costs,
-                            model_costs_7d=buckets_model_costs(daily),
-                            model_costs_1d=daily.get(today.isoformat(), {}).get("models"))
     # Priced by the CLI's pricing model, not the display name the breakdown groups under.
-    _with_unpriced(summary, grok_priced)
+    summary = acc.build("local-grok-logs", unpriced_models=grok_priced)
     if summary is not None and week_start is not None:
         summary["billingWeekTokens"] = int(week_tokens_billing)
         summary["billingWeekCost"] = round(float(week_cost_billing), 6)
@@ -1837,7 +1813,6 @@ def _parse_gemini_file(path: Path) -> list[dict[str, Any]] | None:
 def local_gemini_token_summary(
     gemini_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
 ) -> dict[str, str] | None:
@@ -1846,30 +1821,14 @@ def local_gemini_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, gemini_dir, "gemini_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
-    today = current.date()
-    # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
-    # subtracting a timedelta from now keeps it 30 across a DST change.
-    # → tests/test_log_windows.py
-    thirty_days_ago = dt.datetime.combine(today - dt.timedelta(days=29), dt.time.min).astimezone()
-    current_month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    history_start = min(thirty_days_ago, current_month_start)
-    today_tokens = 0
-    month_tokens = 0
-    today_cost = 0.0
-    month_cost = 0.0
-    split_today, split_week, split_month = empty_type_split(), empty_type_split(), empty_type_split()
-    model_costs: dict[str, dict[str, Any]] = {}
-    daily = empty_weekly_token_buckets(current)
-    monthly_buckets = empty_monthly_token_buckets(current)
-    hourly = empty_hourly_token_buckets(current)
+    acc = _SummaryAccumulator(now)
 
     seen_ids: set[str] = set()
     for record in _cached_log_records(root, "session-*.json", cache_path,
                                        _parse_gemini_file, _GEMINI_PARSE_VERSION,
                                        walker=_gemini_session_files, deadline=deadline):
         timestamp = parse_timestamp(record.get("t") or "")
-        if timestamp is None or timestamp < history_start:
+        if timestamp is None or timestamp < acc.history_start:
             continue
         msg_id = record.get("r")
         if msg_id:
@@ -1884,36 +1843,13 @@ def local_gemini_token_summary(
         split = usage_split(tokens_data, model, day_key)
         if split.tokens <= 0:
             continue
-        tokens, cost = split.tokens, split.cost
-        if timestamp >= thirty_days_ago:
-            month_tokens += tokens
-            month_cost += cost
-            type_split_add(split_month, split)
-            model_key = model if type(model) is str else str(model)
-            slot = model_costs.get(model_key)
-            if slot is None:
-                model_costs[model_key] = {"cost": 0.0 + cost, "tokens": tokens}
-            else:
-                slot["cost"] += cost
-                slot["tokens"] += tokens
-        if day_key in daily:
-            bucket_add(daily[day_key], tokens, cost, model)
-            type_split_add(split_week, split)
-        if day_key in monthly_buckets and monthly_buckets[day_key].get("inMonth"):
-            bucket_add(monthly_buckets[day_key], tokens, cost, model)
-        if timestamp.date() == today:
-            today_tokens += tokens
-            today_cost += cost
-            type_split_add(split_today, split)
-            bucket_add(hourly[timestamp.hour], tokens, cost, model)
+        acc.add_split(
+            split,
+            model,
+            day_key,
+            timestamp.hour,
+            in_30d=timestamp >= acc.thirty_days_ago,
+            is_today=timestamp.date() == acc.today,
+        )
 
-    summary = token_summary(today_tokens, month_tokens, "local-gemini-logs", today_cost, month_cost, tier,
-                            now=current,
-                            type_split={"today": split_today, "7d": split_week, "30d": split_month},
-                            daily=weekly_token_usage(daily),
-                            monthly=monthly_token_usage(monthly_buckets),
-                            hourly=hourly_token_usage(hourly),
-                            model_costs=model_costs,
-                            model_costs_7d=buckets_model_costs(daily),
-                            model_costs_1d=daily.get(today.isoformat(), {}).get("models"))
-    return _with_unpriced(summary, model_costs)
+    return acc.build("local-gemini-logs")

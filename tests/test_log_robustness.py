@@ -44,3 +44,25 @@ def test_gemini_session_with_an_invalid_byte_still_parses(tmp_path):
     f = tmp_path / "session-a.json"
     f.write_bytes(session.replace("@@", "\x00").encode().replace(b"\x00", b"\xff"))
     assert len(lp._parse_gemini_file(f)) == 1
+
+
+def test_claude_session_with_invalid_bytes_keeps_its_other_lines(tmp_path):
+    good = json.dumps({
+        "type": "assistant",
+        "timestamp": _NOW.isoformat(),
+        "requestId": "req_ok",
+        "message": {
+            "id": "msg_ok",
+            "model": "claude-sonnet-4-5-20250929",
+            "usage": {"input_tokens": 1000, "output_tokens": 100},
+        },
+    })
+    bad_skipped = b'{"type": "user", "text": "caf\xe9"}\n'
+    bad_decoded = b'{"type": "assistant", "usage": {"input_tokens": 5}, "text": "bad\xff"}\n'
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    f = proj / "session.jsonl"
+    f.write_bytes(bad_skipped + bad_decoded + good.encode() + b"\n")
+    assert len(lp._parse_claude_file(f)) == 1
+    summary = accounting.local_claude_token_summary(projects_dir=tmp_path, now=_NOW, cache_dir=None)
+    assert summary is not None and "1K tok" in summary["today"]
