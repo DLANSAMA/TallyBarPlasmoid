@@ -351,54 +351,71 @@ def _merge_claude_state(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
 
 
 _EMPTY_CLAUDE_STATE: dict[str, Any] = {"g": {}, "k": [], "lo": None, "hi": None}
-_EMPTY_RECORD_STATE: dict[str, Any] = {"r": [], "hi": None}
+_EMPTY_RECORD_STATE: dict[str, Any] = {"r": [], "lo": None, "hi": None}
 
 
 def _codex_state(records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Fold Codex records into compact ``[epoch_sec, model, usage]`` rows with ``hi``."""
+    """Fold Codex records into compact ``[epoch_sec, model, usage]`` rows with ``lo``/``hi``."""
     rows: list[list[Any]] = []
+    lo: int | None = None
     hi: int | None = None
     for record in records:
         t = _epoch_seconds(record.get("t"))
         if t is None:
             continue
+        if lo is None or t < lo:
+            lo = t
         if hi is None or t > hi:
             hi = t
         rows.append([t, record.get("m"), record.get("u")])
-    return {"r": rows, "hi": hi}
+    return {"r": rows, "lo": lo, "hi": hi}
 
 
 def _grok_state(records: list[dict[str, Any]]) -> dict[str, Any]:
     """Fold Grok records into compact ``[epoch_sec, model, usage, request_key]`` rows."""
     rows: list[list[Any]] = []
+    lo: int | None = None
     hi: int | None = None
     for record in records:
         t = _epoch_seconds(record.get("t"))
         if t is None:
             continue
+        if lo is None or t < lo:
+            lo = t
         if hi is None or t > hi:
             hi = t
         rows.append([t, record.get("m"), record.get("u"), str(record.get("r") or "")])
-    return {"r": rows, "hi": hi}
+    return {"r": rows, "lo": lo, "hi": hi}
 
 
 def _gemini_state(records: list[dict[str, Any]]) -> dict[str, Any]:
     """Fold Gemini records into ``[epoch_sec_or_None, model, usage, msg_id]`` rows.
     Keeps ``t=None`` rows so by-id max-token replacement during tail merges matches full parses."""
     rows: list[list[Any]] = []
+    lo: int | None = None
     hi: int | None = None
     for record in records:
         t = _epoch_seconds(record.get("t") or "")
-        if t is not None and (hi is None or t > hi):
-            hi = t
+        if t is not None:
+            if lo is None or t < lo:
+                lo = t
+            if hi is None or t > hi:
+                hi = t
         rows.append([t, record.get("m"), record.get("u"), str(record.get("r") or "")])
-    return {"r": rows, "hi": hi}
+    return {"r": rows, "lo": lo, "hi": hi}
 
 
 def _merge_list_state(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     """Append-only merge for Codex and Grok record states."""
     if not b["r"]:
         return a
+    a_lo, b_lo = a.get("lo"), b.get("lo")
+    if a_lo is None:
+        lo = b_lo
+    elif b_lo is None:
+        lo = a_lo
+    else:
+        lo = min(a_lo, b_lo)
     a_hi, b_hi = a["hi"], b["hi"]
     if a_hi is None:
         hi = b_hi
@@ -406,7 +423,7 @@ def _merge_list_state(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
         hi = a_hi
     else:
         hi = max(a_hi, b_hi)
-    return {"r": a["r"] + b["r"], "hi": hi}
+    return {"r": a["r"] + b["r"], "lo": lo, "hi": hi}
 
 
 def _merge_gemini_state(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
@@ -430,12 +447,16 @@ def _merge_gemini_state(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
             if rid:
                 by_id[rid] = len(merged)
             merged.append(row)
+    lo: int | None = None
     hi: int | None = None
     for row in merged:
         t = row[0]
-        if t is not None and (hi is None or t > hi):
-            hi = t
-    return {"r": merged, "hi": hi}
+        if t is not None:
+            if lo is None or t < lo:
+                lo = t
+            if hi is None or t > hi:
+                hi = t
+    return {"r": merged, "lo": lo, "hi": hi}
 
 
 def _valid_claude_state(state: Any) -> bool:
@@ -445,7 +466,8 @@ def _valid_claude_state(state: Any) -> bool:
 
 def _valid_record_state(state: Any) -> bool:
     return (isinstance(state, dict) and isinstance(state.get("r"), list)
-            and "hi" in state and (state["hi"] is None or type(state["hi"]) is int))
+            and "hi" in state and (state["hi"] is None or type(state["hi"]) is int)
+            and ("lo" not in state or state["lo"] is None or type(state["lo"]) is int))
 
 
 def _valid_codex_ps(ps: Any) -> bool:
@@ -489,10 +511,11 @@ def _bucket_for_hi(hi: int | None) -> str:
 
 
 def _valid_index_row(row: Any) -> bool:
-    return (isinstance(row, list) and len(row) == 4
+    return (isinstance(row, list) and len(row) in (4, 5)
             and isinstance(row[0], str) and bool(_BUCKET_RE.match(row[0]))
             and type(row[1]) is int and type(row[2]) is int
-            and (row[3] is None or type(row[3]) is int))
+            and (row[3] is None or type(row[3]) is int)
+            and (len(row) == 4 or row[4] is None or type(row[4]) is int))
 
 
 def _read_store_file(path: Path, parse_version: int,
@@ -547,8 +570,9 @@ class _ShardedLogStore:
     ``{mtime, size, off, fp, (ps), s}``, partitioned by the UTC calendar month of
     ``s["hi"]``.
     ``<stem>.idx.json`` (metadata index): maps each cold file path key to
-    ``[bucket, mtime, size, hi]`` so unchanged out-of-window files are skipped without
-    opening their monthly shard.
+    ``[bucket, mtime, size, hi, lo]`` (4-element rows without ``lo`` are accepted and
+    self-heal) so unchanged out-of-window files are skipped without opening their
+    monthly shard.
     ``<stem>.hot.json``: entries that changed since the shards were last written — a whole
     entry for a new or reparsed file, or, for a file that only grew, a DELTA tagged with
     its cold entry's ``off`` and ``fp`` (``base``/``bfp``). Once the hot file passes the
@@ -642,7 +666,8 @@ class _ShardedLogStore:
                 shard = self._load_bucket(bucket)
                 self.index_dirty = True
                 for key, entry in shard.items():
-                    self.index[key] = [bucket, entry["mtime"], entry["size"], entry["s"]["hi"]]
+                    self.index[key] = [bucket, entry["mtime"], entry["size"],
+                                       entry["s"]["hi"], entry["s"].get("lo")]
 
     def load(self) -> None:
         """Load only ``<stem>.hot.json`` and ``<stem>.idx.json`` upfront.
@@ -695,6 +720,42 @@ class _ShardedLogStore:
             return (idx_row[1], idx_row[2], idx_row[3])
         return None
 
+    def peek_bounds(self, key: str) -> tuple[int | None, int | None] | None:
+        """Lightweight ``(lo, hi)`` epoch bounds for ``key`` without opening any monthly shard.
+        Returns ``lo=None`` when a cold 4-element index row lacks ``lo`` so callers never
+        falsely prune by an upper window bound."""
+        hot_entry = self.hot_raw.get(key)
+        if hot_entry is not None:
+            delta_lo = hot_entry["s"].get("lo")
+            delta_hi = hot_entry["s"]["hi"]
+            if "base" not in hot_entry:
+                return (delta_lo, delta_hi)
+            idx_row = self.index.get(key)
+            if idx_row is None:
+                return None
+            cold_hi = idx_row[3]
+            if cold_hi is None:
+                hi = delta_hi
+            elif delta_hi is None:
+                hi = cold_hi
+            else:
+                hi = max(cold_hi, delta_hi)
+            if len(idx_row) < 5:
+                lo = delta_lo if cold_hi is None else None
+            else:
+                cold_lo = idx_row[4]
+                if cold_lo is None:
+                    lo = delta_lo
+                elif delta_lo is None:
+                    lo = cold_lo
+                else:
+                    lo = min(cold_lo, delta_lo)
+            return (lo, hi)
+        idx_row = self.index.get(key)
+        if idx_row is not None:
+            return (idx_row[4] if len(idx_row) >= 5 else None, idx_row[3])
+        return None
+
     def _cold_entry(self, key: str) -> dict[str, Any] | None:
         row = self.index.get(key)
         if row is None:
@@ -706,7 +767,7 @@ class _ShardedLogStore:
             del self.index[key]
             self.index_dirty = True
             return None
-        expected = [bucket, cold["mtime"], cold["size"], cold["s"]["hi"]]
+        expected = [bucket, cold["mtime"], cold["size"], cold["s"]["hi"], cold["s"].get("lo")]
         if row != expected:
             self.index[key] = expected
             self.index_dirty = True
@@ -827,7 +888,7 @@ class _ShardedLogStore:
                     new_shard[key] = {**self._meta(folded), "s": folded["s"]}
                     dirty.add(new_bucket)
                     self.index[key] = [new_bucket, folded["mtime"], folded["size"],
-                                       folded["s"]["hi"]]
+                                       folded["s"]["hi"], folded["s"].get("lo")]
                     index_dirty = True
                 body = self._dump_files({})
         try:
@@ -912,7 +973,8 @@ class _ClaudeLogStore(_ShardedLogStore):
                 shard = self._load_bucket(bucket)
                 shard[key] = entry
                 self.migrated_buckets.add(bucket)
-                self.index[key] = [bucket, entry["mtime"], entry["size"], entry["s"]["hi"]]
+                self.index[key] = [bucket, entry["mtime"], entry["size"],
+                                   entry["s"]["hi"], entry["s"].get("lo")]
 
     def from_legacy(self, key: str) -> dict[str, Any] | None:
         old = self.legacy.get(key)
