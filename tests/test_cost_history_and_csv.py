@@ -321,7 +321,13 @@ def test_ui_helpers_period_stepping_and_csv_formatting():
         "  ], '2026-03-01'),"
         "  dayCsv: h.formatPeriodCsv('codex', 'day', ["
         "    {hour: 9, tokens: 300, cost: 0.05}"
-        "  ], '2026-03-05')"
+        "  ], '2026-03-05'),"
+        "  emptyCsv: h.formatPeriodCsv('codex', 'week', [], '2026-03-05'),"
+        "  emptyMonthCsv: h.formatPeriodCsv('codex', 'month', ["
+        "    {date: '2026-02-28', inMonth: false, tokens: 100, cost: 0.1}"
+        "  ], '2026-03-01'),"
+        "  archiveDayCsv: h.formatPeriodCsv('claude', 'day', [], '2026-01-18', {totalTokens: 30000, totalCost: 3.0}),"
+        "  archiveMonthCsv: h.formatPeriodCsv('antigravity', 'month', [], '2026-01-15', {totalTokens: 50000, totalCost: 4.5})"
         "};"
         "console.log(JSON.stringify(out));"
     )
@@ -351,6 +357,16 @@ def test_ui_helpers_period_stepping_and_csv_formatting():
         ["date", "provider", "tokens", "cost_usd"],
         ["2026-03-05T09:00", "codex", "300", "0.050000"],
     ]
+    assert data["emptyCsv"] == ""
+    assert data["emptyMonthCsv"] == ""
+    assert list(csv.reader(io.StringIO(data["archiveDayCsv"]))) == [
+        ["date", "provider", "tokens", "cost_usd"],
+        ["2026-01-18", "claude", "30000", "3.000000"],
+    ]
+    assert list(csv.reader(io.StringIO(data["archiveMonthCsv"]))) == [
+        ["date", "provider", "tokens", "cost_usd"],
+        ["2026-01", "antigravity", "50000", "4.500000"],
+    ]
 
 
 def test_qml_history_datasource_controls_and_mode_persistence():
@@ -358,30 +374,52 @@ def test_qml_history_datasource_controls_and_mode_persistence():
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     cost_qml = (UI / "CostPopout.qml").read_text(encoding="utf-8")
 
-    # main.qml: dedicated historyExecutable DataSource with watchdog & stale-response guard.
+    # main.qml: dedicated historyExecutable DataSource with watchdog, stale-response guard,
+    # and stdout JSON error parsing before falling back to stderr on non-zero exits.
     assert "id: historyExecutable" in main_qml
     assert "id: historyWatchdog" in main_qml
     assert "--cost-history" in main_qml
     assert "sourceName !== root.costHistoryActiveSource" in main_qml
+    hist_ds = main_qml[main_qml.index("id: historyExecutable"):main_qml.index("id: configExecutable")]
+    exit_branch = hist_ds[hist_ds.index("if (exitCode !== 0)"):hist_ds.index("return;", hist_ds.index("if (exitCode !== 0)"))]
+    assert "JSON.parse(" in exit_branch
+    assert exit_branch.index("JSON.parse(") < exit_branch.index("stderr.trim()")
 
     # FullRepresentation.qml: toggleCostPopout preserves costGraphMode (does not reset to week).
     toggle_fn = re.search(r"function\s+toggleCostPopout\s*\([^)]*\)\s*\{(.*?)\n    \}", full_qml, re.S)
     assert toggle_fn is not None
     assert 'costGraphMode = "week"' not in toggle_fn.group(1)
 
-    # FullRepresentation.qml: costPeriodControlHeight mirrored in drawerHeightFor().
+    # FullRepresentation.qml: costPeriodControlHeight mirrored and model count cached during loading.
     assert re.search(r"readonly\s+property\s+int\s+costPeriodControlHeight\s*:\s*\d+", full_qml)
     drawer_fn = re.search(r"function\s+drawerHeightFor\s*\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
     assert drawer_fn is not None
     assert "root.costPeriodControlHeight + 10" in drawer_fn.group(1)
+    assert "root.costHistoryLoading" in drawer_fn.group(1)
+    assert "root.lastCostModelCount" in drawer_fn.group(1)
 
-    # CostPopout.qml: periodControlRow + ActivateArea controls with Accessible.role and Accessible.name.
+    # FullRepresentation.qml: retryCostHistory, isHistoryAggregateOnly, canCopyCostCsv, concise subtitle.
+    assert "function retryCostHistory()" in full_qml
+    assert "function isHistoryAggregateOnly()" in full_qml
+    assert "function canCopyCostCsv()" in full_qml
+    subtitle_fn = re.search(r"function\s+costGraphSubtitle\s*\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert subtitle_fn is not None
+    assert 'i18n("Query failed")' in subtitle_fn.group(1)
+    assert "archived" in subtitle_fn.group(1)
+
+    # CostPopout.qml: periodControlRow + ActivateArea controls + inline chart overlays + CSV gating.
     assert "id: periodControlRow" in cost_qml
     assert "Layout.preferredHeight: root.costPeriodControlHeight" in cost_qml
     for btn_id in ("prevPeriodButton", "currentPeriodButton", "nextPeriodButton", "copyCsvButton"):
         assert f"id: {btn_id}" in cost_qml
+    assert "root.canCopyCostCsv()" in cost_qml
+    assert "enabled: copyCsvButton.canCopy" in cost_qml
+    for overlay_id in ("historyLoadingOverlay", "historyErrorOverlay", "historyArchivedOverlay", "retryHistoryButton", "retryHistoryMouse"):
+        assert f"id: {overlay_id}" in cost_qml
+    assert "onActivated: root.retryCostHistory()" in cost_qml
     assert 'i18n("Previous period")' in cost_qml
     assert 'i18n("Current period")' in cost_qml
     assert 'i18n("Next period")' in cost_qml
     assert 'i18n("Copy CSV")' in cost_qml
+    assert 'i18n("Retry")' in cost_qml
     assert "tokenCard.copyBucketText(root.costCsvForCurrentPeriod())" in cost_qml
