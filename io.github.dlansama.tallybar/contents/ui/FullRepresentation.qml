@@ -70,6 +70,8 @@ Item {
     readonly property int costTypeRowHeight: 16
     // Header + tabs + chart + the three Today/7d/30d rows.
     readonly property int costDrawerBaseHeight: 360
+    // Weekday header row above the Month calendar grid, mirrored in drawerHeightFor().
+    readonly property int costMonthHeaderHeight: 18
     // The estimate note under the footer: its height plus the column spacing (10) above it.
     readonly property int costEstimateNoteHeight: 14
     // "BY TYPE": separator (3 top margin + 1 + 5 spacing) plus the header.
@@ -87,6 +89,8 @@ Item {
     function drawerHeightFor() {
         const cost = root.costSummary() || ({});
         let h = root.costDrawerBaseHeight + root.costEstimateNoteHeight + 10;
+        if (root.costGraphMode === "month")
+            h += root.costMonthHeaderHeight;
         if (Number(cost.burnRatePerDay || 0) > 0)
             h += root.costBurnRowHeight + root.costFooterSpacing;
         const types = root.costTypeRows(root.costTypePeriod()).length;
@@ -903,12 +907,72 @@ Item {
         return root.costHistoryTotal(monthMode ? root.costMonthHistory() : root.costWeekHistory(), monthMode);
     }
 
+    // Optional YYYY-MM-DD override for offscreen render baselines (tools/preview/screenshot.qml);
+    // empty in the live widget so local today advances automatically via nowTick.
+    property string todayOverride: ""
+
+    function todayIsoDate() {
+        const _ = root.nowTick;
+        if (root.todayOverride && root.todayOverride.length > 0)
+            return root.todayOverride;
+        return UIHelpers.localIsoDate(Date.now());
+    }
+
+    function monthGraphName() {
+        const history = root.costMonthHistory();
+        for (let i = 0; i < history.length; ++i) {
+            const cell = history[i];
+            if (cell && cell.inMonth === true) {
+                const m = String(cell.date || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+                if (m) {
+                    const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+                    return date.toLocaleDateString(Qt.locale(), "MMMM");
+                }
+            }
+        }
+        return "";
+    }
+
     function costGraphSubtitle() {
         const total = Fmt.compactCount(root.costGraphTotal());
         if (root.costGraphMode === "day")
             return i18n("%1 today", total);
 
-        return root.costGraphMode === "month" ? i18n("%1 this month", total) : i18n("%1 this week", total);
+        if (root.costGraphMode === "month") {
+            const monthName = root.monthGraphName();
+            return monthName.length > 0
+                ? i18n("%1 · %2 tokens", monthName, total)
+                : i18n("%1 this month", total);
+        }
+        return i18n("%1 this week", total);
+    }
+
+    function monthCellTemporalState(cell) {
+        return UIHelpers.monthCellTemporalState(cell, root.todayIsoDate());
+    }
+
+    function monthCellIsToday(cell) {
+        return root.monthCellTemporalState(cell) === "today";
+    }
+
+    function monthCellDayText(cell) {
+        if (!cell || cell.inMonth !== true)
+            return "";
+        return UIHelpers.isoDayNumber(cell.date);
+    }
+
+    function monthCellTextColor(cell) {
+        const state = root.monthCellTemporalState(cell);
+        if (state === "out")
+            return "transparent";
+        if (state === "today")
+            return root.primaryTextColor(0.96);
+        const tokens = Number(cell.tokens || 0);
+        if (tokens > 0)
+            return root.primaryTextColor(0.95);
+        if (state === "future")
+            return root.mutedTextColor(0.35);
+        return root.mutedTextColor(0.72);
     }
 
     function monthCellOpacity(cell, maxTokens) {
@@ -917,7 +981,7 @@ Item {
 
         const tokens = Number(cell.tokens || 0);
         if (tokens <= 0)
-            return 1;
+            return root.monthCellTemporalState(cell) === "future" ? 0.7 : 1;
 
         const peak = (maxTokens !== undefined && maxTokens > 0) ? maxTokens : root.maxMonthTokens();
         const ratio = Math.max(0, Math.min(1, tokens / peak));
@@ -929,8 +993,11 @@ Item {
             return "transparent";
 
         const tokens = Number(cell.tokens || 0);
-        if (tokens <= 0)
-            return root.neutralUsageColor(0.16);
+        if (tokens <= 0) {
+            return root.monthCellTemporalState(cell) === "future"
+                ? root.neutralUsageColor(0.06)
+                : root.neutralUsageColor(0.16);
+        }
 
         return root.accentColor();
     }
@@ -962,8 +1029,12 @@ Item {
             return "";
         const dateLabel = root.longMonthDate(cell.date);
         const tokens = Number(cell.tokens || 0);
-        if (tokens <= 0)
-            return dateLabel + "\n" + i18n("No usage");
+        if (tokens <= 0) {
+            const emptyLabel = root.monthCellTemporalState(cell) === "future"
+                ? i18n("Upcoming")
+                : i18n("No usage");
+            return dateLabel + "\n" + emptyLabel;
+        }
         const costValue = Number(cell.cost || 0);
         const costText = costValue > 0 ? " · " + root.formatTooltipUsd(costValue) : "";
         return dateLabel + "\n" + i18n("%1 tok", Fmt.compactCount(tokens)) + costText;

@@ -267,11 +267,13 @@ PlasmaCore.PopupPlasmaWindow {
                 Item {
                     id: chartArea
 
+                    readonly property int chartHeight: 150 + (root.costGraphMode === "month" ? root.costMonthHeaderHeight : 0)
+
                     Layout.fillWidth: true
                     Layout.fillHeight: false
-                    Layout.minimumHeight: 150
-                    Layout.preferredHeight: 150
-                    Layout.maximumHeight: 150
+                    Layout.minimumHeight: chartHeight
+                    Layout.preferredHeight: chartHeight
+                    Layout.maximumHeight: chartHeight
 
                     // Hover tooltip shared by the weekly bars and the month calendar.
                     // The per-cell MouseAreas set pendingTip + the pointer position (mapped
@@ -735,12 +737,41 @@ epsilon: 0.01
                         visible: root.costGraphMode === "month"
                         anchors.fill: parent
 
+                        Row {
+                            id: monthWeekdayHeader
+
+                            anchors.top: parent.top
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: monthCalendar.width
+                            height: root.costMonthHeaderHeight
+                            spacing: monthCalendar.columnSpacing
+
+                            Repeater {
+                                model: (costPopout.visible && root.costGraphMode === "month") ? [Locale.Sunday, Locale.Monday, Locale.Tuesday, Locale.Wednesday, Locale.Thursday, Locale.Friday, Locale.Saturday] : []
+
+                                delegate: Text {
+                                    required property int modelData
+
+                                    width: monthCalendar.cellW
+                                    height: monthWeekdayHeader.height
+                                    color: root.mutedTextColor(0.56)
+                                    font.family: root.uiFont
+                                    font.pixelSize: 10
+                                    font.weight: Font.Medium
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    textFormat: Text.PlainText
+                                    text: Qt.locale().dayName(modelData, Locale.NarrowFormat)
+                                }
+                            }
+                        }
+
                         Item {
                             id: monthGridHolder
 
                             anchors.left: parent.left
                             anchors.right: parent.right
-                            anchors.top: parent.top
+                            anchors.top: monthWeekdayHeader.bottom
                             anchors.bottom: parent.bottom
                             anchors.topMargin: 5
                             anchors.bottomMargin: 5
@@ -775,6 +806,7 @@ epsilon: 0.01
                                         required property int index
                                         readonly property var bucket: chartArea.monthHistory[index] || ({})
                                         readonly property string baseTip: index < chartArea.monthHistory.length ? root.monthCellTooltipText(bucket) : ""
+                                        readonly property bool isToday: root.monthCellIsToday(bucket)
                                         onBaseTipChanged: {
                                             if (chartArea.hoverKey === monthCellMouse.tipKey() || chartArea.focusKey === monthCellMouse.tipKey())
                                                 monthCellMouse.updateTipContent();
@@ -791,6 +823,28 @@ epsilon: 0.01
                                             // as clickable. Out-of-month padding cells stay at 0 opacity
                                             // (transparent colour) — the bump can't reveal them.
                                             opacity: Math.min(1, root.monthCellOpacity(bucket, chartArea.monthMaxTokens) + (monthCellMouse.containsMouse && monthCell.bucket.inMonth === true ? 0.12 : 0))
+                                        }
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            visible: monthCell.bucket.inMonth === true
+                                            color: root.monthCellTextColor(monthCell.bucket)
+                                            font.family: root.uiFont
+                                            font.pixelSize: 10
+                                            font.weight: monthCell.isToday ? Font.Medium : Font.Normal
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            textFormat: Text.PlainText
+                                            text: root.monthCellDayText(monthCell.bucket)
+                                        }
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: 3
+                                            visible: monthCell.isToday
+                                            color: "transparent"
+                                            border.width: 1.5
+                                            border.color: root.primaryTextColor(0.92)
                                         }
 
                                         ActivateArea {

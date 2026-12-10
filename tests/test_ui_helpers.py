@@ -214,3 +214,46 @@ def test_status_is_bad_is_not_re_inlined_in_qml():
         body = m.group(1)
         assert "UIHelpers.statusIsBad(" in body and "case " not in body, (
             f"{qml.name} re-implements statusIsBad instead of delegating to ui_helpers.js")
+
+
+def test_local_iso_date():
+    import datetime as dt
+    # Noon local time cannot shift across a calendar boundary in any timezone.
+    noon = dt.datetime(2026, 4, 5, 12, 0, 0).timestamp() * 1000
+    assert _run_js_fn("localIsoDate", noon) == "2026-04-05"
+    assert _run_js_fn("localIsoDate", "not-a-date") == ""
+
+
+@pytest.mark.parametrize("iso, expected", [
+    ("2026-04-01", "1"),
+    ("2026-04-09", "9"),
+    ("2026-04-15", "15"),
+    ("2026-12-31", "31"),
+    ("2026-12-31T23:59:59Z", "31"),
+    ("2026-04-00", ""),
+    ("2026-04-32", ""),
+    ("", ""),
+    (None, ""),
+    ("invalid", ""),
+])
+def test_iso_day_number(iso, expected):
+    assert _run_js_fn("isoDayNumber", iso) == expected
+
+
+@pytest.mark.parametrize("cell, today_iso, expected", [
+    ({"date": "2026-04-14", "inMonth": True}, "2026-04-15", "past"),
+    ({"date": "2026-04-15", "inMonth": True}, "2026-04-15", "today"),
+    ({"date": "2026-04-16", "inMonth": True}, "2026-04-15", "future"),
+    # Midnight rollover: advancing today_iso shifts yesterday to past and new day to today.
+    ({"date": "2026-04-15", "inMonth": True}, "2026-04-16", "past"),
+    ({"date": "2026-04-16", "inMonth": True}, "2026-04-16", "today"),
+    # Out-of-month padding cells always classify as "out".
+    ({"date": "2026-03-31", "inMonth": False}, "2026-04-15", "out"),
+    ({"date": "2026-05-01"}, "2026-04-15", "out"),
+    (None, "2026-04-15", "out"),
+    # Missing or malformed dates fall back safely to "past".
+    ({"date": "", "inMonth": True}, "2026-04-15", "past"),
+    ({"date": "2026-04-15", "inMonth": True}, "", "past"),
+])
+def test_month_cell_temporal_state(cell, today_iso, expected):
+    assert _run_js_fn("monthCellTemporalState", cell, today_iso) == expected

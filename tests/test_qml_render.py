@@ -445,3 +445,36 @@ def test_cost_popout_escape_closes_the_flyout(tmp_path):
         pytest.skip(f"offscreen render unavailable here: {proc.stderr[-200:]}")
     assert "costDrawerOpen false" in proc.stderr, proc.stderr[-600:]
     assert not out.exists()
+
+
+def test_month_calendar_labels_day_numbers_and_today_ring():
+    """Static guard for Month tab header, day numbers, today ring, future dimming, and height mirror."""
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    # Single-sourced costMonthHeaderHeight mirrored in both drawerHeightFor() and chartArea.
+    assert re.search(r"readonly property int costMonthHeaderHeight\s*:\s*\d+", full)
+    drawer_fn = re.search(r"function drawerHeightFor\(\)\s*\{.*?\n    \}", full, re.S).group(0)
+    assert 'root.costGraphMode === "month"' in drawer_fn and "root.costMonthHeaderHeight" in drawer_fn
+    assert 'root.costGraphMode === "month" ? root.costMonthHeaderHeight : 0' in cost
+
+    # Locale-aware month subtitle and nowTick-backed local today evaluation.
+    assert 'toLocaleDateString(Qt.locale(), "MMMM")' in full
+    assert 'i18n("%1 · %2 tokens", monthName, total)' in full
+    today_fn = re.search(r"function todayIsoDate\(\)\s*\{.*?\n    \}", full, re.S).group(0)
+    assert "root.nowTick" in today_fn and "UIHelpers.localIsoDate" in today_fn
+
+    # Past idle vs future differentiation in color, opacity, and tooltip text.
+    assert 'i18n("Upcoming")' in full and 'i18n("No usage")' in full
+    assert "root.neutralUsageColor(0.06)" in full and "root.neutralUsageColor(0.16)" in full
+
+    # Sunday-first narrow weekday header aligned to monthCalendar width/cellW/spacing at fillFraction 0.96.
+    assert "Locale.Sunday, Locale.Monday, Locale.Tuesday, Locale.Wednesday, Locale.Thursday, Locale.Friday, Locale.Saturday" in cost
+    assert "Qt.locale().dayName(modelData, Locale.NarrowFormat)" in cost
+    assert "readonly property real fillFraction: 0.96" in cost
+
+    # Day numbers and 1.5px light border ring for today, with 700ms tooltip timer preserved.
+    assert "root.monthCellDayText(monthCell.bucket)" in cost
+    assert "root.monthCellIsToday(bucket)" in cost
+    assert "border.width: 1.5" in cost
+    assert "interval: 700" in cost
