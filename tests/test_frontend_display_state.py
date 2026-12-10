@@ -79,7 +79,7 @@ def test_compact_usd_applies_thresholds_after_rounding(value, expected):
 
 # ---- one bad-status set ----------------------------------------------------------------
 
-BAD = ["missing-cookies", "missing-dependency", "missing-cli", "unauthorized", "api-error", "api-empty", "partial", "error",
+BAD = ["missing-cookies", "cookie-decrypt-failed", "missing-dependency", "missing-cli", "unauthorized", "api-error", "api-empty", "partial", "error",
        "timeout", "wallet-locked", "wallet-state-unknown", "not-running", "no-port", "missing-oauth",
        "oauth-expired", "oauth-unavailable"]
 
@@ -128,7 +128,7 @@ def _python_relative_reset(value: str) -> str:
         def now(cls, tz=None):
             return cls.fromtimestamp(NOW.timestamp(), tz)
 
-    shim = types.SimpleNamespace(datetime=Fixed, timezone=dt.timezone, timedelta=dt.timedelta)
+    shim = types.SimpleNamespace(datetime=Fixed, timezone=dt.timezone, timedelta=dt.timedelta, UTC=dt.UTC)
     real = parsers.dt
     parsers.dt = shim
     try:
@@ -336,49 +336,76 @@ def test_cold_start_placeholder_status_reads_as_fetching(tmp_path):
     assert msg == "Fetching usage data…"
 
 
-def test_first_run_hint_names_the_settings_control_for_never_worked_providers(tmp_path):
+def test_first_run_hide_button_replaces_passive_hint_for_never_worked_providers(tmp_path):
     snap = _snapshot(gemini={"status": "missing-cookies", "limits": []},
                      codex={"status": "ok"})
     snap["diagnostics"] = {"neverWorked": ["gemini", "codex"]}
-    label = re.search(r'text: i18n\("(SHOW PROVIDERS)"\)',
-                      (REPO / "io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml").read_text()).group(1)
-    hint = f"Hide its tab in Settings under {label}."
-    gemini = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="gemini")[0]
-    assert gemini.endswith(hint) and gemini.index(hint) > 0
-    # healthy tab, and a provider that has worked before: no hint
-    assert hint not in _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="codex")[0]
+    msg, show_hide, tab_bad = _probe(
+        tmp_path, snap,
+        ["item.emptyStateMessage()", "item.emptyStateShowsHide()", "item.tabStatusBad('gemini')"],
+        provider="gemini",
+    )
+    assert "SHOW PROVIDERS" not in msg
+    assert show_hide is True and tab_bad is False
+    # healthy tab, and a provider that has worked before: no hide button; worked-before bad tab keeps warning
+    assert _probe(tmp_path, snap, ["item.emptyStateShowsHide()"], provider="codex") == [False]
     snap["diagnostics"] = {"neverWorked": []}
-    assert hint not in _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="gemini")[0]
+    assert _probe(tmp_path, snap, ["item.emptyStateShowsHide()", "item.tabStatusBad('gemini')"],
+                  provider="gemini") == [False, True]
+    # single visible tab: never offer hiding the last remaining tab
+    snap["diagnostics"] = {"neverWorked": ["gemini"]}
+    # the probe does not wire `tabs` from config the way main.qml does, so set it directly
+    assert _probe(tmp_path, snap, ["(item.tabs = ['gemini'], item.emptyStateShowsHide())",
+                                   "item.switcherShowsAddButton()"],
+                  provider="gemini") == [False, True]
 
 
-def test_first_run_hint_also_shows_in_the_compact_strip_and_fits(tmp_path):
+def test_first_run_hide_button_also_shows_in_the_compact_strip_and_fits(tmp_path):
     snap = _snapshot(claude={"status": "missing-cookies", "limits": []})
     snap["diagnostics"] = {"neverWorked": ["claude"]}
-    msg, mode, mirror, scroller = _probe(
-        tmp_path, snap, ["item.emptyStateMessage()", "item.emptyStateMode()", "item.metricsBodyHeight()", _SCROLLER],
-        provider="claude")
-    assert mode == "compact" and msg.endswith("Hide its tab in Settings under SHOW PROVIDERS.")
+    msg, show_hide, mode, mirror, scroller = _probe(
+        tmp_path, snap,
+        ["item.emptyStateMessage()", "item.emptyStateShowsHide()", "item.emptyStateMode()",
+         "item.metricsBodyHeight()", _SCROLLER],
+        provider="claude",
+    )
+    assert mode == "compact" and show_hide is True and "SHOW PROVIDERS" not in msg
     assert scroller[0] is False, scroller
-    assert mirror == 50 + 32 + 40 + 8 + 127
+    assert mirror == 50 + 40 + 40 + 8 + 127
 
 
-def test_first_run_hint_fits_the_full_empty_state(tmp_path):
+def test_first_run_hide_button_fits_the_full_empty_state(tmp_path):
     snap = _snapshot(gemini={"status": "missing-cookies", "limits": []})
     snap["diagnostics"] = {"neverWorked": ["gemini"]}
-    mirror, scroller = _probe(tmp_path, snap, ["item.metricsBodyHeight()", _SCROLLER], provider="gemini")
-    assert mirror == 174 + 52
+    show_hide, mirror, scroller = _probe(
+        tmp_path, snap, ["item.emptyStateShowsHide()", "item.metricsBodyHeight()", _SCROLLER],
+        provider="gemini",
+    )
+    assert show_hide is True
+    assert mirror == 174 + 44
     assert scroller[0] is False and scroller[1] <= scroller[2], scroller
 
 
-def test_tabs_mark_every_bad_status_but_honour_mute(tmp_path):
+def test_tabs_mark_every_bad_status_but_honour_mute_and_never_worked(tmp_path):
     snap = _snapshot(gemini={"status": "api-empty"}, antigravity={"status": "missing-cookies"},
                      codex={"status": "partial"}, grok={"status": "not-running"})
     snap["config"]["mutedProviders"] = ["grok"]
+    snap["diagnostics"] = {"neverWorked": ["antigravity"]}
     flags = _probe(tmp_path, snap, [f"item.tabStatusBad('{k}')" for k in
                                     ("gemini", "antigravity", "codex", "grok", "claude")])
-    assert flags == [True, True, True, False, False]
+    assert flags == [True, False, True, False, False]
     snap = _snapshot(claude={"status": "missing-cli"})
     assert _probe(tmp_path, snap, ["item.tabStatusBad('claude')"]) == [True]
+
+
+def test_compact_panel_suppresses_bad_status_badge_for_never_worked(tmp_path):
+    snap = _snapshot(claude={"status": "missing-cookies", "limits": []})
+    snap["diagnostics"] = {"neverWorked": ["claude"]}
+    assert _probe(tmp_path, snap, ["item.statusBad"], component="CompactRepresentation",
+                  provider="claude") == [False]
+    snap["diagnostics"] = {"neverWorked": []}
+    assert _probe(tmp_path, snap, ["item.statusBad"], component="CompactRepresentation",
+                  provider="claude") == [True]
 
 
 def test_missing_dependency_names_the_package_and_offers_no_sign_in(tmp_path):
@@ -472,3 +499,72 @@ def test_compact_empty_state_prints_a_failed_refresh_once_and_keeps_the_status_h
     msg, strip, mode = _probe(tmp_path, full, ["item.emptyStateMessage()", "item.degradedText()",
                                                "item.emptyStateMode()"], provider="codex", lastError=err)
     assert mode == "full" and msg == err and strip == ""
+
+
+_WARNING_PULSE_STATE = (
+    "(function f(o){"
+    "if(o.warning!==undefined&&o.pulse!==undefined&&o.resources){"
+    "for(let j=0;j<o.resources.length;++j){"
+    "const r=o.resources[j];"
+    "if(r.running!==undefined&&r.loops!==undefined)"
+    "return [Boolean(o.warning),Boolean(r.running),Number(o.pulse)];"
+    "}}"
+    "for(let i=0;i<(o.children?o.children.length:0);++i){"
+    "const hit=f(o.children[i]);if(hit)return hit;"
+    "}return null;})(item)"
+)
+
+
+def test_warning_pulse_stops_when_host_collapsed_and_runs_when_expanded(tmp_path):
+    snap = _snapshot(codex={"limits": [{"label": "Session", "percent": 82.0, "reset": "Resets in 1h"}]})
+    collapsed = _probe(tmp_path, snap, [_WARNING_PULSE_STATE], provider="codex", hostExpanded=0)[0]
+    expanded = _probe(tmp_path, snap, [_WARNING_PULSE_STATE], provider="codex", hostExpanded=1)[0]
+    assert collapsed == [True, False, 1.0], collapsed
+    assert expanded is not None and expanded[0] is True and expanded[1] is True, expanded
+
+def test_degraded_banner_has_plain_tooltip_and_inline_action_chip():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "id: degradedBanner" in full_qml
+    assert "PlainToolTip {" in full_qml
+    assert "function degradedAction()" in full_qml
+    assert "id: degradedActionButton" in full_qml
+    assert "root.unlockWalletRequested()" in full_qml
+    assert "root.refreshRequested()" in full_qml
+    # No raw exception slicing in degradedText / refreshFailedText.
+    assert "String(d.fatal).slice(" not in full_qml
+    assert "root.lastError.slice(" not in full_qml
+
+
+def test_empty_state_has_keyboard_accessible_retry_button_and_lockstep_height():
+    empty_qml = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "id: retryButton" in empty_qml
+    assert "visible: root.emptyStateShowsRetry()" in empty_qml
+    assert "onClicked: root.refreshRequested()" in empty_qml
+    assert "activeFocusOnTab: true" in empty_qml
+    assert "Accessible.role: Accessible.Button" in empty_qml
+    assert "function emptyStateShowsRetry()" in full_qml
+    assert "root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0" in full_qml
+    assert "root.emptyStateShowsAction() ? 174 : 130" in full_qml
+    assert 'status === "cookie-decrypt-failed"' in full_qml
+
+
+def test_degraded_banner_action_and_empty_state_retry_probe(tmp_path):
+    snap = _snapshot(claude={"status": "unauthorized", "signInHint": "terminal", "limits": [],
+                             "message": "Claude Code sign-in expired; open Claude Code to renew it"})
+    snap["diagnostics"] = {"browser": {"kwallet": {"status": "wallet-locked"}}}
+    action, sign_in, retry, scroller = _probe(
+        tmp_path, snap,
+        ["item.degradedAction()", "item.emptyStateShowsSignIn()", "item.emptyStateShowsRetry()", _SCROLLER],
+        provider="claude")
+    assert (action, sign_in, retry) == ("unlock", False, True)
+    assert scroller[0] is False, scroller
+
+    snap2 = _snapshot(claude={"status": "cookie-decrypt-failed", "limits": []})
+    snap2["diagnostics"] = {"orchestrator_error": "boom"}
+    action2, msg2, retry2, sign_in2 = _probe(
+        tmp_path, snap2,
+        ["item.degradedAction()", "item.emptyStateMessage()", "item.emptyStateShowsRetry()", "item.emptyStateShowsSignIn()"],
+        provider="claude")
+    assert (action2, retry2, sign_in2) == ("retry", True, False)
+    assert "decrypt" in msg2.lower()

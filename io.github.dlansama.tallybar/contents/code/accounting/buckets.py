@@ -63,9 +63,17 @@ def bucket_add(bucket: dict[str, Any], tokens: int, cost: float, model: Any) -> 
     per-model attribution (rendered by the cost popout's pinned click-tooltip)."""
     bucket["tokens"] += tokens
     bucket["cost"] += cost
-    slot = bucket.setdefault("models", {}).setdefault(str(model), {"cost": 0.0, "tokens": 0})
-    slot["cost"] += cost
-    slot["tokens"] += tokens
+    models = bucket.get("models")
+    if models is None:
+        models = {}
+        bucket["models"] = models
+    key = model if type(model) is str else str(model)
+    slot = models.get(key)
+    if slot is None:
+        models[key] = {"cost": 0.0 + cost, "tokens": tokens}
+    else:
+        slot["cost"] += cost
+        slot["tokens"] += tokens
 
 
 # The keys of one window's type split: USAGE_TYPES, then "unsplit" for tokens a record's
@@ -81,10 +89,21 @@ def empty_type_split() -> dict[str, dict[str, Any]]:
 def type_split_add(acc: dict[str, dict[str, Any]], split: UsageSplit) -> None:
     """Add one request to a window's type split. Called exactly where the request's
     ``tokens``/``cost`` go into that window's total, the split adds up to the total."""
-    for key, tokens, cost in zip(USAGE_TYPES, split.type_tokens, split.type_costs):
-        acc[key]["tokens"] += tokens
-        acc[key]["cost"] += cost
-    extra = split.tokens - sum(split.type_tokens)
+    in_tok, out_tok, cr_tok, cw_tok = split.type_tokens
+    in_cost, out_cost, cr_cost, cw_cost = split.type_costs
+    slot = acc["input"]
+    slot["tokens"] += in_tok
+    slot["cost"] += in_cost
+    slot = acc["output"]
+    slot["tokens"] += out_tok
+    slot["cost"] += out_cost
+    slot = acc["cacheRead"]
+    slot["tokens"] += cr_tok
+    slot["cost"] += cr_cost
+    slot = acc["cacheWrite"]
+    slot["tokens"] += cw_tok
+    slot["cost"] += cw_cost
+    extra = split.tokens - (in_tok + out_tok + cr_tok + cw_tok)
     if extra > 0:
         acc["unsplit"]["tokens"] += extra
 
@@ -200,9 +219,15 @@ def buckets_model_costs(buckets: dict[Any, dict[str, Any]] | None) -> dict[str, 
         if not isinstance(models, dict):
             continue
         for name, v in models.items():
-            slot = out.setdefault(str(name), {"cost": 0.0, "tokens": 0})
-            slot["cost"] += float(v.get("cost", 0.0))
-            slot["tokens"] += int(v.get("tokens", 0))
+            key = name if type(name) is str else str(name)
+            v_cost = float(v.get("cost", 0.0))
+            v_tokens = int(v.get("tokens", 0))
+            slot = out.get(key)
+            if slot is None:
+                out[key] = {"cost": v_cost, "tokens": v_tokens}
+            else:
+                slot["cost"] += v_cost
+                slot["tokens"] += v_tokens
     return out
 
 
@@ -212,7 +237,6 @@ def token_summary(
     source: str,
     today_cost: float = 0.0,
     month_cost: float = 0.0,
-    tier: str | None = None,
     breakdown: tuple[int, int, int] | None = None,
     daily: list[dict[str, Any]] | None = None,
     monthly: list[dict[str, Any]] | None = None,

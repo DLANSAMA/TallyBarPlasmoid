@@ -2280,3 +2280,178 @@ def test_session_row_shows_its_forecast_in_plain_words():
     assert idle["formattedDetailText"] == ""
     assert own["formattedDetailText"] == "Own detail"
     assert weekly["formattedDetailText"].startswith("Pace: ")
+
+
+def test_prompt_tier_prices_reuses_cached_catalog_tier_without_mutating_base():
+    """Catalog entries reuse a precomputed long-context tier dict across hits while
+    leaving the base catalog entry untouched; ad-hoc dicts still build a fresh dict."""
+    prices = accounting.model_pricing("claude-haiku-5-5")
+    before = dict(prices)
+    t1 = accounting.prompt_tier_prices(prices, 100_001)
+    t2 = accounting.prompt_tier_prices(prices, 250_000)
+    assert t1 is t2
+    assert t1 is not prices
+    assert prices == before
+    assert all(not k.startswith("long_") for k in t1)
+    assert t1["input"] == before["long_input"]
+    assert t1["output"] == before["long_output"]
+
+    adhoc = dict(before)
+    t_adhoc = accounting.prompt_tier_prices(adhoc, 100_001)
+    assert t_adhoc == t1
+    assert t_adhoc is not t1
+    assert adhoc == before
+
+
+def test_bucket_add_preserves_totals_and_reuses_model_slots():
+    """bucket_add lazily initializes missing 'models' without adding stray keys, reuses
+    existing model slot dicts across hits, and preserves exact token and float cost totals."""
+    bucket = {"tokens": 0, "cost": 0.0}
+    accounting.bucket_add(bucket, 100, 0, "claude-opus-4-6")
+    assert set(bucket.keys()) == {"tokens", "cost", "models"}
+    slot = bucket["models"]["claude-opus-4-6"]
+    assert isinstance(slot["cost"], float)
+    assert slot == {"cost": 0.0, "tokens": 100}
+
+    accounting.bucket_add(bucket, 250, 0.25, "claude-opus-4-6")
+    assert bucket["models"]["claude-opus-4-6"] is slot
+    assert bucket["tokens"] == 350
+    assert bucket["cost"] == pytest.approx(0.25)
+    assert slot == {"cost": pytest.approx(0.25), "tokens": 350}
+
+
+def test_usage_counts_preserves_alias_precedence_in_single_pass():
+    """Single-pass extraction preserves exact alias precedence regardless of key order
+    and ignores zero/negative higher-priority aliases."""
+    from accounting import pricing
+    # Higher-precedence input_tokens wins even when inserted after lower-precedence input.
+    c1 = pricing._usage_counts({"input": 999, "input_tokens": 123, "output": 50, "output_tokens": 77})
+    assert c1.input == 123
+    assert c1.output == 77
+    # Non-positive higher-precedence alias falls through to lower-precedence positive alias.
+    c2 = pricing._usage_counts({"input_tokens": 0, "input": 456, "output_tokens": -5, "output": 89})
+    assert c2.input == 456
+    assert c2.output == 89
+
+
+def test_claude_parser_prefilter_skips_json_loads_on_non_assistant_lines(tmp_path, monkeypatch):
+    ts = _NOW.isoformat()
+    skipped_lines = [
+        json.dumps({"type": "user", "timestamp": ts, "message": {"role": "user", "content": "hi"}}),
+        json.dumps({"type": "progress", "timestamp": ts, "data": {"status": "running"}}),
+        json.dumps({"type": "system", "timestamp": ts, "content": "init"}),
+        json.dumps({"type": "summary", "timestamp": ts, "summary": "done"}),
+        json.dumps({"type": "assistant", "timestamp": ts, "message": {"id": "msg_no_usage", "content": []}}),
+    ]
+    valid_assistant = json.dumps({
+        "type": "assistant",
+        "timestamp": ts,
+        "requestId": "req_kept",
+        "message": {
+            "id": "msg_kept",
+            "model": "claude-sonnet-4-5-20250929",
+            "usage": {"input_tokens": 100, "output_tokens": 25},
+        },
+    })
+    # False positives: fall through to json.loads and are discarded by record.get("type") != "assistant".
+    false_positives = [
+        json.dumps({"type": "user", "timestamp": ts, "role": "assistant", "usage": {"input_tokens": 1}}),
+        '{"type": "user", "timestamp": "' + ts + '", "text": "\\u001b[32mok\\u001b[0m"}',
+    ]
+    f = tmp_path / "session.jsonl"
+    f.write_text("\n".join(skipped_lines + [valid_assistant] + false_positives) + "\n", encoding="utf-8")
+
+    decoded = []
+    real_loads = _lp.json.loads
+
+    def spy_loads(raw, *args, **kwargs):
+        decoded.append(raw)
+        return real_loads(raw, *args, **kwargs)
+
+    monkeypatch.setattr(_lp.json, "loads", spy_loads)
+    records = _lp._parse_claude_file(f)
+    assert records is not None
+    assert len(records) == 1
+    assert records[0]["r"] == "msg_kept"
+    assert records[0]["u"] == {"input_tokens": 100, "output_tokens": 25}
+    assert len(decoded) == 1 + len(false_positives)
+
+
+def test_claude_parser_prefilter_preserves_whitespace_escapes_advisor_subagent_and_tail(tmp_path):
+    ts = _NOW.isoformat()
+    ws_line = (
+        '{"type" : "assistant" , "timestamp" : "' + ts + '" , "requestId" : "req_ws" , '
+        '"message" : { "id" : "msg_ws" , "model" : "claude-sonnet-4-5-20250929" , '
+        '"usage" : { "input_tokens" : 10 , "output_tokens" : 5 } } }'
+    )
+    esc_assistant = (
+        '{"type": "\\u0061ssistant", "timestamp": "' + ts + '", "requestId": "req_ea", '
+        '"message": {"id": "msg_ea", "model": "claude-sonnet-4-5-20250929", '
+        '"usage": {"input_tokens": 20, "output_tokens": 6}}}'
+    )
+    esc_usage = (
+        '{"type": "assistant", "timestamp": "' + ts + '", "requestId": "req_eu", '
+        '"message": {"id": "msg_eu", "model": "claude-sonnet-4-5-20250929", '
+        '"\\u0075sage": {"input_tokens": 30, "output_tokens": 7}}}'
+    )
+    advisor_line = json.dumps({
+        "type": "assistant",
+        "timestamp": ts,
+        "requestId": "req_adv",
+        "message": {
+            "id": "msg_adv",
+            "model": "claude-sonnet-4-5-20250929",
+            "usage": {
+                "input_tokens": 40,
+                "output_tokens": 8,
+                "iterations": [
+                    {"type": "message", "input_tokens": 40, "output_tokens": 8},
+                    {"type": "advisor_message", "model": "claude-opus-4-6",
+                     "input_tokens": 100, "output_tokens": 20},
+                ],
+            },
+        },
+    })
+    zero_usage = json.dumps({
+        "type": "assistant",
+        "timestamp": ts,
+        "requestId": "req_zero",
+        "message": {"id": "msg_zero", "usage": {"input_tokens": 0, "output_tokens": 0}},
+    })
+    noise = json.dumps({"type": "user", "timestamp": ts, "content": "noise"})
+
+    f = tmp_path / "edge.jsonl"
+    part1 = "\n".join([noise, ws_line, noise, esc_assistant]) + "\n"
+    part2 = "\n".join([noise, esc_usage, zero_usage, advisor_line, noise]) + "\n"
+    f.write_text(part1 + part2, encoding="utf-8")
+
+    full = _lp._parse_claude_file(f)
+    assert full is not None
+    assert [r["r"] for r in full] == ["msg_ws", "msg_ea", "msg_eu", "msg_adv"]
+    assert full[3]["u"]["advisor"] == [["claude-opus-4-6", {"input_tokens": 100, "output_tokens": 20}]]
+
+    # Incremental byte-range parsing with skipped lines before, inside, and after [start, end).
+    split_off = len(part1.encode("utf-8"))
+    total_off = len((part1 + part2).encode("utf-8"))
+    head = _lp._parse_claude_file(f, 0, split_off)
+    tail = _lp._parse_claude_file(f, split_off, total_off)
+    assert head is not None and tail is not None
+    assert head + tail == full
+
+    # Subagent transcript keeps non-final visible output chars and final marker.
+    sub_dir = tmp_path / "proj" / "sess" / "subagents"
+    sub_dir.mkdir(parents=True)
+    sub_file = sub_dir / "agent-1.jsonl"
+    sub_file.write_text(
+        noise + "\n"
+        + _cc_line("req_sub", "u-sub-1", 4, [{"type": "text", "text": "a" * 400}])
+        + noise + "\n"
+        + _cc_line("req_sub", "u-sub-2", 40, [], stop_reason="end_turn", details=True),
+        encoding="utf-8",
+    )
+    sub_recs = _lp._parse_claude_file(sub_file)
+    assert sub_recs is not None
+    assert len(sub_recs) == 2
+    assert sub_recs[0]["v"] == 400 and sub_recs[0]["i"] == "u-sub-1" and "f" not in sub_recs[0]
+    assert sub_recs[1]["f"] == 1 and "v" not in sub_recs[1]
+
