@@ -542,6 +542,11 @@ def test_incident_strip_mirrors_height_and_marks_tabs(tmp_path):
     # The probe window has a fixed height, so the popup growing by the strip is the
     # no-scrollbar guarantee: the real popup is sized to popupFitHeight.
     assert fit == plain_fit + 36
+    # A body short enough for the probe window shows the real layout matches the mirror.
+    short = copy.deepcopy(snap)
+    short["providers"]["claude"]["limits"] = short["providers"]["claude"]["limits"][:1]
+    scroller = _probe(tmp_path, short, [_SCROLLER], provider="claude")[0]
+    assert scroller is not None and scroller[0] is False, scroller
     assert claude_bad is True
     assert claude_msg == "Elevated API errors on Claude"
     assert gemini_bad is False
