@@ -233,14 +233,32 @@ def test_qml_localization_invariants_and_pot_coverage():
 
     # make pot extracts the .pot from these sources.
     ui_src = "\n".join(f.read_text(encoding="utf-8") for f in UI.rglob("*.qml"))
+    pot_src = (REPO / "po" / "plasma_applet_io.github.dlansama.tallybar.pot").read_text(encoding="utf-8")
     for expected in (
         'msgid "Reset due"',
         'msgid "Resets in %1h %2m"',
+        'msgid "Monthly credit pool"',
+        'msgid "%1% used"',
+        'msgid "%1% left"',
+        'msgid "Not started"',
+        'msgid "Session"',
+        'msgid "Weekly"',
+        'msgid "Plan"',
+        'msgid "Credits"',
+        'msgid "On-demand"',
+        'msgid "Credits: %1 available"',
+        'msgid "Credits: %1 available · expires in %2"',
+        'msgid "Credits: %1 prompt / %2 flow available"',
+        'msgid "Prepaid usage: %1 this month"',
+        'msgid "This week (Grok Build): %1 tokens · %2"',
+        'msgid "This month: %1 / %2"',
         'msgid "On pace"',
         'msgid "Pace: %1 · Lasts to reset"',
         'msgid "At this pace: runs out in %1"',
         'msgid "%1: KWallet locked"',
         'msgid "All AI: on pace to exceed monthly budget"',
+        'msgid "Google session signed out — sign in to %1 in your browser"',
+        'msgid "Grok Bot rejected its saved sign-in — open Grok Bot and sign in again"',
         'msgid "Cached · Updated %1m ago"',
         'msgid_plural "Cached · Updated %1m ago"',
         'msgid "Refresh every %1 minute"',
@@ -248,6 +266,107 @@ def test_qml_localization_invariants_and_pot_coverage():
     ):
         msgid = expected.split(" ", 1)[1]
         assert msgid in ui_src, f"No i18n() source for: {expected}"
+        assert expected in pot_src, f"Missing .pot entry: {expected}"
+
+
+def test_format_quota_percent_matches_python_word_for_word():
+    from decimal import Decimal
+    from accounting.limits import _format_percent_text
+
+    vectors = [
+        0.0, 0.01, 0.04, 0.05, 0.4, 0.95, 1.0, 5.5, 9.94, 9.95, 9.96,
+        10.0, 34.0, 57.5, 90.04, 99.49, 99.5, 99.6, 99.9, 99.96, 100.0,
+    ]
+    for pct in vectors:
+        py_used = _format_percent_text(pct, "used")
+        js_used = f"{_js('formatQuotaPercent', pct, False)}% used"
+        assert js_used == py_used, (pct, "used", js_used, py_used)
+
+        rem = float(Decimal("100") - Decimal(str(pct)))
+        py_left = _format_percent_text(rem, "left")
+        js_left = f"{_js('formatQuotaPercent', pct, True)}% left"
+        assert js_left == py_left, (pct, "left", js_left, py_left)
+
+
+def test_canonical_label_key_maps_standard_labels_and_keeps_brands():
+    assert _js("canonicalLabelKey", {"labelKey": "session", "label": "Custom"}) == "session"
+    assert _js("canonicalLabelKey", {"label": "Session"}) == "session"
+    assert _js("canonicalLabelKey", {"label": "Weekly"}) == "weekly"
+    assert _js("canonicalLabelKey", {"label": "Plan"}) == "plan"
+    assert _js("canonicalLabelKey", {"label": "Credits"}) == "credits"
+    assert _js("canonicalLabelKey", {"label": "On-demand"}) == "on-demand"
+    assert _js("canonicalLabelKey", {"label": "Spark"}) == ""
+    assert _js("canonicalLabelKey", {"label": "Sonnet"}) == ""
+    assert _js("canonicalLabelKey", "weekly", "Fallback") == "weekly"
+    assert _js("canonicalLabelKey", "", "On-demand") == "on-demand"
+
+
+def test_backend_emits_structured_localization_keys_with_legacy_compatibility():
+    from providers import grok as grok_provider
+    from providers import grok_bot
+
+    # Codex rate limit rows emit labelKey alongside label, leaving Spark unmapped.
+    codex_rows = accounting.codex_rate_limit_rows({
+        "primary": {"usedPercent": 12.0, "windowDurationMins": 300},
+        "secondary": {"usedPercent": 45.0, "windowDurationMins": 10080},
+        "spark": {"usedPercent": 20.0},
+        "credits": {"usedPercent": 5.0},
+    })
+    by_label = {r["label"]: r for r in codex_rows}
+    assert by_label["Session"]["labelKey"] == "session"
+    assert by_label["Weekly"]["labelKey"] == "weekly"
+    assert by_label["Credits"]["labelKey"] == "credits"
+    assert "labelKey" not in by_label["Spark"]
+
+    # Antigravity credits emit promptAvailable, flowAvailable, labelKey, and resetKey.
+    balance, limit = accounting.antigravity_credit_state({
+        "userStatus": {
+            "planStatus": {
+                "availablePromptCredits": 500,
+                "availableFlowCredits": 200,
+                "planInfo": {"monthlyPromptCredits": 1000, "monthlyFlowCredits": 400},
+            }
+        }
+    })
+    assert balance is not None and limit is not None
+    assert balance["promptAvailable"] == 500.0
+    assert balance["flowAvailable"] == 200.0
+    assert balance["detail"] == "Credits: 500 prompt / 200 flow available"
+    assert limit["labelKey"] == "credits"
+    assert limit["resetKey"] == "monthly-credit-pool"
+    assert limit["reset"] == "Monthly credit pool"
+
+    # Default and missing-cookie providers emit canonical messageKey alongside message.
+    assert accounting.default_provider("Codex", "cli")["messageKey"] == "no-usage-data"
+    assert accounting.missing_cookie_provider("Claude")["messageKey"] == "missing-cookies"
+
+    # Grok billing week detail tags detailKind while keeping detailText.
+    providers = {
+        "grok": {
+            "label": "Grok",
+            "status": "ok",
+            "limits": [{"label": "Weekly", "percent": 25.0}],
+            "costSummary": {"billingWeekTokens": 1_500_000, "billingWeekCost": 4.25},
+        }
+    }
+    accounting.enrich_ui_formatting(providers)
+    weekly = providers["grok"]["limits"][0]
+    assert weekly["labelKey"] == "weekly"
+    assert weekly["detailKind"] == "grok-billing-week"
+    assert "This week (Grok Build):" in weekly["detailText"]
+
+    # Grok Bot emits labelKey, prepaidSpentCents, and folds them into Grok.
+    bot_weekly = grok_bot.map_grok_bot_weekly({"usagePercent": 30.0})
+    bot_od = grok_bot.map_grok_bot_on_demand({"spendLimitUsage": {"individualLimit": 5000, "individualUsed": 1250}})
+    assert bot_weekly is not None and bot_weekly["labelKey"] == "weekly"
+    assert bot_od is not None and bot_od["labelKey"] == "on-demand"
+    assert grok_bot.grok_bot_prepaid_cents({"billingMode": "BILLING_MODE_PREPAID", "spentThisMonthCents": "1250"}) == 1250
+    folded = grok_provider.fold_grok_bot(
+        {"label": "Grok", "status": "not-running", "limits": []},
+        {"status": "ok", "limits": [bot_weekly], "extraUsageText": "Prepaid usage: $12.50 this month", "prepaidSpentCents": 1250},
+    )
+    assert folded["prepaidSpentCents"] == 1250
+    assert folded["extraUsageText"] == "Prepaid usage: $12.50 this month"
 
 
 # ---- stale readings --------------------------------------------------------------------
@@ -1123,6 +1242,102 @@ def test_probe_config_error_never_reopens_settings_when_popup_closed(tmp_path):
     assert res[1] is False
 
 
+# ---- accessibility status helpers & non-color text cues -------------------------------
+
+def test_updated_text_has_localized_stale_cue_for_aged_snapshot():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    m = re.search(r"function updatedText\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert m, "updatedText() not found"
+    body = m.group(1)
+    assert "root.liveLoaded && root.stalenessLevel() > 0" in body
+    assert 'i18n("Updated just now (stale)")' in body
+    assert 'i18np("Updated %1m ago (stale)"' in body
+    assert 'i18np("Updated %1h ago (stale)"' in body
+    assert 'i18np("Updated %1d ago (stale)"' in body
+
+
+def test_budget_pace_and_action_footer_non_color_budget_cues():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    m = re.search(r"function budgetPaceText\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert m, "budgetPaceText() not found"
+    pace_body = m.group(1)
+    assert "root.budgetPaceStatus()" in pace_body
+    assert 'i18n("%1 · Over budget"' in pace_body
+    assert 'i18n("%1 · Near budget"' in pace_body
+
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    assert "property string spendText:" in footer
+    assert 'i18n("%1 · Over budget"' in footer
+    assert 'i18n("%1 · Near budget"' in footer
+    assert "text: allAiRow.spendText" in footer
+    mouse = re.search(r"ActivateArea\s*\{\s*id:\s*allAiMouse\b(.*?)\n            \}", footer, re.S)
+    assert mouse, "allAiMouse block not found"
+    assert "allAiRow.spendText" in mouse.group(1)
+    assert 'i18n("Collapse per-provider spend breakdown")' in mouse.group(1)
+    assert 'i18n("Expand per-provider spend breakdown")' in mouse.group(1)
+
+
+def test_overview_provider_row_a11y_ignores_and_description():
+    src = (UI / "components" / "OverviewProviderRow.qml").read_text(encoding="utf-8")
+    for item_id in ("providerIcon", "statusBadge", "mutedBadge", "chevronLabel"):
+        m = re.search(rf"id:\s*{item_id}\b(.*?)\n\s*\}}", src, re.S)
+        assert m, f"{item_id} block not found"
+        assert "Accessible.ignored: true" in m.group(1), f"{item_id} missing Accessible.ignored: true"
+
+    progress_bar = (UI / "components" / "UsageProgressBar.qml").read_text(encoding="utf-8")
+    pace_marker = re.search(r"id:\s*paceMarker\b(.*?)\n\s*\}", progress_bar, re.S)
+    assert pace_marker, "paceMarker block not found in UsageProgressBar.qml"
+    assert "Accessible.ignored: true" in pace_marker.group(1), "paceMarker missing Accessible.ignored: true"
+
+    desc = re.search(r"function accessibleDescription\(\)\s*\{(.*?)\n    \}", src, re.S)
+    assert desc, "accessibleDescription() not found"
+    body = desc.group(1)
+    assert "row.summaryText()" in body
+    assert "row.resetDisplayText()" in body
+    assert "track.pacePct >= 0" in body and 'i18n("Pace %1%"' in body
+    assert "row.statusBad" in body and "root.tabStatusMessage(row.providerKey)" in body
+    assert "row.muted" in body and 'i18n("Muted")' in body
+    assert 'i18n("Open %1 details", row.providerLabel)' in body
+    assert "Accessible.description: row.accessibleDescription()" in src
+
+
+def test_compact_representation_all_mode_status_and_text_mode_a11y():
+    src = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert "UIHelpers.badStatusProviderKeys(" in src
+    assert "function statusTextFor(status)" in src
+    assert 'i18np("%1 provider needs attention", "%1 providers need attention"' in src
+    assert "root.textMode ? root.panelText() : root.usageSummary()" in src
+
+
+@pytest.mark.real_clock("the QML child process reads the real clock")
+def test_probe_updated_text_marks_aged_live_snapshot_stale(tmp_path):
+    snap = _snapshot()
+    snap["timestamp"] = _iso(-dt.timedelta(minutes=25))
+    snap["config"]["refreshIntervalMinutes"] = 5
+    for p in snap["providers"].values():
+        p.pop("fetchedAt", None)
+        p.pop("stale", None)
+    txt = _probe(tmp_path, snap, ["item.updatedText()"], provider="claude", liveLoaded=1)[0]
+    assert "(stale)" in txt and "25m ago" in txt
+
+
+@pytest.mark.real_clock("the QML child process reads the real clock")
+def test_probe_budget_pace_text_includes_near_and_over_labels(tmp_path):
+    snap_near = _snapshot()
+    snap_near["config"]["monthlyBudget"] = 100
+    for k, p in snap_near["providers"].items():
+        if "costSummary" in p:
+            p["costSummary"]["monthlyTokenUsage"] = [{"inMonth": True, "cost": 85.0 if k == "claude" else 0.0}]
+            p["costSummary"]["projectedMonthlyCost"] = 85.0 if k == "claude" else 0.0
+    near_txt = _probe(tmp_path, snap_near, ["item.budgetPaceText()"], provider="claude")[0]
+    assert "Near budget" in near_txt or "Over budget" in near_txt
+
+    snap_over = copy.deepcopy(snap_near)
+    snap_over["config"]["monthlyBudget"] = 50
+    over_txt = _probe(tmp_path, snap_over, ["item.budgetPaceText()"], provider="claude")[0]
+    assert "Over budget" in over_txt
+
+
 # ---- ExtraUsageSection remaining mode & credit-only label guard ------------------------
 
 _EXTRA_USAGE_STATE = (
@@ -1174,7 +1389,7 @@ def test_extra_usage_section_inverts_bar_and_guards_percent_label():
     metric_fn = re.search(r"function metricUsedText\(limit\)\s*\{.*?\n    \}", full, re.S)
     assert metric_fn, "metricUsedText function not found"
     fn_body = metric_fn.group(0)
-    assert "UIHelpers.displayQuotaPercent" in fn_body
+    assert "UIHelpers.formatQuotaPercent" in fn_body
     assert "isFinite(Number(limit.percent))" in fn_body
 
 
