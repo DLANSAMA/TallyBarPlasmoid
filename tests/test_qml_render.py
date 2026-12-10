@@ -1679,3 +1679,181 @@ def test_settings_option_chips_quota_display_and_custom_budget_a11y():
     assert re.search(r"accessibleDescription\s*:\s*i18n\(", custom)
 
 
+def test_provider_tab_bar_keeps_add_button_inline_and_reveals_focused_items():
+    """Static guard: addProviderButton sits inside tabRow and focus changes scroll items clear of chevrons."""
+    tabs = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+
+    tab_row = _object_block_for_id(tabs, "tabRow")
+    assert "id: providerTabRepeater" in tab_row
+    assert "id: addProviderButton" in tab_row
+    assert tab_row.index("id: providerTabRepeater") < tab_row.index("id: addProviderButton")
+
+    add_btn = _object_block_for_id(tab_row, "addProviderButton")
+    assert "visible: root.switcherShowsAddButton()" in add_btn
+    assert "height: parent.height" in add_btn
+
+    ensure_item = _qml_block(tabs, r"function\s+ensureItemVisible\s*\(\s*item\s*\)")
+    assert "tabRow.x + item.x" in ensure_item
+    assert "itemLeft + item.width" in ensure_item
+    assert "const clearance = 12;" in ensure_item
+    assert "tabFlickable.contentX = Math.max(0, itemLeft - clearance);" in ensure_item
+    assert "tabFlickable.contentX = Math.min(maxX, itemRight - tabFlickable.width + clearance);" in ensure_item
+
+    ensure_sel = _qml_block(tabs, r"function\s+ensureSelectedVisible\s*\(\s*\)")
+    assert "providerTabRepeater.itemAt(idx)" in ensure_sel
+    assert "providerDock.ensureItemVisible(item);" in ensure_sel
+
+    tab_mouse = _object_block_for_id(tabs, "tabMouse")
+    assert re.search(
+        r"onActiveFocusChanged\s*:\s*\{\s*if\s*\(\s*tabMouse\.activeFocus\s*\)\s*providerDock\.ensureItemVisible\(\s*providerTab\s*\)\s*;",
+        tab_mouse,
+        re.S,
+    )
+
+    add_mouse = _object_block_for_id(tabs, "addMouse")
+    assert re.search(
+        r"onActiveFocusChanged\s*:\s*\{\s*if\s*\(\s*addMouse\.activeFocus\s*\)\s*providerDock\.ensureItemVisible\(\s*addProviderButton\s*\)\s*;",
+        add_mouse,
+        re.S,
+    )
+
+
+def test_provider_tab_bar_arrow_stepping_and_focus_scroll_probe(tmp_path):
+    """Offscreen probe: Right-arrow stepping reaches addMouse and scrolls off-screen focused items into view."""
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "provider_tab_bar_focus_scroll", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{comp_url}" as Comp
+
+Window {{
+    id: win
+    width: 240; height: 80; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    QtObject {{
+        id: stubRoot
+        property bool keyNavigating: false
+        property bool costDrawerOpen: false
+        property string uiFont: "sans-serif"
+        property string selectedProvider: "all"
+        property int switcherAddButtonWidth: 34
+        property var telemetry: ({{ "providers": {{}} }})
+        readonly property var tabsList: ["all", "claude", "codex", "gemini", "antigravity", "grok"]
+        function switcherTabs() {{ return tabsList; }}
+        function switcherShowsAddButton() {{ return true; }}
+        function switcherOuterPadding() {{ return 16; }}
+        function switcherTabWidth(provider) {{
+            if (provider === "claude" || provider === "gemini") return 56;
+            if (provider === "antigravity") return 66;
+            return 54;
+        }}
+        function switcherComputedGap(containerWidth) {{ return 4; }}
+        function providerSessionPercent() {{ return 25; }}
+        function showRemainingUsage() {{ return false; }}
+        function providerHasUsageLimit() {{ return true; }}
+        function tabStatusBad() {{ return false; }}
+        function providerMuted() {{ return false; }}
+        function tabStatusMessage() {{ return ""; }}
+        function neutralUsageColor(a) {{ return Qt.rgba(1, 1, 1, a || 0.2); }}
+        function tabUsageColor() {{ return "#4285f4"; }}
+        function logoPixelSize(p, base) {{ return base; }}
+        function switcherIconSource() {{ return ""; }}
+        function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a || 1); }}
+        function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a || 0.7); }}
+        function providerTabFontSize() {{ return 11; }}
+        function tabLabel(p) {{ return p; }}
+        function accentColor() {{ return "#4285f4"; }}
+        function providerRequested(p) {{ selectedProvider = p; }}
+        function toggleSettingsPopout() {{}}
+    }}
+
+    Comp.ProviderTabBar {{
+        id: dock
+        width: 240
+        height: 58
+        root: stubRoot
+    }}
+
+    property var flick: null
+    property var row: null
+    property var addBtn: null
+    property var addArea: null
+
+    Timer {{
+        id: stepRightTimer
+        interval: 150; running: true; repeat: false
+        onTriggered: {{
+            for (let i = 0; i < dock.children.length; ++i) {{
+                if (dock.children[i].contentWidth !== undefined)
+                    win.flick = dock.children[i];
+            }}
+            const contentKids = win.flick.contentItem.children;
+            for (let i = 0; i < contentKids.length; ++i) {{
+                if (contentKids[i].spacing !== undefined)
+                    win.row = contentKids[i];
+            }}
+            const rowKids = win.row.children;
+            let tabCount = 0;
+            let lastTabRight = 0;
+            for (let i = 0; i < rowKids.length; ++i) {{
+                const child = rowKids[i];
+                if (child.providerKey !== undefined) {{
+                    tabCount += 1;
+                    lastTabRight = Math.max(lastTabRight, child.x + child.width);
+                }} else if (child.width === stubRoot.switcherAddButtonWidth) {{
+                    win.addBtn = child;
+                }}
+            }}
+            for (let i = 0; i < win.addBtn.children.length; ++i) {{
+                if (win.addBtn.children[i].isActivateArea === true)
+                    win.addArea = win.addBtn.children[i];
+            }}
+            console.log("LAYOUT overflows=" + dock.overflows
+                        + " inline=" + (win.addBtn.parent === win.row)
+                        + " noOverlap=" + (win.addBtn.x >= lastTabRight)
+                        + " tabs=" + tabCount);
+            dock.focusSelectedTab();
+            for (let i = 0; i < stubRoot.tabsList.length; ++i)
+                ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
+            console.log("RIGHT_FOCUS onAdd=" + (win.activeFocusItem === win.addArea));
+            checkRightScrollTimer.start();
+        }}
+    }}
+
+    Timer {{
+        id: checkRightScrollTimer
+        interval: 260; running: false; repeat: false
+        onTriggered: {{
+            const addLeft = win.row.x + win.addBtn.x;
+            const addRight = addLeft + win.addBtn.width;
+            const visible = addLeft >= win.flick.contentX && addRight <= win.flick.contentX + win.flick.width + 0.5;
+            console.log("RIGHT_SCROLL contentX=" + Math.round(win.flick.contentX) + " visible=" + visible);
+            for (let i = 0; i < stubRoot.tabsList.length; ++i)
+                ev.keyClick(Qt.Key_Left, Qt.NoModifier, 0);
+            checkLeftScrollTimer.start();
+        }}
+    }}
+
+    Timer {{
+        id: checkLeftScrollTimer
+        interval: 260; running: false; repeat: false
+        onTriggered: {{
+            console.log("LEFT_SCROLL contentX=" + Math.round(win.flick.contentX));
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "LAYOUT overflows=true inline=true noOverlap=true tabs=6" in err, err
+    assert "RIGHT_FOCUS onAdd=true" in err, err
+    assert "RIGHT_SCROLL " in err and "visible=true" in err, err
+    m = re.search(r"RIGHT_SCROLL contentX=(\d+)", err)
+    assert m and int(m.group(1)) > 0, err
+    assert "LEFT_SCROLL contentX=0" in err, err
+
+
+
