@@ -461,10 +461,12 @@ def _status_notification(pkey: str, plabel: str, status: str, provider: dict[str
         title = f"{plabel}: usage error"
         body = msg or f"Couldn't load {plabel} usage."
     return {
+        "kind": "status",
         "provider": pkey,
         "providerLabel": plabel,
         "label": "Status",
         "status": status,
+        "message": msg,
         "urgency": "normal",
         "title": title,
         "body": body,
@@ -608,6 +610,7 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                         continue  # state still tracks the crossing
                     at_limit = top >= 100
                     notifications.append({
+                        "kind": "usage-threshold",
                         "provider": pkey,
                         "providerLabel": plabel,
                         "label": label,
@@ -648,11 +651,14 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                     if key not in previously_fired and enabled:
                         at_limit = top >= 100
                         notifications.append({
+                            "kind": "budget-threshold",
                             "provider": "all",
                             "providerLabel": "All AI",
                             "label": "Monthly budget",
                             "percent": round(pct, 1),
                             "threshold": top,
+                            "mtd": round(mtd, 2),
+                            "budget": round(budget, 2),
                             "urgency": "critical" if at_limit else "normal",
                             "title": ("All AI: monthly budget reached" if at_limit
                                       else f"All AI: {top}% of monthly budget"),
@@ -673,11 +679,15 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                         dim = calendar.monthrange(lt.tm_year, lt.tm_mon)[1]
                         elapsed_pct = lt.tm_mday / dim * 100.0
                         notifications.append({
+                            "kind": "budget-projected",
                             "provider": "all",
                             "providerLabel": "All AI",
                             "label": "Monthly budget",
                             "percent": round((projected / budget) * 100.0, 1),
                             "threshold": 100,
+                            "projected": round(projected, 2),
+                            "budget": round(budget, 2),
+                            "elapsedPct": round(elapsed_pct, 1),
                             "urgency": "normal",
                             "title": "All AI: on pace to exceed monthly budget",
                             "body": (f"Projected ${projected:,.2f} vs ${budget:,.0f} budget "

@@ -199,8 +199,9 @@ def test_escape_notification_markup(text, expected):
 def test_notifications_escape_body_markup():
     """main.qml must route every notification body through the markup escape."""
     qml = (UI_HELPERS_JS.parent.parent / "main.qml").read_text(encoding="utf-8")
-    assert "shellQuote(UIHelpers.escapeNotificationMarkup(n.body" in qml
+    assert "shellQuote(UIHelpers.escapeNotificationMarkup(formatted.body" in qml
     assert "shellQuote(n.body" not in qml
+    assert "shellQuote(formatted.body" not in qml
 
 
 def test_status_is_bad_is_not_re_inlined_in_qml():

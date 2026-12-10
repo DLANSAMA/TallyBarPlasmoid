@@ -195,10 +195,8 @@ PlasmaCore.PopupPlasmaWindow {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 26
 
-                    Row {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.verticalCenter: parent.verticalCenter
-                        height: parent.height
+                    RowLayout {
+                        anchors.fill: parent
                         spacing: 6
 
                         Repeater {
@@ -233,16 +231,24 @@ PlasmaCore.PopupPlasmaWindow {
                                     }
                                 }
 
-                                width: 84
-                                height: parent.height
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                Layout.minimumWidth: Math.min(96, Math.max(56, Math.ceil(graphModeLabel.implicitWidth) + 16))
+                                Layout.preferredWidth: Math.max(84, Math.ceil(graphModeLabel.implicitWidth) + 16)
                                 radius: 7
                                 color: selected ? Qt.rgba(1, 1, 1, 0.18) : (graphModeMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.1) : Qt.rgba(1, 1, 1, 0.04))
                                 border.width: selected ? 1 : 0
                                 border.color: Qt.rgba(1, 1, 1, 0.18)
 
                                 Text {
-                                    anchors.centerIn: parent
+                                    id: graphModeLabel
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: 8
+                                    anchors.rightMargin: 8
+                                    anchors.verticalCenter: parent.verticalCenter
                                     color: parent.selected ? root.primaryTextColor(0.96) : root.mutedTextColor(0.72)
+                                    elide: Text.ElideRight
                                     font.family: root.uiFont
                                     font.pixelSize: 11
                                     font.weight: parent.selected ? Font.DemiBold : Font.Medium
@@ -539,7 +545,7 @@ epsilon: 0.01
                                     font.weight: Font.Medium
                                     horizontalAlignment: Text.AlignHCenter
                                     textFormat: Text.PlainText
-                                    text: String(dayColumn.bucket.day || "").slice(0, 3)
+                                    text: root.shortWeekday(dayColumn.bucket.date, dayColumn.bucket.day)
                                 }
 
                                 ActivateArea {
@@ -1301,7 +1307,9 @@ epsilon: 0.01
                     spacing: 10
 
                     Text {
-                        Layout.preferredWidth: 82
+                        Layout.minimumWidth: 64
+                        Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                        Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                         color: root.mutedTextColor(0.68)
                         elide: Text.ElideRight
                         font.family: root.uiFont
@@ -1311,14 +1319,14 @@ epsilon: 0.01
 
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 80
                         color: root.primaryTextColor(0.92)
                         elide: Text.ElideRight
                         font.family: root.uiFont
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
-                        text: root.costLineValue(root.todayCostText(root.costSummary() || ({
-                        })), "Today")
+                        text: root.todayCostValue(root.costSummary() || ({}))
                     }
 
                 }
@@ -1329,7 +1337,9 @@ epsilon: 0.01
                     spacing: 10
 
                     Text {
-                        Layout.preferredWidth: 82
+                        Layout.minimumWidth: 64
+                        Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                        Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                         color: root.mutedTextColor(0.68)
                         elide: Text.ElideRight
                         font.family: root.uiFont
@@ -1339,14 +1349,14 @@ epsilon: 0.01
 
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 80
                         color: root.primaryTextColor(0.86)
                         elide: Text.ElideRight
                         font.family: root.uiFont
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
-                        text: root.costLineValue(root.weekCostText(root.costSummary() || ({
-                        })), "Last 7 days")
+                        text: root.weekCostValue(root.costSummary() || ({}))
                     }
 
                 }
@@ -1357,7 +1367,9 @@ epsilon: 0.01
                     spacing: 10
 
                     Text {
-                        Layout.preferredWidth: 82
+                        Layout.minimumWidth: 64
+                        Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                        Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                         color: root.mutedTextColor(0.68)
                         elide: Text.ElideRight
                         font.family: root.uiFont
@@ -1367,14 +1379,14 @@ epsilon: 0.01
 
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 80
                         color: root.primaryTextColor(0.8)
                         elide: Text.ElideRight
                         font.family: root.uiFont
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
-                        text: root.costLineValue(root.monthCostText(root.costSummary() || ({
-                        })), "Last 30 days")
+                        text: root.monthCostValue(root.costSummary() || ({}))
                     }
 
                 }
@@ -1387,7 +1399,9 @@ epsilon: 0.01
                     visible: Number((root.costSummary() || ({})).burnRatePerDay || 0) > 0
 
                     Text {
-                        Layout.preferredWidth: 82
+                        Layout.minimumWidth: 64
+                        Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                        Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                         color: root.mutedTextColor(0.68)
                         elide: Text.ElideRight
                         font.family: root.uiFont
@@ -1397,6 +1411,7 @@ epsilon: 0.01
 
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 80
                         color: root.accentTextColor()
                         elide: Text.ElideRight
                         font.family: root.uiFont

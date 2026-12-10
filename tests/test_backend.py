@@ -2673,6 +2673,62 @@ def test_main_single_provider_fatal_still_prints_cached_json(monkeypatch, capsys
     assert out["providers"]["codex"]["status"] == "ok"
 
 
+def test_structured_notification_payloads_preserve_fallbacks(tmp_path, monkeypatch):
+    import time as _time
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "notify_state.json")
+    cfg = {"notificationsEnabled": True, "notificationThresholds": [80, 100], "monthlyBudget": 100}
+
+    # Seed ever_ok for claude so status alerts fire on outage.
+    seed_ok = {"claude": {"label": "Claude", "status": "ok", "limits": []}}
+    assert backend.compute_notifications(seed_ok, cfg) == []
+
+    # 1. Status notification
+    status_notif = backend._status_notification(
+        "claude", "Claude", "unauthorized", {"message": "Session expired"}
+    )
+    assert status_notif["kind"] == "status"
+    assert status_notif["status"] == "unauthorized"
+    assert status_notif["message"] == "Session expired"
+    assert status_notif["title"] == "Claude: sign-in needed"
+    assert status_notif["body"] == "Session expired"
+
+    # 2. Usage threshold (session + weekly) + budget + budget projected notifications
+    day15 = _time.strptime("2026-06-15", "%Y-%m-%d")
+    providers = {
+        "claude": {
+            "label": "Claude",
+            "status": "ok",
+            "limits": [
+                {"label": "Session", "window": "session", "percent": 100.0},
+                {"label": "Weekly", "window": "weekly", "percent": 85.0},
+            ],
+            "costSummary": {
+                "monthlyTokenUsage": [{"inMonth": True, "cost": 85.0}],
+            },
+        },
+    }
+    notifs = backend.compute_notifications(providers, cfg, now=day15)
+    by_kind = {n["kind"]: n for n in notifs}
+    assert set(by_kind) == {"usage-threshold", "budget-threshold", "budget-projected"}
+
+    usage_by_label = {n["label"]: n for n in notifs if n["kind"] == "usage-threshold"}
+    assert usage_by_label["Session"]["threshold"] == 100
+    assert usage_by_label["Session"]["urgency"] == "critical"
+    assert "limit reached" in usage_by_label["Session"]["title"]
+    assert usage_by_label["Weekly"]["threshold"] == 80
+    assert usage_by_label["Weekly"]["urgency"] == "normal"
+    assert "80% used" in usage_by_label["Weekly"]["title"]
+
+    budget = by_kind["budget-threshold"]
+    assert budget["mtd"] == 85.0 and budget["budget"] == 100.0 and budget["threshold"] == 80
+    assert "$85.00 of $100" in budget["body"]
+
+    projected = by_kind["budget-projected"]
+    assert projected["budget"] == 100.0 and projected["projected"] >= 100.0
+    assert projected["elapsedPct"] == 50.0
+    assert "on pace" in projected["title"]
+
+
 # --- Two-branch concurrent orchestration -------------------------------------------
 
 @pytest.mark.asyncio

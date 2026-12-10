@@ -362,6 +362,52 @@ function relativeReset(resetAt, nowMs, fallback) {
     return "Resets in " + minutes + "m";
 }
 
+// Structured reset countdown parts for QML i18n() formatting, mirroring ageParts.
+// kind is one of: "empty", "raw", "due", "dh", "hm", "m".
+function resetParts(limit, nowMs) {
+    if (!limit)
+        return { "kind": "empty", "days": 0, "hours": 0, "minutes": 0, "text": "" };
+    const baked = String(limit.reset || "");
+    if (!limit.resetAt)
+        return baked.length > 0
+            ? { "kind": "raw", "days": 0, "hours": 0, "minutes": 0, "text": baked }
+            : { "kind": "empty", "days": 0, "hours": 0, "minutes": 0, "text": "" };
+    if (baked.length > 0 && !/^(Resets in |Reset due$)/.test(baked))
+        return { "kind": "raw", "days": 0, "hours": 0, "minutes": 0, "text": baked };
+    const at = parseIsoMs(limit.resetAt);
+    if (isNaN(at))
+        return baked.length > 0
+            ? { "kind": "raw", "days": 0, "hours": 0, "minutes": 0, "text": baked }
+            : { "kind": "empty", "days": 0, "hours": 0, "minutes": 0, "text": "" };
+    const diff = (at - nowMs) / 1000;
+    const seconds = diff < 0 ? Math.ceil(diff) : Math.floor(diff);
+    if (seconds <= 0)
+        return { "kind": "due", "days": 0, "hours": 0, "minutes": 0, "text": "" };
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    if (days > 0)
+        return { "kind": "dh", "days": days, "hours": hours, "minutes": minutes, "text": "" };
+    if (hours > 0)
+        return { "kind": "hm", "days": 0, "hours": hours, "minutes": minutes, "text": "" };
+    return { "kind": "m", "days": 0, "hours": 0, "minutes": minutes, "text": "" };
+}
+
+// Structured short duration parts matching parsers.short_duration for QML i18n() formatting.
+function durationParts(seconds) {
+    const total = Math.max(0, Math.floor(Number(seconds || 0)));
+    if (total < 60)
+        return { "kind": "now", "days": 0, "hours": 0, "minutes": 0 };
+    const days = Math.floor(total / 86400);
+    const hours = Math.floor((total % 86400) / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    if (days > 0)
+        return { "kind": "dh", "days": days, "hours": hours, "minutes": minutes };
+    if (hours > 0)
+        return { "kind": "hm", "days": 0, "hours": hours, "minutes": minutes };
+    return { "kind": "m", "days": 0, "hours": 0, "minutes": minutes };
+}
+
 // A limit row's reset text, counted down live from `resetAt` when the row's baked `reset` is a
 // countdown ("Resets in ..." / "Reset due") or empty; any other text ("Monthly credit pool")
 // is the backend's own and stays.
@@ -614,6 +660,8 @@ if (typeof module !== 'undefined') {
         displayQuotaPercent: displayQuotaPercent,
         parseIsoMs: parseIsoMs,
         relativeReset: relativeReset,
+        resetParts: resetParts,
+        durationParts: durationParts,
         resetText: resetText,
         staleAsOfMs: staleAsOfMs,
         readingAgeSeconds: readingAgeSeconds,

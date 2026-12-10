@@ -456,7 +456,27 @@ Item {
     // fetch time). nowTick re-evaluates it every 30 s while the popup is open.
     function limitResetText(limit) {
         const _ = root.nowTick;
-        return UIHelpers.resetText(limit, Date.now());
+        const p = UIHelpers.resetParts(limit, Date.now());
+        if (p.kind === "due")
+            return i18n("Reset due");
+        if (p.kind === "dh")
+            return i18n("Resets in %1d %2h", p.days, p.hours);
+        if (p.kind === "hm")
+            return i18n("Resets in %1h %2m", p.hours, p.minutes);
+        if (p.kind === "m")
+            return i18n("Resets in %1m", p.minutes);
+        return p.text;
+    }
+
+    function shortDurationText(seconds) {
+        const p = UIHelpers.durationParts(seconds);
+        if (p.kind === "now")
+            return i18nc("short duration", "now");
+        if (p.kind === "dh")
+            return i18nc("days and hours", "%1d %2h", p.days, p.hours);
+        if (p.kind === "hm")
+            return i18nc("hours and minutes", "%1h %2m", p.hours, p.minutes);
+        return i18nc("short minutes", "%1m", p.minutes);
     }
 
     function metricUsedText(limit) {
@@ -474,14 +494,68 @@ Item {
     }
 
     function metricDetailLeftText(limit) {
+        if (!limit)
+            return "";
+        // Session/weekly windows render pace in metricDetailText and explicitly clear formattedDetailLeft.
+        if (limit.formattedDetailLeft === "")
+            return "";
+        const state = String(limit.paceState || "");
+        if (state === "on-pace")
+            return i18n("On pace");
+        if (state === "deficit")
+            return i18n("%1% in deficit", Math.round(Number(limit.paceDeltaPercent || 0)));
+        if (state === "reserve")
+            return i18n("%1% in reserve", Math.round(Number(limit.paceDeltaPercent || 0)));
         return String(limit.formattedDetailLeft || "").trim();
     }
 
     function metricDetailRightText(limit) {
+        if (!limit)
+            return "";
+        if (limit.formattedDetailRight === "")
+            return "";
+        const kind = String(limit.runoutKind || "");
+        if (kind === "lasts")
+            return i18n("Lasts to reset");
+        if (kind === "runs-out")
+            return i18n("Runs out in %1", root.shortDurationText(limit.runoutSeconds));
         return String(limit.formattedDetailRight || "").trim();
     }
 
     function metricDetailText(limit) {
+        if (!limit)
+            return "";
+        const custom = String(limit.detailText || limit.detail || "").trim();
+        if (custom.length > 0)
+            return String(limit.formattedDetailText || custom).trim();
+
+        const mins = Number(limit.windowMinutes || 0);
+        const win = String(limit.window || "").toLowerCase();
+        const lbl = String(limit.label || "").toLowerCase();
+        const isWeekly = win === "weekly" || (mins > 1440 && mins <= 20160) || lbl.indexOf("week") >= 0;
+        const isSession = win === "session" || (mins > 0 && mins <= 360) || lbl.indexOf("session") >= 0;
+
+        const state = String(limit.paceState || "");
+        const runoutKind = String(limit.runoutKind || "");
+        if (isWeekly && state.length > 0) {
+            const delta = Math.round(Number(limit.paceDeltaPercent || 0));
+            let paceLabel = i18n("On pace");
+            if (state === "reserve")
+                paceLabel = i18n("Behind (-%1%)", delta);
+            else if (state === "deficit")
+                paceLabel = i18n("Ahead (+%1%)", delta);
+            if (runoutKind === "lasts")
+                return i18n("Pace: %1 · Lasts to reset", paceLabel);
+            if (runoutKind === "runs-out")
+                return i18n("Pace: %1 · Runs out in %2", paceLabel, root.shortDurationText(limit.runoutSeconds));
+            return i18n("Pace: %1", paceLabel);
+        }
+        if (isSession && !limit.idle && (limit.forecastReady === true || String(limit.forecastText || "").trim().length > 0)) {
+            if (runoutKind === "lasts")
+                return i18n("At this pace: lasts to reset");
+            if (runoutKind === "runs-out")
+                return i18n("At this pace: runs out in %1", root.shortDurationText(limit.runoutSeconds));
+        }
         return String(limit.formattedDetailText || "").trim();
     }
 
@@ -987,7 +1061,40 @@ Item {
         if (!cost)
             return false;
 
+        if (Number(cost.tokensToday || 0) > 0 || Number(cost.tokens30d || 0) > 0
+                || Number(cost.costToday || 0) > 0 || Number(cost.cost30d || 0) > 0)
+            return true;
         return String(cost.today || cost.sessionLine || cost.last30Days || cost.monthLine || "").trim().length > 0;
+    }
+
+    function formatExactUsd(value) {
+        const amount = Math.max(0, Number(value || 0));
+        return "$" + amount.toLocaleString(Qt.locale(), 'f', 2);
+    }
+
+    function costWindowValue(cost, costKey, tokensKey, fallbackLine, fallbackLabel) {
+        if (!cost)
+            return "";
+        if (cost[costKey] !== undefined || cost[tokensKey] !== undefined) {
+            const hasCost = Number(cost.costToday || 0) > 0 || Number(cost.cost30d || 0) > 0 || Number(cost[costKey] || 0) > 0;
+            const tokens = Fmt.compactCount(Number(cost[tokensKey] || 0));
+            if (hasCost)
+                return i18n("%1 · %2 tok", root.formatExactUsd(cost[costKey]), tokens);
+            return i18n("%1 tokens", tokens);
+        }
+        return UIHelpers.costLineValue(UIHelpers.normalizedCostLine(fallbackLine || "", fallbackLabel), fallbackLabel);
+    }
+
+    function todayCostValue(cost) {
+        return root.costWindowValue(cost, "costToday", "tokensToday", cost ? (cost.today || cost.sessionLine || "") : "", "Today");
+    }
+
+    function weekCostValue(cost) {
+        return root.costWindowValue(cost, "cost7d", "tokens7d", cost ? (cost.last7Days || cost.weekLine || "") : "", "Last 7 days");
+    }
+
+    function monthCostValue(cost) {
+        return root.costWindowValue(cost, "cost30d", "tokens30d", cost ? (cost.last30Days || cost.monthLine || "") : "", "Last 30 days");
     }
 
     function normalizedCostLine(value, label) {
@@ -995,15 +1102,18 @@ Item {
     }
 
     function todayCostText(cost) {
-        return root.normalizedCostLine(cost.today || cost.sessionLine || "", "Today");
+        const val = root.todayCostValue(cost);
+        return val.length > 0 ? i18n("Today: %1", val) : "";
     }
 
     function weekCostText(cost) {
-        return root.normalizedCostLine(cost.last7Days || cost.weekLine || "", "Last 7 days");
+        const val = root.weekCostValue(cost);
+        return val.length > 0 ? i18n("Last 7 days: %1", val) : "";
     }
 
     function monthCostText(cost) {
-        return root.normalizedCostLine(cost.last30Days || cost.monthLine || "", "Last 30 days");
+        const val = root.monthCostValue(cost);
+        return val.length > 0 ? i18n("Last 30 days: %1", val) : "";
     }
 
     function costLineValue(text, label) {
@@ -1189,12 +1299,20 @@ Item {
     function formatTooltipUsd(value) {
         const amount = Number(value || 0);
         if (!isFinite(amount) || amount <= 0)
-            return "$0.00";
+            return "$" + (0).toLocaleString(Qt.locale(), 'f', 2);
         if (amount < 0.01)
-            return "<$0.01";
+            return "<$" + (0.01).toLocaleString(Qt.locale(), 'f', 2);
         if (amount < 1)
-            return "$" + amount.toFixed(3);
-        return "$" + amount.toLocaleString(Qt.locale("en_US"), 'f', 2);
+            return "$" + amount.toLocaleString(Qt.locale(), 'f', 3);
+        return "$" + amount.toLocaleString(Qt.locale(), 'f', 2);
+    }
+
+    function shortWeekday(iso, fallback) {
+        const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (!m)
+            return String(fallback || "");
+        const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+        return date.toLocaleDateString(Qt.locale(), "ddd");
     }
 
     function longMonthDate(iso) {
@@ -1247,7 +1365,7 @@ Item {
     function weekDayTooltipText(item) {
         if (!item)
             return "";
-        const dayName = String(item.day || "").slice(0, 3);
+        const dayName = root.shortWeekday(item.date, item.day);
         const dateLabel = root.shortMonthDate(item.date);
         const head = (dayName ? dayName + ", " : "") + dateLabel;
         const tokens = Number(item.tokens || 0);
@@ -1656,24 +1774,54 @@ Item {
 
         if (root.telemetry && root.telemetry.timestamp) {
             const secs = root.snapshotAgeSeconds();
-            // Distinguish a cold-cache paint from live data: the cache keeps its original
-            // (older) timestamp, so this prefix plus the relative age tells the honest story.
-            const prefix = root.liveLoaded ? "" : i18n("Cached · ");
-            // A screen-lock-paused refresh keeps the old snapshot on purpose — say so.
-            // Per-provider carry-forward (this provider's live fetch failed, its last-known-good
-            // is being shown) gets a subtle honest "(cached)" tag — but not when the whole paint
-            // is already a cold-cache one (the "Cached · " prefix would say it twice).
-            let suffix = root.refreshPaused() ? i18n(" (paused: screen locked)") : "";
-            if (!suffix && root.liveLoaded && root.providerStale())
-                suffix = i18n(" (cached)");
             const age = UIHelpers.ageParts(Math.max(0, secs));
+            const cold = !root.liveLoaded;
+            const paused = root.refreshPaused();
+            const stale = root.liveLoaded && root.providerStale();
+
+            if (cold && paused) {
+                if (age.unit === "now")
+                    return i18n("Cached · Updated just now (paused: screen locked)");
+                if (age.unit === "m")
+                    return i18np("Cached · Updated %1m ago (paused: screen locked)", "Cached · Updated %1m ago (paused: screen locked)", age.n);
+                if (age.unit === "h")
+                    return i18np("Cached · Updated %1h ago (paused: screen locked)", "Cached · Updated %1h ago (paused: screen locked)", age.n);
+                return i18np("Cached · Updated %1d ago (paused: screen locked)", "Cached · Updated %1d ago (paused: screen locked)", age.n);
+            }
+            if (cold) {
+                if (age.unit === "now")
+                    return i18n("Cached · Updated just now");
+                if (age.unit === "m")
+                    return i18np("Cached · Updated %1m ago", "Cached · Updated %1m ago", age.n);
+                if (age.unit === "h")
+                    return i18np("Cached · Updated %1h ago", "Cached · Updated %1h ago", age.n);
+                return i18np("Cached · Updated %1d ago", "Cached · Updated %1d ago", age.n);
+            }
+            if (paused) {
+                if (age.unit === "now")
+                    return i18n("Updated just now (paused: screen locked)");
+                if (age.unit === "m")
+                    return i18np("Updated %1m ago (paused: screen locked)", "Updated %1m ago (paused: screen locked)", age.n);
+                if (age.unit === "h")
+                    return i18np("Updated %1h ago (paused: screen locked)", "Updated %1h ago (paused: screen locked)", age.n);
+                return i18np("Updated %1d ago (paused: screen locked)", "Updated %1d ago (paused: screen locked)", age.n);
+            }
+            if (stale) {
+                if (age.unit === "now")
+                    return i18n("Updated just now (cached)");
+                if (age.unit === "m")
+                    return i18np("Updated %1m ago (cached)", "Updated %1m ago (cached)", age.n);
+                if (age.unit === "h")
+                    return i18np("Updated %1h ago (cached)", "Updated %1h ago (cached)", age.n);
+                return i18np("Updated %1d ago (cached)", "Updated %1d ago (cached)", age.n);
+            }
             if (age.unit === "now")
-                return prefix + i18n("Updated just now") + suffix;
+                return i18n("Updated just now");
             if (age.unit === "m")
-                return prefix + i18n("Updated %1m ago", age.n) + suffix;
+                return i18np("Updated %1m ago", "Updated %1m ago", age.n);
             if (age.unit === "h")
-                return prefix + i18n("Updated %1h ago", age.n) + suffix;
-            return prefix + i18n("Updated %1d ago", age.n) + suffix;
+                return i18np("Updated %1h ago", "Updated %1h ago", age.n);
+            return i18np("Updated %1d ago", "Updated %1d ago", age.n);
         }
 
         return i18n("Waiting for update");

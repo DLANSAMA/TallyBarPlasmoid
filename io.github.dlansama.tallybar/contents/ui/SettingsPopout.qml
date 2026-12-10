@@ -450,10 +450,10 @@ PlasmaCore.PopupPlasmaWindow {
                         required property var modelData
 
                         width: (root.settingsWidth - 28 - 20) / 5
-                        label: modelData + "m"
+                        label: i18nc("short minutes", "%1m", modelData)
                         selected: Number(modelData) === root.effectiveRefreshInterval()
                         accessibleRole: Accessible.RadioButton
-                        accessibleName: i18n("Refresh every %1 minutes", modelData)
+                        accessibleName: i18np("Refresh every %1 minute", "Refresh every %1 minutes", modelData)
                         onActivated: root.selectRefreshInterval(Number(modelData))
                     }
                 }
@@ -624,13 +624,15 @@ PlasmaCore.PopupPlasmaWindow {
                 Text {
                     Layout.fillWidth: true
                     color: root.primaryTextColor(0.92)
+                    elide: Text.ElideRight
                     font.family: root.uiFont
                     font.pixelSize: 13
                     text: i18n("Usage notifications")
                 }
 
                 Rectangle {
-                    Layout.preferredWidth: 50
+                    Layout.minimumWidth: 50
+                    Layout.preferredWidth: Math.min(Math.round((root.settingsWidth - 28) * 0.45), Math.max(50, Math.ceil(testButtonLabel.implicitWidth) + 20))
                     Layout.preferredHeight: 24
                     radius: 7
                     opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
@@ -639,7 +641,14 @@ PlasmaCore.PopupPlasmaWindow {
                     border.color: Qt.rgba(1, 1, 1, 0.1)
 
                     Text {
-                        anchors.centerIn: parent
+                        id: testButtonLabel
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
                         color: root.primaryTextColor(0.82)
                         font.family: root.uiFont
                         font.pixelSize: 11

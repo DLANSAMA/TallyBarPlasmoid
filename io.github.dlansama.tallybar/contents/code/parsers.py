@@ -242,17 +242,23 @@ def usage_pace_detail(percent: float, reset_iso: str, window_minutes: int) -> di
     delta = actual - expected
     abs_delta = abs(delta)
 
+    delta_pct = int(round(abs_delta))
     if abs_delta <= 2:
+        pace_state = "on-pace"
         left = "On pace"
         pace_percent = None
     elif delta >= 0:
-        left = f"{int(round(abs_delta))}% in deficit"
+        pace_state = "deficit"
+        left = f"{delta_pct}% in deficit"
         pace_percent = expected
     else:
-        left = f"{int(round(abs_delta))}% in reserve"
+        pace_state = "reserve"
+        left = f"{delta_pct}% in reserve"
         pace_percent = expected
 
     right = ""
+    runout_kind = ""
+    runout_seconds: int | None = None
     if elapsed < duration_seconds * MIN_PROJECTION_ELAPSED_FRACTION:
         pass  # too little of the window has passed for a stable run-out estimate
     elif elapsed > 0 and actual > 0:
@@ -260,22 +266,32 @@ def usage_pace_detail(percent: float, reset_iso: str, window_minutes: int) -> di
         if rate > 0:
             seconds_until_empty = max(0.0, 100.0 - actual) / rate
             if seconds_until_empty >= time_until_reset:
+                runout_kind = "lasts"
                 right = "Lasts to reset"
             else:
+                runout_kind = "runs-out"
+                runout_seconds = max(0, int(seconds_until_empty))
                 right = f"Runs out in {short_duration(seconds_until_empty)}"
     elif elapsed > 0 and actual == 0:
+        runout_kind = "lasts"
         right = "Lasts to reset"
 
     detail: dict[str, Any] = {
         "resetAt": reset_iso,
         "windowMinutes": window_minutes,
         "detailLeftText": left,
+        "paceState": pace_state,
+        "paceDeltaPercent": delta_pct,
         "paceOnTop": actual <= expected,
     }
     if right:
         detail["detailRightText"] = right
+        detail["runoutKind"] = runout_kind
+        if runout_seconds is not None:
+            detail["runoutSeconds"] = runout_seconds
         if elapsed >= FORECAST_MIN_ELAPSED_SECONDS and actual >= FORECAST_MIN_PERCENT:
             detail["forecastText"] = right
+            detail["forecastReady"] = True
     if pace_percent is not None:
         detail["pacePercent"] = max(0.0, min(100.0, pace_percent))
     return detail
