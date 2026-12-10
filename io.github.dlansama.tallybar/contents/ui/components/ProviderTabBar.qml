@@ -32,22 +32,29 @@ Item {
                 property var tabProvider: root.telemetry && root.telemetry.providers ? root.telemetry.providers[providerKey] : ({
                 })
                 property real sessionPct: root.providerSessionPercent(providerKey)
+                readonly property real sessionBarPct: (root && root.showRemainingUsage && root.showRemainingUsage())
+                    ? ((root.providerHasUsageLimit && root.providerHasUsageLimit(providerKey)) ? Math.max(0, 100 - sessionPct) : 0)
+                    : sessionPct
                 readonly property real tabContentWidth: Math.max(root.switcherTabWidth(providerKey), 54)
+                readonly property bool hasStatusTip: root.tabStatusBad(providerTab.providerKey) || root.providerMuted(providerTab.providerKey)
+                readonly property string statusTipText: root.providerMuted(providerTab.providerKey)
+                    ? i18n("Muted — alerts off")
+                    : root.tabStatusMessage(providerTab.providerKey)
 
                 width: root.switcherTabWidth(providerKey)
                 height: parent.height
 
                 // A provider whose live status is bad (api-error / timeout /
                 // unauthorized / wallet-locked) while it may still show cached data —
-                // surface the otherwise-invisible message on hover, plus the glyph below.
+                // surface the otherwise-invisible message on hover or focus, plus the glyph below.
                 PlainToolTip {
+                    id: tabTip
                     parent: providerTab
                     delay: 350
-                    text: root.providerMuted(providerTab.providerKey)
-                        ? i18n("Muted — alerts off")
-                        : root.tabStatusMessage(providerTab.providerKey)
-                    visible: tabMouse.containsMouse
-                        && (root.tabStatusBad(providerTab.providerKey) || root.providerMuted(providerTab.providerKey))
+                    text: providerTab.statusTipText
+                    enabledCondition: providerTab.hasStatusTip
+                    triggerHovered: tabMouse.containsMouse
+                    triggerFocused: tabMouse.activeFocus
                 }
 
                 Rectangle {
@@ -82,7 +89,7 @@ Item {
                             anchors.left: parent.left
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
-                            width: providerTab.sessionPct > 0 ? Math.max(parent.height, parent.width * providerTab.sessionPct / 100) : 0
+                            width: providerTab.sessionBarPct > 0 ? Math.max(parent.height, parent.width * providerTab.sessionBarPct / 100) : 0
                             radius: parent.radius
                             color: root.tabUsageColor(providerTab.providerKey, providerTab.sessionPct, providerTab.selected)
                             opacity: providerTab.selected ? 1.0 : 0.8
@@ -162,36 +169,27 @@ Item {
                     color: root.mutedTextColor(0.7)
                 }
 
-                MouseArea {
+                AccessibleTabButton {
                     id: tabMouse
-                    Accessible.role: Accessible.Button
-                    Accessible.name: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
-                    Accessible.description: i18n("Switch to the %1 provider tab", root.tabLabel(providerTab.providerKey))
 
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    activeFocusOnTab: true
-                    onClicked: (mouse) => {
+                    anchors.fill: tabSurface
+                    ringRadius: tabSurface.radius
+                    selected: providerTab.selected
+                    accessibleName: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
+                    accessibleDescription: providerTab.hasStatusTip && providerTab.statusTipText.length > 0
+                        ? i18n("Switch to the %1 provider tab. %2", root.tabLabel(providerTab.providerKey), providerTab.statusTipText)
+                        : i18n("Switch to the %1 provider tab", root.tabLabel(providerTab.providerKey))
+                    Accessible.description: tabMouse.accessibleDescription
+                    onActivated: {
                         root.costDrawerOpen = false;
                         root.providerRequested(providerTab.providerKey);
                     }
                     Keys.onPressed: (event) => {
-                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                        if (event.key === Qt.Key_Escape && (tabTip.visible || tabTip.shouldShow)) {
                             event.accepted = true;
-                            root.costDrawerOpen = false;
-                            root.providerRequested(providerTab.providerKey);
+                            tabTip.dismiss();
                         }
                     }
-                }
-
-                Rectangle {
-                    anchors.fill: tabSurface
-                    radius: tabSurface.radius
-                    color: "transparent"
-                    border.width: 2
-                    border.color: root.accentColor()
-                    visible: tabMouse.activeFocus
                 }
             }
         }

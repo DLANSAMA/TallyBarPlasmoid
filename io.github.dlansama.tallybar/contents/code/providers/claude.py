@@ -15,7 +15,7 @@ from accounting import (
 from cookies import BrowserCookie, cookiejar_for_domains, has_session_cookies
 from http.cookiejar import CookieJar
 
-from http_helpers import RETRY_AFTER_KEY, http_json_async, scrub_credentials
+from http_helpers import RETRY_AFTER_KEY, http_json_async
 from parsers import (
     fresh_credit_balance,
     add_pace_detail,
@@ -91,12 +91,12 @@ def _usage_summary_skip_since(prev: Any) -> str | None:
     if not isinstance(since, str) or not since:
         return None
     try:
-        ts = dt.datetime.fromisoformat(since.replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(since)
     except ValueError:
         return None
     if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=dt.timezone.utc)
-    age = (dt.datetime.now(dt.timezone.utc) - ts).total_seconds()
+        ts = ts.replace(tzinfo=dt.UTC)
+    age = (dt.datetime.now(dt.UTC) - ts).total_seconds()
     return since if 0 <= age < USAGE_SUMMARY_RETRY_SECONDS else None
 
 
@@ -115,12 +115,12 @@ def _rate_limited_until(prev: Any, key: str = "rateLimitedUntil") -> dt.datetime
     if not isinstance(until, str) or not until:
         return None
     try:
-        ts = dt.datetime.fromisoformat(until.replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(until)
     except ValueError:
         return None
     if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=dt.timezone.utc)
-    now = dt.datetime.now(dt.timezone.utc)
+        ts = ts.replace(tzinfo=dt.UTC)
+    now = dt.datetime.now(dt.UTC)
     if ts <= now or (ts - now).total_seconds() > RATE_LIMIT_BACKOFF_RANGE[1]:
         return None
     return ts
@@ -131,7 +131,7 @@ def _backoff_until(data: Any) -> dt.datetime:
     if not isinstance(wait, (int, float)):
         wait = RATE_LIMIT_BACKOFF_SECONDS
     lo, hi = RATE_LIMIT_BACKOFF_RANGE
-    return dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=min(hi, max(lo, float(wait))))
+    return dt.datetime.now(dt.UTC) + dt.timedelta(seconds=min(hi, max(lo, float(wait))))
 
 
 def _rate_limited_message(until: dt.datetime, host: str = "claude.ai") -> str:
@@ -180,10 +180,10 @@ def _parse_iso_utc(value: Any) -> dt.datetime | None:
     if not isinstance(value, str) or not value:
         return None
     try:
-        ts = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(value)
     except ValueError:
         return None
-    return ts if ts.tzinfo is not None else ts.replace(tzinfo=dt.timezone.utc)
+    return ts if ts.tzinfo is not None else ts.replace(tzinfo=dt.UTC)
 
 
 def claude_statusline_limits(capture: Any, now: dt.datetime | None = None) -> list[dict[str, Any]]:
@@ -197,7 +197,7 @@ def claude_statusline_limits(capture: Any, now: dt.datetime | None = None) -> li
     windows = capture.get("rateLimits")
     if not isinstance(windows, dict):
         return []
-    current = now or dt.datetime.now(dt.timezone.utc)
+    current = now or dt.datetime.now(dt.UTC)
     rows: list[dict[str, Any]] = []
     for key, label, window_minutes in _STATUSLINE_WINDOWS:
         w = windows.get(key)
@@ -235,7 +235,7 @@ def apply_claude_statusline_fallback(provider: dict[str, Any], capture: Any,
         return provider
     if provider.get("limits") and not provider.get("stale"):
         return provider
-    current = now or dt.datetime.now(dt.timezone.utc)
+    current = now or dt.datetime.now(dt.UTC)
     captured = _parse_iso_utc((capture or {}).get("capturedAt") if isinstance(capture, dict) else None)
     if captured is None:
         return provider
@@ -329,7 +329,7 @@ async def run_claude_oauth(timeout: float, prev: dict[str, Any] | None = None) -
         result.update(status="api-error", message=_rate_limited_message(limited_until, "Claude usage API"),
                       **{OAUTH_RATE_LIMIT_KEY: prev[OAUTH_RATE_LIMIT_KEY]})  # type: ignore[index]
         return result
-    token = _access_token(oauth, dt.datetime.now(dt.timezone.utc))
+    token = _access_token(oauth, dt.datetime.now(dt.UTC))
     if token is None:
         result.update(status="unauthorized", message=_OAUTH_RENEW_MESSAGE)
         return result
@@ -354,7 +354,7 @@ async def run_claude_oauth(timeout: float, prev: dict[str, Any] | None = None) -
         result.update(status="api-error", message=_rate_limited_message(until, "Claude usage API"),
                       **{OAUTH_RATE_LIMIT_KEY: until.isoformat(timespec="seconds")})
     elif status < 200 or status >= 300:
-        result.update(status="api-error", message=f"Claude usage API returned HTTP {status}")
+        result.update(status="api-error", message="Claude usage service is temporarily unavailable")
     else:
         limits = parse_claude_usage(data, tier not in CLAUDE_PLANS_WITHOUT_SESSION)
         if limits:
@@ -390,7 +390,7 @@ def apply_claude_oauth_fallback(provider: dict[str, Any], oauth: dict[str, Any])
                 result[key] = provider[key]
         return result
     if oauth.get("status") == "unauthorized" and provider.get("status") == "missing-cookies":
-        return {**provider, "status": "unauthorized", "message": oauth["message"]}
+        return {**provider, "status": "unauthorized", "message": oauth["message"], "signInHint": "terminal"}
     if oauth.get(OAUTH_RATE_LIMIT_KEY):
         return {**provider, OAUTH_RATE_LIMIT_KEY: oauth[OAUTH_RATE_LIMIT_KEY]}
     return provider
@@ -451,13 +451,13 @@ async def run_claude_api(cookies: list[BrowserCookie], timeout: float,
         status, data = await http_json_async(CLAUDE_ORGANIZATIONS_URL, jar, timeout)
     except Exception as exc:
         if _is_timeout(exc):
-            result.update(status="timeout", message="Claude API request timed out")
+            result.update(status="timeout", message="Claude request timed out")
         else:
-            result.update(status="api-error", message=scrub_credentials(str(exc))[:160])
+            result.update(status="api-error", message="Couldn't reach Claude")
         return result
     if status == 401 or status == 403:
         # Surface a sign-in URL so the UI's error state is clickable.
-        result.update(status="unauthorized", message=f"API rejected session cookies ({status})",
+        result.update(status="unauthorized", message="Claude session expired — sign in to claude.ai in your browser",
                       actionUrl="https://claude.ai")
         return result
     if status == 429:
@@ -466,7 +466,7 @@ async def run_claude_api(cookies: list[BrowserCookie], timeout: float,
                       rateLimitedUntil=until.isoformat(timespec="seconds"))
         return result
     if status < 200 or status >= 300:
-        result.update(status="api-error", message=f"API returned HTTP {status}")
+        result.update(status="api-error", message="Claude usage service is temporarily unavailable")
         return result
 
     tier = parse_claude_tier(data) or disk_tier
@@ -563,21 +563,21 @@ async def run_claude_api(cookies: list[BrowserCookie], timeout: float,
     if not limits and usage_failure is not None:
         code, body = usage_failure
         if code == _FAILED_TIMEOUT:
-            result.update(status="timeout", message="Claude API request timed out")
+            result.update(status="timeout", message="Claude request timed out")
         elif code == 429:
             until = _backoff_until(body)
             result.update(status="api-error", message=_rate_limited_message(until),
                           rateLimitedUntil=until.isoformat(timespec="seconds"))
         elif code in (401, 403):
-            result.update(status="unauthorized", message=f"API rejected session cookies ({code})",
+            result.update(status="unauthorized", message="Claude session expired — sign in to claude.ai in your browser",
                           actionUrl="https://claude.ai")
         else:
             result.update(status="api-error",
-                          message="Claude usage request failed" if code == _FAILED else f"API returned HTTP {code}")
+                          message="Couldn't reach Claude" if code == _FAILED else "Claude usage service is temporarily unavailable")
         return result
     result.update(
         status="ok" if limits else "api-empty",
-        message="Usage API returned data" if limits else "API returned no recognizable limits",
+        message="Usage API returned data" if limits else "Claude didn't return any usage limits",
         limits=limits,
     )
     return result

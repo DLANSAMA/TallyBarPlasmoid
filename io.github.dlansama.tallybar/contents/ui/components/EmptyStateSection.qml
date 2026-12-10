@@ -165,4 +165,59 @@ ColumnLayout {
             visible: signInMouse.activeFocus
         }
     }
+
+    // Retry button for recoverable errors where neither unlock nor browser sign-in applies.
+    Rectangle {
+        id: retryButton
+        Layout.alignment: Qt.AlignHCenter
+        Layout.preferredHeight: 32
+        Layout.preferredWidth: retryLabel.implicitWidth + 32
+        Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
+        visible: root.emptyStateShowsRetry()
+        radius: 8
+        color: retryMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
+        border.width: 1
+        border.color: Qt.rgba(1, 1, 1, 0.16)
+
+        Behavior on color {
+            ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
+        }
+
+        Text {
+            id: retryLabel
+            anchors.centerIn: parent
+            text: i18n("Retry")
+            color: root.primaryTextColor(0.92)
+            font.family: root.uiFont
+            font.pixelSize: 12
+            font.weight: Font.DemiBold
+        }
+
+        MouseArea {
+            id: retryMouse
+            Accessible.role: Accessible.Button
+            Accessible.name: i18n("Retry")
+            Accessible.description: i18n("Refresh usage data now")
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            hoverEnabled: true
+            activeFocusOnTab: true
+            onClicked: root.refreshRequested()
+            Keys.onPressed: (event) => {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                    event.accepted = true;
+                    root.refreshRequested();
+                }
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: retryButton.radius
+            color: "transparent"
+            border.width: 2
+            border.color: root.accentColor()
+            visible: retryMouse.activeFocus
+        }
+    }
 }

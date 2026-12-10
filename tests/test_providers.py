@@ -67,7 +67,7 @@ async def test_openai_cookie_api_unauthorized():
     with patch("providers.codex.http_json_async", return_value=(401, {})):
         res = await providers.codex.run_openai_cookie_api([_cookie("chatgpt.com")], timeout=1.0)
     assert res["status"] == "unauthorized"
-    assert "401" in res["message"]
+    assert "401" not in res["message"] and "chatgpt.com" in res["message"]
 
 
 @pytest.mark.asyncio
@@ -75,7 +75,7 @@ async def test_openai_cookie_api_server_error():
     with patch("providers.codex.http_json_async", return_value=(500, {})):
         res = await providers.codex.run_openai_cookie_api([_cookie("chatgpt.com")], timeout=1.0)
     assert res["status"] == "api-error"
-    assert "500" in res["message"]
+    assert "500" not in res["message"] and "HTTP" not in res["message"]
 
 
 
@@ -244,7 +244,7 @@ async def test_codex_rpc_error_shape_maps_to_api_error():
         res = await providers.codex.run_codex_rpc(timeout=2.0)
 
     assert res["status"] == "api-error"
-    assert "internal server error" in res["message"]
+    assert "internal server error" not in res["message"] and "app-server" not in res["message"]
     assert res["limits"] == []
     assert child.terminated is True
 
@@ -318,7 +318,7 @@ async def test_claude_api_unauthorized():
     with patch("providers.claude.http_json_async", return_value=(403, {})):
         res = await providers.claude.run_claude_api([_cookie("claude.ai")], timeout=1.0)
     assert res["status"] == "unauthorized"
-    assert "403" in res["message"]
+    assert "403" not in res["message"] and "claude.ai" in res["message"]
 
 
 def test_claude_tier_from_credentials_valid(tmp_path, monkeypatch):
@@ -609,7 +609,7 @@ def test_gemini_web_unauthorized():
          patch("providers.gemini.http_text", return_value=(401, "")):
         res = providers.gemini.run_gemini_web([_cookie("gemini.google.com")], timeout=1.0)
     assert res["status"] == "unauthorized"
-    assert "401" in res["message"]
+    assert "401" not in res["message"] and "gemini.google.com" in res["message"]
 
 
 def test_gemini_web_missing_rpc_tokens():
@@ -618,7 +618,7 @@ def test_gemini_web_missing_rpc_tokens():
          patch("providers.gemini.http_text", return_value=(200, "<html>no tokens here</html>")):
         res = providers.gemini.run_gemini_web([_cookie("gemini.google.com")], timeout=1.0)
     assert res["status"] == "api-empty"
-    assert "RPC tokens" in res["message"]
+    assert "RPC" not in res["message"] and "Gemini" in res["message"]
 
 
 # The logged-OUT shell of the WIZ app (observed live 2026-07-02): the page still embeds
@@ -1097,6 +1097,8 @@ def test_antigravity_token_expiry_seconds_variants():
     assert abs(providers.antigravity.antigravity_token_expiry_seconds({"expiry_date": ms}) - now) < 1
     iso = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).isoformat().replace("+00:00", "Z")
     assert abs(providers.antigravity.antigravity_token_expiry_seconds({"expiryDate": iso}) - now) < 2
+    iso_ns = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "123Z"
+    assert abs(providers.antigravity.antigravity_token_expiry_seconds({"expiryDate": iso_ns}) - now) < 2
     assert providers.antigravity.antigravity_token_expiry_seconds({}) is None
     assert providers.antigravity.antigravity_token_expiry_seconds({"expiry": "not-a-date"}) is None
 
@@ -2256,7 +2258,7 @@ def test_grok_bot_http_error_never_echoes_the_body(tmp_path):
                        "message": f"bad Authorization: Bearer {_GB_TOKEN} checksum {_GB_MACHINE_ID}"})
     res, _ = _gb_run(tmp_path, _GbHttp({grok_bot.GROK_BOT_USAGE_URL: (403, body)}))
     assert res["status"] == "api-error"
-    assert "HTTP 403" in res["message"] and "permission_denied" in res["message"]
+    assert "HTTP" not in res["message"] and "403" not in res["message"] and "permission_denied" not in res["message"]
     assert _GB_TOKEN not in res["message"]
     _gb_assert_no_secrets(res)
 
@@ -2270,15 +2272,23 @@ def test_grok_bot_401_is_unauthorized(tmp_path):
 
 def test_grok_bot_415_is_api_error(tmp_path):
     res, _ = _gb_run(tmp_path, _GbHttp({grok_bot.GROK_BOT_USAGE_URL: (415, "")}))
-    assert res["status"] == "api-error" and "415" in res["message"]
+    assert res["status"] == "api-error" and "415" not in res["message"] and "HTTP" not in res["message"]
 
 
 def test_grok_bot_timeout_and_network_errors(tmp_path):
     res, _ = _gb_run(tmp_path, _GbHttp(exc=urllib.error.URLError(TimeoutError("timed out"))))
     assert res["status"] == "timeout"
     res, _ = _gb_run(tmp_path, _GbHttp(exc=ValueError(f"Bearer {_GB_TOKEN}")))
-    assert res["status"] == "api-error" and "ValueError" in res["message"]
+    assert res["status"] == "api-error" and "ValueError" not in res["message"]
     _gb_assert_no_secrets(res)
+
+
+def test_antigravity_no_port_omits_lsof_jargon():
+    with patch("providers.antigravity.find_antigravity_process", return_value=(1234, "tok", "https")), \
+         patch("providers.antigravity.antigravity_ports", return_value=([], "failed")):
+        res = providers.antigravity.run_antigravity_local(timeout=1.0)
+    assert res["status"] == "no-port"
+    assert "lsof" not in res["message"].lower() and "retry" in res["message"].lower()
 
 
 def test_grok_bot_no_store_is_not_running(tmp_path):

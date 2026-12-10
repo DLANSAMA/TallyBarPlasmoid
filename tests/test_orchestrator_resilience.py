@@ -170,8 +170,13 @@ def test_weekly_label_with_capital_t_stays_armed(tmp_path, monkeypatch):
     state = _fired(tmp_path, monkeypatch, ["weekly80|claude|Weekly Tokens"])
     providers = {"claude": {"label": "Claude", "status": "ok",
                             "limits": [{"label": "Weekly Tokens", "percent": 78}]}}
-    backend.compute_notifications(providers, {"notificationThresholds": [95]})
-    assert "weekly80|claude|Weekly Tokens" in json.loads(state.read_text())["fired"]
+    cfg = {"notificationThresholds": [80, 95]}
+    assert backend.compute_notifications(providers, cfg) == []
+    fired = set(json.loads(state.read_text())["fired"])
+    assert fired == {"claude|Weekly Tokens|80"}
+    # Climbing back over 80% stays silent because the migrated key remained armed.
+    providers["claude"]["limits"][0]["percent"] = 85
+    assert backend.compute_notifications(providers, cfg) == []
 
 
 def test_hidden_provider_is_silent(tmp_path, monkeypatch):
