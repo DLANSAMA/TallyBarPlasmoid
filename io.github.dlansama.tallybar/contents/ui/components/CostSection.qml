@@ -93,11 +93,11 @@ Item {
 
         anchors.left: parent.left
         anchors.top: parent.top
-        anchors.topMargin: 18
+        anchors.topMargin: root.scaledPx(18)
         color: root.primaryTextColor()
         elide: Text.ElideRight
         font.family: root.uiFont
-        font.pixelSize: 13
+        font.pixelSize: root.scaledPx(13)
         font.weight: Font.DemiBold
         textFormat: Text.PlainText
         text: root.costTitleText(costSection.cost)
@@ -116,7 +116,7 @@ Item {
         color: root.mutedTextColor(0.55)
         elide: Text.ElideRight
         font.family: root.uiFont
-        font.pixelSize: 11
+        font.pixelSize: root.scaledPx(11)
         font.weight: Font.Normal
         textFormat: Text.PlainText
         text: root.selectedProvider === "grok" ? i18n("Grok Build only") : ""
@@ -131,7 +131,7 @@ Item {
         anchors.verticalCenter: costTitle.verticalCenter
         color: costMouse.containsMouse ? root.primaryTextColor() : root.mutedTextColor(0.58)
         font.family: root.uiFont
-        font.pixelSize: 24
+        font.pixelSize: root.scaledPx(24)
         textFormat: Text.PlainText
         text: root.costDrawerOpen ? "‹" : "›"
 
@@ -210,11 +210,11 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: 8
         anchors.top: costTitle.bottom
-        anchors.topMargin: 6
+        anchors.topMargin: root.scaledPx(6)
         color: root.primaryTextColor(0.92)
         elide: Text.ElideRight
         font.family: root.uiFont
-        font.pixelSize: 11
+        font.pixelSize: root.scaledPx(11)
         textFormat: Text.PlainText
         text: costSection.hasRealCost ? root.todayCostText(costSection.cost) : i18n("Local estimate unavailable")
     }
@@ -224,12 +224,12 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.rightMargin: 8
-        anchors.top: costTitle.bottom
-        anchors.topMargin: 27
+        anchors.top: todayText.bottom
+        anchors.topMargin: root.scaledPx(6)
         color: root.primaryTextColor(0.86)
         elide: Text.ElideRight
         font.family: root.uiFont
-        font.pixelSize: 11
+        font.pixelSize: root.scaledPx(11)
         textFormat: Text.PlainText
         text: costSection.hasRealCost ? root.weekCostText(costSection.cost) : ""
         visible: text.length > 0
@@ -240,12 +240,12 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.rightMargin: 8
-        anchors.top: costTitle.bottom
-        anchors.topMargin: weekText.visible ? 48 : 27
+        anchors.top: weekText.visible ? weekText.bottom : todayText.bottom
+        anchors.topMargin: root.scaledPx(6)
         color: root.primaryTextColor(0.8)
         elide: Text.ElideRight
         font.family: root.uiFont
-        font.pixelSize: 11
+        font.pixelSize: root.scaledPx(11)
         textFormat: Text.PlainText
         text: costSection.hasRealCost ? root.monthCostText(costSection.cost) : i18n("No local token cost summary found")
         visible: text.length > 0
@@ -256,12 +256,12 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.rightMargin: 8
-        anchors.top: costTitle.bottom
-        anchors.topMargin: weekText.visible ? 69 : 48
+        anchors.top: monthText.visible ? monthText.bottom : (weekText.visible ? weekText.bottom : todayText.bottom)
+        anchors.topMargin: root.scaledPx(6)
         color: root.mutedTextColor(0.64)
         elide: Text.ElideRight
         font.family: root.uiFont
-        font.pixelSize: 11
+        font.pixelSize: root.scaledPx(11)
         textFormat: Text.PlainText
         text: costSection.breakdownLine
         visible: costSection.hasBreakdown
@@ -273,12 +273,12 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.rightMargin: 8
-        anchors.top: costTitle.bottom
-        anchors.topMargin: (costSection.hasBreakdown ? 89 : 69) - (weekText.visible ? 0 : 21)
+        anchors.top: breakdownText.visible ? breakdownText.bottom : (monthText.visible ? monthText.bottom : (weekText.visible ? weekText.bottom : todayText.bottom))
+        anchors.topMargin: root.scaledPx(5)
         color: root.mutedTextColor(0.55)
         elide: Text.ElideRight
         font.family: root.uiFont
-        font.pixelSize: 10
+        font.pixelSize: root.scaledPx(10)
         textFormat: Text.PlainText
         text: root.unpricedModelsText()
         visible: text.length > 0

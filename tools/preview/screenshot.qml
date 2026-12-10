@@ -430,8 +430,10 @@ Window {
                 // Size the surface to the widget's own implicit geometry so the PNG
                 // carries the real proportions instead of an arbitrary crop.
                 // The panel sizes the text-mode icon to its value; do the same here.
-                if (shot.compact && item.textMode)
+                if (shot.compact && item.textMode) {
                     shot.width = item.Layout.preferredWidth + 12;
+                    shot.height = Math.max(40, item.Layout.preferredHeight + 12);
+                }
                 if (!shot.compact && item.implicitWidth > 0) {
                     shot.width = item.implicitWidth;
                     shot.height = item.implicitHeight;

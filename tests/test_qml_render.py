@@ -164,9 +164,11 @@ def test_extracted_components_do_not_size_themselves_from_parent():
 
 
 def test_render_env_is_pinned():
-    """The render must not depend on the day or the developer's desktop icon theme."""
+    """The render must not depend on the day or the developer's desktop icon theme/font size."""
     kdeglobals = REPO / "tools" / "preview" / "xdg-config" / "kdeglobals"
-    assert "Theme=breeze-dark" in kdeglobals.read_text()
+    kdeglobals_text = kdeglobals.read_text(encoding="utf-8")
+    assert "Theme=breeze-dark" in kdeglobals_text
+    assert "font=Noto Sans,10," in kdeglobals_text
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", SHOT_DAY)
     shot_qml = (REPO / "tools" / "preview" / "screenshot.qml").read_text()
     assert 'argValue("today"' in shot_qml
@@ -317,7 +319,7 @@ def test_cost_popout_tooltip_wrapping_copy_feedback_and_baseline_rule():
     assert "copiedTimer.restart()" in src
     # Chart baseline rule anchors to parent.bottom (not barBase.top) and month fillFraction stays 0.96.
     assert "anchors.bottom: barBase.top" not in src
-    assert 'anchors.bottomMargin: root.costGraphMode === "day" ? 19 : 21' in src
+    assert 'anchors.bottomMargin: root.scaledPx(root.costGraphMode === "day" ? 19 : 21)' in src
     assert "readonly property real fillFraction: 0.96" in src
 
 
@@ -349,9 +351,10 @@ def test_usage_limit_card_elision_priority():
 
 def test_cost_section_collapses_hidden_week_line_spacing():
     src = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
-    assert "anchors.topMargin: weekText.visible ? 48 : 27" in src
-    assert "anchors.topMargin: weekText.visible ? 69 : 48" in src
-    assert "anchors.topMargin: (costSection.hasBreakdown ? 89 : 69) - (weekText.visible ? 0 : 21)" in src
+    assert "anchors.top: todayText.bottom" in src
+    assert "anchors.top: weekText.visible ? weekText.bottom : todayText.bottom" in src
+    assert "anchors.top: monthText.visible ? monthText.bottom : (weekText.visible ? weekText.bottom : todayText.bottom)" in src
+    assert "anchors.top: breakdownText.visible ? breakdownText.bottom : (monthText.visible ? monthText.bottom : (weekText.visible ? weekText.bottom : todayText.bottom))" in src
 
 
 def test_overview_provider_row_uses_provider_accent_and_emits_provider_requested():
@@ -579,7 +582,7 @@ def test_month_calendar_labels_day_numbers_and_today_ring():
     cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
 
     # Single-sourced costMonthHeaderHeight mirrored in both drawerHeightFor() and chartArea.
-    assert re.search(r"readonly property int costMonthHeaderHeight\s*:\s*\d+", full)
+    assert re.search(r"readonly property int costMonthHeaderHeight\s*:\s*(?:root\.scaledPx\()?\d+\)?", full)
     drawer_fn = re.search(r"function drawerHeightFor\(\)\s*\{.*?\n    \}", full, re.S).group(0)
     assert 'root.costGraphMode === "month"' in drawer_fn and "root.costMonthHeaderHeight" in drawer_fn
     assert 'root.costGraphMode === "month" ? root.costMonthHeaderHeight : 0' in cost
@@ -629,7 +632,7 @@ def _object_block_for_id(src: str, item_id: str) -> str:
 
 
 def _layout_int(block: str, prop: str) -> int:
-    m = re.search(rf"\bLayout\.{re.escape(prop)}\s*:\s*(\d+)\b", block)
+    m = re.search(rf"\bLayout\.{re.escape(prop)}\s*:\s*(?:root\.scaledPx\()?(\d+)\)?\b", block)
     assert m, f"Layout.{prop} integer binding not found in block"
     return int(m.group(1))
 
@@ -698,7 +701,7 @@ def test_day_mode_hour_stepper_targets_and_height_mirror():
     assert 'chartArea.expandedKey = ""' in clear_tip.group(1)
 
     # FullRepresentation height mirror must include costHourControlHeight in Day mode.
-    prop = re.search(r"readonly\s+property\s+int\s+costHourControlHeight\s*:\s*(\d+)", full)
+    prop = re.search(r"readonly\s+property\s+int\s+costHourControlHeight\s*:\s*(?:root\.scaledPx\()?(\d+)\)?", full)
     assert prop and int(prop.group(1)) >= 24, "FullRepresentation must define costHourControlHeight >= 24"
     drawer_fn = re.search(r"function\s+drawerHeightFor\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
     assert drawer_fn, "drawerHeightFor() not found"
@@ -977,4 +980,133 @@ Window {{
     assert "linkFocus ring=true underline=true role=true" in err, err
     assert err.count("openExternalUrlSafe https://example.com/signin") == 2, err
     assert "noLink tab=false visible=false staticRole=true" in err, err
+
+
+def test_no_unscaled_font_pixel_size_literals_in_ui():
+    """WCAG 2.2 SC 1.4.4: every QML font size under contents/ui/ must scale with system font."""
+    offenders = []
+    pattern = re.compile(r"\b(?:font\.pixelSize|fontPixelSize|labelPixelSize)\s*:\s*\d+\b")
+    for path in sorted(UI.rglob("*.qml")):
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.split("//", 1)[0]
+            if pattern.search(stripped):
+                offenders.append(f"{path.relative_to(REPO)}:{lineno}: {line.strip()}")
+    assert not offenders, (
+        "Hardcoded pixel font sizes ignore Plasma system font scaling; wrap in scaledPx():\n"
+        + "\n".join(offenders)
+    )
+
+
+def test_format_text_scale_and_scaled_px():
+    """Unit-test Fmt.textScale() and Fmt.scaledPx() clamping, fallback, and 100% identity."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not installed")
+    fmt_js = (UI / "lib" / "format.js").read_text(encoding="utf-8")
+    # Strip QML-only `.pragma library` directive before evaluating in Node.
+    cleaned = "\n".join(line for line in fmt_js.splitlines() if not line.strip().startswith(".pragma"))
+    script = cleaned + """
+const assert = require("assert");
+// Baseline 10pt -> 1.0
+assert.strictEqual(textScale(10, 0), 1.0);
+// 15pt -> 1.5, 20pt -> 2.0
+assert.strictEqual(textScale(15, 0), 1.5);
+assert.strictEqual(textScale(20, 0), 2.0);
+// Clamped to [1.0, 2.0]
+assert.strictEqual(textScale(6, 0), 1.0);
+assert.strictEqual(textScale(25, 0), 2.0);
+// Pixel-size fallback when pointSize <= 0 (13.333px baseline -> 1.0, 26.666px -> 2.0)
+assert.strictEqual(textScale(0, 13.333333), 1.0);
+assert.ok(Math.abs(textScale(-1, 20.0) - 1.5) < 0.01);
+assert.strictEqual(textScale(0, 40), 2.0);
+// Invalid / missing values fall back safely to 1.0
+assert.strictEqual(textScale(NaN, NaN), 1.0);
+assert.strictEqual(textScale(undefined, undefined), 1.0);
+assert.strictEqual(textScale(0, 0), 1.0);
+// scaledPx preserves exact integers at 1.0 and scales proportionally up to 2.0
+assert.strictEqual(scaledPx(12, 1.0), 12);
+assert.strictEqual(scaledPx(11, 1.0), 11);
+assert.strictEqual(scaledPx(12, 1.5), 18);
+assert.strictEqual(scaledPx(11, 1.5), 17);
+assert.strictEqual(scaledPx(12, 2.0), 24);
+assert.strictEqual(scaledPx(10, 2.5), 20);
+assert.strictEqual(scaledPx(10, 0.5), 10);
+assert.strictEqual(scaledPx(0, 2.0), 0);
+console.log("OK");
+"""
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
+    assert proc.stdout.strip() == "OK"
+
+
+def test_system_font_scaling_static_invariants():
+    """Verify reactive textScale wiring, responsive chip wrapping, and CostPopout scroll fallback."""
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    field = (UI / "components" / "AccessibleTextField.qml").read_text(encoding="utf-8")
+
+    for name, src in (("FullRepresentation.qml", full), ("CompactRepresentation.qml", compact)):
+        assert "FontMetrics {" in src, f"{name} missing FontMetrics fallback"
+        assert "Qt.application.font.pointSize" in src, f"{name} must react to Qt.application.font.pointSize"
+        assert "readonly property real textScale:" in src, f"{name} missing textScale property"
+        assert "function scaledPx(" in src, f"{name} missing scaledPx() helper"
+
+    # SettingsPopout wraps multi-chip rows with Flow + chipWidth() and scales AccessibleTextField.
+    assert "function chipWidth(" in settings
+    assert "Flow {" in settings
+    assert "textScale: root.textScale" in settings
+
+    # CostPopout caps height to available screen height and wraps content in a Flickable.
+    assert "id: costScroller" in cost
+    assert "Screen.desktopAvailableHeight" in cost
+    assert "visible: costScroller.interactive" in cost
+
+    # AccessibleTextField scales typography, inner padding, and implicitHeight with textScale.
+    assert "property real textScale: 1.0" in field
+    assert "Fmt.scaledPx(" in field
+
+
+def test_offscreen_render_at_200_percent_font_scale(tmp_path):
+    """Render FullRepresentation, CompactRepresentation, CostPopout, and SettingsPopout at 20pt (200%)."""
+    qml6 = shutil.which("qml6")
+    if qml6 is None or os.environ.get("CI"):
+        pytest.skip("qml6/QtQuick not available; offscreen render test skipped")
+
+    xdg_200 = tmp_path / "xdg-config-200"
+    xdg_200.mkdir()
+    base_kdeglobals = (REPO / "tools" / "preview" / "xdg-config" / "kdeglobals").read_text(encoding="utf-8")
+    scaled_kdeglobals = re.sub(
+        r"^font=Noto Sans,10,",
+        "font=Noto Sans,20,",
+        base_kdeglobals,
+        flags=re.M,
+    )
+    assert "font=Noto Sans,20," in scaled_kdeglobals
+    (xdg_200 / "kdeglobals").write_text(scaled_kdeglobals, encoding="utf-8")
+
+    env = dict(os.environ, **SHOT_ENV)
+    env["XDG_CONFIG_HOME"] = str(xdg_200)
+
+    cases = [
+        ("widget-claude-200", ["provider=claude"]),
+        ("panel-cost-200", ["component=CompactRepresentation", "panelMode=cost"]),
+        ("cost-week-200", ["component=CostPopout", "graphMode=week"]),
+        ("settings-200", ["component=SettingsPopout"]),
+    ]
+    for name, extra_args in cases:
+        out = tmp_path / f"{name}.png"
+        proc = subprocess.run(
+            [qml6, "tools/preview/screenshot.qml", "--", f"today={SHOT_DAY}", *extra_args, f"out={out}"],
+            cwd=REPO,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if not out.is_file():
+            pytest.skip(f"offscreen render unavailable here: {proc.stderr[-200:]}")
+        assert "TypeError" not in proc.stderr and "ReferenceError" not in proc.stderr, proc.stderr[-600:]
+        assert out.stat().st_size > 0, f"{name}.png is empty"
+
 

@@ -214,6 +214,15 @@ Item {
     readonly property var availableFonts: Qt.fontFamilies()
     readonly property string uiFont: Fmt.pickFont(root.availableFonts,
         ["SF Pro Text", "SF Pro", "Inter", "Roboto", "Noto Sans"])
+    FontMetrics {
+        id: systemFontMetrics
+    }
+    readonly property real textScale: Fmt.textScale(
+        Qt.application.font.pointSize,
+        Qt.application.font.pixelSize > 0 ? Qt.application.font.pixelSize : systemFontMetrics.font.pixelSize)
+    function scaledPx(basePx) {
+        return Fmt.scaledPx(basePx, root.textScale);
+    }
 
     // Panel display mode (config.panelDisplayMode): "percent" keeps the two bars;
     // "reset"/"cost"/"pace" swap the bars for a compact text value of the selected
@@ -335,7 +344,7 @@ Item {
     Layout.preferredWidth: root.textMode ? (panelLabel.implicitWidth + 12) : (vertical ? 28 : 36)
     Layout.maximumWidth: root.textMode ? (panelLabel.implicitWidth + 16) : (vertical ? 32 : 38)
     Layout.minimumHeight: 0
-    Layout.preferredHeight: vertical ? 28 : 24
+    Layout.preferredHeight: root.textMode ? Math.max(24, Math.ceil(panelLabel.implicitHeight) + 4) : (vertical ? 28 : 24)
     Layout.maximumHeight: Infinity
     clip: true
 
@@ -365,7 +374,7 @@ Item {
         color: root.accentTextColor()
         // Dim (not recolour) on a bad status; bounded to [0.82, 1.0] for WCAG AA contrast.
         opacity: root.statusBad ? 0.82 : (root.warning ? (0.82 + (root.warningPulse - 0.62) / 0.38 * 0.18) : 1.0)
-        font.pixelSize: root.vertical ? 11 : 12
+        font.pixelSize: root.scaledPx(root.vertical ? 11 : 12)
         font.weight: Font.DemiBold
         font.family: root.uiFont
         horizontalAlignment: Text.AlignHCenter

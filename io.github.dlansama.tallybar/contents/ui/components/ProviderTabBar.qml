@@ -10,7 +10,7 @@ Item {
     Layout.fillWidth: true
     Layout.leftMargin: -5
     Layout.rightMargin: -5
-    Layout.preferredHeight: 58
+    Layout.preferredHeight: root.providerTabBarHeight
 
     Row {
         // Content-width (not full-width) so a capped inter-tab gap clusters few-tab
@@ -35,7 +35,7 @@ Item {
                 readonly property real sessionBarPct: (root && root.showRemainingUsage && root.showRemainingUsage())
                     ? ((root.providerHasUsageLimit && root.providerHasUsageLimit(providerKey)) ? Math.max(0, 100 - sessionPct) : 0)
                     : sessionPct
-                readonly property real tabContentWidth: Math.max(root.switcherTabWidth(providerKey), 54)
+                readonly property real tabContentWidth: Math.max(root.switcherTabWidth(providerKey), root.scaledPx(54))
                 readonly property bool hasStatusTip: root.tabStatusBad(providerTab.providerKey) || root.providerMuted(providerTab.providerKey)
                 readonly property string statusTipText: root.providerMuted(providerTab.providerKey)
                     ? i18n("Muted — alerts off")
@@ -117,8 +117,8 @@ Item {
 
                     anchors.horizontalCenter: tabSurface.horizontalCenter
                     anchors.top: tabSurface.top
-                    anchors.topMargin: 6
-                    width: root.logoPixelSize(providerTab.providerKey, 16)
+                    anchors.topMargin: root.scaledPx(6)
+                    width: root.logoPixelSize(providerTab.providerKey, root.scaledPx(16))
                     height: width
                     source: root.switcherIconSource(providerTab.providerKey, providerTab.selected)
                     // Recolor every provider glyph to the provider-name colour (white when

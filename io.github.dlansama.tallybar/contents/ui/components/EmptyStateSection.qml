@@ -5,6 +5,9 @@ ColumnLayout {
     id: emptyStateSection
 
     property var root
+    function sp(px) {
+        return (root && root.scaledPx) ? root.scaledPx(px) : px;
+    }
     // Height of the VIEWPORT (the host's metricsScroller), passed in by the host. NOT
     // `parent.height`: the parent is the scroller's content column, whose height derives from
     // its children, so that collapses to the 120 floor and the message + action button bunch
@@ -32,7 +35,7 @@ ColumnLayout {
         color: isLink ? root.accentTextColor() : root.mutedTextColor(0.68)
         elide: emptyStateSection.compact ? Text.ElideRight : Text.ElideNone
         font.family: root.uiFont
-        font.pixelSize: emptyStateSection.compact ? 12 : 13
+        font.pixelSize: emptyStateSection.sp(emptyStateSection.compact ? 12 : 13)
         maximumLineCount: emptyStateSection.compact ? 3 : 100
         font.underline: isLink && (emptyStateLinkArea.containsMouse || emptyStateLinkArea.activeFocus)
         horizontalAlignment: Text.AlignHCenter
@@ -66,7 +69,7 @@ ColumnLayout {
     Rectangle {
         id: unlockButton
         Layout.alignment: Qt.AlignHCenter
-        Layout.preferredHeight: 32
+        Layout.preferredHeight: emptyStateSection.sp(32)
         Layout.preferredWidth: unlockLabel.implicitWidth + 32
         Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsHide()) ? 0 : 8
         visible: root.emptyStateShowsUnlock()
@@ -87,7 +90,7 @@ ColumnLayout {
             text: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")
             color: root.primaryTextColor(0.92)
             font.family: root.uiFont
-            font.pixelSize: 12
+            font.pixelSize: emptyStateSection.sp(12)
             font.weight: Font.DemiBold
         }
 
@@ -118,7 +121,7 @@ ColumnLayout {
     Rectangle {
         id: signInButton
         Layout.alignment: Qt.AlignHCenter
-        Layout.preferredHeight: 32
+        Layout.preferredHeight: emptyStateSection.sp(32)
         Layout.preferredWidth: signInLabel.implicitWidth + 32
         Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsHide()) ? 0 : 8
         visible: root.emptyStateShowsSignIn()
@@ -138,7 +141,7 @@ ColumnLayout {
             text: i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider))
             color: root.primaryTextColor(0.92)
             font.family: root.uiFont
-            font.pixelSize: 12
+            font.pixelSize: emptyStateSection.sp(12)
             font.weight: Font.DemiBold
         }
 
@@ -161,7 +164,7 @@ ColumnLayout {
     Rectangle {
         id: retryButton
         Layout.alignment: Qt.AlignHCenter
-        Layout.preferredHeight: 32
+        Layout.preferredHeight: emptyStateSection.sp(32)
         Layout.preferredWidth: retryLabel.implicitWidth + 32
         Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsHide()) ? 0 : 8
         visible: root.emptyStateShowsRetry()
@@ -180,7 +183,7 @@ ColumnLayout {
             text: i18n("Retry")
             color: root.primaryTextColor(0.92)
             font.family: root.uiFont
-            font.pixelSize: 12
+            font.pixelSize: emptyStateSection.sp(12)
             font.weight: Font.DemiBold
         }
 
@@ -216,7 +219,7 @@ ColumnLayout {
     Rectangle {
         id: hideButton
         Layout.alignment: Qt.AlignHCenter
-        Layout.preferredHeight: 32
+        Layout.preferredHeight: emptyStateSection.sp(32)
         Layout.preferredWidth: hideLabel.implicitWidth + 32
         Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
         visible: root.emptyStateShowsHide()
@@ -236,7 +239,7 @@ ColumnLayout {
             text: i18n("Hide %1", root.tabLabel(root.selectedProvider))
             color: hideMouse.containsMouse ? root.primaryTextColor(0.92) : root.mutedTextColor(0.84)
             font.family: root.uiFont
-            font.pixelSize: 12
+            font.pixelSize: emptyStateSection.sp(12)
             font.weight: Font.Medium
         }
 

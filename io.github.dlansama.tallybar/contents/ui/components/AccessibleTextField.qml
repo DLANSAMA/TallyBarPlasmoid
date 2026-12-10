@@ -1,4 +1,5 @@
 import QtQuick
+import "../lib/format.js" as Fmt
 
 // Styled dark-palette text input with required screen-reader semantics and a
 // high-contrast 2px focus ring matching ActivateArea.
@@ -18,10 +19,15 @@ FocusScope {
     property color placeholderColor: Qt.rgba(1, 1, 1, 0.45)
     property color borderColor: "transparent"
     property string fontFamily: ""
-    property int fontPixelSize: 12
+    property real textScale: 1.0
+    property int fontPixelSize: Fmt.scaledPx(12, field.textScale)
+    property int horizontalPadding: Fmt.scaledPx(9, field.textScale)
+    property int prefixGap: Fmt.scaledPx(3, field.textScale)
     property int radius: 7
     property int ringRadius: radius
     property color ringColor: Qt.rgba(1, 1, 1, 0.9)
+
+    implicitHeight: Fmt.scaledPx(30, field.textScale)
 
     property int inputMethodHints: Qt.ImhNone
 
@@ -44,7 +50,7 @@ FocusScope {
             id: prefixLabel
             visible: field.prefixText.length > 0
             anchors.left: parent.left
-            anchors.leftMargin: visible ? 9 : 0
+            anchors.leftMargin: visible ? field.horizontalPadding : 0
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
             text: field.prefixText
@@ -71,9 +77,9 @@ FocusScope {
             focus: true
             activeFocusOnTab: true
             anchors.left: prefixLabel.visible ? prefixLabel.right : parent.left
-            anchors.leftMargin: prefixLabel.visible ? 3 : 9
+            anchors.leftMargin: prefixLabel.visible ? field.prefixGap : field.horizontalPadding
             anchors.right: parent.right
-            anchors.rightMargin: 9
+            anchors.rightMargin: field.horizontalPadding
             anchors.verticalCenter: parent.verticalCenter
             color: field.textColor
             font.family: field.fontFamily

@@ -8,19 +8,20 @@ Item {
     property var root
 
     Layout.fillWidth: true
-    Layout.preferredHeight: 50
+    Layout.preferredHeight: root.providerHeaderHeight
 
     Text {
+        id: headerTitle
         anchors.left: parent.left
         anchors.right: refreshProviderButton.left
         anchors.top: parent.top
         anchors.leftMargin: 0
         anchors.rightMargin: 8
-        anchors.topMargin: 3
+        anchors.topMargin: root.scaledPx(3)
         color: root.primaryTextColor()
         elide: Text.ElideRight
         font.family: root.displayFont
-        font.pixelSize: 13
+        font.pixelSize: root.scaledPx(13)
         font.weight: Font.DemiBold
         textFormat: Text.PlainText
         text: root.headerTitleText()
@@ -29,9 +30,9 @@ Item {
     Text {
         anchors.left: parent.left
         anchors.right: refreshProviderButton.left
-        anchors.top: parent.top
+        anchors.top: headerTitle.bottom
         anchors.rightMargin: 8
-        anchors.topMargin: 30
+        anchors.topMargin: root.scaledPx(9)
         // Amber (fixed palette) once the snapshot is
         // stale (> 2× refresh interval), so an old "Updated 18m ago" actually reads as old.
         // Also amber when THIS provider's entry is a carried-forward (per-provider stale)
@@ -39,7 +40,7 @@ Item {
         color: (root.stalenessLevel() > 0 || root.refreshPaused() || root.providerStale()) ? "#e0a23c" : root.mutedTextColor(0.66)
         elide: Text.ElideRight
         font.family: root.uiFont
-        font.pixelSize: 11
+        font.pixelSize: root.scaledPx(11)
         font.weight: Font.Normal
         textFormat: Text.PlainText
         text: root.providerSubtitleText()

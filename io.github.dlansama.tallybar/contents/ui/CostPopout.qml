@@ -67,6 +67,31 @@ PlasmaCore.PopupPlasmaWindow {
             costPopout.selectedTabFocusRequested();
     }
 
+    function inColumn(item) {
+        for (let it = item; it; it = it.parent) {
+            if (it === costColumn)
+                return true;
+        }
+        return false;
+    }
+
+    function reveal(item) {
+        const view = costScroller;
+        if (view.height <= 0 || !view.interactive)
+            return;
+        const top = item.mapToItem(view.contentItem, 0, 0).y;
+        if (top < view.contentY)
+            view.contentY = Math.max(0, top - 8);
+        else if (top + item.height > view.contentY + view.height)
+            view.contentY = Math.min(Math.max(0, view.contentHeight - view.height), top + item.height - view.height + 8);
+    }
+
+    onActiveFocusItemChanged: {
+        const item = costPopout.activeFocusItem;
+        if (item && costPopout.inColumn(item))
+            costPopout.reveal(item);
+    }
+
     mainItem: Item {
         id: tokenCard
 
@@ -76,7 +101,8 @@ PlasmaCore.PopupPlasmaWindow {
         readonly property var modelRows: costPopout.visible ? root.costModelBreakdown(4) : []
 
         implicitWidth: root.drawerWidth
-        implicitHeight: root.drawerHeight
+        implicitHeight: Math.min(root.drawerHeight,
+                                 (Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight : 1000) - 48)
         focus: true
 
         Keys.onEscapePressed: (event) => {
@@ -125,17 +151,32 @@ PlasmaCore.PopupPlasmaWindow {
             copiedTimer.restart();
         }
 
-        ColumnLayout {
+        Flickable {
+            id: costScroller
+
             anchors.fill: parent
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
-            anchors.topMargin: 12
-            anchors.bottomMargin: 12
+            contentWidth: width
+            contentHeight: Math.max(root.drawerHeight, costColumn.implicitHeight + 24)
+            interactive: contentHeight > height
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            HoverHandler {
+                id: costHover
+            }
+
+        ColumnLayout {
+            id: costColumn
+
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 12
             spacing: 10
 
             RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 34
+                Layout.preferredHeight: root.scaledPx(34)
                 spacing: 8
 
                 ColumnLayout {
@@ -147,7 +188,7 @@ PlasmaCore.PopupPlasmaWindow {
 	                            color: root.primaryTextColor()
 	                            elide: Text.ElideRight
 	                            font.family: root.displayFont
-	                            font.pixelSize: 13
+	                            font.pixelSize: root.scaledPx(13)
 	                            font.weight: Font.DemiBold
 	                            text: i18n("Token usage")
 	                        }
@@ -157,7 +198,7 @@ PlasmaCore.PopupPlasmaWindow {
                         color: root.mutedTextColor(0.64)
 	                            elide: Text.ElideRight
 	                            font.family: root.uiFont
-	                            font.pixelSize: 11
+	                            font.pixelSize: root.scaledPx(11)
 	                            textFormat: Text.PlainText
 	                            text: root.costGraphSubtitle()
 	                        }
@@ -165,11 +206,11 @@ PlasmaCore.PopupPlasmaWindow {
                 }
 
                 Text {
-                    Layout.preferredWidth: 24
-                    Layout.preferredHeight: 24
+                    Layout.preferredWidth: root.scaledPx(24)
+                    Layout.preferredHeight: root.scaledPx(24)
                     color: closeCostDrawerMouse.containsMouse ? root.primaryTextColor() : root.mutedTextColor(0.7)
                     font.family: root.uiFont
-                    font.pixelSize: 21
+                    font.pixelSize: root.scaledPx(21)
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                     text: "×"
@@ -193,7 +234,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                 Item {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 26
+                    Layout.preferredHeight: root.scaledPx(26)
 
                     RowLayout {
                         anchors.horizontalCenter: parent.horizontalCenter
@@ -235,8 +276,8 @@ PlasmaCore.PopupPlasmaWindow {
                                 }
 
                                 Layout.fillHeight: true
-                                Layout.minimumWidth: Math.min(96, Math.max(56, Math.ceil(graphModeLabel.implicitWidth) + 16))
-                                Layout.preferredWidth: Math.max(84, Math.ceil(graphModeLabel.implicitWidth) + 16)
+                                Layout.minimumWidth: Math.min(root.scaledPx(96), Math.max(root.scaledPx(56), Math.ceil(graphModeLabel.implicitWidth) + 16))
+                                Layout.preferredWidth: Math.max(root.scaledPx(84), Math.ceil(graphModeLabel.implicitWidth) + 16)
                                 radius: 7
                                 color: selected ? Qt.rgba(1, 1, 1, 0.18) : (graphModeMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.1) : Qt.rgba(1, 1, 1, 0.04))
                                 border.width: selected ? 1 : 0
@@ -249,7 +290,7 @@ PlasmaCore.PopupPlasmaWindow {
                                     color: parent.selected ? root.primaryTextColor(0.96) : root.mutedTextColor(0.72)
                                     elide: Text.ElideRight
                                     font.family: root.uiFont
-                                    font.pixelSize: 11
+                                    font.pixelSize: root.scaledPx(11)
                                     font.weight: parent.selected ? Font.DemiBold : Font.Medium
                                     horizontalAlignment: Text.AlignHCenter
                                     textFormat: Text.PlainText
@@ -285,7 +326,7 @@ PlasmaCore.PopupPlasmaWindow {
                 Item {
                     id: chartArea
 
-                    readonly property int chartHeight: 150 + (root.costGraphMode === "month" ? root.costMonthHeaderHeight : 0)
+                    readonly property int chartHeight: root.scaledPx(150) + (root.costGraphMode === "month" ? root.costMonthHeaderHeight : 0)
 
                     Layout.fillWidth: true
                     Layout.fillHeight: false
@@ -441,7 +482,7 @@ PlasmaCore.PopupPlasmaWindow {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
-                        anchors.bottomMargin: root.costGraphMode === "day" ? 19 : 21
+                        anchors.bottomMargin: root.scaledPx(root.costGraphMode === "day" ? 19 : 21)
                         height: 1
                         // Sits at the bar baseline above dayLabel (Week) and hourLabel (Day).
                         visible: root.costGraphMode !== "month"
@@ -483,11 +524,11 @@ PlasmaCore.PopupPlasmaWindow {
                                     anchors.left: parent.left
                                     anchors.right: parent.right
                                     anchors.bottom: tokenBar.top
-                                    anchors.bottomMargin: 6
+                                    anchors.bottomMargin: root.scaledPx(6)
                                     color: root.mutedTextColor(0.68)
                                     elide: Text.ElideRight
                                     font.family: root.uiFont
-                                    font.pixelSize: 11
+                                    font.pixelSize: root.scaledPx(11)
                                     horizontalAlignment: Text.AlignHCenter
                                     textFormat: Text.PlainText
                                     text: dayColumn.tokens > 0 ? Fmt.compactCount(dayColumn.tokens) : ""
@@ -498,9 +539,9 @@ PlasmaCore.PopupPlasmaWindow {
 
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     anchors.bottom: dayLabel.top
-                                    anchors.bottomMargin: 8
+                                    anchors.bottomMargin: root.scaledPx(8)
                                     width: Math.max(10, parent.width - 6)
-                                    height: Math.max(5, (parent.height - 44) * dayColumn.barRatio)
+                                    height: Math.max(5, (parent.height - root.scaledPx(44)) * dayColumn.barRatio)
                                     radius: 3
                                     // Hover lift: brighten the neutral track a touch so the bar
                                     // reads as interactive (the click-to-expand breakdown is
@@ -540,7 +581,7 @@ epsilon: 0.01
                                     color: root.primaryTextColor(0.82)
                                     elide: Text.ElideRight
                                     font.family: root.uiFont
-                                    font.pixelSize: 11
+                                    font.pixelSize: root.scaledPx(11)
                                     font.weight: Font.Medium
                                     horizontalAlignment: Text.AlignHCenter
                                     textFormat: Text.PlainText
@@ -675,9 +716,9 @@ epsilon: 0.01
 
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     anchors.bottom: parent.bottom
-                                    anchors.bottomMargin: 20
+                                    anchors.bottomMargin: root.scaledPx(20)
                                     width: Math.max(4, parent.width - 1)
-                                    height: Math.max(3, (parent.height - 30) * hourColumn.barRatio)
+                                    height: Math.max(3, (parent.height - root.scaledPx(30)) * hourColumn.barRatio)
                                     radius: 2
                                     // Hover lift within the neutral palette (see week bars).
                                     color: root.neutralUsageColor((hourColumn.tokens > 0 ? 0.1 : 0.16) + (hourBarMouse.containsMouse ? 0.06 : 0))
@@ -709,7 +750,7 @@ epsilon: 0.01
                                     anchors.bottomMargin: 2
                                     color: root.primaryTextColor(0.7)
                                     font.family: root.uiFont
-                                    font.pixelSize: 11
+                                    font.pixelSize: root.scaledPx(11)
                                     font.weight: Font.Medium
                                     horizontalAlignment: Text.AlignHCenter
                                     // Unconstrained width centred on the column so the label can
@@ -852,7 +893,7 @@ epsilon: 0.01
                                     height: monthWeekdayHeader.height
                                     color: root.mutedTextColor(0.56)
                                     font.family: root.uiFont
-                                    font.pixelSize: 10
+                                    font.pixelSize: root.scaledPx(10)
                                     font.weight: Font.Medium
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
@@ -926,7 +967,7 @@ epsilon: 0.01
                                             visible: monthCell.bucket.inMonth === true
                                             color: root.monthCellTextColor(monthCell.bucket)
                                             font.family: root.uiFont
-                                            font.pixelSize: 10
+                                            font.pixelSize: root.scaledPx(10)
                                             font.weight: monthCell.isToday ? Font.Medium : Font.Normal
                                             horizontalAlignment: Text.AlignHCenter
                                             verticalAlignment: Text.AlignVCenter
@@ -1048,7 +1089,7 @@ epsilon: 0.01
 
                         visible: false
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         lineHeight: 1.25
                         textFormat: Text.PlainText
                         text: chartArea.tipText
@@ -1117,7 +1158,7 @@ epsilon: 0.01
                             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                             color: root.primaryTextColor(0.95)
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             // Two-line tips (date + total) stay centred; once the per-model
                             // rows are appended the ragged list reads better left-aligned.
                             horizontalAlignment: chartArea.tipText.split("\n").length > 2
@@ -1149,8 +1190,8 @@ epsilon: 0.01
                     Rectangle {
                         id: prevHourButton
 
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 24
+                        Layout.preferredWidth: root.scaledPx(28)
+                        Layout.preferredHeight: root.scaledPx(24)
                         radius: 6
                         opacity: hourStepperRow.hasHours ? 1.0 : 0.4
                         color: prevHourMouse.containsMouse && hourStepperRow.hasHours
@@ -1162,7 +1203,7 @@ epsilon: 0.01
                             anchors.centerIn: parent
                             color: root.primaryTextColor(0.86)
                             font.family: root.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: root.scaledPx(13)
                             text: "‹"
                         }
 
@@ -1183,9 +1224,9 @@ epsilon: 0.01
                         id: inspectHourButton
 
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 24
-                        Layout.preferredWidth: 120
-                        Layout.preferredHeight: 24
+                        Layout.minimumWidth: root.scaledPx(24)
+                        Layout.preferredWidth: root.scaledPx(120)
+                        Layout.preferredHeight: root.scaledPx(24)
                         radius: 6
                         opacity: hourStepperRow.hasHours ? 1.0 : 0.4
                         color: inspectHourMouse.containsMouse && hourStepperRow.hasHours
@@ -1200,7 +1241,7 @@ epsilon: 0.01
                             color: root.primaryTextColor(0.9)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             font.weight: Font.Medium
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
@@ -1226,8 +1267,8 @@ epsilon: 0.01
                     Rectangle {
                         id: nextHourButton
 
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 24
+                        Layout.preferredWidth: root.scaledPx(28)
+                        Layout.preferredHeight: root.scaledPx(24)
                         radius: 6
                         opacity: hourStepperRow.hasHours ? 1.0 : 0.4
                         color: nextHourMouse.containsMouse && hourStepperRow.hasHours
@@ -1239,7 +1280,7 @@ epsilon: 0.01
                             anchors.centerIn: parent
                             color: root.primaryTextColor(0.86)
                             font.family: root.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: root.scaledPx(13)
                             text: "›"
                         }
 
@@ -1259,8 +1300,8 @@ epsilon: 0.01
                     Rectangle {
                         id: copyHourButton
 
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 24
+                        Layout.preferredWidth: root.scaledPx(28)
+                        Layout.preferredHeight: root.scaledPx(24)
                         radius: 6
                         opacity: hourStepperRow.hasHours ? 1.0 : 0.4
                         color: copyHourMouse.containsMouse && hourStepperRow.hasHours
@@ -1272,7 +1313,7 @@ epsilon: 0.01
                             anchors.centerIn: parent
                             color: root.primaryTextColor(0.86)
                             font.family: root.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: root.scaledPx(12)
                             text: "⧉"
                         }
 
@@ -1302,27 +1343,27 @@ epsilon: 0.01
 
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 18
+                    Layout.preferredHeight: root.scaledPx(18)
                     spacing: 10
 
                     Text {
-                        Layout.minimumWidth: 64
-                        Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                        Layout.minimumWidth: root.scaledPx(64)
+                        Layout.preferredWidth: Math.max(root.scaledPx(82), Math.ceil(implicitWidth))
                         Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                         color: root.mutedTextColor(0.68)
                         elide: Text.ElideRight
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         text: i18n("Today")
                     }
 
                     Text {
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 80
+                        Layout.minimumWidth: root.scaledPx(80)
                         color: root.primaryTextColor(0.92)
                         elide: Text.ElideRight
                         font.family: root.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: root.scaledPx(13)
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
                         text: root.todayCostValue(root.costSummary() || ({}))
@@ -1332,27 +1373,27 @@ epsilon: 0.01
 
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 18
+                    Layout.preferredHeight: root.scaledPx(18)
                     spacing: 10
 
                     Text {
-                        Layout.minimumWidth: 64
-                        Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                        Layout.minimumWidth: root.scaledPx(64)
+                        Layout.preferredWidth: Math.max(root.scaledPx(82), Math.ceil(implicitWidth))
                         Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                         color: root.mutedTextColor(0.68)
                         elide: Text.ElideRight
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         text: i18n("Last 7 days")
                     }
 
                     Text {
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 80
+                        Layout.minimumWidth: root.scaledPx(80)
                         color: root.primaryTextColor(0.86)
                         elide: Text.ElideRight
                         font.family: root.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: root.scaledPx(13)
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
                         text: root.weekCostValue(root.costSummary() || ({}))
@@ -1362,27 +1403,27 @@ epsilon: 0.01
 
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 18
+                    Layout.preferredHeight: root.scaledPx(18)
                     spacing: 10
 
                     Text {
-                        Layout.minimumWidth: 64
-                        Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                        Layout.minimumWidth: root.scaledPx(64)
+                        Layout.preferredWidth: Math.max(root.scaledPx(82), Math.ceil(implicitWidth))
                         Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                         color: root.mutedTextColor(0.68)
                         elide: Text.ElideRight
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         text: i18n("Last 30 days")
                     }
 
                     Text {
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 80
+                        Layout.minimumWidth: root.scaledPx(80)
                         color: root.primaryTextColor(0.8)
                         elide: Text.ElideRight
                         font.family: root.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: root.scaledPx(13)
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
                         text: root.monthCostValue(root.costSummary() || ({}))
@@ -1398,23 +1439,23 @@ epsilon: 0.01
                     visible: Number((root.costSummary() || ({})).burnRatePerDay || 0) > 0
 
                     Text {
-                        Layout.minimumWidth: 64
-                        Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                        Layout.minimumWidth: root.scaledPx(64)
+                        Layout.preferredWidth: Math.max(root.scaledPx(82), Math.ceil(implicitWidth))
                         Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                         color: root.mutedTextColor(0.68)
                         elide: Text.ElideRight
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         text: i18n("Burn rate")
                     }
 
                     Text {
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 80
+                        Layout.minimumWidth: root.scaledPx(80)
                         color: root.accentTextColor()
                         elide: Text.ElideRight
                         font.family: root.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: root.scaledPx(13)
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
                         text: {
@@ -1435,11 +1476,12 @@ epsilon: 0.01
                     visible: root.monthlyBudgetValue() > 0
 
                     Text {
-                        Layout.preferredWidth: 82
+                        Layout.preferredWidth: Math.max(root.scaledPx(82), Math.ceil(implicitWidth))
+                        Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                         color: root.mutedTextColor(0.68)
                         elide: Text.ElideRight
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         text: i18n("Budget pace")
                     }
 
@@ -1455,7 +1497,7 @@ epsilon: 0.01
                         }
                         elide: Text.ElideRight
                         font.family: root.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: root.scaledPx(12)
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
                         text: root.budgetPaceText()
@@ -1477,7 +1519,7 @@ epsilon: 0.01
                     Layout.fillWidth: true
                     color: root.mutedTextColor(0.55)
                     font.family: root.uiFont
-                    font.pixelSize: 10
+                    font.pixelSize: root.scaledPx(10)
                     font.weight: Font.DemiBold
                     textFormat: Text.PlainText
                     text: root.costTypePeriod() === "today"
@@ -1506,7 +1548,7 @@ epsilon: 0.01
                             color: root.primaryTextColor(0.86)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             textFormat: Text.PlainText
                             text: root.costTypeLabel(typeRow.row.kind)
                         }
@@ -1514,7 +1556,7 @@ epsilon: 0.01
                         Text {
                             color: root.mutedTextColor(0.72)
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
                             text: root.compactUsd(Number(typeRow.row.cost || 0)) + " · "
@@ -1536,7 +1578,7 @@ epsilon: 0.01
                     Layout.fillWidth: true
                     color: root.mutedTextColor(0.55)
                     font.family: root.uiFont
-                    font.pixelSize: 10
+                    font.pixelSize: root.scaledPx(10)
                     font.weight: Font.DemiBold
                     textFormat: Text.PlainText
                     text: root.costModelBreakdownPeriod() === "day"
@@ -1565,7 +1607,7 @@ epsilon: 0.01
                             color: root.primaryTextColor(0.86)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             textFormat: Text.PlainText
                             text: root.prettyModelName(modelRow.row.model)
                         }
@@ -1573,7 +1615,7 @@ epsilon: 0.01
                         Text {
                             color: root.mutedTextColor(0.72)
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
                             text: root.compactUsd(Number(modelRow.row.cost || 0)) + " · "
@@ -1590,11 +1632,40 @@ epsilon: 0.01
                 color: root.mutedTextColor(0.55)
                 elide: Text.ElideRight
                 font.family: root.uiFont
-                font.pixelSize: 10
+                font.pixelSize: root.scaledPx(10)
                 textFormat: Text.PlainText
                 text: i18n("Estimates at list prices, not a bill")
             }
 
+        }
+        }
+
+        Rectangle {
+            // A sibling of the Flickable, not a child: children land in its contentItem and
+            // would scroll away with the content.
+            anchors.right: costScroller.right
+            anchors.rightMargin: 1
+            y: costScroller.y + Math.max(0, Math.min(costScroller.height - height, costScroller.visibleArea.yPosition * costScroller.height))
+            width: 3
+            height: Math.max(28, costScroller.visibleArea.heightRatio * costScroller.height)
+            radius: width / 2
+            visible: costScroller.interactive
+            color: Qt.rgba(1, 1, 1, (costScroller.moving || costHover.hovered) ? 0.32 : 0.24)
+            opacity: (costScroller.moving || costHover.hovered) ? 0.85 : 0
+
+            Behavior on opacity {
+                NumberAnimation {
+                    duration: costScroller.moving ? 120 : 450
+                    easing.type: Easing.OutCubic
+                }
+            }
+
+            Behavior on color {
+                ColorAnimation {
+                    duration: 160
+                    easing.type: Easing.OutCubic
+                }
+            }
         }
 
         // Transient confirmation badge for right-click bucket copy. Lives outside
@@ -1625,7 +1696,7 @@ epsilon: 0.01
                 anchors.centerIn: parent
                 color: root.primaryTextColor(0.95)
                 font.family: root.uiFont
-                font.pixelSize: 11
+                font.pixelSize: root.scaledPx(11)
                 font.weight: Font.Medium
                 text: i18n("Copied")
             }
