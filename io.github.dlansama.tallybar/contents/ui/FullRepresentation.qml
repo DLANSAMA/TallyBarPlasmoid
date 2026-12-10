@@ -7,6 +7,7 @@ import "components"
 
 Item {
     id: root
+    focus: true
 
     // Alias for passing this item into child components and delegates: binding `root: root`
     // triggers qmllint's [id-shadows-member] warning and inside a delegate resolves to the
@@ -148,7 +149,7 @@ Item {
             h += root.costModelSeparatorHeight + root.costModelHeaderHeight + models * (root.costModelRowHeight + root.costFooterSpacing);
         return h;
     }
-    readonly property real drawerHeight: root.drawerHeightFor()
+    readonly property real drawerHeight: root.drawerExpanded ? root.drawerHeightFor() : root.costDrawerBaseHeight
     readonly property real drawerGap: 22
 
     signal providerRequested(string provider)
@@ -487,6 +488,13 @@ Item {
         // 0.55 alpha floor keeps muted text >= 4.5:1 on #232629, #1c1c1e, and #141416.
         const a = Number(alpha);
         return Qt.rgba(0.86, 0.9, 1, isFinite(a) ? Math.max(0.55, a) : 0.55);
+    }
+
+    function controlBorderColor(alpha) {
+        // 0.48 alpha floor keeps control boundaries >= 3.0:1 on #232629, #1c1c1e, #141416,
+        // and adjoining ToggleSwitch / AccessibleTextField fills (WCAG 2.2 SC 1.4.11).
+        const a = Number(alpha);
+        return Qt.rgba(1, 1, 1, isFinite(a) ? Math.max(0.48, a) : 0.48);
     }
 
     function separatorColor(alpha) {
@@ -2402,12 +2410,49 @@ Item {
     }
     onHostExpandedChanged: {
         root.openRequestedSettings();
-        if (!root.hostExpanded) {
+        if (root.hostExpanded) {
+            root.forceActiveFocus(Qt.PopupFocusReason);
+        } else {
             root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
         }
 
+    }
+
+    Keys.onEscapePressed: (event) => {
+        event.accepted = true;
+        if (event.isAutoRepeat)
+            return;
+        if (root.settingsDrawerOpen)
+            root.settingsDrawerOpen = false;
+        else if (root.costDrawerOpen)
+            root.costDrawerOpen = false;
+        else
+            root.closeRequested();
+    }
+
+    Keys.onPressed: (event) => {
+        root.keyNavigating = true;
+        if (event.matches(StandardKey.Refresh) || (event.key === Qt.Key_R && event.modifiers === Qt.NoModifier)) {
+            event.accepted = true;
+            if (!event.isAutoRepeat && !root.loading)
+                root.refreshRequested();
+        } else if (event.matches(StandardKey.Preferences) || (event.key === Qt.Key_Comma && event.modifiers === Qt.ControlModifier)) {
+            event.accepted = true;
+            if (!event.isAutoRepeat)
+                root.toggleSettingsPopout(true);
+        } else if (event.modifiers === Qt.NoModifier && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
+            event.accepted = true;
+            if (!event.isAutoRepeat) {
+                const tabs = root.switcherTabs();
+                const idx = event.key - Qt.Key_1;
+                if (idx < tabs.length) {
+                    root.costDrawerOpen = false;
+                    root.providerRequested(tabs[idx]);
+                }
+            }
+        }
     }
     onTelemetryChanged: {
         if (root.costDrawerOpen && !root.hasCostSection())
@@ -2633,11 +2678,6 @@ Item {
     // costPopout below), so the widget keeps its normal size when it opens.
     readonly property bool drawerExpanded: root.costDrawerOpen && root.hasCostSection()
 
-    focus: true
-    Keys.onPressed: (event) => {
-        root.keyNavigating = true;
-    }
-
     implicitWidth: root.contentWidth
     implicitHeight: root.popupFitHeight
     Layout.minimumWidth: root.contentWidth
@@ -2729,7 +2769,7 @@ Item {
             radius: 6
             color: incidentMouse.containsMouse ? Qt.rgba(0.92, 0.6, 0.2, 0.24) : Qt.rgba(0.92, 0.6, 0.2, 0.16)
             border.width: 1
-            border.color: incidentMouse.activeFocus ? root.accentColor() : Qt.rgba(0.96, 0.7, 0.3, 0.36)
+            border.color: Qt.rgba(0.96, 0.7, 0.3, 0.36)
 
             RowLayout {
                 anchors.fill: parent
@@ -2769,22 +2809,17 @@ Item {
                 }
             }
 
-            MouseArea {
+            ActivateArea {
                 id: incidentMouse
 
                 anchors.fill: parent
+                ringRadius: incidentBanner.radius
+                stepWithArrows: false
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                activeFocusOnTab: true
                 Accessible.role: Accessible.Link
                 Accessible.name: i18n("Service incident: %1. Open status page.", root.incidentBannerText())
-                onClicked: root.openExternalUrlSafe(root.incidentBannerUrl())
-                Keys.onPressed: (event) => {
-                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                        event.accepted = true;
-                        root.openExternalUrlSafe(root.incidentBannerUrl());
-                    }
-                }
+                onActivated: root.openExternalUrlSafe(root.incidentBannerUrl())
             }
         }
 
@@ -2863,6 +2898,11 @@ Item {
 
                     ActivateArea {
                         id: degradedActionMouse
+                        anchors.fill: parent
+                        busy: root.loading
+                        hoverEnabled: true
+                        stepWithArrows: false
+                        ringRadius: degradedActionButton.radius
                         Accessible.role: Accessible.Button
                         Accessible.name: root.loading
                             ? i18n("Refreshing…")
@@ -2872,12 +2912,6 @@ Item {
                             : (degradedActionButton.actionKind === "unlock"
                                 ? i18n("Run a foreground refresh that prompts for the KWallet password")
                                 : i18n("Refresh usage data now"))
-                        anchors.fill: parent
-                        busy: root.loading
-                        hoverEnabled: true
-                        stepWithArrows: false
-                        ringRadius: degradedActionButton.radius
-                        ringColor: root.accentColor()
                         onActivated: root.triggerDegradedAction()
                     }
                 }
