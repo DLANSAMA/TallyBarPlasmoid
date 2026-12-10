@@ -16,6 +16,17 @@ def test_scrub_redacts_bearer_token():
         "Authorization: Bearer [REDACTED] failed"
 
 
+def test_scrub_redacts_github_tokens_and_token_auth_header():
+    for prefix in ("gho_", "ghu_", "ghp_", "github_pat_"):
+        tok = f"{prefix}SecretTokenValue123456"
+        out = scrub_credentials(f"failed with {tok} on api.github.com")
+        assert tok not in out
+        assert f"{prefix}[REDACTED]" in out
+    header = scrub_credentials("Authorization: token raw_secret_value_99 failed")
+    assert "raw_secret_value_99" not in header
+    assert header == "Authorization: token [REDACTED] failed"
+
+
 def test_scrub_redacts_sk_api_key():
     assert scrub_credentials("openai key sk-ABCdef_012-9 rejected") == \
         "openai key sk-[REDACTED] rejected"
@@ -172,12 +183,28 @@ async def test_bounded_provider_timeout_shape():
 
 
 @pytest.mark.asyncio
-async def test_bounded_provider_error_shape_is_redacted():
+async def test_bounded_provider_error_shape_is_redacted(capsys):
     async def _boom():
         raise RuntimeError("token Bearer abc123DEF leaked")
     out = await http_helpers.bounded_provider(_boom(), timeout=1.0, fallback={"label": "Codex"})
     assert out["status"] == "api-error"
-    assert "Bearer [REDACTED]" in out["message"] and "abc123DEF" not in out["message"]
+    assert out["message"] == "Couldn't load Codex usage — try again soon."
+    assert "abc123DEF" not in out["message"] and "Bearer" not in out["message"]
+    err = capsys.readouterr().err
+    assert "Bearer [REDACTED]" in err and "abc123DEF" not in err
+
+
+@pytest.mark.asyncio
+async def test_run_threaded_provider_url_error_plain_message_and_scrubbed_stderr(capsys):
+    def _net_fail():
+        raise urllib.error.URLError("dial failed with Bearer tokSECRET123")
+
+    out = await http_helpers.run_threaded_provider(_net_fail, timeout=1.0, fallback={"label": "Gemini"})
+    assert out["status"] == "api-error"
+    assert out["message"] == "Couldn't reach Gemini — try again soon."
+    assert "tokSECRET123" not in out["message"] and "dial failed" not in out["message"]
+    err = capsys.readouterr().err
+    assert "Bearer [REDACTED]" in err and "tokSECRET123" not in err
 
 
 # --- scheme gate -----------------------------------------------------------------

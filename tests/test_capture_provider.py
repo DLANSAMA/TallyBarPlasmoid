@@ -115,6 +115,8 @@ def test_capture_output_is_scrubbed(monkeypatch, tmp_path):
     doc = json.dumps({"token": "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                       "id_token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"})
     cleaned = mod.scrub_credentials(doc)
+    assert "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" not in cleaned
+    assert "ghp_[REDACTED]" in cleaned
     assert "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig" not in cleaned
     assert "REDACTED" in cleaned
 
