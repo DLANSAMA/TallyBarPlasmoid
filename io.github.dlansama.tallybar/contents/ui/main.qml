@@ -48,6 +48,7 @@ PlasmoidItem {
     property string lastError: ""
     property bool configSaving: false
     property string configError: ""
+    property string notifyError: ""
     // Monotonic counter bumped each time a config write (writeConfig/writeRefreshInterval)
     // successfully lands a new config (configExecutable.onNewData). refresh()/refreshForeground()
     // snapshot it into configSeqAtRefreshStart when a refresh begins; if the counter has moved
@@ -221,6 +222,17 @@ PlasmoidItem {
         return tabs.length > 0 ? tabs : root.providerOrder;
     }
 
+    function providerNeverWorked(provider) {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const list = d && d.neverWorked;
+        if (!list)
+            return false;
+        for (let i = 0; i < list.length; ++i)
+            if (list[i] === provider)
+                return true;
+        return false;
+    }
+
     function syncActiveProviders() {
         // activeProviders is a live binding on activeProviderTabs() (which reads telemetry +
         // providerOrder, both reactive), so it self-updates — don't reassign it here (that would
@@ -232,8 +244,18 @@ PlasmoidItem {
         const cfg = root.telemetry && root.telemetry.config;
         if (!root.defaultProviderApplied && cfg && typeof cfg.defaultProvider === "string") {
             root.defaultProviderApplied = true;
-            if (tabs.indexOf(cfg.defaultProvider) >= 0)
+            if (cfg.defaultProvider.length > 0 && tabs.indexOf(cfg.defaultProvider) >= 0) {
                 root.selectedProvider = cfg.defaultProvider;
+            } else if (tabs.indexOf("claude") < 0 || root.providerNeverWorked("claude")) {
+                let firstWorked = "";
+                for (let i = 0; i < tabs.length; ++i) {
+                    if (!root.providerNeverWorked(tabs[i])) {
+                        firstWorked = tabs[i];
+                        break;
+                    }
+                }
+                root.selectedProvider = firstWorked.length > 0 ? firstWorked : tabs[0];
+            }
         }
         if (tabs.indexOf(root.selectedProvider) < 0)
             root.selectedProvider = tabs[0];
@@ -261,6 +283,11 @@ PlasmoidItem {
         return i18n("%1d ago", age.n);
     }
 
+    function showRemainingUsage() {
+        const cfg = root.telemetry && root.telemetry.config;
+        return cfg && String(cfg.usageDisplayMode || "used") === "remaining";
+    }
+
     function tooltipText() {
         const _ = root.nowTick;  // re-evaluate with the shared tick
         const provider = root.providerData(root.selectedProvider);
@@ -273,12 +300,18 @@ PlasmoidItem {
 
         // One line per usage window — "<label> <pct>% · <reset>" — so the tooltip
         // shows the pace/reset breakdown for the selected provider without opening the popup.
+        const showRemaining = root.showRemainingUsage();
         let lines = [provider.label];
         for (let i = 0; i < limits.length; ++i) {
             const limit = limits[i];
             const pct = Math.max(0, Math.min(100, Number(limit.percent || 0)));
             const label = String(limit.label || "").trim();
-            let line = (label.length > 0 ? label + " " : "") + UIHelpers.displayPercent(pct) + "%";
+            const metric = limit.idle
+                ? i18n("Not started")
+                : (showRemaining
+                    ? i18n("%1% left", UIHelpers.displayQuotaPercent(pct, true))
+                    : UIHelpers.displayPercent(pct) + "%");
+            let line = (label.length > 0 ? label + " " : "") + metric;
             const reset = UIHelpers.resetText(limit, Date.now()).trim();
             if (reset.length > 0)
                 line += " · " + reset;
@@ -389,11 +422,37 @@ PlasmoidItem {
         return muted.indexOf(provider) >= 0;
     }
 
-    // NeedsAttention for an actionable status (sign in / unlock) or a capacity window at
-    // >= 90% — never for extra-usage rows (Claude overage, credit pools), which the
-    // backend's notifications skip too. Rule lives in ui_helpers.needsAttention (node-tested).
+    function allAiMonthToDateSpend() {
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        let mtd = 0;
+        for (const key in providers) {
+            const c = providers[key] ? providers[key].costSummary : null;
+            if (!c)
+                continue;
+            const buckets = c.monthlyTokenUsage || [];
+            for (let i = 0; i < buckets.length; ++i) {
+                if (buckets[i] && buckets[i].inMonth)
+                    mtd += Number(buckets[i].cost || 0);
+            }
+        }
+        return mtd;
+    }
+
+    function monthlyBudgetOverrun() {
+        const cfg = root.telemetry && root.telemetry.config;
+        const budget = cfg ? Number(cfg.monthlyBudget || 0) : 0;
+        return UIHelpers.budgetOverrun(root.allAiMonthToDateSpend(), budget);
+    }
+
+    // NeedsAttention for a cross-provider monthly budget overrun (100%+), an actionable
+    // status (sign in / unlock), or a capacity window at >= 90% — never for extra-usage
+    // rows (Claude overage, credit pools), which the backend's notifications skip too,
+    // and never for an unconfigured status on a provider that has never worked.
+    // Rule lives in ui_helpers.needsAttention (node-tested).
     Plasmoid.status: UIHelpers.needsAttention(root.providerData(root.selectedProvider),
-                                              root.providerMuted(root.selectedProvider))
+                                              root.providerMuted(root.selectedProvider),
+                                              root.monthlyBudgetOverrun(),
+                                              root.providerNeverWorked(root.selectedProvider))
         ? PlasmaCore.Types.NeedsAttentionStatus : PlasmaCore.Types.ActiveStatus
     Plasmoid.title: "TallyBar"
     toolTipMainText: "TallyBar"
@@ -519,7 +578,21 @@ PlasmoidItem {
         engine: "executable"
         connectedSources: []
         onNewData: (sourceName, data) => {
+            const exitCode = Number(data["exit code"] || 0);
+            const stderr = String(data["stderr"] || "").trim();
             notifier.disconnectSource(sourceName);
+            if (exitCode === 0) {
+                root.notifyError = "";
+                return;
+            }
+            if (exitCode === 127) {
+                root.notifyError = i18n("notify-send not found — install libnotify for desktop alerts");
+            } else if (stderr.length > 0) {
+                root.notifyError = i18n("Notification failed: %1", stderr.slice(0, 120));
+            } else {
+                root.notifyError = i18n("Notification failed (exit code %1)", exitCode);
+            }
+            console.warn("io.github.dlansama.tallybar notify-send failed exitCode=" + exitCode + " stderr=" + stderr);
         }
     }
 
@@ -641,6 +714,7 @@ PlasmoidItem {
         }
         configSaving: root.configSaving
         configError: root.configError
+        notifyError: root.notifyError
         onProviderRequested: (provider) => {
             root.selectedProvider = provider;
         }
@@ -660,6 +734,7 @@ PlasmoidItem {
             root.writeConfig(changes);
         }
         onTestNotificationRequested: () => {
+            root.notifyError = "";
             root.fireNotifications([{
                 "title": i18n("TallyBar · test notification"),
                 "body": i18n("Usage alerts are working."),

@@ -154,10 +154,12 @@ ColumnLayout {
                 }
 
                 PlainToolTip {
+                    id: allAiTip
                     parent: allAiHeader
                     delay: 350
                     text: allAiRow.tooltipText
-                    visible: allAiMouse.containsMouse && allAiRow.tooltipText.length > 0
+                    triggerHovered: allAiMouse.containsMouse
+                    triggerFocused: allAiMouse.activeFocus
                 }
 
                 MouseArea {
@@ -176,7 +178,10 @@ ColumnLayout {
                         root.allAiExpanded = !root.allAiExpanded;
                     }
                     Keys.onPressed: (event) => {
-                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                        if (event.key === Qt.Key_Escape && (allAiTip.visible || allAiTip.shouldShow)) {
+                            event.accepted = true;
+                            allAiTip.dismiss();
+                        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                             event.accepted = true;
                             root.allAiExpanded = !root.allAiExpanded;
                         }
@@ -343,10 +348,12 @@ ColumnLayout {
                     width: 38
                     height: parent.height
                     PlainToolTip {
+                        id: quickActionTip
                         parent: quickAction
                         delay: 450
                         text: quickAction.modelData.label
-                        visible: quickActionMouse.containsMouse
+                        triggerHovered: quickActionMouse.containsMouse
+                        triggerFocused: quickActionMouse.activeFocus
                     }
 
                     Rectangle {
@@ -385,7 +392,10 @@ ColumnLayout {
                             root.triggerAction(quickAction.modelData);
                         }
                         Keys.onPressed: (event) => {
-                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                            if (event.key === Qt.Key_Escape && (quickActionTip.visible || quickActionTip.shouldShow)) {
+                                event.accepted = true;
+                                quickActionTip.dismiss();
+                            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                                 event.accepted = true;
                                 root.triggerAction(quickAction.modelData);
                             }

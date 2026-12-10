@@ -193,17 +193,23 @@ def test_update_config_values_whitelist_and_validate(tmp_path, monkeypatch):
     out = backend.update_config_values({
         "notificationsEnabled": False,
         "panelDisplayMode": "cost",
+        "usageDisplayMode": "remaining",
         "notificationThresholds": [95, 80, 80],
         "bogusKey": "ignored",
     })
     assert out["notificationsEnabled"] is False
     assert out["panelDisplayMode"] == "cost"
+    assert out["usageDisplayMode"] == "remaining"
     assert out["notificationThresholds"] == [80, 95]
     assert "bogusKey" not in out
 
-    # Invalid panel mode is ignored (prior value retained).
-    out2 = backend.update_config_values({"panelDisplayMode": "nonsense"})
+    # Invalid panel/usage display modes are ignored (prior values retained).
+    out2 = backend.update_config_values({"panelDisplayMode": "nonsense", "usageDisplayMode": "bogus"})
     assert out2["panelDisplayMode"] == "cost"
+    assert out2["usageDisplayMode"] == "remaining"
+
+    out_used = backend.update_config_values({"usageDisplayMode": "used"})
+    assert out_used["usageDisplayMode"] == "used"
 
     # providers: canonical order, unknowns dropped, empty list ignored (never 0 tabs).
     out3 = backend.update_config_values({"providers": ["claude", "codex", "bogus"]})
@@ -215,7 +221,10 @@ def test_update_config_values_whitelist_and_validate(tmp_path, monkeypatch):
     pub = backend.public_config({})
     assert pub["notificationsEnabled"] is True
     assert pub["panelDisplayMode"] == "percent"
+    assert pub["usageDisplayMode"] == "used"
     assert pub["notificationThresholds"] == list(backend.DEFAULT_NOTIFY_THRESHOLDS)
+    assert backend.public_config({"usageDisplayMode": "remaining"})["usageDisplayMode"] == "remaining"
+    assert backend.public_config({"usageDisplayMode": "invalid"})["usageDisplayMode"] == "used"
 
 
 def test_main_saves_snapshot_before_attaching_notifications(tmp_path, monkeypatch, capsys):
@@ -607,56 +616,109 @@ def test_update_config_values_custom_thresholds_roundtrip(tmp_path, monkeypatch)
     assert out["notificationThresholds"] == [55, 73, 99]  # dedup+sort; 120 and 0 out of (0,100]
 
 
-# --- Weekly-80 alert, muted providers, actionUrl ----------
+# --- Weekly alerts, muted providers, actionUrl ----------
 
-def test_weekly_alert_fires_once_and_rearms_on_reset(tmp_path, monkeypatch):
-    """A weekly window crossing 80% fires ONE notification, de-duped per
-    provider+label, re-armed only when usage drops back below the hysteresis floor
-    (what a genuine window reset does). NOT keyed by resetAt — Claude's API recomputes
-    resets_at per request, so a resetAt key churned and re-fired every refresh."""
+def test_weekly_alert_respects_notification_thresholds(tmp_path, monkeypatch):
+    """Weekly windows are gated by notificationThresholds: silent at 85% when 80 is absent,
+    single alert at 80 when 80 is enabled, de-duped across resetAt drift, held in the
+    hysteresis band, and re-armed on reset."""
     monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "notify_state.json")
-    cfg = {"notificationsEnabled": True, "notificationThresholds": [100]}
 
     def providers(pct, reset_at):
         return {"claude": {"label": "Claude", "limits": [
             {"label": "Weekly", "percent": pct, "resetAt": reset_at, "windowMinutes": 10080},
         ]}}
 
-    # Below 80 -> nothing.
+    # Default thresholds [90, 100]: crossing 80% is silent.
+    cfg_default = {"notificationsEnabled": True, "notificationThresholds": [90, 100]}
+    assert backend.compute_notifications(providers(85, "2026-07-10T00:00:00Z"), cfg_default) == []
+
+    # With 80 enabled: below 80 -> nothing.
+    cfg = {"notificationsEnabled": True, "notificationThresholds": [80, 90, 100]}
     assert backend.compute_notifications(providers(60, "2026-07-10T00:00:00Z"), cfg) == []
-    # Cross 80 -> one weekly alert.
+    # Cross 80 -> exactly one alert with threshold == 80 (no double fire).
     first = backend.compute_notifications(providers(85, "2026-07-10T00:00:00Z"), cfg)
-    weekly = [n for n in first if n["threshold"] == 80 and n["provider"] == "claude"]
-    assert len(weekly) == 1
+    assert len(first) == 1
+    assert first[0]["threshold"] == 80 and first[0]["provider"] == "claude"
     # Still over, resetAt drifted (server recomputes it each fetch) -> de-duped.
-    assert [n for n in backend.compute_notifications(providers(90, "2026-07-10T00:00:00.181518Z"), cfg)
-            if n["threshold"] == 80] == []
-    # Dip into the hysteresis band (75-80) -> stays armed, no re-fire on the way back up.
-    assert [n for n in backend.compute_notifications(providers(78, "2026-07-10T00:00:00Z"), cfg)
-            if n["threshold"] == 80] == []
-    assert [n for n in backend.compute_notifications(providers(85, "2026-07-10T00:00:00Z"), cfg)
-            if n["threshold"] == 80] == []
-    # Window resets (usage falls to ~0), climbs past 80 again -> re-fires once.
+    assert backend.compute_notifications(providers(88, "2026-07-10T00:00:00.181518Z"), cfg) == []
+    # Dip into the hysteresis band [70, 80) -> stays armed, no re-fire on the way back up.
+    assert backend.compute_notifications(providers(75, "2026-07-10T00:00:00Z"), cfg) == []
+    assert backend.compute_notifications(providers(85, "2026-07-10T00:00:00Z"), cfg) == []
+    # Window resets (usage falls below 70), climbs past 80 again -> re-fires once.
     assert backend.compute_notifications(providers(3, "2026-07-17T00:00:00Z"), cfg) == []
-    again = backend.compute_notifications(providers(90, "2026-07-17T00:00:00Z"), cfg)
-    assert len([n for n in again if n["threshold"] == 80 and n["provider"] == "claude"]) == 1
+    again = backend.compute_notifications(providers(85, "2026-07-17T00:00:00Z"), cfg)
+    assert len(again) == 1
+    assert again[0]["threshold"] == 80 and again[0]["provider"] == "claude"
 
 
-def test_weekly_alert_migrates_old_resetat_keys(tmp_path, monkeypatch):
-    """Old resetAt-keyed armed-set entries are pruned (not leaked forever), the
-    alert may fire once for the new key, and later refreshes are silent."""
+def test_weekly_alert_jump_emits_only_highest_threshold(tmp_path, monkeypatch):
+    """Jumping from 70% to 95% emits one notification at 95%, not separate 80/90/95 alerts."""
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "notify_state.json")
+    cfg = {"notificationsEnabled": True, "notificationThresholds": [80, 90, 95, 100]}
+    provs = {"claude": {"label": "Claude", "limits": [
+        {"label": "Weekly", "percent": 95, "windowMinutes": 10080},
+    ]}}
+    out = backend.compute_notifications(provs, cfg)
+    assert len(out) == 1
+    assert out[0]["threshold"] == 95
+
+
+def test_weekly_alert_prunes_old_resetat_keys(tmp_path, monkeypatch):
+    """Old resetAt-keyed weekly80 entries are pruned from notify_state.json."""
     state = tmp_path / "notify_state.json"
     monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", state)
     state.write_text(json.dumps({"fired": ["weekly80|claude|2026-07-09T19:59:59.573816+00:00"]}))
-    cfg = {"notificationsEnabled": True, "notificationThresholds": [100]}
     provs = {"claude": {"label": "Claude", "limits": [
         {"label": "Weekly", "percent": 85, "resetAt": "2026-07-09T20:00:00Z", "windowMinutes": 10080},
     ]}}
-    backend.compute_notifications(provs, cfg)
-    fired = set(json.loads(state.read_text())["fired"])
-    assert fired == {"weekly80|claude|Weekly"}
-    # Subsequent refreshes: silent.
-    assert [n for n in backend.compute_notifications(provs, cfg) if n["threshold"] == 80] == []
+    # Without 80 enabled: pruned and silent.
+    assert backend.compute_notifications(provs, {"notificationsEnabled": True, "notificationThresholds": [90, 100]}) == []
+    assert json.loads(state.read_text())["fired"] == []
+    # With 80 enabled: pruned, fires once under the unified key, then silent.
+    state.write_text(json.dumps({"fired": ["weekly80|claude|2026-07-09T19:59:59.573816+00:00"]}))
+    cfg80 = {"notificationsEnabled": True, "notificationThresholds": [80, 90, 100]}
+    first = backend.compute_notifications(provs, cfg80)
+    assert len(first) == 1 and first[0]["threshold"] == 80
+    assert set(json.loads(state.read_text())["fired"]) == {"claude|Weekly|80"}
+    assert backend.compute_notifications(provs, cfg80) == []
+
+
+def test_weekly_alert_migrates_legacy_weekly80_keys(tmp_path, monkeypatch):
+    """Legacy weekly80 armed keys migrate to {pkey}|{lane}|80 without re-firing on upgrade,
+    and are pruned when 80 is not in notificationThresholds."""
+    state = tmp_path / "notify_state.json"
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", state)
+    cfg80 = {"notificationsEnabled": True, "notificationThresholds": [80, 90, 100]}
+
+    # Standard weekly key migration (no window suffix).
+    state.write_text(json.dumps({"fired": ["weekly80|claude|Weekly"]}))
+    claude_provs = {"claude": {"label": "Claude", "limits": [
+        {"label": "Weekly", "percent": 85, "windowMinutes": 10080},
+    ]}}
+    assert backend.compute_notifications(claude_provs, cfg80) == []
+    assert set(json.loads(state.read_text())["fired"]) == {"claude|Weekly|80"}
+
+    # Windowed and window-less legacy weekly80 keys for shared-label lanes:
+    # migrates only the weekly lane and never suppresses the 5h lane.
+    ag_provs = {"antigravity": {"label": "Antigravity", "status": "ok", "limits": [
+        {"label": "Gemini", "window": "5h", "percent": 85},
+        {"label": "Gemini", "window": "weekly", "percent": 85},
+    ]}}
+    for legacy_key in ("weekly80|antigravity|Gemini|weekly", "weekly80|antigravity|Gemini"):
+        state.write_text(json.dumps({"fired": [legacy_key]}))
+        out = backend.compute_notifications(ag_provs, cfg80)
+        assert len(out) == 1
+        assert out[0]["provider"] == "antigravity" and out[0]["threshold"] == 80
+        assert set(json.loads(state.read_text())["fired"]) == {
+            "antigravity|Gemini|5h|80",
+            "antigravity|Gemini|weekly|80",
+        }
+
+    # When 80 is disabled, legacy weekly80 key is pruned without arming |80.
+    state.write_text(json.dumps({"fired": ["weekly80|claude|Weekly"]}))
+    assert backend.compute_notifications(claude_provs, {"notificationsEnabled": True, "notificationThresholds": [90, 100]}) == []
+    assert json.loads(state.read_text())["fired"] == []
 
 
 def test_muted_provider_raises_no_notifications(tmp_path, monkeypatch):

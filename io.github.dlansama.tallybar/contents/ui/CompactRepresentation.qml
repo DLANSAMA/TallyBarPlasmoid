@@ -16,6 +16,12 @@ Item {
     property string selectedProvider: "gemini"
     readonly property real primaryPercent: percentAt(0)
     readonly property real secondaryPercent: percentAt(1)
+    readonly property real primaryDisplayPercent: displayPercentAt(0)
+    readonly property real secondaryDisplayPercent: displayPercentAt(1)
+    readonly property bool showRemaining: {
+        const cfg = root.telemetry && root.telemetry.config;
+        return cfg && String(cfg.usageDisplayMode || "used") === "remaining";
+    }
     // Worst of EVERY capacity window, not just the two drawn: Antigravity's Claude · GPT lanes
     // and Claude's per-model caps sit at index 2+, and a near-exhausted one must still pulse.
     readonly property real worstPercent: worstUsagePercent()
@@ -52,6 +58,15 @@ Item {
         return Math.max(0, Math.min(100, Number(limits[index].percent || 0)));
     }
 
+    function displayPercentAt(index) {
+        const limits = root.usageRows();
+        if (limits.length <= index)
+            return 0;
+
+        const used = Math.max(0, Math.min(100, Number(limits[index].percent || 0)));
+        return root.showRemaining ? Math.max(0, 100 - used) : used;
+    }
+
     function worstUsagePercent() {
         const limits = root.usageRows();
         let worst = 0;
@@ -69,7 +84,7 @@ Item {
         const count = Math.min(2, limits.length);
         for (let i = 0; i < count; ++i) {
             const pct = Math.max(0, Math.min(100, Number(limits[i].percent || 0)));
-            parts.push(UIHelpers.displayPercent(pct) + "%");
+            parts.push(UIHelpers.displayQuotaPercent(pct, root.showRemaining) + "%");
         }
         return parts.join("/");
     }
@@ -93,7 +108,19 @@ Item {
         const muted = cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
         return muted.indexOf(root.selectedProvider) >= 0;
     }
-    readonly property bool statusBad: root.statusIsBad(root.providerStatus()) && !root.isMuted()
+    // A provider that has never returned a live reading on this machine does not raise
+    // the panel bad-status badge on first run (matching backend.compute_notifications).
+    function isNeverWorked() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const list = d && d.neverWorked;
+        if (!list)
+            return false;
+        for (let i = 0; i < list.length; ++i)
+            if (list[i] === root.selectedProvider)
+                return true;
+        return false;
+    }
+    readonly property bool statusBad: root.statusIsBad(root.providerStatus()) && !root.isMuted() && !root.isNeverWorked()
     // The shown reading is a carried-forward / logged one, not a fresh fetch: a hollow amber
     // ring in the badge's corner, so an old number never reads as live.
     readonly property bool readingStale: root.providerData().stale === true && !root.statusBad
@@ -106,6 +133,8 @@ Item {
         case "missing-cookies":
         case "unauthorized":
             return i18n("sign-in needed");
+        case "cookie-decrypt-failed":
+            return i18n("cookie error");
         case "missing-dependency":
             return i18n("PyGObject missing");
         case "wallet-locked":
@@ -124,6 +153,10 @@ Item {
 
     function accentColor() {
         return root.providerData().accentColor || Fmt.providerAccent(root.selectedProvider);
+    }
+
+    function accentTextColor() {
+        return Fmt.accentTextColor(root.accentColor());
     }
 
     function compactFillColor() {
@@ -183,7 +216,7 @@ Item {
         const l = root.primaryLimit();
         if (!l)
             return "--";
-        const session = UIHelpers.displayPercent(Number(l.percent || 0));
+        const session = UIHelpers.displayQuotaPercent(Number(l.percent || 0), root.showRemaining);
         const limits = root.usageRows();
         const lane = String(l.label || "");
         for (let i = 1; i < limits.length; i++) {
@@ -194,7 +227,7 @@ Item {
             // Antigravity carries two lanes (Gemini / Claude·GPT) — pair the
             // primary limit with its own lane's weekly, not another lane's.
             if (weekly && (String(w.label || "") === lane || /^week/i.test(String(w.label || ""))))
-                return session + "/" + UIHelpers.displayPercent(Number(w.percent || 0)) + "%";
+                return session + "/" + UIHelpers.displayQuotaPercent(Number(w.percent || 0), root.showRemaining) + "%";
         }
         return session + "%";
     }
@@ -247,9 +280,9 @@ Item {
         anchors.centerIn: parent
         textFormat: Text.PlainText
         text: root.panelText()
-        color: root.compactFillColor()
-        // Dim (not recolour) on a bad status.
-        opacity: (root.warning ? root.warningPulse : 0.95) * (root.statusBad ? 0.5 : 1.0)
+        color: root.accentTextColor()
+        // Dim (not recolour) on a bad status; bounded to [0.82, 1.0] for WCAG AA contrast.
+        opacity: root.statusBad ? 0.82 : (root.warning ? (0.82 + (root.warningPulse - 0.62) / 0.38 * 0.18) : 1.0)
         font.pixelSize: root.vertical ? 11 : 12
         font.weight: Font.DemiBold
         font.family: root.uiFont
@@ -283,7 +316,7 @@ Item {
                 anchors.left: parent.left
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
-                width: root.primaryPercent > 0 ? Math.max(parent.height, parent.width * root.primaryPercent / 100) : 0
+                width: root.primaryDisplayPercent > 0 ? Math.max(parent.height, parent.width * root.primaryDisplayPercent / 100) : 0
                 radius: parent.radius
                 color: root.compactFillColor()
                 opacity: root.warning ? root.warningPulse : 0.95
@@ -318,7 +351,7 @@ Item {
                 anchors.left: parent.left
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
-                width: root.secondaryPercent > 0 ? Math.max(parent.height, parent.width * root.secondaryPercent / 100) : 0
+                width: root.secondaryDisplayPercent > 0 ? Math.max(parent.height, parent.width * root.secondaryDisplayPercent / 100) : 0
                 radius: parent.radius
                 color: root.compactFillColor()
                 opacity: root.warning ? Math.max(0.62, root.warningPulse) : 0.72
