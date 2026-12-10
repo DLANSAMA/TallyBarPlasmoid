@@ -43,6 +43,26 @@ Item {
         return (root && root.limitResetText) ? root.limitResetText(row.primaryLimit) : String(row.primaryLimit.reset || "");
     }
 
+    function accessibleDescription() {
+        const parts = [];
+        const summary = String(row.summaryText() || "").trim();
+        if (summary.length > 0)
+            parts.push(summary);
+        const reset = String(row.resetDisplayText() || "").trim();
+        if (reset.length > 0)
+            parts.push(reset);
+        if (paceMarker.visible)
+            parts.push(i18n("Pace %1%", UIHelpers.displayPercent(paceMarker.pacePct)));
+        if (row.statusBad) {
+            const msg = (root && root.tabStatusMessage) ? String(root.tabStatusMessage(row.providerKey) || "").trim() : "";
+            parts.push(msg.length > 0 ? i18n("Warning: %1", msg) : i18n("Warning"));
+        }
+        if (row.muted)
+            parts.push(i18n("Muted"));
+        parts.push(i18n("Open %1 details", row.providerLabel));
+        return parts.join(". ");
+    }
+
     SequentialAnimation {
         id: rowPulseAnim
 
@@ -95,6 +115,7 @@ Item {
     Kirigami.Icon {
         id: providerIcon
 
+        Accessible.ignored: true
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.topMargin: 7
@@ -130,6 +151,7 @@ Item {
     Kirigami.Icon {
         id: statusBadge
 
+        Accessible.ignored: true
         anchors.left: nameLabel.right
         anchors.leftMargin: 5
         anchors.verticalCenter: providerIcon.verticalCenter
@@ -144,6 +166,7 @@ Item {
     Kirigami.Icon {
         id: mutedBadge
 
+        Accessible.ignored: true
         anchors.left: statusBadge.visible ? statusBadge.right : nameLabel.right
         anchors.leftMargin: 5
         anchors.verticalCenter: providerIcon.verticalCenter
@@ -202,6 +225,7 @@ Item {
 
             readonly property real pacePct: (row.hasLimit && root && root.metricPacePercent) ? root.metricPacePercent(row.primaryLimit) : -1
 
+            Accessible.ignored: true
             visible: pacePct >= 0
             anchors.verticalCenter: parent.verticalCenter
             x: Math.round(parent.width * pacePct / 100) - (width / 2)
@@ -242,6 +266,7 @@ Item {
     Text {
         id: chevronLabel
 
+        Accessible.ignored: true
         anchors.right: parent.right
         anchors.verticalCenter: detailLabel.verticalCenter
         color: rowMouse.containsMouse
@@ -257,7 +282,7 @@ Item {
 
         Accessible.role: Accessible.Button
         Accessible.name: row.providerLabel
-        Accessible.description: i18n("Open %1 details", row.providerLabel)
+        Accessible.description: row.accessibleDescription()
 
         anchors.fill: rowSurface
         hoverEnabled: true
