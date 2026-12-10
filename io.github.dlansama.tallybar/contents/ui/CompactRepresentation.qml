@@ -173,9 +173,18 @@ Item {
     // Bumped every 30 s by main.qml so the panel's reset countdown advances.
     property int nowTick: 0
 
-    // Short human phrase for the bad status, for the screen-reader description.
-    function statusText() {
-        switch (root.providerStatus()) {
+    function badStatusKeys() {
+        return UIHelpers.badStatusProviderKeys(
+            root.telemetry && root.telemetry.providers,
+            root.enabledProviders(),
+            root.mutedProviders(),
+            root.neverWorkedProviders()
+        );
+    }
+
+    // Short human phrase for a bad status, for the screen-reader description.
+    function statusTextFor(status) {
+        switch (String(status || "")) {
         case "missing-cookies":
         case "unauthorized":
             return i18n("sign-in needed");
@@ -195,6 +204,20 @@ Item {
         default:
             return i18n("unavailable");
         }
+    }
+
+    function statusText() {
+        if (root.selectedProvider === "all") {
+            const badKeys = root.badStatusKeys();
+            if (badKeys.length === 1) {
+                const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+                const p = providers[badKeys[0]] || ({});
+                return root.statusTextFor(p.status);
+            }
+            if (badKeys.length > 1)
+                return i18np("%1 provider needs attention", "%1 providers need attention", badKeys.length);
+        }
+        return root.statusTextFor(root.providerStatus());
     }
 
     function accentColor() {
@@ -507,11 +530,30 @@ Item {
         Accessible.name: root.selectedProvider === "all"
             ? i18n("All providers usage monitor")
             : i18n("%1 usage monitor", root.providerData().label)
-        Accessible.description: root.statusBad
-            ? i18n("%1 — %2, display mode: %3", root.providerData().label, root.statusText(), root.panelModeLabel())
-            : (root.readingStale
-                ? i18n("%1 %2 (cached), display mode: %3", root.providerData().label, root.usageSummary(), root.panelModeLabel())
-                : i18n("%1 %2, display mode: %3", root.providerData().label, root.usageSummary(), root.panelModeLabel()))
+        Accessible.description: {
+            const modeLabel = root.panelModeLabel();
+            if (root.statusBad) {
+                if (root.selectedProvider === "all") {
+                    const badKeys = root.badStatusKeys();
+                    if (badKeys.length === 1) {
+                        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+                        const key = badKeys[0];
+                        const p = providers[key] || ({});
+                        const label = String(p.label || UIHelpers.tabLabel(key) || key);
+                        return i18n("%1 — %2, display mode: %3", label, root.statusTextFor(p.status), modeLabel);
+                    }
+                    if (badKeys.length > 1)
+                        return i18n("All providers — %1, display mode: %2",
+                            i18np("%1 provider needs attention", "%1 providers need attention", badKeys.length),
+                            modeLabel);
+                }
+                return i18n("%1 — %2, display mode: %3", root.providerData().label, root.statusText(), modeLabel);
+            }
+            const metric = root.textMode ? root.panelText() : root.usageSummary();
+            return root.readingStale
+                ? i18n("%1 %2 (cached), display mode: %3", root.providerData().label, metric, modeLabel)
+                : i18n("%1 %2, display mode: %3", root.providerData().label, metric, modeLabel);
+        }
 
         onEntered: () => {
             root.hovered = true;

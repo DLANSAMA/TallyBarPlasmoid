@@ -651,11 +651,19 @@ Item {
         const cost = root.costSummary() || ({});
         const providerProj = Number(cost.projectedMonthlyCost || 0);
         const allProj = root.allAiProjectedMonthCost();
+        let base;
         if (providerProj > 0) {
             const sharePct = UIHelpers.displayPercent((providerProj / budget) * 100);
-            return i18n("%1% · All AI ~%2 / %3", sharePct, root.compactUsd(allProj), root.compactUsd(budget));
+            base = i18n("%1% · All AI ~%2 / %3", sharePct, root.compactUsd(allProj), root.compactUsd(budget));
+        } else {
+            base = i18n("All AI ~%1 / %2", root.compactUsd(allProj), root.compactUsd(budget));
         }
-        return i18n("All AI ~%1 / %2", root.compactUsd(allProj), root.compactUsd(budget));
+        const status = root.budgetPaceStatus();
+        if (status === "over")
+            return i18n("%1 · Over budget", base);
+        if (status === "near")
+            return i18n("%1 · Near budget", base);
+        return base;
     }
 
     function monthlyBudgetValue() {
@@ -1920,6 +1928,7 @@ Item {
             const cold = !root.liveLoaded;
             const paused = root.refreshPaused();
             const stale = root.liveLoaded && root.providerStale();
+            const agedStale = root.liveLoaded && root.stalenessLevel() > 0;
 
             if (cold && paused) {
                 if (age.unit === "now")
@@ -1956,6 +1965,15 @@ Item {
                 if (age.unit === "h")
                     return i18np("Updated %1h ago (cached)", "Updated %1h ago (cached)", age.n);
                 return i18np("Updated %1d ago (cached)", "Updated %1d ago (cached)", age.n);
+            }
+            if (agedStale) {
+                if (age.unit === "now")
+                    return i18n("Updated just now (stale)");
+                if (age.unit === "m")
+                    return i18np("Updated %1m ago (stale)", "Updated %1m ago (stale)", age.n);
+                if (age.unit === "h")
+                    return i18np("Updated %1h ago (stale)", "Updated %1h ago (stale)", age.n);
+                return i18np("Updated %1d ago (stale)", "Updated %1d ago (stale)", age.n);
             }
             if (age.unit === "now")
                 return i18n("Updated just now");
