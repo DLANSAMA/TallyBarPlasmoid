@@ -885,12 +885,15 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
         "provider reorder button height must bind root.minPointerTargetSize"
     )
     settings_w_m = re.search(r"readonly\s+property\s+real\s+settingsWidth\s*:\s*(\d+)", full)
-    providers_m = re.search(r"readonly\s+property\s+var\s+allProviderKeys\s*:\s*\[([^\]]+)\]", full)
-    assert settings_w_m and providers_m
+    slots_m = re.search(r"readonly\s+property\s+int\s+slotsPerRow\s*:\s*(\d+)", reorder_delegate)
+    assert settings_w_m and slots_m, "settingsWidth and reorder slotsPerRow must be defined"
+    assert re.search(
+        r"\bwidth\s*:\s*\(root\.settingsWidth\s*-\s*28\s*-\s*2\s*\*\s*\(slotsPerRow\s*-\s*1\)\)\s*/\s*slotsPerRow\b",
+        reorder_delegate,
+    ), "provider reorder button width must compute from settingsWidth and slotsPerRow"
     settings_w = int(settings_w_m.group(1))
-    provider_count = len(re.findall(r'"[^"]+"', providers_m.group(1)))
-    slot_count = provider_count * 2
-    reorder_w = (settings_w - 28 - 2 * (slot_count - 1)) / slot_count
+    slots_per_row = int(slots_m.group(1))
+    reorder_w = (settings_w - 28 - 2 * (slots_per_row - 1)) / slots_per_row
     assert reorder_w >= min_target, f"provider reorder button width ({reorder_w:.2f}) < {min_target}"
 
     # Degraded banner strip + degradedActionButton target size and popupChromeHeight mirror.
