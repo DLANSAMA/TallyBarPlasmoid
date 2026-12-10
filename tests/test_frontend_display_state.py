@@ -715,6 +715,10 @@ def test_per_provider_refresh_wiring_in_qml():
     assert "root.providerOrder.indexOf(key) < 0" in main
     assert "refreshingProvider: root.refreshingProvider" in main
     assert "onProviderRefreshRequested:" in main
+    refresh_provider = re.search(r"function refreshProvider\(provider\).*?\n    \}", main, re.S).group(0)
+    assert 'key === "all"' in refresh_provider
+    assert "root.refresh();" in refresh_provider
+    assert refresh_provider.index('key === "all"') < refresh_provider.index("root.providerOrder.indexOf(key) < 0")
     watchdog = re.search(r"id:\s*refreshWatchdog.*?\n    \}", main, re.S).group(0)
     assert 'root.refreshingProvider = "";' in watchdog
 
@@ -729,7 +733,52 @@ def test_per_provider_refresh_wiring_in_qml():
     assert 'source: "view-refresh"' in header
     assert "PlainToolTip" in header
     assert "Accessible.role: Accessible.Button" in header
+    assert "function requestRefresh()" in header
+    assert "root.isAllView()" in header
+    assert "root.refreshRequested()" in header
     assert "root.providerRefreshRequested(root.selectedProvider)" in header
+    on_clicked = re.search(r"onClicked:\s*\{.*?\}", header, re.S).group(0)
+    assert "refreshProviderButton.requestRefresh();" in on_clicked
+    keys_pressed = re.search(r"Keys\.onPressed:\s*\(event\)\s*=>\s*\{.*?\n            \}", header, re.S).group(0)
+    assert "Qt.Key_Return" in keys_pressed and "Qt.Key_Enter" in keys_pressed and "Qt.Key_Space" in keys_pressed
+    assert "refreshProviderButton.requestRefresh();" in keys_pressed
+
+
+_HEADER_REFRESH_PROBE = (
+    "(function(){"
+    "function findBtn(o){"
+    "if(o&&typeof o.requestRefresh==='function')return o;"
+    "for(let i=0;i<(o&&o.children?o.children.length:0);++i){"
+    "const hit=findBtn(o.children[i]);if(hit)return hit;"
+    "}return null;}"
+    "const btn=findBtn(item);"
+    "if(!btn)return null;"
+    "let mouse=null;"
+    "for(let i=0;i<btn.children.length;++i){"
+    "if(typeof btn.children[i].clicked==='function'){mouse=btn.children[i];break;}"
+    "}"
+    "let fullCount=0;const provs=[];"
+    "item.refreshRequested.connect(function(){fullCount+=1;});"
+    "item.providerRefreshRequested.connect(function(p){provs.push(p);});"
+    "if(mouse)mouse.clicked(null);"
+    "btn.requestRefresh();"
+    "item.loading=true;"
+    "item.refreshingProvider=item.isAllView()?'':item.selectedProvider;"
+    "const refreshing=item.isSelectedProviderRefreshing();"
+    "const subtitle=item.updatedText();"
+    "btn.requestRefresh();"
+    "return [Boolean(mouse),item.isAllView(),fullCount,provs,refreshing,subtitle];"
+    "})()"
+)
+
+
+def test_probe_header_refresh_routes_all_tab_to_full_refresh(tmp_path):
+    snap = _snapshot()
+    all_res = _probe(tmp_path, snap, [_HEADER_REFRESH_PROBE], provider="all")[0]
+    assert all_res == [True, True, 2, [], True, "Refreshing"], all_res
+
+    claude_res = _probe(tmp_path, snap, [_HEADER_REFRESH_PROBE], provider="claude")[0]
+    assert claude_res == [True, False, 0, ["claude", "claude"], True, "Refreshing"], claude_res
 
 
 _WARNING_PULSE_STATE = (
@@ -999,11 +1048,11 @@ def test_settings_error_reopen_is_guarded_and_surfaces_in_degraded_strip_and_pop
 
     popout = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", popout)
-    detail = re.search(r"Text\s*\{\s*id:\s*configErrorDetail\b(.*?)\n            \}", popout, re.S)
-    assert detail, "configErrorDetail Text block not found"
+    detail = re.search(r"AccessibleAlertText\s*\{\s*id:\s*configErrorDetail\b(.*?)\n            \}", popout, re.S)
+    assert detail, "configErrorDetail AccessibleAlertText block not found"
     assert "textFormat: Text.PlainText" in detail.group(1)
     assert "text: root.configError" in detail.group(1)
-    assert "Accessible.role: Accessible.StaticText" in detail.group(1)
+    assert 'accessibleName: i18n("Save failed: %1", root.configError)' in detail.group(1)
     assert "PlainToolTip {" in popout and "HoverHandler {" in popout
 
 
