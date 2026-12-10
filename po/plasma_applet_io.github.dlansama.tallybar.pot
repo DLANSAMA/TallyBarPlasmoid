@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: plasma_applet_io.github.dlansama.tallybar\n"
 "Report-Msgid-Bugs-To: https://github.com/DLANSAMA/TallyBarPlasmoid/issues\n"
-"POT-Creation-Date: 2026-12-09 23:54+0000\n"
+"POT-Creation-Date: 2026-12-09 19:17-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -263,7 +263,7 @@ msgid "Or install the Codex CLI and run codex login."
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:679
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:358
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:399
 msgid "SHOW PROVIDERS"
 msgstr ""
 
@@ -318,7 +318,7 @@ msgid "No usage data"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:769
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:202
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:295
 msgid "Cost"
 msgstr ""
 
@@ -392,8 +392,8 @@ msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1189
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1190
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:141
 #: io.github.dlansama.tallybar/contents/ui/main.qml:18
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:238
 msgid "Settings"
 msgstr ""
 
@@ -517,147 +517,6 @@ msgstr ""
 msgid "Refresh usage data now"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:149
-msgid "Saving…"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:157
-msgid "Save failed"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:178
-msgid "Close settings"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:189
-msgid "PANEL ICON SHOWS"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:198
-msgid "Bars"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:200
-msgid "Reset"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:204
-msgid "Pace"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:237
-msgid "Panel icon shows %1"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:250
-msgid "QUOTA DISPLAY"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:259
-msgid "Used"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:261
-msgid "Remaining"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:294
-msgid "Quota display %1"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:307
-msgid "REFRESH EVERY"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:345
-msgid "Refresh every %1 minutes"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:399
-msgid "Show %1"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:412
-msgid "OPENS ON"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:453
-msgid "Open on %1"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:466
-msgid "MUTE ALERTS"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:507
-msgid "Mute %1 alerts"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:532
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:604
-msgid "Usage notifications"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:549
-msgid "Test"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:560
-msgid "Send a test notification"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:628
-msgid "ALERT WHEN USAGE PASSES"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:669
-msgid "Alert at %1 percent usage"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:682
-msgid "MONTHLY BUDGET"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:690
-msgid "Off"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:725
-msgid "No monthly budget"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:725
-msgid "Monthly budget %1"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:756
-msgid "Custom…"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:770
-msgid "Set a custom monthly budget"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:785
-msgid "Custom monthly budget"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:786
-msgid "Enter a custom monthly budget amount in dollars"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:828
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:866
-msgid "Claude Code sign-in fallback"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:878
-msgid ""
-"When the browser route has no Claude reading, ask Anthropic's usage endpoint "
-"with the access token Claude Code keeps on this computer. Anthropic's terms "
-"limit plan sign-in to its own apps, so this is off unless you turn it on."
-msgstr ""
-
 #: io.github.dlansama.tallybar/contents/ui/main.qml:178
 msgid "%1 exited with %2"
 msgstr ""
@@ -723,6 +582,147 @@ msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/main.qml:717
 msgid "Usage alerts are working."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:246
+msgid "Saving…"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:254
+msgid "Save failed"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:275
+msgid "Close settings"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:282
+msgid "PANEL ICON SHOWS"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:291
+msgid "Bars"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:293
+msgid "Reset"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:297
+msgid "Pace"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:307
+msgid "Panel icon shows %1"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:321
+msgid "QUOTA DISPLAY"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:330
+msgid "Used"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:332
+msgid "Remaining"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:365
+msgid "Quota display %1"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:374
+msgid "REFRESH EVERY"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:391
+msgid "Refresh every %1 minutes"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:425
+msgid "Show %1"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:433
+msgid "OPENS ON"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:452
+msgid "Open on %1"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:463
+msgid "MUTE ALERTS"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:487
+msgid "Mute %1 alerts"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:511
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:554
+msgid "Usage notifications"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:528
+msgid "Test"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:539
+msgid "Send a test notification"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:575
+msgid "ALERT WHEN USAGE PASSES"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:599
+msgid "Alert at %1 percent usage"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:607
+msgid "MONTHLY BUDGET"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:615
+msgid "Off"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:626
+msgid "No monthly budget"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:626
+msgid "Monthly budget %1"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:645
+msgid "Custom…"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:649
+msgid "Set a custom monthly budget"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:669
+msgid "Custom monthly budget"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:670
+msgid "Enter a custom monthly budget amount in dollars"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:712
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:721
+msgid "Claude Code sign-in fallback"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:734
+msgid ""
+"When the browser route has no Claude reading, ask Anthropic's usage endpoint "
+"with the access token Claude Code keeps on this computer. Anthropic's terms "
+"limit plan sign-in to its own apps, so this is off unless you turn it on."
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/components/ActionFooter.qml:55
