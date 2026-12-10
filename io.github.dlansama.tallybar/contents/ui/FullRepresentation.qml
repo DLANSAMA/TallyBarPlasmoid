@@ -7,6 +7,7 @@ import "components"
 
 Item {
     id: root
+    focus: true
 
     // Alias for passing this item into child components and delegates: binding `root: root`
     // triggers qmllint's [id-shadows-member] warning and inside a delegate resolves to the
@@ -129,6 +130,13 @@ Item {
     // OverviewProviderRow's Layout.preferredHeight and metricsBodyHeight().
     readonly property int overviewRowHeight: 62
 
+    property int lastCostModelCount: 0
+    readonly property int currentCostModelCount: root.costModelBreakdown().length
+    onCurrentCostModelCountChanged: {
+        if (!root.costHistoryLoading && root.currentCostModelCount > 0)
+            root.lastCostModelCount = root.currentCostModelCount;
+    }
+
     function drawerHeightFor() {
         const cost = root.costSummary() || ({});
         let h = root.costDrawerBaseHeight + root.costPeriodControlHeight + 10 + root.costEstimateNoteHeight + 10;
@@ -143,7 +151,8 @@ Item {
         const types = root.costTypeRows(root.costTypePeriod()).length;
         if (types > 0)
             h += root.costTypeSeparatorHeight + root.costTypeHeaderHeight + types * (root.costTypeRowHeight + root.costFooterSpacing);
-        const models = root.costModelBreakdown().length;
+        const liveModels = root.costModelBreakdown().length;
+        const models = (root.costHistoryLoading && liveModels === 0) ? root.lastCostModelCount : liveModels;
         if (models > 0)
             h += root.costModelSeparatorHeight + root.costModelHeaderHeight + models * (root.costModelRowHeight + root.costFooterSpacing);
         return h;
@@ -525,16 +534,8 @@ Item {
             const best = UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProvidersValue());
             return best ? UIHelpers.providerWorstPercent(providers[best]) : 0;
         }
-        const provider = providers[providerKey] || ({});
-        const limits = provider.limits || [];
-        let firstUsage = -1;
-        for (let i = 0; i < limits.length; ++i) {
-            if (limits[i].isExtraUsage || limits[i].idle) continue;
-            if (firstUsage < 0) firstUsage = i;
-            if (String(limits[i].label || "").toLowerCase().indexOf("session") >= 0)
-                return root.safePercent(limits[i].percent || 0);
-        }
-        return firstUsage >= 0 ? root.safePercent(limits[firstUsage].percent || 0) : 0;
+        const primary = UIHelpers.providerPrimaryLimit(providers[providerKey]);
+        return primary ? root.safePercent(primary.percent || 0) : 0;
     }
 
     function providerHasUsageLimit(providerKey) {
@@ -563,20 +564,7 @@ Item {
     // fetch time). nowTick re-evaluates it every 30 s while the popup is open.
     function limitResetText(limit) {
         const _ = root.nowTick;
-        if (limit && String(limit.resetKey || "") === "monthly-credit-pool")
-            return i18n("Monthly credit pool");
-        const p = UIHelpers.resetParts(limit, Date.now());
-        if (p.kind === "due")
-            return i18n("Reset due");
-        if (p.kind === "dh")
-            return i18n("Resets in %1d %2h", p.days, p.hours);
-        if (p.kind === "hm")
-            return i18n("Resets in %1h %2m", p.hours, p.minutes);
-        if (p.kind === "m")
-            return i18n("Resets in %1m", p.minutes);
-        if (p.kind === "raw" && p.text.trim() === "Monthly credit pool")
-            return i18n("Monthly credit pool");
-        return p.text;
+        return UIHelpers.formatResetText(limit, Date.now(), i18n);
     }
 
     function shortDurationText(seconds) {
@@ -1135,14 +1123,7 @@ Item {
     // True while the provider has never returned a live reading on this machine (the backend
     // keeps that list; a snapshot without it, e.g. the cold-start cache, claims nothing).
     function providerNeverWorked(providerKey) {
-        const d = root.telemetry && root.telemetry.diagnostics;
-        const list = d && d.neverWorked;
-        if (!list)
-            return false;
-        for (let i = 0; i < list.length; ++i)
-            if (list[i] === providerKey)
-                return true;
-        return false;
+        return UIHelpers.isProviderNeverWorked(root.telemetry, providerKey);
     }
 
     function emptyStateBaseMessage() {
@@ -1359,8 +1340,7 @@ Item {
     }
 
     function formatExactUsd(value) {
-        const amount = Math.max(0, Number(value || 0));
-        return "$" + amount.toLocaleString(Qt.locale(), 'f', 2);
+        return UIHelpers.formatLocaleUsd(value, 2, Qt.locale());
     }
 
     function costWindowValue(cost, costKey, tokensKey, fallbackLine, fallbackLabel) {
@@ -1451,6 +1431,18 @@ Item {
         return Boolean(match && match.partial === true);
     }
 
+    function isHistoryAggregateOnly() {
+        const match = root.activeHistoryMatch();
+        if (!match || match.fromArchive !== true)
+            return false;
+        const totalTokens = Number(match.totalTokens || 0);
+        const totalCost = Number(match.totalCost || 0);
+        if (totalTokens <= 0 && totalCost <= 0)
+            return false;
+        const buckets = match.buckets || [];
+        return root.costHistoryTotal(buckets, root.costGraphMode === "month") <= 0;
+    }
+
     function stepCostPeriod(delta) {
         const today = root.todayIsoDate();
         const base = root.costHistoryDate.length > 0 ? root.costHistoryDate : today;
@@ -1467,18 +1459,67 @@ Item {
         root._historyStepPending = false;
     }
 
+    function retryCostHistory() {
+        if (!root.isViewingHistory())
+            return;
+        root.costHistoryRequested(root.selectedProvider, root.costGraphMode, root.costHistoryDate);
+    }
+
     function resetCostPeriod() {
         if (root.costHistoryDate.length > 0)
             root.costHistoryDate = "";
         root.costHistoryCleared();
     }
 
+    function canCopyCostCsv() {
+        const mode = root.costGraphMode;
+        if (root.isViewingHistory()) {
+            if (root.costHistoryLoading || root._historyStepPending || root.costHistoryError.length > 0)
+                return false;
+            if (root.isHistoryAggregateOnly())
+                return true;
+            const match = root.activeHistoryMatch();
+            const histBuckets = (match && match.buckets) ? match.buckets : [];
+            if (histBuckets.length === 0)
+                return false;
+            if (mode === "month") {
+                for (let i = 0; i < histBuckets.length; ++i) {
+                    if (histBuckets[i] && histBuckets[i].inMonth === true)
+                        return true;
+                }
+                return false;
+            }
+            return true;
+        }
+        const buckets = mode === "day"
+            ? root.costHourHistory()
+            : (mode === "month" ? root.costMonthHistory() : root.costWeekHistory());
+        if (!buckets || buckets.length === 0)
+            return false;
+        if (mode === "month") {
+            for (let i = 0; i < buckets.length; ++i) {
+                if (buckets[i] && buckets[i].inMonth === true)
+                    return true;
+            }
+            return false;
+        }
+        return true;
+    }
+
     function costCsvForCurrentPeriod() {
+        if (!root.canCopyCostCsv())
+            return "";
         const mode = root.costGraphMode;
         if (root.isViewingHistory()) {
             const match = root.activeHistoryMatch();
-            const buckets = (match && match.buckets) ? match.buckets : [];
             const dateIso = match ? String(match.date || root.costHistoryDate) : root.costHistoryDate;
+            if (root.isHistoryAggregateOnly()) {
+                return UIHelpers.formatPeriodCsv(root.selectedProvider, mode, [], dateIso, {
+                    "totalTokens": Number(match.totalTokens || 0),
+                    "totalCost": Number(match.totalCost || 0)
+                });
+            }
+            const buckets = (match && match.buckets) ? match.buckets : [];
             return UIHelpers.formatPeriodCsv(root.selectedProvider, mode, buckets, dateIso);
         }
         const buckets = mode === "day"
@@ -1649,22 +1690,31 @@ Item {
             if (root.costHistoryLoading)
                 return i18n("Loading…");
             if (root.costHistoryError.length > 0)
-                return root.costHistoryError;
+                return i18n("Query failed");
             const match = root.activeHistoryMatch();
             const totalTokens = match ? Number(match.totalTokens || 0) : root.costGraphTotal();
             const total = Fmt.compactCount(totalTokens);
+            const archived = root.isHistoryAggregateOnly();
             if (root.costGraphMode === "day") {
                 const label = root.longMonthDate(root.costHistoryDate) || root.costHistoryDate;
+                if (archived)
+                    return i18n("%1 · %2 tokens · archived", label, total);
                 return i18n("%1 · %2 tokens", label, total);
             }
             if (root.costGraphMode === "month") {
                 const label = root.monthGraphNameWithYear(root.costHistoryDate) || root.monthGraphName();
+                if (root.isHistoryPartial() && archived)
+                    return i18n("%1 · %2 tokens · partial · archived", label, total);
                 if (root.isHistoryPartial())
                     return i18n("%1 · %2 tokens · partial", label, total);
+                if (archived)
+                    return i18n("%1 · %2 tokens · archived", label, total);
                 return i18n("%1 · %2 tokens", label, total);
             }
             const startLabel = root.shortMonthDate(match ? match.periodStart : UIHelpers.stepPeriodDate(root.costHistoryDate, "day", -6));
             const endLabel = root.shortMonthDate(match ? match.periodEnd : root.costHistoryDate);
+            if (archived)
+                return i18n("%1 – %2 · %3 tokens · archived", startLabel, endLabel, total);
             return i18n("%1 – %2 · %3 tokens", startLabel, endLabel, total);
         }
 
@@ -1932,7 +1982,11 @@ Item {
     }
 
     onSettingsRequestedChanged: root.openRequestedSettings()
-    Component.onCompleted: root.openRequestedSettings()
+    Component.onCompleted: {
+        if (root.currentCostModelCount > 0)
+            root.lastCostModelCount = root.currentCostModelCount;
+        root.openRequestedSettings();
+    }
 
     // --- Settings config reads (with defaults matching backend.public_config) ---
     function configValue(key, fallback) {
@@ -1943,7 +1997,7 @@ Item {
         return String(root.configValue("panelDisplayMode", "percent"));
     }
     function usageDisplayModeValue() {
-        return String(root.configValue("usageDisplayMode", "used")) === "remaining" ? "remaining" : "used";
+        return UIHelpers.isRemainingUsageMode(root.telemetry) ? "remaining" : "used";
     }
     function showRemainingUsage() {
         return root.usageDisplayModeValue() === "remaining";
@@ -2031,7 +2085,7 @@ Item {
         });
     }
 
-    readonly property var allProviderKeys: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+    readonly property var allProviderKeys: UIHelpers.ALL_PROVIDER_KEYS
     function providersValue() {
         const p = root.configValue("providers", root.allProviderKeys);
         return Array.isArray(p) && p.length > 0 ? p : root.allProviderKeys;
@@ -2094,8 +2148,7 @@ Item {
     // Per-provider mute. A muted provider raises no notifications and is dropped
     // from the panel's badge/attention logic; it stays visible in the popup with a muted hint.
     function mutedProvidersValue() {
-        const m = root.configValue("mutedProviders", []);
-        return Array.isArray(m) ? m : [];
+        return UIHelpers.mutedProviders(root.telemetry);
     }
     function providerMuted(key) {
         return root.mutedProvidersValue().indexOf(key) >= 0;
@@ -2254,15 +2307,9 @@ Item {
         return tier.length > 0 ? updated + " · " + tier : updated;
     }
 
-    // Bumped while the popup is open so updatedText() re-evaluates and the
-    // relative age advances (otherwise it'd show "just now" until the next refresh).
+    // Bumped every 30 s by main.qml so updatedText() and reset countdowns advance
+    // between refreshes (defaults to 0 for standalone previews without main.qml).
     property int nowTick: 0
-    Timer {
-        interval: 30000
-        repeat: true
-        running: root.hostExpanded
-        onTriggered: root.nowTick = root.nowTick + 1
-    }
 
     // The last background refresh was skipped because the screen was locked, so the
     // painted snapshot is deliberately stale ("paused"), not a failure.
@@ -2377,6 +2424,7 @@ Item {
     onSelectedProviderChanged: {
         root.costDrawerOpen = false;
         root.resetCostPeriod();
+        root.lastCostModelCount = root.costModelBreakdown().length;
     }
     onCostGraphModeChanged: {
         if (root.isViewingHistory()) {
@@ -2399,12 +2447,49 @@ Item {
     }
     onHostExpandedChanged: {
         root.openRequestedSettings();
-        if (!root.hostExpanded) {
+        if (root.hostExpanded) {
+            root.forceActiveFocus(Qt.PopupFocusReason);
+        } else {
             root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
         }
 
+    }
+
+    Keys.onEscapePressed: (event) => {
+        event.accepted = true;
+        if (event.isAutoRepeat)
+            return;
+        if (root.settingsDrawerOpen)
+            root.settingsDrawerOpen = false;
+        else if (root.costDrawerOpen)
+            root.costDrawerOpen = false;
+        else
+            root.closeRequested();
+    }
+
+    Keys.onPressed: (event) => {
+        root.keyNavigating = true;
+        if (event.matches(StandardKey.Refresh) || (event.key === Qt.Key_R && event.modifiers === Qt.NoModifier)) {
+            event.accepted = true;
+            if (!event.isAutoRepeat && !root.loading)
+                root.refreshRequested();
+        } else if (event.matches(StandardKey.Preferences) || (event.key === Qt.Key_Comma && event.modifiers === Qt.ControlModifier)) {
+            event.accepted = true;
+            if (!event.isAutoRepeat)
+                root.toggleSettingsPopout(true);
+        } else if (event.modifiers === Qt.NoModifier && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
+            event.accepted = true;
+            if (!event.isAutoRepeat) {
+                const tabs = root.switcherTabs();
+                const idx = event.key - Qt.Key_1;
+                if (idx < tabs.length) {
+                    root.costDrawerOpen = false;
+                    root.providerRequested(tabs[idx]);
+                }
+            }
+        }
     }
     onTelemetryChanged: {
         if (root.costDrawerOpen && !root.hasCostSection())
@@ -2629,11 +2714,6 @@ Item {
     // The token-usage graph is a SEPARATE floating window beside the widget (see
     // costPopout below), so the widget keeps its normal size when it opens.
     readonly property bool drawerExpanded: root.costDrawerOpen && root.hasCostSection()
-
-    focus: true
-    Keys.onPressed: (event) => {
-        root.keyNavigating = true;
-    }
 
     implicitWidth: root.contentWidth
     implicitHeight: root.popupFitHeight

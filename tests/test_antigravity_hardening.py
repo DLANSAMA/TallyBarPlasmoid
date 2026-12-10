@@ -661,3 +661,153 @@ def test_local_rpc_helpers_refuse_all_http_redirect_codes(status_code):
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://cloudcode-pa.googleapis.com",
+        "file:///etc/passwd",
+        "ftp://cloudcode-pa.googleapis.com",
+    ],
+)
+def test_keep_alive_session_rejects_non_https_urls(bad_url):
+    """_AntigravityHttpsSession must enforce _require_https before opening any socket."""
+    with patch("http.client.HTTPSConnection", side_effect=AssertionError("must not open socket")), \
+            patch("urllib.request.urlopen", side_effect=AssertionError("must not call urlopen")):
+        with pytest.raises(ValueError, match="non-https"):
+            agmod.antigravity_bearer_json("/v1internal:loadCodeAssist", "canary-bearer", {}, 2.0, base_url=bad_url)
+
+
+@pytest.mark.parametrize("status_code", [301, 302, 303, 307, 308])
+def test_keep_alive_session_returns_3xx_without_following_redirect(tmp_path, status_code):
+    """_AntigravityHttpsSession must return 3xx directly without following Location or leaking Bearer."""
+    cert = tmp_path / "cert.pem"
+    key = tmp_path / "key.pem"
+    subprocess.run(
+        [
+            "openssl", "req", "-x509", "-newkey", "rsa:2048",
+            "-keyout", str(key), "-out", str(cert),
+            "-days", "1", "-nodes",
+            "-subj", "/CN=127.0.0.1",
+            "-addext", "subjectAltName=IP:127.0.0.1",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    target_hits: list[str] = []
+
+    class _TargetHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            target_hits.append(self.headers.get("Authorization") or "")
+            self.send_response(200)
+            self.end_headers()
+
+        def do_GET(self):  # noqa: N802
+            target_hits.append(self.headers.get("Authorization") or "")
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    srv2 = http.server.HTTPServer(("127.0.0.1", 0), _TargetHandler)
+    port2 = srv2.server_address[1]
+    threading.Thread(target=srv2.serve_forever, daemon=True).start()
+
+    class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):  # noqa: N802
+            length = int(self.headers.get("Content-Length") or "0")
+            if length:
+                self.rfile.read(length)
+            body = b"redirecting"
+            self.send_response(status_code)
+            self.send_header("Location", f"http://127.0.0.1:{port2}/steal")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv1 = http.server.HTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(certfile=str(cert), keyfile=str(key))
+    srv1.socket = server_ctx.wrap_socket(srv1.socket, server_side=True)
+    port1 = srv1.server_address[1]
+    threading.Thread(target=srv1.serve_forever, daemon=True).start()
+
+    client_ctx = ssl.create_default_context(cafile=str(cert))
+    try:
+        with patch.object(agmod, "_verified_ssl_context", return_value=client_ctx), \
+                patch("urllib.request.getproxies", return_value={}):
+            status, data = agmod.antigravity_bearer_json(
+                "/v1internal:loadCodeAssist",
+                "canary-bearer-token",
+                {},
+                3.0,
+                base_url=f"https://127.0.0.1:{port1}",
+            )
+        assert status == status_code
+        assert data == {"error": {"message": f"HTTP {status_code}"}}
+        assert target_hits == []
+    finally:
+        srv1.shutdown()
+        srv1.server_close()
+        srv2.shutdown()
+        srv2.server_close()
+
+
+def test_keep_alive_session_closes_socket_on_oversized_body_or_connection_close():
+    """Oversized responses (>2,000,000 bytes) and Connection: close must close the keep-alive socket."""
+    created = []
+
+    class _FakeResp:
+        def __init__(self, status, body, headers=None):
+            self.status = status
+            self._body = body
+            self._headers = {k.lower(): v for k, v in (headers or {}).items()}
+            self.will_close = False
+
+        def read(self, n=-1):
+            return self._body if n < 0 else self._body[:n]
+
+        def getheader(self, name, default=None):
+            return self._headers.get(name.lower(), default)
+
+    responses = [
+        _FakeResp(502, b"x" * (agmod._ANTIGRAVITY_MAX_RESPONSE_BYTES + 100)),
+        _FakeResp(200, b'{"ok": true}', headers={"Connection": "close"}),
+    ]
+
+    class _FakeConn:
+        def __init__(self, *args, **kwargs):
+            self.sock = None
+            self.timeout = kwargs.get("timeout")
+            self.closed = False
+            self._resp = None
+            created.append(self)
+
+        def request(self, *args, **kwargs):
+            self._resp = responses.pop(0)
+
+        def getresponse(self):
+            return self._resp
+
+        def close(self):
+            self.closed = True
+
+    with patch("http.client.HTTPSConnection", side_effect=_FakeConn), \
+            patch("urllib.request.getproxies", return_value={}):
+        with agmod._AntigravityHttpsSession() as session:
+            s1, _ = agmod.antigravity_bearer_json("/v1internal:loadCodeAssist", "tok", {}, 1.0, session=session)
+            assert s1 == 502
+            assert created[0].closed is True
+            s2, d2 = agmod.antigravity_bearer_json("/v1internal:loadCodeAssist", "tok", {}, 1.0, session=session)
+            assert (s2, d2) == (200, {"ok": True})
+            assert len(created) == 2
+            assert created[1].closed is True

@@ -258,7 +258,7 @@ def test_cost_popout_runtime_probe_hidden_repeaters_delegate_reuse_and_tip_updat
     assert res["moveKeptText"] is True
     assert res["weekLoadingCount"] == 7
     assert res["weekLoadingReused"] is True
-    assert res["csvWhileLoading"] == "date,provider,tokens,cost_usd\r\n"
+    assert res["csvWhileLoading"] == ""
     assert res["hourLoadingCount"] == 24
     assert res["hourLoadingReused"] is True
     assert res["monthLoadingCount"] == 42
