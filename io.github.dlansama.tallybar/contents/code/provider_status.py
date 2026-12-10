@@ -1,6 +1,6 @@
 """Concurrent cached status-page poller for TallyBar's five providers.
 
-Fetches public JSON status feeds from four uncredentialed HTTPS hosts (zero cookies,
+Fetches public JSON status feeds from three uncredentialed HTTPS hosts (zero cookies,
 zero Authorization headers), caches normalized results in
 ``~/.tallybar/provider_status_cache.json`` with a 5-minute TTL, and maps each host's
 active incident onto the corresponding TallyBar provider keys.
@@ -26,6 +26,8 @@ from io_helpers import atomic_write_text, to_daemon_thread
 STATUS_CACHE_PATH = Path.home() / ".tallybar" / "provider_status_cache.json"
 STATUS_CACHE_VERSION = 1
 STATUS_CACHE_TTL = 300.0
+# A failing host is retried at most this often; its last error is still reported meanwhile.
+STATUS_FAILURE_TTL = 600.0
 STATUS_FETCH_TIMEOUT = 3.0
 MAX_STATUS_BODY_BYTES = 2_000_000
 _FUTURE_STAMP_TOLERANCE_SECONDS = 60.0
@@ -49,13 +51,6 @@ STATUS_FEEDS: tuple[dict[str, Any], ...] = (
         "page_url": "https://status.openai.com/",
         "kind": "statuspage",
         "providers": ("codex",),
-    },
-    {
-        "host": "status.x.ai",
-        "feed_url": "https://status.x.ai/api/v2/summary.json",
-        "page_url": "https://status.x.ai/",
-        "kind": "statuspage",
-        "providers": ("grok",),
     },
     {
         "host": "www.google.com",
@@ -400,28 +395,36 @@ async def poll_provider_statuses(
     if no_network:
         return _incidents_from_host_map(fresh_hosts, now=now), None
 
-    stale_feeds = [feed for feed in STATUS_FEEDS if feed["host"] not in fresh_hosts]
+    failed_hosts: dict[str, dict[str, Any]] = {
+        host: entry
+        for host, entry in cached_hosts.items()
+        if host not in fresh_hosts
+        and _is_fresh_timestamp(entry.get("failedAt"), now, STATUS_FAILURE_TTL)
+    }
+    held_errors = [str(failed_hosts[feed["host"]].get("error") or f"{feed['host']}: failed")
+                   for feed in STATUS_FEEDS if feed["host"] in failed_hosts]
+    stale_feeds = [feed for feed in STATUS_FEEDS
+                   if feed["host"] not in fresh_hosts and feed["host"] not in failed_hosts]
     if not stale_feeds:
-        return _incidents_from_host_map(fresh_hosts, now=now), None
+        held = scrub_credentials("; ".join(held_errors))[:160] if held_errors else None
+        return _incidents_from_host_map(fresh_hosts, now=now), held
 
     host_timeout = max(0.05, min(STATUS_FETCH_TIMEOUT, float(timeout)))
     results = await asyncio.gather(
         *(_poll_single_feed(feed, host_timeout) for feed in stale_feeds)
     )
 
-    updated = dict(fresh_hosts)
-    errors: list[str] = []
-    any_succeeded = False
+    updated = {**failed_hosts, **fresh_hosts}
+    errors: list[str] = list(held_errors)
     fetched_now = time.time()
     for host, incident, err in results:
         if err is not None:
             errors.append(err)
+            updated[host] = {"failedAt": fetched_now, "error": scrub_credentials(err)[:160]}
             continue
-        any_succeeded = True
         updated[host] = {"fetchedAt": fetched_now, "incident": incident}
 
-    if any_succeeded:
-        _save_cache(updated)
+    _save_cache(updated)
 
     error_summary = scrub_credentials("; ".join(errors))[:160] if errors else None
     return _incidents_from_host_map(updated, now=fetched_now), error_summary

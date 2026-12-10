@@ -230,8 +230,8 @@ async def test_poll_provider_statuses_maps_all_five_providers_and_caches_atomica
         incidents, err = await provider_status.poll_provider_statuses(timeout=3.0)
 
     assert err is None
-    # Four hosts fetched (Google shared between gemini & antigravity)
-    assert len(calls) == 4
+    # Three hosts fetched (Google shared between gemini & antigravity; xAI has no feed)
+    assert len(calls) == 3
     assert incidents["claude"]["title"] == "Elevated API errors on Claude"
     assert incidents["gemini"]["title"] == "Gemini API degraded"
     assert incidents["antigravity"]["title"] == "Gemini API degraded"
@@ -283,7 +283,7 @@ async def test_hanging_status_host_times_out_on_daemon_thread_without_blocking_s
     worker_daemon: list[bool] = []
 
     def _fake_fetch(url: str, timeout: float):
-        if "status.x.ai" in url:
+        if "status.openai.com" in url:
             worker_daemon.append(threading.current_thread().daemon)
             unblock.wait(timeout=5.0)
             return {"status": {"indicator": "none"}, "incidents": []}
@@ -310,7 +310,39 @@ async def test_hanging_status_host_times_out_on_daemon_thread_without_blocking_s
     assert elapsed < 1.5
     assert worker_daemon == [True]
     assert incidents["claude"]["title"] == "Claude slowness"
-    assert err is not None and "status.x.ai" in err and "timed out" in err
+    assert err is not None and "status.openai.com" in err and "timed out" in err
+
+
+def test_no_xai_status_feed_is_polled():
+    assert all("x.ai" not in feed["feed_url"] for feed in provider_status.STATUS_FEEDS)
+
+
+@pytest.mark.asyncio
+async def test_failed_status_host_is_negatively_cached_but_still_reported():
+    calls: list[str] = []
+
+    def _fake_fetch(url: str, timeout: float):
+        calls.append(url)
+        if "status.openai.com" in url:
+            raise OSError("boom")
+        return {"status": {"indicator": "none"}, "incidents": []}
+
+    with patch.object(provider_status, "_fetch_public_json", side_effect=_fake_fetch):
+        _, err = await provider_status.poll_provider_statuses(timeout=1.0)
+    assert err is not None and "status.openai.com" in err
+    assert len(calls) == 3
+
+    calls.clear()
+    with patch.object(provider_status, "_fetch_public_json", side_effect=_fake_fetch):
+        _, err2 = await provider_status.poll_provider_statuses(timeout=1.0)
+    assert calls == []
+    assert err2 is not None and "status.openai.com" in err2
+
+    later = time.time() + provider_status.STATUS_FAILURE_TTL + 1
+    with patch.object(provider_status.time, "time", return_value=later), \
+            patch.object(provider_status, "_fetch_public_json", side_effect=_fake_fetch):
+        await provider_status.poll_provider_statuses(timeout=1.0)
+    assert len(calls) == 3
 
 
 # ---------------------------------------------------------------------------
@@ -483,10 +515,10 @@ def test_full_representation_incident_strip_contracts():
     assert re.search(r"Accessible\.name:\s*i18n\(", banner_block)
 
 
-def test_readme_documents_all_four_status_hosts():
+def test_readme_documents_all_three_status_hosts():
     readme = (REPO / "README.md").read_text(encoding="utf-8")
     section = readme[readme.index("### Hosts contacted"):readme.index("## Development")]
-    for host in ("status.claude.com", "status.openai.com", "status.x.ai", "www.google.com"):
+    for host in ("status.claude.com", "status.openai.com", "www.google.com"):
         assert f"`{host}`" in section, f"{host} missing from README Hosts contacted table"
         line = next(ln for ln in section.splitlines() if f"`{host}`" in ln)
         assert "no credentials sent" in line.lower(), f"{host} row must note no credentials sent: {line}"

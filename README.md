@@ -318,7 +318,6 @@ with them:
 | `raw.githubusercontent.com` | the price catalog (no credentials sent) |
 | `status.claude.com` | Claude service status feed (no credentials sent) |
 | `status.openai.com` | OpenAI / Codex service status feed (no credentials sent) |
-| `status.x.ai` | xAI / Grok service status feed (no credentials sent) |
 | `www.google.com` | Google Workspace / Gemini service status feed (no credentials sent) |
 
 A request that carries cookies follows a redirect only to another HTTPS address, so a
