@@ -385,7 +385,7 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            Text {
+            AccessibleAlertText {
                 id: configErrorDetail
                 Layout.fillWidth: true
                 visible: !root.configSaving && root.configError.length > 0
@@ -397,8 +397,7 @@ PlasmaCore.PopupPlasmaWindow {
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: root.configError
-                Accessible.role: Accessible.StaticText
-                Accessible.name: i18n("Save failed: %1", root.configError)
+                accessibleName: i18n("Save failed: %1", root.configError)
             }
 
             // --- Panel icon shows ----------------------------------------------
@@ -723,7 +722,8 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            Text {
+            AccessibleAlertText {
+                id: notifyErrorText
                 Layout.fillWidth: true
                 visible: root.notifyError.length > 0
                 color: "#ff665d"
@@ -878,6 +878,7 @@ PlasmaCore.PopupPlasmaWindow {
                         borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : Qt.rgba(1, 1, 1, 0.14)
                         accessibleName: i18n("Custom monthly budget")
                         accessibleDescription: i18n("Enter a monthly budget in US dollars between 0 and 1,000,000")
+                        errorText: settingsPopout.budgetError
                         inputMethodHints: Qt.ImhFormattedNumbersOnly
 
                         function commit() {
@@ -931,7 +932,7 @@ PlasmaCore.PopupPlasmaWindow {
                     }
                 }
 
-                Text {
+                AccessibleAlertText {
                     id: budgetErrorText
                     visible: settingsPopout.budgetEditing && settingsPopout.budgetError.length > 0
                     Layout.fillWidth: true

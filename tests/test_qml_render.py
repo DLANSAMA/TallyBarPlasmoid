@@ -436,9 +436,14 @@ def test_provider_header_refresh_button_is_accessible_and_elides_text():
 
 def test_accessible_text_field_and_budget_field_semantics():
     field = (UI / "components" / "AccessibleTextField.qml").read_text(encoding="utf-8")
+    assert 'property string errorText: ""' in field
     assert "Accessible.role: Accessible.EditableText" in field
     assert "Accessible.name: field.accessibleName" in field
-    assert "Accessible.description: field.accessibleDescription" in field
+    assert re.search(
+        r"Accessible\.description:\s*field\.errorText\.length\s*>\s*0.*?field\.accessibleDescription",
+        field,
+        re.S,
+    )
     assert "border.width: 2" in field
     assert "Qt.rgba(1, 1, 1, 0.9)" in field
 
@@ -448,6 +453,7 @@ def test_accessible_text_field_and_budget_field_semantics():
     body = budget.group(1)
     assert re.search(r"accessibleName:\s*i18n\(", body)
     assert re.search(r"accessibleDescription:\s*i18n\(", body)
+    assert "errorText: settingsPopout.budgetError" in body
 
 
 def test_accessible_tab_buttons_expose_page_tab_and_checked_state():
@@ -465,6 +471,54 @@ def test_accessible_tab_buttons_expose_page_tab_and_checked_state():
     cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
     gm_block = re.search(r"AccessibleTabButton\s*\{\s*id:\s*graphModeMouse\b(.*?)\n                                \}", cost, re.S)
     assert gm_block and "selected: parent.selected" in gm_block.group(1)
+
+
+def test_disclosure_toggles_expose_checkable_and_checked_state():
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    all_ai = _object_block_for_id(footer, "allAiMouse")
+    assert "Accessible.checkable: true" in all_ai
+    assert "Accessible.checked: root.allAiExpanded" in all_ai
+
+    quick_action = _object_block_for_id(footer, "quickActionMouse")
+    assert 'Accessible.checkable: quickAction.action.command === "settings"' in quick_action
+    assert 'Accessible.checked: quickAction.action.command === "settings" && root.settingsDrawerOpen' in quick_action
+
+    cost_section = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
+    cost_mouse = _object_block_for_id(cost_section, "costMouse")
+    assert "Accessible.checkable: true" in cost_mouse
+    assert "Accessible.checked: root.costDrawerOpen" in cost_mouse
+
+
+def test_accessible_alert_text_and_live_status_semantics():
+    alert = (UI / "components" / "AccessibleAlertText.qml").read_text(encoding="utf-8")
+    assert re.search(r"\bText\s*\{", alert)
+    assert "textFormat: Text.PlainText" in alert
+    assert "Accessible.role: Accessible.AlertMessage" in alert
+    assert "Accessible.name: alertText.accessibleName.length > 0 ? alertText.accessibleName : alertText.text" in alert
+    assert "Accessible.ignored: !alertText.alertActive" in alert
+    assert "alertText.visible && alertText.text.length > 0" in alert
+    assert 'typeof Accessible.announce === "function"' in alert
+    assert "Accessible.announce(msg, Accessible.Polite)" in alert
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    config_err = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*configErrorDetail\b")
+    assert "Accessible.StaticText" not in config_err
+    assert 'accessibleName: i18n("Save failed: %1", root.configError)' in config_err
+
+    notify_err = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*notifyErrorText\b")
+    assert "visible: root.notifyError.length > 0" in notify_err
+    assert "text: root.notifyError" in notify_err
+
+    budget_err = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*budgetErrorText\b")
+    assert "visible: settingsPopout.budgetEditing && settingsPopout.budgetError.length > 0" in budget_err
+    assert "text: settingsPopout.budgetError" in budget_err
+
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    badge = _object_block_for_id(cost, "copiedBadge")
+    assert "AccessibleAlertText {" in badge
+    copied_label = _qml_block(badge, r"AccessibleAlertText\s*\{\s*id:\s*copiedLabel\b")
+    assert 'text: i18n("Copied")' in copied_label
+    assert "active: tokenCard.copiedVisible" in copied_label
 
 
 def test_month_calendar_padding_cells_are_ignored_for_accessibility():
