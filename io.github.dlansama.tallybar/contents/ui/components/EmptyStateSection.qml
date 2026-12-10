@@ -34,7 +34,7 @@ ColumnLayout {
         font.family: root.uiFont
         font.pixelSize: emptyStateSection.compact ? 12 : 13
         maximumLineCount: emptyStateSection.compact ? 3 : 100
-        font.underline: isLink && (emptyStateLinkArea.containsMouse || emptyStateLinkArea.activeFocus)
+        font.underline: isLink && (emptyStateLinkArea.containsMouse || emptyStateLinkArea.keyboardFocused)
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         wrapMode: Text.WordWrap
@@ -48,6 +48,7 @@ ColumnLayout {
         ActivateArea {
             id: emptyStateLinkArea
             anchors.fill: parent
+            keyNavHost: root
             enabled: emptyStateText.isLink
             visible: emptyStateText.isLink
             activeFocusOnTab: emptyStateText.isLink
@@ -115,6 +116,7 @@ ColumnLayout {
 
                 ActivateArea {
                     id: actionMouse
+                    keyNavHost: root
                     anchors.fill: parent
                     busy: actionButton.isBusy
                     stepWithArrows: false
@@ -154,6 +156,7 @@ ColumnLayout {
 
             ActivateArea {
                 id: compactHideTabMouse
+                keyNavHost: root
                 anchors.fill: parent
                 busy: root.configSaving
                 stepWithArrows: false
@@ -199,6 +202,7 @@ ColumnLayout {
 
             ActivateArea {
                 id: changeProfileMouse
+                keyNavHost: root
                 anchors.fill: parent
                 stepWithArrows: false
                 ringRadius: 6
@@ -231,6 +235,7 @@ ColumnLayout {
 
             ActivateArea {
                 id: fullHideTabMouse
+                keyNavHost: root
                 anchors.fill: parent
                 busy: root.configSaving
                 stepWithArrows: false

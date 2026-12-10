@@ -151,7 +151,7 @@ Item {
                         text: providerTab.statusTipText
                         enabledCondition: providerTab.hasStatusTip
                         triggerHovered: tabMouse.containsMouse
-                        triggerFocused: tabMouse.activeFocus
+                        triggerFocused: tabMouse.keyboardFocused
                     }
 
                     Rectangle {
@@ -270,7 +270,9 @@ Item {
                         id: tabMouse
 
                         anchors.fill: tabSurface
+                        keyNavHost: root
                         ringRadius: tabSurface.radius
+                        ringColor: root.accentColor()
                         selected: providerTab.selected
                         accessibleName: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
                         accessibleDescription: providerTab.hasStatusTip && providerTab.statusTipText.length > 0
@@ -305,7 +307,7 @@ Item {
                 delay: 350
                 text: i18n("Add provider")
                 triggerHovered: addMouse.containsMouse
-                triggerFocused: addMouse.activeFocus
+                triggerFocused: addMouse.keyboardFocused
             }
 
             Rectangle {
@@ -340,7 +342,9 @@ Item {
                 id: addMouse
 
                 anchors.fill: addSurface
+                keyNavHost: root
                 ringRadius: addSurface.radius
+                ringColor: root.accentColor()
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 Accessible.role: Accessible.Button
@@ -381,7 +385,9 @@ Item {
         ActivateArea {
             id: leftChevronMouse
             anchors.fill: parent
+            keyNavHost: root
             ringRadius: 5
+            ringColor: root.accentColor()
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             Accessible.role: Accessible.Button
@@ -413,7 +419,9 @@ Item {
         ActivateArea {
             id: rightChevronMouse
             anchors.fill: parent
+            keyNavHost: root
             ringRadius: 5
+            ringColor: root.accentColor()
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             Accessible.role: Accessible.Button

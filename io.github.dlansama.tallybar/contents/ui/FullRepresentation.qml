@@ -15,6 +15,8 @@ Item {
 
     property var telemetry: ({
     })
+    property var chartHistory: ({
+    })
     property string selectedProvider: "claude"
     property bool loading: false
     property string refreshingProvider: ""
@@ -68,6 +70,9 @@ Item {
     // The item that had keyboard focus when CostPopout opened; CostPopout refocuses it on close.
     property Item costOpener: null
     property bool costOpenedByKeyboard: false
+    // False until a key is used in the main popup: ActivateArea hides its focus ring and
+    // focus tooltips after mouse clicks so they don't linger on clicked controls.
+    property bool keyNavigating: false
 
     // Shared off-screen clipboard helper (QML has no direct clipboard API; mirrors CostPopout.qml).
     TextEdit {
@@ -1582,6 +1587,13 @@ Item {
         return root.hasCostSummary();
     }
 
+    function providerChartHistory() {
+        const charts = root.chartHistory || ({
+        });
+        return charts[root.selectedProvider] || ({
+        });
+    }
+
     function isViewingHistory() {
         return root.costHistoryDate.length > 0;
     }
@@ -1642,8 +1654,12 @@ Item {
         }
         const cost = root.costSummary() || ({
         });
-        const history = cost.weeklyTokenUsage || cost.daily || [];
-        return history;
+        if (cost.weeklyTokenUsage !== undefined && cost.weeklyTokenUsage !== null)
+            return cost.weeklyTokenUsage;
+        if (cost.daily !== undefined && cost.daily !== null)
+            return cost.daily;
+        const loaded = root.providerChartHistory();
+        return loaded.weeklyTokenUsage || [];
     }
 
     function costMonthHistory() {
@@ -1653,7 +1669,10 @@ Item {
         }
         const cost = root.costSummary() || ({
         });
-        return cost.monthlyTokenUsage || [];
+        if (cost.monthlyTokenUsage !== undefined && cost.monthlyTokenUsage !== null)
+            return cost.monthlyTokenUsage;
+        const loaded = root.providerChartHistory();
+        return loaded.monthlyTokenUsage || [];
     }
 
     function costHourHistory() {
@@ -1663,7 +1682,10 @@ Item {
         }
         const cost = root.costSummary() || ({
         });
-        return cost.hourlyTokenUsage || [];
+        if (cost.hourlyTokenUsage !== undefined && cost.hourlyTokenUsage !== null)
+            return cost.hourlyTokenUsage;
+        const loaded = root.providerChartHistory();
+        return loaded.hourlyTokenUsage || [];
     }
 
     function maxCostTokens(history, monthOnly) {
@@ -2463,6 +2485,7 @@ Item {
     }
     onVisibleChanged: {
         if (!root.visible) {
+            root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
             root.degradedBannerExpanded = false;
@@ -2472,6 +2495,7 @@ Item {
     onHostExpandedChanged: {
         root.openRequestedSettings();
         if (!root.hostExpanded) {
+            root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
             root.degradedBannerExpanded = false;
@@ -2705,6 +2729,11 @@ Item {
     // The token-usage graph is a SEPARATE floating window beside the widget (see
     // costPopout below), so the widget keeps its normal size when it opens.
     readonly property bool drawerExpanded: root.costDrawerOpen && root.hasCostSection()
+
+    focus: true
+    Keys.onPressed: (event) => {
+        root.keyNavigating = true;
+    }
 
     implicitWidth: root.contentWidth
     implicitHeight: root.popupFitHeight
