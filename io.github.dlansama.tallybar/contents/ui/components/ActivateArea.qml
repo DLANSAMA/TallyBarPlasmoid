@@ -3,8 +3,9 @@ import QtQuick
 // A MouseArea that is also a keyboard control: it takes Tab focus, activates on
 // Space / Enter, steps along its row with Left / Right (and 2D grids with Up / Down
 // when gridColumns > 0), emits copyRequested on Ctrl+C / right-click, and draws a focus ring.
-// While the host window sets `keyNavigating` (SettingsPopout / CostPopout) the ring stays
-// hidden until a key is used, so the first focus on open doesn't read as a selected chip.
+// While the nav host sets `keyNavigating` (SettingsPopout, CostPopout, FullRepresentation)
+// the ring and `keyboardFocused` stay false until a key is used, so initial focus on open
+// or mouse clicks don't leave persistent focus rings or open focus tooltips.
 MouseArea {
     id: area
 
@@ -14,26 +15,34 @@ MouseArea {
     readonly property bool isActivateArea: true
     property int ringRadius: 7
     property color ringColor: Qt.rgba(1, 1, 1, 0.9)
+    property bool stepRow: true
     // Non-zero enables Up / Down stepping by `gridColumns` in a Grid container.
     property int gridColumns: 0
     property bool stepWithArrows: true
     property bool focusOnPress: true
     property bool keyboardOnlyRing: false
     property bool pointerFocused: false
+    // Optional host carrying `keyNavigating` (defaults to the enclosing Window, which is
+    // SettingsPopout / CostPopout; main-popup controls pass `root` because Plasma owns
+    // the popup window).
+    property var keyNavHost: null
     property bool busy: false
     property int idleCursorShape: Qt.PointingHandCursor
     property bool lastActivatedByKeyboard: false
     // Untyped on purpose: the window is whatever hosts the control, and only flyouts
-    // define `keyNavigating`.
+    // define `keyNavigating` directly on the Window.
     readonly property var hostWindow: Window.window
-    readonly property bool ringShown: area.activeFocus
-                                      && (area.hostWindow && area.hostWindow.keyNavigating !== undefined
-                                          ? area.hostWindow.keyNavigating !== false
-                                          : (!area.keyboardOnlyRing || !area.pointerFocused))
+    readonly property var navHost: area.keyNavHost || area.hostWindow
+    readonly property bool keyboardFocused: area.activeFocus
+                                            && (area.navHost && area.navHost.keyNavigating !== undefined
+                                                ? area.navHost.keyNavigating !== false
+                                                : (!area.keyboardOnlyRing || !area.pointerFocused))
+    readonly property bool ringShown: area.keyboardFocused
 
     function noteKeyboard(used) {
-        if (area.hostWindow && area.hostWindow.keyNavigating !== undefined)
-            area.hostWindow.keyNavigating = used;
+        const host = area.navHost;
+        if (host && host.keyNavigating !== undefined)
+            host.keyNavigating = used;
         if (area.hostWindow && area.hostWindow.lastInputKeyboard !== undefined)
             area.hostWindow.lastInputKeyboard = used;
     }
@@ -139,7 +148,7 @@ MouseArea {
                 area.lastActivatedByKeyboard = true;
                 area.activated();
             }
-        } else if (area.stepWithArrows && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)) {
+        } else if (area.stepWithArrows && area.stepRow && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)) {
             event.accepted = true;
             area.step(event.key === Qt.Key_Right);
         } else if (area.gridColumns > 0 && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {

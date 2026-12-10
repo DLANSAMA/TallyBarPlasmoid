@@ -334,6 +334,94 @@ def test_all_tab_ignores_never_worked_providers():
     assert _run_js_fn("anyStatusBad", providers, ["claude", "gemini"], [], ["gemini"]) is False
 
 
+def test_all_ai_totals_matches_scalar_cost_month_to_date_and_legacy_buckets():
+    legacy = {
+        "claude": {
+            "label": "Claude",
+            "accentColor": "#d97757",
+            "costSummary": {
+                "cost30d": 120.0,
+                "monthlyTokenUsage": [
+                    {"inMonth": False, "cost": 40.0},
+                    {"inMonth": True, "cost": 55.0},
+                    {"inMonth": True, "cost": 25.0},
+                ],
+            },
+        },
+        "codex": {
+            "label": "Codex",
+            "accentColor": "#5b9cf6",
+            "costSummary": {
+                "cost30d": 60.0,
+                "monthlyTokenUsage": [
+                    {"inMonth": True, "cost": 20.0},
+                ],
+            },
+        },
+    }
+    scalar_only = {
+        "claude": {
+            "label": "Claude",
+            "accentColor": "#d97757",
+            "costSummary": {"cost30d": 120.0, "costMonthToDate": 80.0},
+        },
+        "codex": {
+            "label": "Codex",
+            "accentColor": "#5b9cf6",
+            "costSummary": {"cost30d": 60.0, "costMonthToDate": 20.0},
+        },
+    }
+    res_legacy = _run_js_fn("allAiTotals", legacy, ["claude", "codex"], [], 200.0)
+    res_scalar = _run_js_fn("allAiTotals", scalar_only, ["claude", "codex"], [], 200.0)
+    assert res_scalar["mtd"] == res_legacy["mtd"] == 100.0
+    assert res_scalar["m30"] == res_legacy["m30"] == 180.0
+    assert [(e["key"], e["mtd"], e["sharePct"]) for e in res_scalar["entries"]] == [
+        (e["key"], e["mtd"], e["sharePct"]) for e in res_legacy["entries"]
+    ]
+    assert [(e["key"], e["sharePct"]) for e in res_scalar["entries"]] == [("claude", 40), ("codex", 10)]
+
+
+def test_main_qml_single_parse_and_shallow_config_copy():
+    import re
+
+    main_qml = (Path(__file__).parent.parent / "io.github.dlansama.tallybar" / "contents" / "ui" / "main.qml").read_text(encoding="utf-8")
+    code = re.sub(r"/\*.*?\*/", "", main_qml, flags=re.S)
+    code = re.sub(r"//[^\n]*", "", code)
+
+    def _extract_block(src: str, start_brace: int) -> str:
+        depth, i = 1, start_brace + 1
+        while i < len(src) and depth:
+            depth += {"{": 1, "}": -1}.get(src[i], 0)
+            i += 1
+        return src[start_brace + 1:i - 1]
+
+    # telemetryWithConfig must use shallow copy, never JSON.parse(JSON.stringify(...)).
+    m = re.search(r"function\s+telemetryWithConfig\s*\([^)]*\)\s*\{", code)
+    assert m, "telemetryWithConfig not found in main.qml"
+    body = _extract_block(code, m.end() - 1)
+    assert "JSON.parse(JSON.stringify(" not in body
+    assert "Object.assign(" in body
+
+    # parseBackendResponse calls JSON.parse(stdout) once.
+    m = re.search(r"function\s+parseBackendResponse\s*\([^)]*\)\s*\{", code)
+    assert m, "parseBackendResponse not found in main.qml"
+    parse_body = _extract_block(code, m.end() - 1)
+    assert parse_body.count("JSON.parse(") == 1
+
+    # executable and configExecutable handlers delegate to parseBackendResponse and never re-parse stdout.
+    for ds_id in ("executable", "configExecutable"):
+        m = re.search(rf"Plasma5Support\.DataSource\s*\{{[^}}]*id:\s*{ds_id}\b", code)
+        assert m, f"DataSource {ds_id} not found"
+        ds_body = _extract_block(code, code.index("{", m.start()))
+        assert "root.parseBackendResponse(" in ds_body
+        assert "JSON.parse(" not in ds_body
+
+    # Periodic refresh and cold-start snapshot pass --omit-charts, and chartLoader uses --chart-history.
+    assert "--omit-charts" in code
+    assert "--chart-history" in code
+    assert re.search(r"id:\s*chartLoader\b", code)
+
+
 def test_bad_status_provider_keys_and_any_status_bad_delegation():
     providers = {
         "claude": {"status": "ok", "limits": [{"label": "Session", "percent": 80}]},
