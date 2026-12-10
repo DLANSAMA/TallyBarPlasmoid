@@ -59,7 +59,7 @@ Item {
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
     property string costGraphMode: "week"
-    readonly property real settingsWidth: 300
+    readonly property real settingsWidth: 390
     // QML font.family takes a single family name (not a CSS fallback stack), so
     // resolve to the first installed family from an Apple-first preference list via Fmt.pickFont.
     // SF Pro Text/Display mirror macOS's optical-size split (body vs. headings).
