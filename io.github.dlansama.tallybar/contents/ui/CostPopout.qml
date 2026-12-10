@@ -58,21 +58,11 @@ PlasmaCore.PopupPlasmaWindow {
         }
     }
 
+    signal selectedTabFocusRequested()
+
     function focusSelectedTab() {
-        if (!costPopout.visible)
-            return;
-        for (let i = 0; i < modeRepeater.count; ++i) {
-            const item = modeRepeater.itemAt(i);
-            if (item && item.selected && item.focusTarget) {
-                item.focusTarget.forceActiveFocus(Qt.TabFocusReason);
-                return;
-            }
-        }
-        if (modeRepeater.count > 0) {
-            const first = modeRepeater.itemAt(0);
-            if (first && first.focusTarget)
-                first.focusTarget.forceActiveFocus(Qt.TabFocusReason);
-        }
+        if (costPopout.visible)
+            costPopout.selectedTabFocusRequested();
     }
 
     mainItem: Item {
@@ -207,10 +197,23 @@ PlasmaCore.PopupPlasmaWindow {
                             }]
 
                             delegate: Rectangle {
+                                id: modeTab
+
                                 required property var modelData
 
                                 property bool selected: root.costGraphMode === modelData.mode
-                                readonly property Item focusTarget: graphModeMouse
+                                required property int index
+                                // Repeater.itemAt() is typed QQuickItem, so the popout asks the delegates instead.
+                                readonly property bool isFocusTarget: selected
+                                    || (index === 0 && !["day", "week", "month"].includes(root.costGraphMode))
+
+                                Connections {
+                                    target: costPopout
+                                    function onSelectedTabFocusRequested() {
+                                        if (modeTab.isFocusTarget)
+                                            graphModeMouse.forceActiveFocus(Qt.TabFocusReason);
+                                    }
+                                }
 
                                 width: 84
                                 height: parent.height
