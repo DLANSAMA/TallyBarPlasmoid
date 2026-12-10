@@ -163,6 +163,8 @@ ColumnLayout {
                 Accessible.description: root.allAiExpanded
                     ? i18n("Collapse per-provider spend breakdown")
                     : i18n("Expand per-provider spend breakdown")
+                Accessible.checkable: true
+                Accessible.checked: root.allAiExpanded
 
                 anchors.fill: parent
                 anchors.topMargin: 2
@@ -350,6 +352,8 @@ ColumnLayout {
                         Accessible.description: quickAction.isBusy
                             ? i18n("A refresh is already in progress")
                             : i18n("Execute quick action: %1", quickAction.modelData.label)
+                        Accessible.checkable: quickAction.modelData.command === "settings"
+                        Accessible.checked: quickAction.modelData.command === "settings" && root.settingsDrawerOpen
 
                         anchors.fill: parent
                         busy: quickAction.isBusy

@@ -55,6 +55,15 @@ Item {
     Item {
         id: refreshProviderButton
 
+        function requestRefresh() {
+            if (root.loading)
+                return;
+            if (root.isAllView())
+                root.refreshRequested();
+            else
+                root.providerRefreshRequested(root.selectedProvider);
+        }
+
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         anchors.verticalCenterOffset: -1
@@ -111,7 +120,7 @@ Item {
             ringRadius: 6
             ringColor: root.accentColor()
             onActivated: {
-                root.providerRefreshRequested(root.selectedProvider);
+                refreshProviderButton.requestRefresh();
             }
             Keys.onPressed: (event) => {
                 if (event.key === Qt.Key_Escape && refreshProviderTip.visible) {
