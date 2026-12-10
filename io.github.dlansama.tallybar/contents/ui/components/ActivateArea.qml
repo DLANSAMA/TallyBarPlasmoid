@@ -1,18 +1,23 @@
 import QtQuick
 
 // A MouseArea that is also a keyboard control: it takes Tab focus, activates on
-// Space / Enter, steps along its row with Left / Right, and draws a focus ring.
-// While the host window sets `keyNavigating` (SettingsPopout does) the ring stays
+// Space / Enter, steps along its row with Left / Right (and 2D grids with Up / Down
+// when gridColumns > 0), emits copyRequested on Ctrl+C / right-click, and draws a focus ring.
+// While the host window sets `keyNavigating` (SettingsPopout / CostPopout) the ring stays
 // hidden until a key is used, so the first focus on open doesn't read as a selected chip.
 MouseArea {
     id: area
 
     signal activated()
+    signal copyRequested()
 
+    readonly property bool isActivateArea: true
     property int ringRadius: 7
     property color ringColor: Qt.rgba(1, 1, 1, 0.9)
-    // Untyped on purpose: the window is whatever hosts the control, and only SettingsPopout
-    // has `keyNavigating`.
+    // Non-zero enables Up / Down stepping by `gridColumns` in a Grid container.
+    property int gridColumns: 0
+    // Untyped on purpose: the window is whatever hosts the control, and only flyouts
+    // define `keyNavigating`.
     readonly property var hostWindow: Window.window
     readonly property bool ringShown: area.activeFocus
                                       && (!area.hostWindow || area.hostWindow.keyNavigating !== false)
@@ -22,8 +27,52 @@ MouseArea {
             area.hostWindow.keyNavigating = used;
     }
 
+    // Collect sibling ActivateAreas inside the same Row/Grid container in visual order,
+    // keeping disabled/padding slots so 2D grid offsets (idx +/- gridColumns) stay aligned.
+    function siblingAreas() {
+        const container = (area.parent && area.parent.parent) ? area.parent.parent : null;
+        if (!container || !container.children)
+            return [];
+        const list = [];
+        for (let i = 0; i < container.children.length; ++i) {
+            const slot = container.children[i];
+            if (!slot || !slot.children)
+                continue;
+            for (let j = 0; j < slot.children.length; ++j) {
+                const child = slot.children[j];
+                if (child && child.isActivateArea === true) {
+                    list.push(child);
+                    break;
+                }
+            }
+        }
+        return list;
+    }
+
+    // Step across sibling ActivateAreas by `delta`, skipping disabled/hidden padding cells.
+    // Works with roving activeFocusOnTab where siblings aren't in the Tab chain.
+    function stepBy(delta) {
+        if (delta === 0)
+            return false;
+        const siblings = area.siblingAreas();
+        const idx = siblings.indexOf(area);
+        if (idx < 0)
+            return false;
+        const reason = delta > 0 ? Qt.TabFocusReason : Qt.BacktabFocusReason;
+        for (let i = idx + delta; i >= 0 && i < siblings.length; i += delta) {
+            const cand = siblings[i];
+            if (cand && cand !== area && cand.enabled && cand.visible && cand.parent && cand.parent.visible) {
+                cand.forceActiveFocus(reason);
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Left / Right stay inside the row the control sits in (chip -> its Row); Tab crosses rows.
     function step(forward) {
+        if (area.stepBy(forward ? 1 : -1))
+            return;
         const next = area.nextItemInFocusChain(forward);
         if (next && next !== area && next.parent && area.parent
                 && next.parent.parent === area.parent.parent)
@@ -31,22 +80,35 @@ MouseArea {
     }
 
     activeFocusOnTab: true
-    onClicked: area.activated()
+    onClicked: (mouse) => {
+        if (mouse && mouse.button === Qt.RightButton)
+            area.copyRequested();
+        else
+            area.activated();
+    }
     // A MouseArea takes no focus from a click, so without this focus (and the restore after a
-    // config write) would stay on the previously focused control.
+    // config write) would stay on the previously focused control. Note mouse mode first so
+    // onActiveFocusChanged handlers see keyNavigating === false.
     onPressed: {
-        area.forceActiveFocus(Qt.MouseFocusReason);
         area.noteKeyboard(false);
+        area.forceActiveFocus(Qt.MouseFocusReason);
     }
     Keys.onPressed: (event) => {
         area.noteKeyboard(true);
-        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+        if (event.matches(StandardKey.Copy)) {
+            event.accepted = true;
+            if (!event.isAutoRepeat)
+                area.copyRequested();
+        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
             event.accepted = true;
             if (!event.isAutoRepeat)
                 area.activated();
         } else if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
             event.accepted = true;
             area.step(event.key === Qt.Key_Right);
+        } else if (area.gridColumns > 0 && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
+            event.accepted = true;
+            area.stepBy(event.key === Qt.Key_Down ? area.gridColumns : -area.gridColumns);
         }
     }
 

@@ -1,6 +1,9 @@
 """Source-scanning guards for rules CLAUDE.md states in prose."""
 
+import json
 import re
+import shutil
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
@@ -106,3 +109,136 @@ def test_atomic_write_recipe_lives_only_in_io_helpers():
             if re.search(r"\bos\.fsync\b|\bmkstemp\s*\(", line.split("#")[0]):
                 bad.append(f"{f.relative_to(REPO)}:{n}")
     assert not bad, "use io_helpers.atomic_write_text: " + ", ".join(bad)
+
+
+# 17 ------------------------------------------------------------------------
+_DARK_SURFACES = {
+    "#1c1c1e": (0x1C, 0x1C, 0x1E),
+    "#141416": (0x14, 0x14, 0x16),
+    "#232629": (0x23, 0x26, 0x29),
+}
+
+
+def _srgb_channel_to_linear(c8: float) -> float:
+    c = c8 / 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _rel_luminance(rgb: tuple[float, float, float]) -> float:
+    return (
+        0.2126 * _srgb_channel_to_linear(rgb[0])
+        + 0.7152 * _srgb_channel_to_linear(rgb[1])
+        + 0.0722 * _srgb_channel_to_linear(rgb[2])
+    )
+
+
+def _contrast_ratio(fg: tuple[float, float, float], bg: tuple[float, float, float]) -> float:
+    l1, l2 = _rel_luminance(fg), _rel_luminance(bg)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _composite(fg: tuple[float, float, float], bg: tuple[float, float, float], alpha: float) -> tuple[float, float, float]:
+    return (
+        fg[0] * alpha + bg[0] * (1.0 - alpha),
+        fg[1] * alpha + bg[1] * (1.0 - alpha),
+        fg[2] * alpha + bg[2] * (1.0 - alpha),
+    )
+
+
+def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
+    assert re.fullmatch(r"#[0-9a-fA-F]{6}", hex_color), f"expected 6-digit hex, got {hex_color!r}"
+    return int(hex_color[1:3], 16), int(hex_color[3:5], 16), int(hex_color[5:7], 16)
+
+
+def test_accent_text_color_meets_wcag_contrast():
+    """Run lib/format.js under node and verify Fmt.accentTextColor meets WCAG 2.2 SC 1.4.3
+    (>= 4.5:1) on #1c1c1e, #141416, and #232629 at both 1.0 and 0.82 opacity for every
+    provider in Fmt.providerAccent as well as arbitrary dark hex inputs."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available; Fmt.accentTextColor not checked")
+
+    format_js = UI / "lib" / "format.js"
+    providers = ["codex", "claude", "gemini", "antigravity", "grok"]
+    arbitrary_dark = ["#000000", "#1a1a2e", "#333333", "#800000", "#004400", "#000080", "#2f74f5"]
+    script = (
+        "const f = require(process.argv[1]);"
+        "const providers = JSON.parse(process.argv[2]);"
+        "const dark = JSON.parse(process.argv[3]);"
+        "const out = {"
+        "  providers: Object.fromEntries(providers.map(p => [p, {raw: f.providerAccent(p), text: f.accentTextColor(f.providerAccent(p))}])),"
+        "  dark: Object.fromEntries(dark.map(h => [h, f.accentTextColor(h)])),"
+        "  bright: f.accentTextColor('#ffffff'),"
+        "  custom: f.accentTextColor('#2f74f5', 7.0),"
+        "  shortHex: f.accentTextColor('#00f'),"
+        "  passthrough: f.accentTextColor('not-a-hex')"
+        "};"
+        "console.log(JSON.stringify(out));"
+    )
+    proc = subprocess.run(
+        [node, "-e", script, str(format_js), json.dumps(providers), json.dumps(arbitrary_dark)],
+        capture_output=True, text=True, timeout=20, check=True,
+    )
+    data = json.loads(proc.stdout)
+
+    assert data["providers"]["gemini"]["text"] == "#79a5f9"
+    assert data["bright"] == "#ffffff"
+    assert data["passthrough"] == "not-a-hex"
+    assert _contrast_ratio(_hex_to_rgb(data["custom"]), _DARK_SURFACES["#232629"]) >= 7.0
+    assert _contrast_ratio(_hex_to_rgb(data["shortHex"]), _DARK_SURFACES["#232629"]) >= 6.2
+
+    for provider, pair in data["providers"].items():
+        rgb = _hex_to_rgb(pair["text"])
+        assert _contrast_ratio(rgb, _DARK_SURFACES["#232629"]) >= 6.2, f"{provider} ({pair['text']}) < 6.2 on #232629"
+        for surface_hex, bg in _DARK_SURFACES.items():
+            assert _contrast_ratio(rgb, bg) >= 4.5, f"{provider} ({pair['text']}) < 4.5 at 1.0 on {surface_hex}"
+            assert _contrast_ratio(_composite(rgb, bg, 0.82), bg) >= 4.5, (
+                f"{provider} ({pair['text']}) < 4.5 at 0.82 on {surface_hex}"
+            )
+        assert round(_contrast_ratio(_composite(rgb, _DARK_SURFACES["#232629"], 0.82), _DARK_SURFACES["#232629"]), 2) >= 4.64
+        assert round(_contrast_ratio(_composite(rgb, _DARK_SURFACES["#1c1c1e"], 0.82), _DARK_SURFACES["#1c1c1e"]), 2) >= 5.08
+        assert round(_contrast_ratio(_composite(rgb, _DARK_SURFACES["#141416"], 0.82), _DARK_SURFACES["#141416"]), 2) >= 5.39
+
+    for hex_in, hex_out in data["dark"].items():
+        rgb = _hex_to_rgb(hex_out)
+        for surface_hex, bg in _DARK_SURFACES.items():
+            assert _contrast_ratio(rgb, bg) >= 4.5, f"{hex_in} -> {hex_out} < 4.5 at 1.0 on {surface_hex}"
+            assert _contrast_ratio(_composite(rgb, bg, 0.82), bg) >= 4.5, (
+                f"{hex_in} -> {hex_out} < 4.5 at 0.82 on {surface_hex}"
+            )
+
+
+def test_muted_text_color_floor_and_accent_text_bindings():
+    """Guard the 0.55 mutedTextColor alpha floor and accentTextColor() bindings on dark surfaces."""
+    # Verify Qt.rgba(0.86, 0.9, 1, 0.55) meets >= 4.5:1 on every supported dark surface.
+    muted_rgb = (0.86 * 255.0, 0.9 * 255.0, 1.0 * 255.0)
+    for surface_hex, bg in _DARK_SURFACES.items():
+        assert _contrast_ratio(_composite(muted_rgb, bg, 0.55), bg) >= 4.5, f"mutedTextColor(0.55) fails on {surface_hex}"
+
+    full = _strip_qml_comments((UI / "FullRepresentation.qml").read_text())
+    muted_body = _function_body(full, "mutedTextColor")
+    assert "0.55" in muted_body and "Math.max" in muted_body, "mutedTextColor must enforce a 0.55 alpha floor"
+
+    sub_floor = []
+    for f in sorted(UI.rglob("*.qml")):
+        code = _strip_qml_comments(f.read_text())
+        for m in re.finditer(r"mutedTextColor\(\s*([0-9]*\.?[0-9]+)\s*\)", code):
+            if float(m.group(1)) < 0.55:
+                sub_floor.append(f"{f.relative_to(REPO)}:{m.group(0)}")
+    assert not sub_floor, "mutedTextColor() called below 0.55 alpha floor: " + ", ".join(sub_floor)
+
+    compact = _strip_qml_comments((UI / "CompactRepresentation.qml").read_text())
+    assert "Fmt.accentTextColor(root.accentColor())" in _function_body(full, "accentTextColor")
+    assert "Fmt.accentTextColor(root.accentColor())" in _function_body(compact, "accentTextColor")
+    assert re.search(r"id:\s*panelLabel[\s\S]*?color:\s*root\.accentTextColor\(\)", compact), (
+        "CompactRepresentation panelLabel must bind color to root.accentTextColor()"
+    )
+    empty_state = _strip_qml_comments((UI / "components" / "EmptyStateSection.qml").read_text())
+    assert "isLink ? root.accentTextColor()" in empty_state, (
+        "EmptyStateSection link must bind color to root.accentTextColor()"
+    )
+    cost_popout = _strip_qml_comments((UI / "CostPopout.qml").read_text())
+    assert "color: root.accentTextColor()" in cost_popout, (
+        "CostPopout burn rate must bind color to root.accentTextColor()"
+    )

@@ -123,13 +123,15 @@ function budgetOverrun(mtd, budget) {
 
 // Whether the panel should raise NeedsAttention: a cross-provider monthly budget overrun
 // (even when the selected provider tab is muted), or for an unmuted provider an actionable
-// status or a capacity window at >= 90%. Extra-usage rows never count.
-function needsAttention(provider, muted, isBudgetOverrun) {
+// status or a capacity window at >= 90%. Extra-usage rows never count. A provider that has
+// never worked on this machine does not raise attention on its unconfigured status
+// (matching backend.compute_notifications).
+function needsAttention(provider, muted, isBudgetOverrun, neverWorked) {
     if (isBudgetOverrun)
         return true;
     if (muted || !provider)
         return false;
-    if (ATTENTION_STATUSES.indexOf(String(provider.status || "")) >= 0)
+    if (!neverWorked && ATTENTION_STATUSES.indexOf(String(provider.status || "")) >= 0)
         return true;
     const rows = usageLimits(provider.limits);
     for (let i = 0; i < rows.length; ++i) {

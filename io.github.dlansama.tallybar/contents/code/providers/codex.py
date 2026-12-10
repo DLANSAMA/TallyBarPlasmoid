@@ -84,10 +84,9 @@ async def run_openai_cookie_api(cookies: list[BrowserCookie], timeout: float) ->
             timeout,
         )
     except Exception as exc:
-        import socket
         import urllib.error
-        is_timeout = isinstance(exc, (socket.timeout, TimeoutError))
-        if not is_timeout and isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, (socket.timeout, TimeoutError)):
+        is_timeout = isinstance(exc, TimeoutError)
+        if not is_timeout and isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError):
             is_timeout = True
         return {
             "label": "Codex",
@@ -262,7 +261,7 @@ class JsonRpcChild:
                 self.process.terminate()
             try:
                 await asyncio.wait_for(self.process.wait(), timeout=1.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 with contextlib.suppress(OSError):
                     self.process.kill()
                 with contextlib.suppress(Exception):
@@ -381,7 +380,7 @@ async def run_codex_rpc(timeout: float) -> dict[str, Any]:
         if credits is not None:
             provider["creditBalance"] = credits
         return provider
-    except asyncio.TimeoutError:
+    except TimeoutError:
         result.update(status="timeout", message="Codex request timed out")
         return result
     except Exception:

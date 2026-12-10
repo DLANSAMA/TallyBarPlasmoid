@@ -41,6 +41,8 @@ Item {
     property bool settingsDrawerOpen: false
     // The item that had keyboard focus when Settings opened; SettingsPopout refocuses it on close.
     property Item settingsOpener: null
+    // The item that had keyboard focus when CostPopout opened; CostPopout refocuses it on close.
+    property Item costOpener: null
     // Set by the host (the panel's right-click "Settings" action) to ask for the Settings view;
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
@@ -213,6 +215,10 @@ Item {
         return root.providerData().accentColor || Fmt.providerAccent(root.selectedProvider);
     }
 
+    function accentTextColor() {
+        return Fmt.accentTextColor(root.accentColor());
+    }
+
     function tabAccentColor(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         const p = providers[providerKey] || {};
@@ -240,12 +246,20 @@ Item {
         return source.length === 0 ? [] : source;
     }
 
+    readonly property int switcherAddButtonWidth: 34
+
+    function switcherShowsAddButton() {
+        return root.switcherTabs().length < root.allProviderKeys.length;
+    }
+
     function switcherContentWidth() {
         const source = root.switcherTabs();
         let width = 0;
         for (let i = 0; i < source.length; ++i) {
             width += root.switcherTabWidth(source[i]);
         }
+        if (root.switcherShowsAddButton())
+            width += root.switcherAddButtonWidth;
         return width;
     }
 
@@ -254,7 +268,7 @@ Item {
     }
 
     function switcherComputedGap(containerWidth) {
-        const count = root.switcherTabs().length;
+        const count = root.switcherTabs().length + (root.switcherShowsAddButton() ? 1 : 0);
         if (count <= 1) return 0;
         const available = Math.max(0, containerWidth - root.switcherOuterPadding() * 2);
         // Cap the inter-tab gap. The dock Row is horizontalCenter-anchored, so with providers
@@ -277,7 +291,9 @@ Item {
     }
 
     function mutedTextColor(alpha) {
-        return Qt.rgba(0.86, 0.9, 1, alpha);
+        // 0.55 alpha floor keeps muted text >= 4.5:1 on #232629, #1c1c1e, and #141416.
+        const a = Number(alpha);
+        return Qt.rgba(0.86, 0.9, 1, isFinite(a) ? Math.max(0.55, a) : 0.55);
     }
 
     function separatorColor(alpha) {
@@ -646,37 +662,29 @@ Item {
         return String(root.providerData().status || "") !== "ok" ? "compact" : "none";
     }
 
-    // The compact strip: a message of up to three 12 px lines, plus the action button
-    // (32 px and one 8 px gap) when the status has one.
+    // The compact strip: a message of up to three 12 px lines, plus any action buttons
+    // (32 px and one 8 px gap each).
     readonly property int emptyStateCompactMessageHeight: 50
     readonly property int emptyStateCompactButtonHeight: 40
-    readonly property int emptyStateCompactHintHeight: 32
-    // The first-run hint adds up to two more 12 px lines to the strip, and a blank line plus
-    // up to two 13 px lines to the full body.
-    readonly property int emptyStateFullHintHeight: 52
     function emptyStateCompactHeight() {
-        return root.emptyStateCompactMessageHeight + (root.emptyStateHint().length > 0 ? root.emptyStateCompactHintHeight : 0)
-            + (root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0);
+        return root.emptyStateCompactMessageHeight
+            + (root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0)
+            + (root.emptyStateShowsHide() ? root.emptyStateCompactButtonHeight : 0);
+    }
+
+    // Inline secondary "Hide <Provider>" button for a never-worked tab with a bad status,
+    // only when more than one tab is visible (never hide the last remaining tab).
+    function emptyStateShowsHide() {
+        return root.emptyStateMode() !== "none"
+            && root.providerNeverWorked(root.selectedProvider)
+            && root.statusIsBad(String(root.providerData().status || ""))
+            && root.switcherTabs().length > 1;
     }
 
     // The empty-state message, enriched with a remediation hint per status. Falls
     // back to the provider message / generic "No usage data".
     function emptyStateMessage() {
-        const base = root.emptyStateBaseMessage();
-        const hint = root.emptyStateHint();
-        if (hint.length === 0)
-            return base;
-        return base + (root.emptyStateMode() === "compact" ? "\n" : "\n\n") + hint;
-    }
-
-    // First-run line under the message of a tab that has never worked. It names the Settings
-    // control through the same msgid SettingsPopout renders, so a translation keeps them equal.
-    function emptyStateHint() {
-        if (root.emptyStateMode() === "none" || !root.providerNeverWorked(root.selectedProvider)
-                || !root.statusIsBad(String(root.providerData().status || "")))
-            return "";
-        return i18n("Not using %1? Hide its tab in Settings under %2.", root.tabLabel(root.selectedProvider),
-                    i18n("SHOW PROVIDERS"));
+        return root.emptyStateBaseMessage();
     }
 
     // True while the provider has never returned a live reading on this machine (the backend
@@ -750,8 +758,8 @@ Item {
         const p = providers[providerKey];
         if (!p)
             return false;
-        // A muted provider never shows the amber warning glyph / bad-status badge.
-        if (root.providerMuted(providerKey))
+        // A muted or never-worked provider never shows the amber warning glyph / bad-status badge.
+        if (root.providerMuted(providerKey) || root.providerNeverWorked(providerKey))
             return false;
         return root.statusIsBad(String(p.status || ""));
     }
@@ -1032,8 +1040,11 @@ Item {
         }
         root.settingsDrawerOpen = false;  // the two flyouts are mutually exclusive
         // Always (re)open on the Week tab — Day/Month are opt-in each time.
-        if (!root.costDrawerOpen)
+        if (!root.costDrawerOpen) {
+            const win = root.Window.window;
+            root.costOpener = win ? win.activeFocusItem : null;
             root.costGraphMode = "week";
+        }
         root.costDrawerOpen = !root.costDrawerOpen;
     }
 
@@ -1538,11 +1549,12 @@ Item {
             parts.unshift(root.emptyStateCompactHeight());
 
         if (parts.length === 0)
-            // Empty state. The action button (Unlock / Sign in / Retry) needs ~44px more
-            // than the bare message — keep this mirror in lockstep with the empty-state
-            // ColumnLayout. (The buttons are mutually exclusive by status, so one 44px add.)
+            // Empty state. The primary action button (Unlock / Sign in / Retry — mutually
+            // exclusive by status) and the secondary "Hide <Provider>" button each add
+            // 44 px (32 px height + 12 px gap) — keep this mirror in lockstep with the
+            // empty-state ColumnLayout.
             return (root.emptyStateShowsAction() ? 174 : 130)
-                + (root.emptyStateHint().length > 0 ? root.emptyStateFullHintHeight : 0);
+                + (root.emptyStateShowsHide() ? 44 : 0);
 
         let total = 0;
         for (let i = 0; i < parts.length; ++i)

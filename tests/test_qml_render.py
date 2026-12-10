@@ -228,12 +228,36 @@ def test_settings_escape_closes_the_flyout(tmp_path):
     assert not out.exists()
 
 
+def _inline_component_block(src: str, name: str):
+    """Return (start, end, body) for ``component <name>: Type { ... }`` in ``src``."""
+    m = re.search(rf"\bcomponent\s+{re.escape(name)}\s*:\s*[A-Za-z_][\w.]*\s*\{{", src)
+    assert m, f"inline component {name} not found"
+    depth, i = 1, m.end()
+    while i < len(src) and depth:
+        depth += {"{": 1, "}": -1}.get(src[i], 0)
+        i += 1
+    return m.start(), i, src[m.end():i - 1]
+
+
 def test_every_settings_control_is_keyboard_reachable():
     # A bare MouseArea takes no Tab focus and has no focus ring; ActivateArea has both.
     # Static, so it runs in CI.
     src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", src)
-    assert src.count("ActivateArea {") >= 12
+    spans = []
+    for comp in ("OptionChip", "ToggleSwitch"):
+        start, end, body = _inline_component_block(src, comp)
+        assert "ActivateArea {" in body, f"{comp} must wrap ActivateArea"
+        spans.append((start, end))
+    body_without_defs = src
+    for start, end in sorted(spans, reverse=True):
+        body_without_defs = body_without_defs[:start] + body_without_defs[end:]
+    controls = (
+        body_without_defs.count("ActivateArea {")
+        + body_without_defs.count("OptionChip {")
+        + body_without_defs.count("ToggleSwitch {")
+    )
+    assert controls >= 12
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "activeFocusOnTab: true" in area and "Qt.Key_Space" in area and "border.width: 2" in area
 
@@ -280,6 +304,50 @@ def test_activate_area_takes_focus_on_press():
     assert "area.forceActiveFocus(Qt.MouseFocusReason)" in area
 
 
+def test_accessible_text_field_and_budget_field_semantics():
+    field = (UI / "components" / "AccessibleTextField.qml").read_text(encoding="utf-8")
+    assert "Accessible.role: Accessible.EditableText" in field
+    assert "Accessible.name: field.accessibleName" in field
+    assert "Accessible.description: field.accessibleDescription" in field
+    assert "border.width: 2" in field
+    assert "Qt.rgba(1, 1, 1, 0.9)" in field
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    budget = re.search(r"AccessibleTextField\s*\{\s*id:\s*budgetField\b(.*?)\n                \}", settings, re.S)
+    assert budget, "budgetField must use AccessibleTextField"
+    body = budget.group(1)
+    assert re.search(r"accessibleName:\s*i18n\(", body)
+    assert re.search(r"accessibleDescription:\s*i18n\(", body)
+
+
+def test_accessible_tab_buttons_expose_page_tab_and_checked_state():
+    tab = (UI / "components" / "AccessibleTabButton.qml").read_text(encoding="utf-8")
+    assert re.search(r"\bActivateArea\s*\{", tab)
+    assert "Accessible.role: Accessible.PageTab" in tab
+    assert "Accessible.checkable: true" in tab
+    assert re.search(r"Accessible\.checked:\s*\w+\.selected\b", tab)
+
+    provider_tabs = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", provider_tabs)
+    pt_block = re.search(r"AccessibleTabButton\s*\{\s*id:\s*tabMouse\b(.*?)\n                \}", provider_tabs, re.S)
+    assert pt_block and "selected: providerTab.selected" in pt_block.group(1)
+
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    gm_block = re.search(r"AccessibleTabButton\s*\{\s*id:\s*graphModeMouse\b(.*?)\n                                \}", cost, re.S)
+    assert gm_block and "selected: parent.selected" in gm_block.group(1)
+
+
+def test_month_calendar_padding_cells_are_ignored_for_accessibility():
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    cell = re.search(r"ActivateArea\s*\{\s*id:\s*monthCellMouse\b(.*?)\n                                        \}", cost, re.S)
+    assert cell, "monthCellMouse block not found"
+    body = cell.group(1)
+    assert "bucket.inMonth === true" in body
+    assert "enabled: inMonthCell" in body
+    assert "Accessible.ignored: !inMonthCell" in body
+    assert "Accessible.role: inMonthCell ? Accessible.Button : Accessible.NoRole" in body
+
+
 def test_usage_limit_card_gates_pulse_animation_on_host_expanded():
     # Static, so it runs in CI (which has no QtQuick modules).
     # In Plasma 6, closing the popup leaves root.visible true while hostExpanded goes false;
@@ -292,3 +360,88 @@ def test_usage_limit_card_gates_pulse_animation_on_host_expanded():
     assert re.search(r"onRunningChanged\s*:\s*\{\s*if\s*\(\s*!running\s*\)\s*row\.pulse\s*=\s*1\.0\s*;", body, re.S), body
     assert "rowPulseAnim.stop()" not in card
 
+
+def test_every_cost_popout_control_is_keyboard_reachable():
+    # Mirrors test_every_settings_control_is_keyboard_reachable: zero bare MouseArea in
+    # CostPopout, ActivateArea extended with gridColumns + StandardKey.Copy, roving Tab stop
+    # per chart, padding cells disabled, and opener focus restoration in FullRepresentation.
+    src = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", src), "bare MouseArea found in CostPopout.qml"
+    assert src.count("ActivateArea {") + src.count("AccessibleTabButton {") >= 5
+    assert "property bool keyNavigating: false" in src
+    assert "Qt.callLater(costPopout.focusSelectedTab)" in src
+    assert "AccessibleTabButton {" in src
+    assert "gridColumns: 7" in src
+    assert "Accessible.ignored: !inMonthCell" in src
+    assert src.count("onCopyRequested:") == 3
+    assert src.count("activeFocusOnTab:") == 3
+
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    assert "property int gridColumns: 0" in area
+    assert "signal copyRequested()" in area
+    assert "StandardKey.Copy" in area
+    assert "Qt.Key_Up" in area and "Qt.Key_Down" in area
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "property Item costOpener: null" in full
+    assert "root.costOpener = win ? win.activeFocusItem : null" in full
+
+
+def test_cost_popout_keyboard_navigation_and_copy(tmp_path):
+    # Opens on Week tab -> Tab to Month tab -> Tab once into week chart (single roving Tab stop) ->
+    # Right to next bar -> Space expands breakdown -> Copy populates clipboard -> Tab leaves chart
+    # straight to the close button.
+    _, err = _render(
+        tmp_path,
+        "cost-keys",
+        "component=CostPopout",
+        "graphMode=week",
+        "keys=Tab,Tab,ReportCost,Right,Space,Copy,ReportCost,Tab,ReportCost",
+        strict=True,
+    )
+    states = [line.split(" ", 2)[2] for line in err.splitlines() if line.startswith("qml: costState ")]
+    clips = [line.split(" ", 2)[2] for line in err.splitlines() if line.startswith("qml: clipboard ")]
+    focus = [line.rsplit(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: focus ")]
+    assert len(states) == 3 and len(focus) == 3, err[-600:]
+    # First ReportCost: landed on first week bar (collapsed, tipShown=true, keyNavigating=true).
+    assert states[0] == "week||true|true", err[-600:]
+    # Second ReportCost: moved right, Space expanded breakdown, Copy filled clipboardHelper.
+    mode, expanded, tip_shown, key_nav = states[1].split("|")
+    assert mode == "week" and expanded.startswith("w:") and tip_shown == "true" and key_nav == "true", err[-600:]
+    assert len(clips) >= 2 and len(clips[1].strip()) > 0, err[-600:]
+    # Third ReportCost: single Tab exited the 7-bar chart directly to the close button (different row).
+    assert focus[2] != focus[1], err[-600:]
+
+
+def test_cost_popout_month_grid_keyboard_navigation(tmp_path):
+    # Month tab: Tab from selected Month tab enters first in-month cell, arrows move in 2D
+    # across in-month cells skipping padding cells, Return toggles breakdown.
+    _, err = _render(
+        tmp_path,
+        "cost-month-keys",
+        "component=CostPopout",
+        "graphMode=month",
+        "keys=Tab,ReportCost,Right,Down,Return,ReportCost",
+        strict=True,
+    )
+    states = [line.split(" ", 2)[2] for line in err.splitlines() if line.startswith("qml: costState ")]
+    focus = [line.rsplit(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: focus ")]
+    assert len(states) == 2 and len(focus) == 2, err[-600:]
+    assert states[0] == "month||true|true", err[-600:]
+    mode, expanded, tip_shown, key_nav = states[1].split("|")
+    assert mode == "month" and expanded.startswith("m:") and tip_shown == "true" and key_nav == "true", err[-600:]
+    assert focus[1] != focus[0], err[-600:]
+
+
+def test_cost_popout_escape_closes_the_flyout(tmp_path):
+    qml6 = shutil.which("qml6")
+    if qml6 is None or os.environ.get("CI"):
+        pytest.skip("qml6/QtQuick not available; offscreen render test skipped")
+    out = tmp_path / "cost-esc.png"
+    proc = subprocess.run([qml6, "tools/preview/screenshot.qml", "--", f"today={SHOT_DAY}",
+                           "component=CostPopout", "keys=Tab,Escape", f"out={out}"],
+                          cwd=REPO, env=dict(os.environ, **SHOT_ENV), capture_output=True, text=True, timeout=120)
+    if re.search(r"Could not load the Qt platform plugin|module \"QtTest\" is not installed", proc.stderr):
+        pytest.skip(f"offscreen render unavailable here: {proc.stderr[-200:]}")
+    assert "costDrawerOpen false" in proc.stderr, proc.stderr[-600:]
+    assert not out.exists()

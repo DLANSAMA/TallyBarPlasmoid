@@ -60,7 +60,7 @@ def test_cost_popout_gates_hidden_repeaters_and_uses_indexed_delegates():
         "tokenCard.modelRows.length",
     ]
     for model_expr in expected_models:
-        m = re.search(r"Repeater\s*\{\s*model:\s*" + re.escape(model_expr) + r"\b", code)
+        m = re.search(r"Repeater\s*\{(?:\s*id:\s*\w+\s*)?\s*model:\s*" + re.escape(model_expr) + r"\b", code)
         assert m, f"Repeater with `model: {model_expr}` not found"
         brace = code.index("{", m.start())
         body = _extract_block(code, brace)
@@ -124,7 +124,7 @@ def test_cost_popout_splits_tip_updates_and_caches_base_tip():
     # Every onPositionChanged calls only updateTipPosition().
     pos_handlers = re.findall(r"onPositionChanged\s*:\s*([^\n]+)", code)
     assert len(pos_handlers) == 3
-    assert all(h.strip() == "updateTipPosition()" for h in pos_handlers)
+    assert all(h.strip() in ("updateTipPosition()", "updateTipPosition(false)") for h in pos_handlers)
 
     # Tooltip jump state machine preserved.
     assert code.count("if (chartArea.hoverKey !== tipKey()) return;") == 3
