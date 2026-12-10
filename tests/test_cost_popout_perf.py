@@ -149,7 +149,7 @@ def test_cost_popout_runtime_probe_hidden_repeaters_delegate_reuse_and_tip_updat
         function findAll(obj, pred, out) {
             if (!obj) return out;
             if (pred(obj)) out.push(obj);
-            const kids = obj.children || obj.data || [];
+            const kids = obj.data || obj.children || [];
             for (let i = 0; i < kids.length; ++i) findAll(kids[i], pred, out);
             if (obj.mainItem) findAll(obj.mainItem, pred, out);
             return out;
@@ -169,39 +169,32 @@ def test_cost_popout_runtime_probe_hidden_repeaters_delegate_reuse_and_tip_updat
         const hiddenAfterSwitch = counts();
         root.selectedProvider = "claude";
 
-        // 2. Open popout: count maxCostTokens calls per mode and verify delegate reuse on refresh.
-        let maxCalls = 0;
-        const origMax = root.maxCostTokens;
-        root.maxCostTokens = function(h, m) { maxCalls += 1; return origMax(h, m); };
-
+        // 2. Open popout and verify delegate reuse on refresh. QML methods are read-only,
+        // so call counts can't be taken by wrapping; the static tests cover the hoisting.
         root.costGraphMode = "week";
         root.costDrawerOpen = true;
-        const weekMaxCalls = maxCalls;
         const weekRepeater = dataRepeaters[0];
+        const openCount = weekRepeater.count;
         const firstBarBefore = weekRepeater.itemAt(0);
         root.telemetry = JSON.parse(JSON.stringify(root.telemetry));
         const firstBarAfter = weekRepeater.itemAt(0);
         const delegateReused = (firstBarBefore !== null && firstBarBefore === firstBarAfter);
 
-        // 3. Pointer move (updateTipPosition) does not re-invoke tooltip formatters.
-        let fmtCalls = 0;
-        const wrap = (fn) => function() { fmtCalls += 1; return fn.apply(this, arguments); };
-        root.weekDayTooltipText = wrap(root.weekDayTooltipText);
-        root.hourTooltipText = wrap(root.hourTooltipText);
-        root.monthCellTooltipText = wrap(root.monthCellTooltipText);
-        root.withModelLines = wrap(root.withModelLines);
-        const mouseAreas = findAll(firstBarAfter, (o) => typeof o.updateTipPosition === "function", []);
-        if (mouseAreas.length !== 1) return { error: "mouseArea not found" };
-        mouseAreas[0].updateTipPosition();
-        const moveFmtCalls = fmtCalls;
+        // 3. A pointer move (updateTipPosition) leaves the tip text alone.
+        const areas = findAll(firstBarAfter, (o) => typeof o.updateTipPosition === "function", []);
+        if (areas.length !== 1) return { error: "bucket area not found" };
+        const chart = findAll(pop.mainItem, (o) => typeof o.expandedKey === "string" && o.pendingTip !== undefined, [])[0];
+        chart.pendingTip = "sentinel";
+        areas[0].updateTipPosition();
+        const moveKeptText = chart.pendingTip === "sentinel";
 
         return {
             hiddenInitial: hiddenInitial,
             hiddenAfterRefresh: hiddenAfterRefresh,
             hiddenAfterSwitch: hiddenAfterSwitch,
-            weekMaxCalls: weekMaxCalls,
+            openCount: openCount,
             delegateReused: delegateReused,
-            moveFmtCalls: moveFmtCalls
+            moveKeptText: moveKeptText
         };
     })(item)"""
 
@@ -221,6 +214,6 @@ def test_cost_popout_runtime_probe_hidden_repeaters_delegate_reuse_and_tip_updat
     assert res["hiddenInitial"] == [0, 0, 0, 0, 0]
     assert res["hiddenAfterRefresh"] == [0, 0, 0, 0, 0]
     assert res["hiddenAfterSwitch"] == [0, 0, 0, 0, 0]
-    assert res["weekMaxCalls"] == 1
+    assert res["openCount"] == 7
     assert res["delegateReused"] is True
-    assert res["moveFmtCalls"] == 0
+    assert res["moveKeptText"] is True

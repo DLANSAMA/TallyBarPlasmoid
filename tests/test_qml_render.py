@@ -342,7 +342,7 @@ def test_month_calendar_padding_cells_are_ignored_for_accessibility():
     cell = re.search(r"ActivateArea\s*\{\s*id:\s*monthCellMouse\b(.*?)\n                                        \}", cost, re.S)
     assert cell, "monthCellMouse block not found"
     body = cell.group(1)
-    assert "modelData.inMonth === true" in body
+    assert "monthCell.bucket.inMonth === true" in body
     assert "enabled: inMonthCell" in body
     assert "Accessible.ignored: !inMonthCell" in body
     assert "Accessible.role: inMonthCell ? Accessible.Button : Accessible.NoRole" in body
