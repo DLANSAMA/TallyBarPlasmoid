@@ -15,6 +15,7 @@ from .grok_bot import run_grok_bot
 from .copilot import run_copilot_api
 from .cursor import run_cursor_api
 from .cost import compute_local_cost_summaries, apply_cost_summaries, apply_google_tier_to_gemini
+from .cost_history import collect_cost_history_rows, format_cost_csv, query_cost_history
 
 __all__ = [
     "GEMINI_DOMAINS",
@@ -42,4 +43,7 @@ __all__ = [
     "compute_local_cost_summaries",
     "apply_cost_summaries",
     "apply_google_tier_to_gemini",
+    "collect_cost_history_rows",
+    "format_cost_csv",
+    "query_cost_history",
 ]
