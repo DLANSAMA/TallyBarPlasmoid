@@ -32,12 +32,12 @@ def relative_reset(value: str) -> str:
     if not value:
         return ""
     try:
-        reset = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        reset = dt.datetime.fromisoformat(value)
     except Exception:
         return value
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     if reset.tzinfo is None:
-        reset = reset.replace(tzinfo=dt.timezone.utc)
+        reset = reset.replace(tzinfo=dt.UTC)
     seconds = int((reset - now).total_seconds())
     if seconds <= 0:
         return "Reset due"
@@ -169,7 +169,7 @@ def google_timestamp_iso(value: Any) -> str:
     try:
         seconds = float(value[0])
         nanos = float(value[1]) if len(value) > 1 and isinstance(value[1], (int, float)) else 0.0
-        reset = dt.datetime.fromtimestamp(seconds + nanos / 1_000_000_000.0, tz=dt.timezone.utc)
+        reset = dt.datetime.fromtimestamp(seconds + nanos / 1_000_000_000.0, tz=dt.UTC)
     except Exception:
         return ""
     return reset.isoformat()
@@ -179,12 +179,12 @@ def normalize_reset_iso(value: Any) -> str:
     if not value:
         return ""
     try:
-        reset = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        reset = dt.datetime.fromisoformat(str(value))
     except Exception:
         return ""
     if reset.tzinfo is None:
-        reset = reset.replace(tzinfo=dt.timezone.utc)
-    return reset.astimezone(dt.timezone.utc).isoformat()
+        reset = reset.replace(tzinfo=dt.UTC)
+    return reset.astimezone(dt.UTC).isoformat()
 
 
 def short_duration(seconds: float) -> str:
@@ -214,7 +214,7 @@ def epoch_to_utc(value: Any) -> dt.datetime | None:
         return None
     seconds = float(value) / 1000.0 if value > 1e11 else float(value)
     try:
-        return dt.datetime.fromtimestamp(seconds, tz=dt.timezone.utc)
+        return dt.datetime.fromtimestamp(seconds, tz=dt.UTC)
     except (ValueError, OverflowError, OSError):
         return None
 
@@ -223,12 +223,12 @@ def usage_pace_detail(percent: float, reset_iso: str, window_minutes: int) -> di
     if not reset_iso or window_minutes <= 0:
         return {}
     try:
-        reset = dt.datetime.fromisoformat(reset_iso.replace("Z", "+00:00"))
+        reset = dt.datetime.fromisoformat(reset_iso)
     except Exception:
         return {}
     if reset.tzinfo is None:
-        reset = reset.replace(tzinfo=dt.timezone.utc)
-    now = dt.datetime.now(dt.timezone.utc)
+        reset = reset.replace(tzinfo=dt.UTC)
+    now = dt.datetime.now(dt.UTC)
     duration_seconds = float(window_minutes) * 60.0
     time_until_reset = (reset - now).total_seconds()
     if time_until_reset <= 0 or time_until_reset > duration_seconds:
@@ -1210,12 +1210,12 @@ def fresh_credit_balance(
     if not isinstance(fetched, str) or not fetched:
         return None
     try:
-        ts = dt.datetime.fromisoformat(fetched.replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(fetched)
     except Exception:
         return None
     if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=dt.timezone.utc)
-    age = (dt.datetime.now(dt.timezone.utc) - ts).total_seconds()
+        ts = ts.replace(tzinfo=dt.UTC)
+    age = (dt.datetime.now(dt.UTC) - ts).total_seconds()
     if age < 0 or age >= max_age_seconds:
         return None
     return cb
@@ -1243,26 +1243,26 @@ def connect_timestamp_iso(value: Any) -> str:
                 number = float(raw)
                 if number > 0:
                     stamp = dt.datetime.fromtimestamp(
-                        number / 1000.0 if number > 1e12 else number, dt.timezone.utc
+                        number / 1000.0 if number > 1e12 else number, dt.UTC
                     )
             else:
-                stamp = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                stamp = dt.datetime.fromisoformat(raw)
                 if stamp.tzinfo is None:
-                    stamp = stamp.replace(tzinfo=dt.timezone.utc)
+                    stamp = stamp.replace(tzinfo=dt.UTC)
         elif isinstance(value, dict):
             seconds = float(value.get("seconds") or 0)
             nanos = float(value.get("nanos") or 0)
             if seconds > 0:
-                stamp = dt.datetime.fromtimestamp(seconds + nanos / 1e9, dt.timezone.utc)
+                stamp = dt.datetime.fromtimestamp(seconds + nanos / 1e9, dt.UTC)
         else:
             num = _finite_number(value)
             if num is not None and num > 0:
                 stamp = dt.datetime.fromtimestamp(
-                    num / 1000.0 if num > 1e12 else num, dt.timezone.utc
+                    num / 1000.0 if num > 1e12 else num, dt.UTC
                 )
     except (TypeError, ValueError, OverflowError, OSError):
         return ""
-    return stamp.astimezone(dt.timezone.utc).isoformat() if stamp is not None else ""
+    return stamp.astimezone(dt.UTC).isoformat() if stamp is not None else ""
 
 
 def parse_cursor_spend_limit_usage(period: Any) -> dict[str, Any] | None:

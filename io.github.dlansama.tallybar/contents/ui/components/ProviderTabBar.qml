@@ -241,19 +241,18 @@ Item {
                         color: root.mutedTextColor(0.7)
                     }
 
-                    MouseArea {
+                    AccessibleTabButton {
                         id: tabMouse
-                        Accessible.role: Accessible.Button
-                        Accessible.name: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
-                        Accessible.description: providerTab.hasStatusTip && providerTab.statusTipText.length > 0
+
+                        anchors.fill: tabSurface
+                        ringRadius: tabSurface.radius
+                        selected: providerTab.selected
+                        accessibleName: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
+                        accessibleDescription: providerTab.hasStatusTip && providerTab.statusTipText.length > 0
                             ? i18n("Switch to the %1 provider tab. %2", root.tabLabel(providerTab.providerKey), providerTab.statusTipText)
                             : i18n("Switch to the %1 provider tab", root.tabLabel(providerTab.providerKey))
-
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        activeFocusOnTab: true
-                        onClicked: (mouse) => {
+                        Accessible.description: tabMouse.accessibleDescription
+                        onActivated: {
                             root.costDrawerOpen = false;
                             root.providerRequested(providerTab.providerKey);
                         }
@@ -261,21 +260,8 @@ Item {
                             if (event.key === Qt.Key_Escape && (tabTip.visible || tabTip.shouldShow)) {
                                 event.accepted = true;
                                 tabTip.dismiss();
-                            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                                event.accepted = true;
-                                root.costDrawerOpen = false;
-                                root.providerRequested(providerTab.providerKey);
                             }
                         }
-                    }
-
-                    Rectangle {
-                        anchors.fill: tabSurface
-                        radius: tabSurface.radius
-                        color: "transparent"
-                        border.width: 2
-                        border.color: root.accentColor()
-                        visible: tabMouse.activeFocus
                     }
                 }
             }
@@ -303,14 +289,15 @@ Item {
             color: leftChevronMouse.containsMouse ? root.primaryTextColor(0.95) : root.mutedTextColor(0.65)
         }
 
-        MouseArea {
+        ActivateArea {
             id: leftChevronMouse
             anchors.fill: parent
+            ringRadius: 5
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             Accessible.role: Accessible.Button
             Accessible.name: i18n("Scroll provider tabs left")
-            onClicked: providerDock.scrollBy(-64)
+            onActivated: providerDock.scrollBy(-64)
         }
     }
 
@@ -334,14 +321,15 @@ Item {
             color: rightChevronMouse.containsMouse ? root.primaryTextColor(0.95) : root.mutedTextColor(0.65)
         }
 
-        MouseArea {
+        ActivateArea {
             id: rightChevronMouse
             anchors.fill: parent
+            ringRadius: 5
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             Accessible.role: Accessible.Button
             Accessible.name: i18n("Scroll provider tabs right")
-            onClicked: providerDock.scrollBy(64)
+            onActivated: providerDock.scrollBy(64)
         }
     }
 }
