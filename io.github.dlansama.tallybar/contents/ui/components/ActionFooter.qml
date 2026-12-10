@@ -159,11 +159,15 @@ ColumnLayout {
                 delay: 350
                 text: allAiRow.tooltipText
                 triggerHovered: allAiMouse.containsMouse
-                triggerFocused: allAiMouse.activeFocus
+                triggerFocused: allAiMouse.keyboardFocused
             }
 
             ActivateArea {
                 id: allAiMouse
+                keyNavHost: root
+                stepWithArrows: false
+                ringRadius: 5
+                ringColor: root.accentColor()
                 Accessible.role: Accessible.Button
                 Accessible.name: i18n("All AI spend breakdown")
                 Accessible.description: {
@@ -181,9 +185,6 @@ ColumnLayout {
                 anchors.rightMargin: -4
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                ringRadius: 5
-                ringColor: root.accentColor()
-                stepWithArrows: false
                 focusOnPress: false
                 keyboardOnlyRing: true
                 onActivated: root.allAiExpanded = !root.allAiExpanded
@@ -265,6 +266,10 @@ ColumnLayout {
 
                     ActivateArea {
                         id: entryMouse
+                        keyNavHost: actionFooter.root
+                        stepWithArrows: false
+                        ringRadius: 5
+                        ringColor: actionFooter.root.accentColor()
                         Accessible.role: Accessible.Button
                         Accessible.name: i18n("Switch to %1", entryRow.modelData.label)
                         Accessible.description: i18n("Switch to the %1 provider tab", entryRow.modelData.label)
@@ -274,9 +279,6 @@ ColumnLayout {
                         anchors.rightMargin: -4
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        ringRadius: 5
-                        ringColor: actionFooter.root.accentColor()
-                        stepWithArrows: false
                         focusOnPress: false
                         keyboardOnlyRing: true
                         onActivated: {
@@ -328,7 +330,7 @@ ColumnLayout {
                         delay: 450
                         text: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label
                         triggerHovered: quickActionMouse.containsMouse
-                        triggerFocused: quickActionMouse.activeFocus
+                        triggerFocused: quickActionMouse.keyboardFocused
                     }
 
                     Rectangle {
@@ -356,6 +358,9 @@ ColumnLayout {
 
                     ActivateArea {
                         id: quickActionMouse
+                        keyNavHost: root
+                        ringRadius: 8
+                        ringColor: root.accentColor()
                         Accessible.role: Accessible.Button
                         Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label
                         Accessible.description: quickAction.isBusy
@@ -367,8 +372,6 @@ ColumnLayout {
                         anchors.fill: parent
                         busy: quickAction.isBusy
                         hoverEnabled: true
-                        ringRadius: 8
-                        ringColor: root.accentColor()
                         stepWithArrows: false
                         focusOnPress: false
                         keyboardOnlyRing: true
@@ -449,6 +452,10 @@ ColumnLayout {
 
             ActivateArea {
                 id: actionMouse
+                keyNavHost: root
+                stepRow: false
+                ringRadius: 5
+                ringColor: root.accentColor()
                 Accessible.role: Accessible.Button
                 Accessible.name: actionRow.modelData.label
                 Accessible.description: i18n("Activate %1", actionRow.modelData.label)
@@ -458,8 +465,6 @@ ColumnLayout {
                 anchors.rightMargin: -2
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                ringRadius: 5
-                ringColor: root.accentColor()
                 stepWithArrows: false
                 focusOnPress: false
                 keyboardOnlyRing: true
