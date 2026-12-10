@@ -159,11 +159,15 @@ ColumnLayout {
                 delay: 350
                 text: allAiRow.tooltipText
                 triggerHovered: allAiMouse.containsMouse
-                triggerFocused: allAiMouse.activeFocus
+                triggerFocused: allAiMouse.keyboardFocused
             }
 
             ActivateArea {
                 id: allAiMouse
+                keyNavHost: root
+                stepWithArrows: false
+                ringRadius: 5
+                ringColor: root.accentColor()
                 Accessible.role: Accessible.Button
                 Accessible.name: i18n("All AI spend breakdown")
                 Accessible.description: {
@@ -181,9 +185,6 @@ ColumnLayout {
                 anchors.rightMargin: -4
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                ringRadius: 5
-                ringColor: root.accentColor()
-                stepWithArrows: false
                 focusOnPress: false
                 keyboardOnlyRing: true
                 onActivated: root.allAiExpanded = !root.allAiExpanded
@@ -207,14 +208,16 @@ ColumnLayout {
             height: root.allAiBreakdownHeight()
             spacing: 0
             visible: root.allAiExpanded && (allAiRow.totals.entries || []).length > 0
+            readonly property var entries: allAiBreakdown.visible ? (allAiRow.totals.entries || []) : []
 
             Repeater {
-                model: allAiRow.totals.entries || []
+                model: allAiBreakdown.entries.length
 
                 delegate: Item {
                     id: entryRow
 
-                    required property var modelData
+                    required property int index
+                    readonly property var entry: allAiBreakdown.entries[index] || ({})
 
                     width: allAiBreakdown.width
                     height: actionFooter.root.allAiBreakdownRowHeight
@@ -236,7 +239,7 @@ ColumnLayout {
                             Layout.preferredHeight: 7
                             Layout.alignment: Qt.AlignVCenter
                             radius: 3.5
-                            color: entryRow.modelData.accentColor || actionFooter.root.primaryTextColor(0.72)
+                            color: entryRow.entry.accentColor || actionFooter.root.primaryTextColor(0.72)
                         }
 
                         Text {
@@ -247,7 +250,7 @@ ColumnLayout {
                             font.family: actionFooter.root.uiFont
                             font.pixelSize: 11
                             textFormat: Text.PlainText
-                            text: entryRow.modelData.label
+                            text: entryRow.entry.label || ""
                         }
 
                         Text {
@@ -258,30 +261,31 @@ ColumnLayout {
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
                             text: i18n("%1 · %2%",
-                                actionFooter.root.compactUsd(allAiRow.hasBudget ? entryRow.modelData.mtd : entryRow.modelData.m30),
-                                entryRow.modelData.sharePct)
+                                actionFooter.root.compactUsd(allAiRow.hasBudget ? entryRow.entry.mtd : entryRow.entry.m30),
+                                entryRow.entry.sharePct || 0)
                         }
                     }
 
                     ActivateArea {
                         id: entryMouse
+                        keyNavHost: actionFooter.root
+                        stepWithArrows: false
+                        ringRadius: 5
+                        ringColor: actionFooter.root.accentColor()
                         Accessible.role: Accessible.Button
-                        Accessible.name: i18n("Switch to %1", entryRow.modelData.label)
-                        Accessible.description: i18n("Switch to the %1 provider tab", entryRow.modelData.label)
+                        Accessible.name: i18n("Switch to %1", entryRow.entry.label || "")
+                        Accessible.description: i18n("Switch to the %1 provider tab", entryRow.entry.label || "")
 
                         anchors.fill: parent
                         anchors.leftMargin: -4
                         anchors.rightMargin: -4
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        ringRadius: 5
-                        ringColor: actionFooter.root.accentColor()
-                        stepWithArrows: false
                         focusOnPress: false
                         keyboardOnlyRing: true
                         onActivated: {
                             actionFooter.root.costDrawerOpen = false;
-                            actionFooter.root.providerRequested(entryRow.modelData.key);
+                            actionFooter.root.providerRequested(entryRow.entry.key);
                             if (actionFooter.root.focusAfterProviderSwitch)
                                 Qt.callLater(actionFooter.root.focusAfterProviderSwitch);
                         }
@@ -300,6 +304,8 @@ ColumnLayout {
     Item {
         id: quickActionStrip
 
+        readonly property var actionRows: root.quickActionRows()
+
         Layout.fillWidth: true
         Layout.preferredHeight: 44
 
@@ -310,14 +316,14 @@ ColumnLayout {
             spacing: 16
 
             Repeater {
-                model: root.quickActionRows()
+                model: quickActionStrip.actionRows.length
 
                 delegate: Item {
                     id: quickAction
 
                     required property int index
-                    required property var modelData
-                    readonly property bool isBusy: root.loading && String(quickAction.modelData.command || "") === "refresh"
+                    readonly property var action: quickActionStrip.actionRows[index] || ({})
+                    readonly property bool isBusy: root.loading && String(quickAction.action.command || "") === "refresh"
 
                     width: 38
                     height: parent.height
@@ -326,9 +332,9 @@ ColumnLayout {
                         id: quickActionTip
                         parent: quickAction
                         delay: 450
-                        text: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label
+                        text: quickAction.isBusy ? i18n("Refreshing…") : (quickAction.action.label || "")
                         triggerHovered: quickActionMouse.containsMouse
-                        triggerFocused: quickActionMouse.activeFocus
+                        triggerFocused: quickActionMouse.keyboardFocused
                     }
 
                     Rectangle {
@@ -350,29 +356,30 @@ ColumnLayout {
                         width: 16
                         height: 16
                         opacity: quickAction.isBusy ? 0.4 : 1.0
-                        source: quickAction.modelData.icon
+                        source: quickAction.action.icon || ""
                         color: (!quickAction.isBusy && quickActionMouse.containsMouse) ? root.accentColor() : root.primaryTextColor(0.78)
                     }
 
                     ActivateArea {
                         id: quickActionMouse
+                        keyNavHost: root
+                        ringRadius: 8
+                        ringColor: root.accentColor()
                         Accessible.role: Accessible.Button
-                        Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label
+                        Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : (quickAction.action.label || "")
                         Accessible.description: quickAction.isBusy
                             ? i18n("A refresh is already in progress")
-                            : i18n("Execute quick action: %1", quickAction.modelData.label)
-                        Accessible.checkable: quickAction.modelData.command === "settings"
-                        Accessible.checked: quickAction.modelData.command === "settings" && root.settingsDrawerOpen
+                            : i18n("Execute quick action: %1", quickAction.action.label || "")
+                        Accessible.checkable: quickAction.action.command === "settings"
+                        Accessible.checked: quickAction.action.command === "settings" && root.settingsDrawerOpen
 
                         anchors.fill: parent
                         busy: quickAction.isBusy
                         hoverEnabled: true
-                        ringRadius: 8
-                        ringColor: root.accentColor()
                         stepWithArrows: false
                         focusOnPress: false
                         keyboardOnlyRing: true
-                        onActivated: root.triggerAction(quickAction.modelData, quickActionMouse.lastActivatedByKeyboard)
+                        onActivated: root.triggerAction(quickAction.action, quickActionMouse.lastActivatedByKeyboard)
                         Keys.onPressed: (event) => {
                             if (event.key === Qt.Key_Escape && (quickActionTip.visible || quickActionTip.shouldShow)) {
                                 event.accepted = true;
@@ -449,6 +456,10 @@ ColumnLayout {
 
             ActivateArea {
                 id: actionMouse
+                keyNavHost: root
+                stepRow: false
+                ringRadius: 5
+                ringColor: root.accentColor()
                 Accessible.role: Accessible.Button
                 Accessible.name: actionRow.modelData.label
                 Accessible.description: i18n("Activate %1", actionRow.modelData.label)
@@ -458,8 +469,6 @@ ColumnLayout {
                 anchors.rightMargin: -2
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                ringRadius: 5
-                ringColor: root.accentColor()
                 stepWithArrows: false
                 focusOnPress: false
                 keyboardOnlyRing: true
