@@ -12,7 +12,10 @@ from .codex import OPENAI_COOKIE_DOMAINS, run_openai_cookie_api, run_codex_rpc
 from .antigravity import choose_antigravity_result, run_antigravity_remote, run_antigravity_local, apply_google_one_credits
 from .grok import fold_grok_bot, run_grok_local
 from .grok_bot import run_grok_bot
+from .copilot import run_copilot_api
+from .cursor import run_cursor_api
 from .cost import compute_local_cost_summaries, apply_cost_summaries, apply_google_tier_to_gemini
+from .cost_history import collect_cost_history_rows, format_cost_csv, query_cost_history
 
 __all__ = [
     "GEMINI_DOMAINS",
@@ -35,7 +38,12 @@ __all__ = [
     "fold_grok_bot",
     "run_grok_local",
     "run_grok_bot",
+    "run_copilot_api",
+    "run_cursor_api",
     "compute_local_cost_summaries",
     "apply_cost_summaries",
     "apply_google_tier_to_gemini",
+    "collect_cost_history_rows",
+    "format_cost_csv",
+    "query_cost_history",
 ]
