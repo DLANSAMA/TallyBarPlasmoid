@@ -975,7 +975,7 @@ Item {
         if (tokens > 0)
             return root.primaryTextColor(0.95);
         if (state === "future")
-            return root.mutedTextColor(0.35);
+            return root.mutedTextColor(0.55);
         return root.mutedTextColor(0.72);
     }
 
