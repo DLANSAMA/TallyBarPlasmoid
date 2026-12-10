@@ -108,7 +108,19 @@ Item {
         const muted = cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
         return muted.indexOf(root.selectedProvider) >= 0;
     }
-    readonly property bool statusBad: root.statusIsBad(root.providerStatus()) && !root.isMuted()
+    // A provider that has never returned a live reading on this machine does not raise
+    // the panel bad-status badge on first run (matching backend.compute_notifications).
+    function isNeverWorked() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const list = d && d.neverWorked;
+        if (!list)
+            return false;
+        for (let i = 0; i < list.length; ++i)
+            if (list[i] === root.selectedProvider)
+                return true;
+        return false;
+    }
+    readonly property bool statusBad: root.statusIsBad(root.providerStatus()) && !root.isMuted() && !root.isNeverWorked()
     // The shown reading is a carried-forward / logged one, not a fresh fetch: a hollow amber
     // ring in the badge's corner, so an old number never reads as live.
     readonly property bool readingStale: root.providerData().stale === true && !root.statusBad

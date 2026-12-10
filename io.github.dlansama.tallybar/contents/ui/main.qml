@@ -222,6 +222,17 @@ PlasmoidItem {
         return tabs.length > 0 ? tabs : root.providerOrder;
     }
 
+    function providerNeverWorked(provider) {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const list = d && d.neverWorked;
+        if (!list)
+            return false;
+        for (let i = 0; i < list.length; ++i)
+            if (list[i] === provider)
+                return true;
+        return false;
+    }
+
     function syncActiveProviders() {
         // activeProviders is a live binding on activeProviderTabs() (which reads telemetry +
         // providerOrder, both reactive), so it self-updates — don't reassign it here (that would
@@ -233,8 +244,18 @@ PlasmoidItem {
         const cfg = root.telemetry && root.telemetry.config;
         if (!root.defaultProviderApplied && cfg && typeof cfg.defaultProvider === "string") {
             root.defaultProviderApplied = true;
-            if (tabs.indexOf(cfg.defaultProvider) >= 0)
+            if (cfg.defaultProvider.length > 0 && tabs.indexOf(cfg.defaultProvider) >= 0) {
                 root.selectedProvider = cfg.defaultProvider;
+            } else if (tabs.indexOf("claude") < 0 || root.providerNeverWorked("claude")) {
+                let firstWorked = "";
+                for (let i = 0; i < tabs.length; ++i) {
+                    if (!root.providerNeverWorked(tabs[i])) {
+                        firstWorked = tabs[i];
+                        break;
+                    }
+                }
+                root.selectedProvider = firstWorked.length > 0 ? firstWorked : tabs[0];
+            }
         }
         if (tabs.indexOf(root.selectedProvider) < 0)
             root.selectedProvider = tabs[0];
@@ -425,11 +446,13 @@ PlasmoidItem {
 
     // NeedsAttention for a cross-provider monthly budget overrun (100%+), an actionable
     // status (sign in / unlock), or a capacity window at >= 90% — never for extra-usage
-    // rows (Claude overage, credit pools), which the backend's notifications skip too.
+    // rows (Claude overage, credit pools), which the backend's notifications skip too,
+    // and never for an unconfigured status on a provider that has never worked.
     // Rule lives in ui_helpers.needsAttention (node-tested).
     Plasmoid.status: UIHelpers.needsAttention(root.providerData(root.selectedProvider),
                                               root.providerMuted(root.selectedProvider),
-                                              root.monthlyBudgetOverrun())
+                                              root.monthlyBudgetOverrun(),
+                                              root.providerNeverWorked(root.selectedProvider))
         ? PlasmaCore.Types.NeedsAttentionStatus : PlasmaCore.Types.ActiveStatus
     Plasmoid.title: "TallyBar"
     toolTipMainText: "TallyBar"
