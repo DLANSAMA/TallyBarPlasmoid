@@ -301,6 +301,7 @@ def map_grok_bot_weekly(usage: Any) -> dict[str, Any] | None:
         return None
     row: dict[str, Any] = {
         "label": "Weekly",
+        "labelKey": "weekly",
         "percent": max(0.0, min(100.0, percent)),
         "reset": "",
         "unit": "percent",
@@ -329,6 +330,7 @@ def map_grok_bot_on_demand(period: Any) -> dict[str, Any] | None:
         return None
     return {
         "label": "On-demand",
+        "labelKey": "on-demand",
         "percent": max(0.0, min(100.0, used_cents / limit_cents * 100.0)),
         "used": used_cents / 100.0,
         "limit": limit_cents / 100.0,
@@ -371,19 +373,28 @@ def grok_bot_tier(usage: Any) -> str | None:
 _GENERIC_PLAN_LABELS = frozenset({"grok bot plan", "grok bot"})
 
 
-def grok_bot_prepaid_text(billing: Any) -> str:
-    """"Prepaid usage: $X this month" from ``GetUserPrepaidBilling`` when the account bills
-    prepaid and has spent something; "" otherwise. The reply carries no balance. Connect
-    JSON sends the int64 cents as a string."""
+def grok_bot_prepaid_cents(billing: Any) -> int | None:
+    """Positive prepaid spend this month in integer cents from ``GetUserPrepaidBilling``,
+    or None when the account does not bill prepaid or has no spend."""
     mode = str(billing.get("billingMode") or "").upper() if isinstance(billing, dict) else ""
     if not isinstance(billing, dict) or mode.rsplit("_", 1)[-1] != "PREPAID":
-        return ""
+        return None
     raw = billing.get("spentThisMonthCents")
     if isinstance(raw, str) and re.fullmatch(r"\d{1,15}", raw.strip()):
         cents: float | None = float(raw.strip())
     else:
         cents = _finite(raw)
     if cents is None or cents <= 0:
+        return None
+    return int(round(cents))
+
+
+def grok_bot_prepaid_text(billing: Any) -> str:
+    """"Prepaid usage: $X this month" from ``GetUserPrepaidBilling`` when the account bills
+    prepaid and has spent something; "" otherwise. The reply carries no balance. Connect
+    JSON sends the int64 cents as a string."""
+    cents = grok_bot_prepaid_cents(billing)
+    if cents is None:
         return ""
     return f"Prepaid usage: ${cents / 100.0:,.2f} this month"
 
@@ -445,41 +456,45 @@ def run_grok_bot(
     reader = _SecretReader(wallet_factory if wallet_factory is not None else KWalletClient, timeout, background)
     deadline = time.monotonic() + timeout
 
-    def fail(status: str, message: str) -> dict[str, Any]:
+    def fail(status: str, message: str, message_key: str = "") -> dict[str, Any]:
         result.update(status=status, message=message)
+        if message_key:
+            result["messageKey"] = message_key
+        else:
+            result.pop("messageKey", None)
         return result
 
     try:
         secrets = _read_secrets(secrets_path if secrets_path is not None else GROK_BOT_SECRETS_PATH)
     except _StoreError:
-        return fail("api-error", "Couldn't read Grok Bot's sign-in store")
+        return fail("api-error", "Couldn't read Grok Bot's sign-in store", "grok-bot-store-error")
     if not secrets:
-        return fail("not-running", _NOT_SIGNED_IN)
+        return fail("not-running", _NOT_SIGNED_IN, "grok-bot-not-signed-in")
 
     try:
         selected = _select_account(secrets, reader)
         if selected is None:
-            return fail("not-running", _NOT_SIGNED_IN)
+            return fail("not-running", _NOT_SIGNED_IN, "grok-bot-not-signed-in")
         scope, account, active = selected
         token_raw = account.get(_ACCESS_TOKEN_KEY)
         if not isinstance(token_raw, str) or not token_raw:
-            return fail("not-running", _NOT_SIGNED_IN)
+            return fail("not-running", _NOT_SIGNED_IN, "grok-bot-not-signed-in")
         bearer = reader.unwrap(token_raw).strip()
         machine_id = ""
         if secrets.get(_MACHINE_ID_KEY):
             machine_id = reader.unwrap(secrets[_MACHINE_ID_KEY]).strip()
     except _WalletUnavailable as exc:
         if exc.status == "wallet-locked":
-            return fail("wallet-locked", "KWallet is locked — unlock it to read the Grok Bot sign-in")
-        return fail("wallet-state-unknown", "KWallet couldn't be checked, so the Grok Bot sign-in is unreadable")
+            return fail("wallet-locked", "KWallet is locked — unlock it to read the Grok Bot sign-in", "wallet-locked")
+        return fail("wallet-state-unknown", "KWallet couldn't be checked, so the Grok Bot sign-in is unreadable", "wallet-state-unknown")
     except _Unreadable:
         if reader.wallet_status and reader.wallet_status != "ok":
-            return fail("unauthorized", _UNDECRYPTABLE + " (KWallet unavailable)")
-        return fail("unauthorized", _UNDECRYPTABLE)
+            return fail("unauthorized", _UNDECRYPTABLE + " (KWallet unavailable)", "grok-bot-undecryptable")
+        return fail("unauthorized", _UNDECRYPTABLE, "grok-bot-undecryptable")
 
     # A bearer or machine id with spaces/control characters would split or corrupt a header.
     if not re.fullmatch(r"[\x21-\x7e]+", bearer):
-        return fail("unauthorized", _UNDECRYPTABLE)
+        return fail("unauthorized", _UNDECRYPTABLE, "grok-bot-undecryptable")
     if not re.fullmatch(r"[\x21-\x7e]{1,127}", machine_id):
         machine_id = ""
     team_id = _team_id(secrets, scope, account, active, reader)
@@ -493,18 +508,18 @@ def run_grok_bot(
         status, body = post(GROK_BOT_USAGE_URL, max(0.5, deadline - time.monotonic()))
     except Exception as exc:  # never str(exc) → tests/test_providers.py::test_grok_bot_timeout_and_network_errors
         if _is_timeout(exc):
-            return fail("timeout", f"{GROK_BOT_LABEL} request timed out")
-        return fail("api-error", "Couldn't reach the Grok Bot usage service")
+            return fail("timeout", f"{GROK_BOT_LABEL} request timed out", "timeout")
+        return fail("api-error", "Couldn't reach the Grok Bot usage service", "unreachable")
 
     if status == 401:
-        return fail("unauthorized", _SIGN_IN_AGAIN)
+        return fail("unauthorized", _SIGN_IN_AGAIN, "grok-bot-sign-in-again")
     if status == 415:
-        return fail("api-error", "Grok Bot usage service rejected the request")
+        return fail("api-error", "Grok Bot usage service rejected the request", "request-rejected")
     if status != 200:
-        return fail("api-error", "Grok Bot usage service is temporarily unavailable")
+        return fail("api-error", "Grok Bot usage service is temporarily unavailable", "service-unavailable")
     usage = _json_object(body) if isinstance(body, str) else None
     if usage is None:
-        return fail("api-error", "Grok Bot returned an unreadable usage response")
+        return fail("api-error", "Grok Bot returned an unreadable usage response", "parse-error")
 
     limits: list[dict[str, Any]] = []
     weekly = map_grok_bot_weekly(usage)
@@ -529,16 +544,23 @@ def run_grok_bot(
             except Exception:
                 prepaid_status, prepaid_body = 0, ""
             if prepaid_status == 200:
-                prepaid = grok_bot_prepaid_text(_json_object(prepaid_body) if isinstance(prepaid_body, str) else None)
+                prepaid_obj = _json_object(prepaid_body) if isinstance(prepaid_body, str) else None
+                prepaid_cents = grok_bot_prepaid_cents(prepaid_obj)
+                prepaid = grok_bot_prepaid_text(prepaid_obj)
+                if prepaid_cents is not None:
+                    result["prepaidSpentCents"] = prepaid_cents
                 if prepaid:
                     result["extraUsageText"] = prepaid
 
+    result.pop("messageKey", None)
     if weekly is not None:
         message = "Grok Bot weekly usage"
     elif usage.get("usesPooledEnterpriseAllowance") is True:
         message = "This account uses your team's pooled Grok Bot allowance"
+        result["messageKey"] = "grok-bot-pooled-allowance"
     else:
         message = "Grok Bot reported no weekly usage figure for this account"
+        result["messageKey"] = "grok-bot-no-weekly"
     result.update(status="ok", message=message, limits=limits, fetchedAt=now_iso())
     tier = grok_bot_tier(usage)
     if tier:

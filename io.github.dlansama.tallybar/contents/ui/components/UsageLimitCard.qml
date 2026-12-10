@@ -74,7 +74,7 @@ Item {
         font.pixelSize: 13
         font.weight: Font.DemiBold
         textFormat: Text.PlainText
-        text: (modelData && modelData.label) ? modelData.label : i18n("Usage")
+        text: ((root && root.localizedLimitLabel) ? root.localizedLimitLabel(modelData) : ((modelData && modelData.label) ? modelData.label : "")) || i18n("Usage")
         width: Math.min(implicitWidth, parent.width)
     }
 

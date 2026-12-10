@@ -2,6 +2,27 @@
 //
 // Imported by FullRepresentation.qml (`import "lib/ui_helpers.js" as UIHelpers`).
 
+const CANONICAL_LABEL_KEYS = ["session", "weekly", "plan", "credits", "on-demand"];
+
+// Canonical label key ("session", "weekly", "plan", "credits", "on-demand") from a limit
+// object or (labelKey, fallbackLabel) pair, or "" for brand/model labels left untranslated.
+function canonicalLabelKey(limitOrKey, fallbackLabel) {
+    let key = "";
+    let rawLabel = "";
+    if (limitOrKey && typeof limitOrKey === "object") {
+        key = String(limitOrKey.labelKey || "").trim().toLowerCase();
+        rawLabel = String(limitOrKey.label || "").trim().toLowerCase();
+    } else {
+        key = String(limitOrKey || "").trim().toLowerCase();
+        rawLabel = String(fallbackLabel || "").trim().toLowerCase();
+    }
+    if (CANONICAL_LABEL_KEYS.indexOf(key) >= 0)
+        return key;
+    if (CANONICAL_LABEL_KEYS.indexOf(rawLabel) >= 0)
+        return rawLabel;
+    return "";
+}
+
 function tabLabel(provider) {
     if (provider === "all") return "All";
     if (provider === "gemini") return "Gemini";
@@ -313,6 +334,32 @@ function displayQuotaPercent(usedValue, showRemaining) {
     if (used > 0 && rounded >= 100)
         return 99;
     return rounded;
+}
+
+// Exact parity with accounting/limits.py:_format_percent_text: tenths for (0, 10)
+// with "<0.1" floor and never rounding values < 100 up to 100.
+function formatQuotaPercent(usedValue, showRemaining) {
+    const n = Number(usedValue);
+    const pct = isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
+    let val = pct;
+    if (showRemaining) {
+        val = Math.round((100 - pct) * 1e6) / 1e6;
+        if (pct < 100 && val === 0)
+            val = 100 - pct;
+    }
+    val = Math.max(0, Math.min(100, val));
+    if (val > 0 && val < 10) {
+        const tenths = Math.floor(val * 10 + 0.5);
+        if (tenths < 100) {
+            if (tenths === 0)
+                return "<0.1";
+            if (tenths % 10 === 0)
+                return String(tenths / 10);
+            return (tenths / 10).toFixed(1);
+        }
+    }
+    const whole = val < 100 ? Math.min(99, Math.floor(val + 0.5)) : 100;
+    return String(whole);
 }
 
 // Epoch ms of an ISO-8601 timestamp, NaN when unparseable. A string without an offset is UTC,
@@ -637,6 +684,7 @@ function allAiProjectedMonthCost(mtd, nowDate) {
 
 if (typeof module !== 'undefined') {
     module.exports = {
+        canonicalLabelKey: canonicalLabelKey,
         tabLabel: tabLabel,
         providerShortLabel: providerShortLabel,
         providerLoginSite: providerLoginSite,
@@ -658,6 +706,7 @@ if (typeof module !== 'undefined') {
         compactUsd: compactUsd,
         displayPercent: displayPercent,
         displayQuotaPercent: displayQuotaPercent,
+        formatQuotaPercent: formatQuotaPercent,
         parseIsoMs: parseIsoMs,
         relativeReset: relativeReset,
         resetParts: resetParts,

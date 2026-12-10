@@ -238,6 +238,7 @@ def post_gemini_batchexecute(
 
 
 def _gemini_ok_result(result: dict[str, Any], limits: list[dict[str, Any]]) -> dict[str, Any]:
+    result.pop("messageKey", None)
     result.update(
         status="ok",
         message="Read Gemini usage",
@@ -294,17 +295,29 @@ def _run_batchexecute_provider(
         )
     except Exception as exc:
         if _is_timeout_exc(exc):
-            result.update(status="timeout", message=f"{service_name} request timed out")
+            result.update(status="timeout", message=f"{service_name} request timed out", messageKey="timeout")
         else:
-            result.update(status="api-error", message=plain.get("unreachable") or scrub_credentials(str(exc))[:160])
+            result.update(
+                status="api-error",
+                message=plain.get("unreachable") or scrub_credentials(str(exc))[:160],
+                messageKey="unreachable",
+            )
         return result
     if status == 401 or status == 403:
-        result.update(status="unauthorized", message=plain.get("unauthorized") or f"{service_name} rejected session cookies ({status})")
+        result.update(
+            status="unauthorized",
+            message=plain.get("unauthorized") or f"{service_name} rejected session cookies ({status})",
+            messageKey="unauthorized",
+        )
         if signin_fallback_url is not None:
             result["actionUrl"] = signin_fallback_url
         return result
     if status < 200 or status >= 300:
-        result.update(status="api-error", message=plain.get("http-error") or f"{page_label} returned HTTP {status}")
+        result.update(
+            status="api-error",
+            message=plain.get("http-error") or f"{page_label} returned HTTP {status}",
+            messageKey="service-unavailable",
+        )
         return result
 
     at = extract_embedded_config_value(html, "SNlM0e")
@@ -315,6 +328,7 @@ def _run_batchexecute_provider(
             result.update(
                 status="unauthorized",
                 message=f"Google session signed out — sign in to {signin_host} in your browser",
+                messageKey="google-signed-out",
             )
             if signin_fallback_url is not None:
                 result["actionUrl"] = _extract_signin_url(html)
@@ -322,6 +336,7 @@ def _run_batchexecute_provider(
             result.update(
                 status="api-empty",
                 message=plain.get("page-empty") or f"{page_label} loaded without required RPC tokens",
+                messageKey="page-empty",
             )
         return result
 
@@ -329,17 +344,29 @@ def _run_batchexecute_provider(
         rpc_status, text = post_fn(jar, timeout, rpc_id, at, bl, sid)
     except Exception as exc:
         if _is_timeout_exc(exc):
-            result.update(status="timeout", message=f"{service_name} request timed out")
+            result.update(status="timeout", message=f"{service_name} request timed out", messageKey="timeout")
         else:
-            result.update(status="api-error", message=plain.get("unreachable") or scrub_credentials(str(exc))[:160])
+            result.update(
+                status="api-error",
+                message=plain.get("unreachable") or scrub_credentials(str(exc))[:160],
+                messageKey="unreachable",
+            )
         return result
     if rpc_status == 401 or rpc_status == 403:
-        result.update(status="unauthorized", message=plain.get("unauthorized") or f"{rpc_label} rejected session cookies ({rpc_status})")
+        result.update(
+            status="unauthorized",
+            message=plain.get("unauthorized") or f"{rpc_label} rejected session cookies ({rpc_status})",
+            messageKey="unauthorized",
+        )
         if signin_fallback_url is not None:
             result["actionUrl"] = signin_fallback_url
         return result
     if rpc_status < 200 or rpc_status >= 300:
-        result.update(status="api-error", message=plain.get("http-error") or f"{rpc_label} returned HTTP {rpc_status}")
+        result.update(
+            status="api-error",
+            message=plain.get("http-error") or f"{rpc_label} returned HTTP {rpc_status}",
+            messageKey="service-unavailable",
+        )
         return result
 
     try:
@@ -349,10 +376,11 @@ def _run_batchexecute_provider(
         result.update(
             status="api-error",
             message=plain.get("parse-error") or f"{parse_error_prefix}: {scrub_credentials(str(exc))[:120]}",
+            messageKey="parse-error",
         )
         return result
     if not is_valid_fn(parsed):
-        result.update(status="api-empty", message=empty_message)
+        result.update(status="api-empty", message=empty_message, messageKey="no-usage-limits")
         return result
 
     save_tokens_fn(at, bl, sid)
@@ -370,6 +398,7 @@ def run_gemini_web(cookies: list[BrowserCookie], timeout: float) -> dict[str, An
             "status": "missing-cookies",
             "source": "gemini-web",
             "message": "No gemini.google.com browser session cookies",
+            "messageKey": "missing-cookies",
             "limits": [],
         },
         domains=GEMINI_DOMAINS,
@@ -447,6 +476,7 @@ def _google_one_ok_result(result: dict[str, Any], credits: dict[str, Any]) -> di
             when = when[len("Resets in "):]
         if when and when != "Reset due":
             detail += f" · expires in {when}"
+    result.pop("messageKey", None)
     result.update(
         status="ok",
         message="Read one.google.com/ai/activity credit balance RPC",
@@ -494,6 +524,7 @@ def run_google_one_credits(cookies: list[BrowserCookie], timeout: float) -> dict
             "status": "missing-cookies",
             "source": "google-one-ai",
             "message": "No one.google.com browser session cookies",
+            "messageKey": "missing-cookies",
             "creditBalance": None,
         },
         domains=GOOGLE_ONE_DOMAINS,
