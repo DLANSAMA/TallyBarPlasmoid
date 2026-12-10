@@ -26,6 +26,9 @@ MouseArea {
     // SettingsPopout / CostPopout; main-popup controls pass `root` because Plasma owns
     // the popup window).
     property var keyNavHost: null
+    property bool busy: false
+    property int idleCursorShape: Qt.PointingHandCursor
+    property bool lastActivatedByKeyboard: false
     // Untyped on purpose: the window is whatever hosts the control, and only flyouts
     // define `keyNavigating` directly on the Window.
     readonly property var hostWindow: Window.window
@@ -40,6 +43,8 @@ MouseArea {
         const host = area.navHost;
         if (host && host.keyNavigating !== undefined)
             host.keyNavigating = used;
+        if (area.hostWindow && area.hostWindow.lastInputKeyboard !== undefined)
+            area.hostWindow.lastInputKeyboard = used;
     }
 
     // Collect sibling ActivateAreas inside the same Row/Grid container in visual order,
@@ -95,6 +100,7 @@ MouseArea {
     }
 
     activeFocusOnTab: true
+    cursorShape: area.busy ? Qt.ArrowCursor : area.idleCursorShape
     Accessible.checkable: Accessible.role === Accessible.CheckBox
                           || Accessible.role === Accessible.RadioButton
                           || Accessible.role === Accessible.PageTab
@@ -103,10 +109,14 @@ MouseArea {
             area.pointerFocused = false;
     }
     onClicked: (mouse) => {
+        if (area.busy)
+            return;
         if (mouse && mouse.button === Qt.RightButton)
             area.copyRequested();
-        else if (!mouse || mouse.button === Qt.LeftButton)
+        else if (!mouse || mouse.button === Qt.LeftButton) {
+            area.lastActivatedByKeyboard = false;
             area.activated();
+        }
     }
     // A MouseArea takes no focus from a click, so without this focus (and the restore after a
     // config write) would stay on the previously focused control. Note mouse mode first so
@@ -130,12 +140,14 @@ MouseArea {
         area.noteKeyboard(true);
         if (event.matches(StandardKey.Copy)) {
             event.accepted = true;
-            if (!event.isAutoRepeat)
+            if (!event.isAutoRepeat && !area.busy)
                 area.copyRequested();
         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
             event.accepted = true;
-            if (!event.isAutoRepeat)
+            if (!event.isAutoRepeat && !area.busy) {
+                area.lastActivatedByKeyboard = true;
                 area.activated();
+            }
         } else if (area.stepWithArrows && area.stepRow && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)) {
             event.accepted = true;
             area.step(event.key === Qt.Key_Right);

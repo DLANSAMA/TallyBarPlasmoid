@@ -101,18 +101,12 @@ ColumnLayout {
                 ? i18n("Wait for the current refresh to finish before unlocking KWallet")
                 : i18n("Run a foreground refresh that prompts for the KWallet password")
             anchors.fill: parent
-            enabled: !root.loading
-            cursorShape: root.loading ? Qt.ArrowCursor : Qt.PointingHandCursor
+            busy: root.loading
             hoverEnabled: true
-            activeFocusOnTab: !root.loading
             stepWithArrows: false
             ringRadius: 8
             ringColor: root.accentColor()
-            onActivated: {
-                if (root.loading)
-                    return;
-                root.unlockWalletRequested();
-            }
+            onActivated: root.unlockWalletRequested()
         }
     }
 
@@ -216,7 +210,8 @@ ColumnLayout {
         Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsHide()) ? 0 : 8
         visible: root.emptyStateShowsRetry()
         radius: 8
-        color: retryMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
+        opacity: root.loading ? 0.5 : 1.0
+        color: (!root.loading && retryMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
         border.width: 1
         border.color: Qt.rgba(1, 1, 1, 0.16)
 
@@ -227,7 +222,8 @@ ColumnLayout {
         Text {
             id: retryLabel
             anchors.centerIn: parent
-            text: i18n("Retry")
+            textFormat: Text.PlainText
+            text: root.loading ? i18n("Refreshing…") : i18n("Retry")
             color: root.primaryTextColor(0.92)
             font.family: root.uiFont
             font.pixelSize: 12
@@ -241,11 +237,14 @@ ColumnLayout {
             ringRadius: retryButton.radius
             ringColor: root.accentColor()
             Accessible.role: Accessible.Button
-            Accessible.name: i18n("Retry")
-            Accessible.description: i18n("Refresh usage data now")
+            Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Retry")
+            Accessible.description: root.loading
+                ? i18n("A refresh is already in progress")
+                : i18n("Refresh usage data now")
             anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
+            busy: root.loading
             hoverEnabled: true
+            stepWithArrows: false
             onActivated: root.refreshRequested()
         }
     }
@@ -288,9 +287,13 @@ ColumnLayout {
             Accessible.name: i18n("Hide %1", root.tabLabel(root.selectedProvider))
             Accessible.description: i18n("Hide the %1 tab from the widget", root.tabLabel(root.selectedProvider))
             anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
+            busy: root.configSaving
             hoverEnabled: true
-            onActivated: root.toggleProvider(root.selectedProvider)
+            onActivated: {
+                root.toggleProvider(root.selectedProvider);
+                if (root.focusAfterProviderSwitch)
+                    Qt.callLater(root.focusAfterProviderSwitch);
+            }
         }
     }
 }

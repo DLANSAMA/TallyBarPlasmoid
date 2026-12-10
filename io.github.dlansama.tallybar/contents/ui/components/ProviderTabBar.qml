@@ -16,6 +16,26 @@ Item {
     readonly property bool canScrollLeft: overflows && tabFlickable.contentX > 1
     readonly property bool canScrollRight: overflows && tabFlickable.contentX < (tabFlickable.contentWidth - tabFlickable.width - 1)
 
+    function focusSelectedTab() {
+        let firstVisible = null;
+        for (let i = 0; i < providerTabRepeater.count; ++i) {
+            const tab = providerTabRepeater.itemAt(i);
+            if (!tab || !tab.visible)
+                continue;
+            if (!firstVisible)
+                firstVisible = tab;
+            if (tab.selected && tab.takeFocus) {
+                tab.takeFocus();
+                return true;
+            }
+        }
+        if (firstVisible && firstVisible.takeFocus) {
+            firstVisible.takeFocus();
+            return true;
+        }
+        return false;
+    }
+
     function scrollBy(delta) {
         if (!providerDock.overflows)
             return;
@@ -93,12 +113,17 @@ Item {
             spacing: root.switcherComputedGap(providerDock.width)
 
             Repeater {
+                id: providerTabRepeater
                 model: Math.max(1, root.switcherTabs().length)
 
                 delegate: Item {
                     id: providerTab
 
                     required property int index
+
+                    function takeFocus() {
+                        tabMouse.forceActiveFocus(Qt.OtherFocusReason);
+                    }
                     property string providerKey: root.switcherTabs()[Math.min(index, root.switcherTabs().length - 1)]
                     property bool selected: root.selectedProvider === providerKey
                     property var tabProvider: root.telemetry && root.telemetry.providers ? root.telemetry.providers[providerKey] : ({
@@ -325,7 +350,7 @@ Item {
                 Accessible.role: Accessible.Button
                 Accessible.name: i18n("Add provider")
                 Accessible.description: i18n("Open Settings to show or hide provider tabs")
-                onActivated: root.toggleSettingsPopout()
+                onActivated: root.toggleSettingsPopout(addMouse.lastActivatedByKeyboard)
                 Keys.onPressed: (event) => {
                     if (event.key === Qt.Key_Escape && (addProviderTip.visible || addProviderTip.shouldShow)) {
                         event.accepted = true;

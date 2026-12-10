@@ -159,7 +159,7 @@ Item {
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
         hoverEnabled: true
-        onActivated: root.toggleCostPopout()
+        onActivated: root.toggleCostPopout(costMouse.lastActivatedByKeyboard)
         onKeyboardFocusedChanged: {
             if (!keyboardFocused)
                 costSection.keyboardWindow = "30d";

@@ -284,6 +284,8 @@ ColumnLayout {
                         onActivated: {
                             actionFooter.root.costDrawerOpen = false;
                             actionFooter.root.providerRequested(entryRow.modelData.key);
+                            if (actionFooter.root.focusAfterProviderSwitch)
+                                Qt.callLater(actionFooter.root.focusAfterProviderSwitch);
                         }
                     }
                 }
@@ -322,17 +324,12 @@ ColumnLayout {
                     width: 38
                     height: parent.height
 
-                    HoverHandler {
-                        id: quickActionHover
-                        cursorShape: quickAction.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
-                    }
-
                     PlainToolTip {
                         id: quickActionTip
                         parent: quickAction
                         delay: 450
                         text: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label
-                        triggerHovered: quickActionMouse.containsMouse || quickActionHover.hovered
+                        triggerHovered: quickActionMouse.containsMouse
                         triggerFocused: quickActionMouse.keyboardFocused
                     }
 
@@ -373,18 +370,12 @@ ColumnLayout {
                         Accessible.checked: quickAction.modelData.command === "settings" && root.settingsDrawerOpen
 
                         anchors.fill: parent
-                        enabled: !quickAction.isBusy
-                        cursorShape: quickAction.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
+                        busy: quickAction.isBusy
                         hoverEnabled: true
-                        activeFocusOnTab: !quickAction.isBusy
                         stepWithArrows: false
                         focusOnPress: false
                         keyboardOnlyRing: true
-                        onActivated: {
-                            if (quickAction.isBusy)
-                                return;
-                            root.triggerAction(quickAction.modelData);
-                        }
+                        onActivated: root.triggerAction(quickAction.modelData, quickActionMouse.lastActivatedByKeyboard)
                         Keys.onPressed: (event) => {
                             if (event.key === Qt.Key_Escape && (quickActionTip.visible || quickActionTip.shouldShow)) {
                                 event.accepted = true;
