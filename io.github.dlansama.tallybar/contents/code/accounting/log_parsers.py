@@ -354,7 +354,7 @@ def _bucket_for_hi(hi: int | None) -> str:
     if hi is None:
         return "m0000-00"
     try:
-        day = dt.datetime.fromtimestamp(hi, tz=dt.timezone.utc)
+        day = dt.datetime.fromtimestamp(hi, tz=dt.UTC)
     except (OverflowError, OSError, ValueError):
         return "m0000-00"
     return f"m{day.year:04d}-{day.month:02d}"

@@ -16,6 +16,17 @@ def test_scrub_redacts_bearer_token():
         "Authorization: Bearer [REDACTED] failed"
 
 
+def test_scrub_redacts_github_tokens_and_token_auth_header():
+    for prefix in ("gho_", "ghu_", "ghp_", "github_pat_"):
+        tok = f"{prefix}SecretTokenValue123456"
+        out = scrub_credentials(f"failed with {tok} on api.github.com")
+        assert tok not in out
+        assert f"{prefix}[REDACTED]" in out
+    header = scrub_credentials("Authorization: token raw_secret_value_99 failed")
+    assert "raw_secret_value_99" not in header
+    assert header == "Authorization: token [REDACTED] failed"
+
+
 def test_scrub_redacts_sk_api_key():
     assert scrub_credentials("openai key sk-ABCdef_012-9 rejected") == \
         "openai key sk-[REDACTED] rejected"

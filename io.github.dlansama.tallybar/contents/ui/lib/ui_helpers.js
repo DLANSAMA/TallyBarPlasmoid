@@ -9,6 +9,8 @@ function tabLabel(provider) {
     if (provider === "codex") return "Codex";
     if (provider === "claude") return "Claude";
     if (provider === "grok") return "Grok";
+    if (provider === "copilot") return "Copilot";
+    if (provider === "cursor") return "Cursor";
     return "Codex";
 }
 
@@ -19,6 +21,8 @@ function providerShortLabel(key) {
     if (key === "gemini") return "Gemini";
     if (key === "antigravity") return "Antigr.";
     if (key === "grok") return "Grok";
+    if (key === "copilot") return "Copilot";
+    if (key === "cursor") return "Cursor";
     return key;
 }
 
@@ -28,6 +32,8 @@ function providerLoginSite(providerKey) {
     case "codex": return "chatgpt.com";
     case "gemini": return "gemini.google.com";
     case "antigravity": return "antigravity";
+    case "copilot": return "github.com";
+    case "cursor": return "cursor.com";
     default: return providerKey;
     }
 }
@@ -52,6 +58,10 @@ function dashboardUrl(providerKey) {
         return "https://claude.ai/settings/usage";
     if (providerKey === "grok")
         return "https://grok.com/?_s=usage";
+    if (providerKey === "copilot")
+        return "https://github.com/settings/copilot";
+    if (providerKey === "cursor")
+        return "https://www.cursor.com/settings";
     return "https://chatgpt.com/codex/settings/usage";
 }
 
@@ -64,6 +74,10 @@ function statusUrl(providerKey) {
         return "https://status.claude.com/";
     if (providerKey === "grok")
         return "https://status.x.ai/";
+    if (providerKey === "copilot")
+        return "https://www.githubstatus.com/";
+    if (providerKey === "cursor")
+        return "https://status.cursor.com/";
     return "https://status.openai.com/";
 }
 
@@ -508,6 +522,124 @@ function prettyModelName(name) {
     return s.replace(/\b\w/g, function(c) { return c.toUpperCase(); });
 }
 
+function cookieSourceForProvider(telemetry, providerKey) {
+    const cfg = telemetry && telemetry.config ? telemetry.config : null;
+    const sources = cfg && cfg.cookieSources ? cfg.cookieSources : null;
+    const entry = sources ? sources[providerKey] : null;
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+        const browser = String(entry.browser || "").trim();
+        const profile = String(entry.profile || "").trim();
+        if (browser.length > 0 && profile.length > 0)
+            return { "browser": browser, "profile": profile };
+    }
+    return "auto";
+}
+
+function availableBrowserStores(telemetry) {
+    const d = telemetry && telemetry.diagnostics ? telemetry.diagnostics : null;
+    const browser = d && d.browser ? d.browser : null;
+    const primary = browser && browser.availableStores && browser.availableStores.length > 0
+        ? browser.availableStores
+        : (browser && browser.stores ? browser.stores : []);
+    const out = [];
+    const seen = {};
+    for (let i = 0; i < primary.length; ++i) {
+        const s = primary[i];
+        if (!s || !s.browser)
+            continue;
+        const b = String(s.browser).trim();
+        const p = String(s.profile || "").trim();
+        if (b.length === 0 || p.length === 0)
+            continue;
+        const key = b + "\0" + p;
+        if (seen[key])
+            continue;
+        seen[key] = true;
+        out.push({
+            "browser": b,
+            "profile": p,
+            "displayName": String(s.displayName || p).trim() || p,
+            "family": String(s.family || "")
+        });
+    }
+    return out;
+}
+
+function formatBrowserProfile(browser, profile, displayName) {
+    const b = String(browser || "").trim();
+    const p = String(displayName || profile || "").trim();
+    return p.length > 0 ? (b + " (" + p + ")") : b;
+}
+
+function formatBrowserChipLabel(browser, profile, displayName) {
+    const b = String(browser || "").trim();
+    const p = String(displayName || profile || "").trim();
+    return p.length > 0 ? (b + " · " + p) : b;
+}
+
+function mostRecentlyActiveStore(stores) {
+    if (!stores || stores.length === 0)
+        return null;
+    let best = null;
+    let bestLast = -1;
+    let bestDec = -1;
+    let bestRows = -1;
+    for (let i = 0; i < stores.length; ++i) {
+        const s = stores[i];
+        if (!s || !s.browser)
+            continue;
+        const last = Number(s.lastUsedUnix || 0);
+        const dec = Number(s.decrypted || 0);
+        const rows = Number(s.rows || 0);
+        if (best === null
+                || last > bestLast
+                || (last === bestLast && dec > bestDec)
+                || (last === bestLast && dec === bestDec && rows > bestRows)) {
+            best = s;
+            bestLast = last;
+            bestDec = dec;
+            bestRows = rows;
+        }
+    }
+    return best;
+}
+
+function resolveCookieHintTarget(telemetry, providerKey) {
+    const d = telemetry && telemetry.diagnostics ? telemetry.diagnostics : null;
+    const browser = d && d.browser ? d.browser : null;
+    const scanned = browser && browser.stores ? browser.stores : [];
+    const available = availableBrowserStores(telemetry);
+    const pin = cookieSourceForProvider(telemetry, providerKey);
+    if (pin !== "auto") {
+        let displayName = pin.profile;
+        for (let i = 0; i < available.length; ++i) {
+            if (available[i].browser === pin.browser && available[i].profile === pin.profile) {
+                displayName = available[i].displayName || pin.profile;
+                break;
+            }
+        }
+        return {
+            "pinned": true,
+            "browser": pin.browser,
+            "profile": pin.profile,
+            "displayName": displayName,
+            "label": formatBrowserProfile(pin.browser, pin.profile, displayName)
+        };
+    }
+    const candidates = scanned.length > 0 ? scanned : available;
+    const best = mostRecentlyActiveStore(candidates);
+    if (!best)
+        return null;
+    const bestName = String(best.displayName || best.profile || "").trim();
+    return {
+        "pinned": false,
+        "browser": String(best.browser),
+        "profile": String(best.profile || ""),
+        "displayName": bestName,
+        "label": formatBrowserProfile(best.browser, best.profile, bestName)
+    };
+}
+
 // Local calendar YYYY-MM-DD for a JS epoch ms (defaults to now), matching the backend's
 // local-date month buckets so midnight rollovers update without waiting for a fetch.
 function localIsoDate(nowMs) {
@@ -669,6 +801,12 @@ if (typeof module !== 'undefined') {
         unpricedModels: unpricedModels,
         parseLocaleAmount: parseLocaleAmount,
         prettyModelName: prettyModelName,
+        cookieSourceForProvider: cookieSourceForProvider,
+        availableBrowserStores: availableBrowserStores,
+        formatBrowserProfile: formatBrowserProfile,
+        formatBrowserChipLabel: formatBrowserChipLabel,
+        mostRecentlyActiveStore: mostRecentlyActiveStore,
+        resolveCookieHintTarget: resolveCookieHintTarget,
         localIsoDate: localIsoDate,
         isoDayNumber: isoDayNumber,
         monthCellTemporalState: monthCellTemporalState,
