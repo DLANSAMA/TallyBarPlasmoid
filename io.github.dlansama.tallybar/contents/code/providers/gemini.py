@@ -5,6 +5,7 @@ import json
 import re
 import time
 import urllib.parse
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -94,16 +95,26 @@ def _save_gemini_tokens(at: str, bl: str, sid: str) -> None:
     _save_cached_batch_tokens(_GEMINI_TOKEN_CACHE, at, bl, sid)
 
 
-def _gemini_limits_via_post(jar: Any, timeout: float, at: str, bl: str, sid: str) -> list[dict[str, Any]] | None:
-    """POST the Gemini usage RPC with the given tokens and return the parsed limits, or None
+def _fetch_batchexecute_via_post(
+    jar: Any,
+    timeout: float,
+    at: str,
+    bl: str,
+    sid: str,
+    *,
+    rpc_id: str,
+    post_fn: Callable[[Any, float, str, str, str, str], tuple[int, str]],
+    parse_fn: Callable[[Any], Any],
+) -> Any:
+    """POST a batchexecute RPC with the given tokens and return the parsed value, or None
     if the call didn't cleanly yield data (non-2xx, unparseable, or transport error). The
-    cached fast path treats None OR an empty list as 'fall back to the full HTML scrape', so a
-    stale token never surfaces as a wrong/empty result."""
+    cached fast path treats an invalid result as 'fall back to the full HTML scrape', so a
+    stale/expired token never surfaces as a wrong or empty error."""
     try:
-        rpc_status, text = post_gemini_batchexecute(jar, timeout, GEMINI_USAGE_INFO_RPC, at, bl, sid)
+        rpc_status, text = post_fn(jar, timeout, rpc_id, at, bl, sid)
         if rpc_status < 200 or rpc_status >= 300:
             return None
-        return parse_gemini_usage_info(parse_batchexecute_payload(text, GEMINI_USAGE_INFO_RPC))
+        return parse_fn(parse_batchexecute_payload(text, rpc_id))
     except Exception:
         return None
 
@@ -157,6 +168,51 @@ def _looks_signed_out(html: str, at: str | None, bl: str | None, sid: str | None
     return not at and bool(bl) and bool(sid) and bool(_SIGNIN_URL_RE.search(html))
 
 
+def _post_batchexecute(
+    batch_url: str,
+    jar: Any,
+    timeout: float,
+    *,
+    rpc_id: str,
+    at: str,
+    bl: str,
+    sid: str,
+    source_path: str,
+    origin: str,
+    referer: str,
+    rpc_payload: str,
+    rpc_tag: str,
+    extra_params: dict[str, str] | None = None,
+) -> tuple[int, str]:
+    query: dict[str, str] = {
+        "rpcids": rpc_id,
+        "source-path": source_path,
+        "bl": bl,
+        "f.sid": sid,
+        "hl": "en",
+    }
+    if extra_params:
+        query.update(extra_params)
+    query["_reqid"] = str(int(time.time()) % 900_000 + 100_000)
+    query["rt"] = "c"
+    params = urllib.parse.urlencode(query)
+    f_req = json.dumps([[[rpc_id, rpc_payload, None, rpc_tag]]], separators=(",", ":"))
+    body = urllib.parse.urlencode({"f.req": f_req, "at": at}).encode("utf-8")
+    return http_text(
+        f"{batch_url}?{params}",
+        jar,
+        timeout,
+        method="POST",
+        body=body,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+            "Origin": origin,
+            "Referer": referer,
+            "X-Same-Domain": "1",
+        },
+    )
+
+
 def post_gemini_batchexecute(
     jar: Any,
     timeout: float,
@@ -165,61 +221,71 @@ def post_gemini_batchexecute(
     bl: str,
     sid: str,
 ) -> tuple[int, str]:
-    params = urllib.parse.urlencode(
-        {
-            "rpcids": rpc_id,
-            "source-path": "/usage",
-            "bl": bl,
-            "f.sid": sid,
-            "hl": "en",
-            "_reqid": str(int(time.time()) % 900_000 + 100_000),
-            "rt": "c",
-        }
-    )
-    f_req = json.dumps([[[rpc_id, "[]", None, "generic"]]], separators=(",", ":"))
-    body = urllib.parse.urlencode({"f.req": f_req, "at": at}).encode("utf-8")
-    return http_text(
-        f"{GEMINI_BATCH_URL}?{params}",
+    return _post_batchexecute(
+        GEMINI_BATCH_URL,
         jar,
         timeout,
-        method="POST",
-        body=body,
-        headers={
-            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-            "Origin": "https://gemini.google.com",
-            "Referer": GEMINI_USAGE_URL,
-            "X-Same-Domain": "1",
-        },
+        rpc_id=rpc_id,
+        at=at,
+        bl=bl,
+        sid=sid,
+        source_path="/usage",
+        origin="https://gemini.google.com",
+        referer=GEMINI_USAGE_URL,
+        rpc_payload="[]",
+        rpc_tag="generic",
     )
 
 
-def run_gemini_web(cookies: list[BrowserCookie], timeout: float) -> dict[str, Any]:
-    result: dict[str, Any] = {
-        "label": "Gemini",
-        "status": "missing-cookies",
-        "source": "gemini-web",
-        "message": "No gemini.google.com browser session cookies",
-        "limits": [],
-    }
-    if not has_session_cookies(cookies, GEMINI_DOMAINS):
+def _gemini_ok_result(result: dict[str, Any], limits: list[dict[str, Any]]) -> dict[str, Any]:
+    result.update(
+        status="ok",
+        message="Read Gemini usage",
+        limits=limits,
+    )
+    return result
+
+
+def _run_batchexecute_provider(
+    cookies: list[BrowserCookie],
+    timeout: float,
+    *,
+    result: dict[str, Any],
+    domains: tuple[str, ...],
+    page_url: str,
+    rpc_id: str,
+    service_name: str,
+    page_label: str,
+    rpc_label: str,
+    signin_host: str,
+    parse_error_prefix: str,
+    empty_message: str,
+    load_tokens_fn: Callable[[], tuple[str, str, str] | None],
+    save_tokens_fn: Callable[[str, str, str], None],
+    post_fn: Callable[[Any, float, str, str, str, str], tuple[int, str]],
+    parse_fn: Callable[[Any], Any],
+    is_valid_fn: Callable[[Any], bool],
+    build_ok_fn: Callable[[dict[str, Any], Any], dict[str, Any]],
+    signin_fallback_url: str | None = None,
+    plain_messages: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    plain = plain_messages or {}
+    if not has_session_cookies(cookies, domains):
         return result
 
-    jar = cookiejar_for_domains(cookies, GEMINI_DOMAINS)
+    jar = cookiejar_for_domains(cookies, domains)
 
-    cached = _load_gemini_tokens()
+    cached = load_tokens_fn()
     if cached is not None:
-        cached_limits = _gemini_limits_via_post(jar, timeout, *cached)
-        if cached_limits:
-            result.update(
-                status="ok",
-                message="Read gemini.google.com/usage metrics RPC",
-                limits=cached_limits,
-            )
-            return result
+        cached_data = _fetch_batchexecute_via_post(
+            jar, timeout, *cached, rpc_id=rpc_id, post_fn=post_fn, parse_fn=parse_fn
+        )
+        if is_valid_fn(cached_data):
+            return build_ok_fn(result, cached_data)
 
     try:
         status, html = http_text(
-            GEMINI_USAGE_URL,
+            page_url,
             jar,
             timeout,
             headers={
@@ -228,16 +294,17 @@ def run_gemini_web(cookies: list[BrowserCookie], timeout: float) -> dict[str, An
         )
     except Exception as exc:
         if _is_timeout_exc(exc):
-            result.update(status="timeout", message="Gemini request timed out")
+            result.update(status="timeout", message=f"{service_name} request timed out")
         else:
-            result.update(status="api-error", message="Couldn't reach Gemini")
+            result.update(status="api-error", message=plain.get("unreachable") or scrub_credentials(str(exc))[:160])
         return result
     if status == 401 or status == 403:
-        result.update(status="unauthorized", message="Gemini session expired — sign in to gemini.google.com in your browser",
-                      actionUrl=GEMINI_SIGNIN_FALLBACK)
+        result.update(status="unauthorized", message=plain.get("unauthorized") or f"{service_name} rejected session cookies ({status})")
+        if signin_fallback_url is not None:
+            result["actionUrl"] = signin_fallback_url
         return result
     if status < 200 or status >= 300:
-        result.update(status="api-error", message="Gemini usage service is temporarily unavailable")
+        result.update(status="api-error", message=plain.get("http-error") or f"{page_label} returned HTTP {status}")
         return result
 
     at = extract_embedded_config_value(html, "SNlM0e")
@@ -247,48 +314,88 @@ def run_gemini_web(cookies: list[BrowserCookie], timeout: float) -> dict[str, An
         if _looks_signed_out(html, at, bl, sid):
             result.update(
                 status="unauthorized",
-                message="Google session signed out — sign in to gemini.google.com in your browser",
-                actionUrl=_extract_signin_url(html),
+                message=f"Google session signed out — sign in to {signin_host} in your browser",
             )
+            if signin_fallback_url is not None:
+                result["actionUrl"] = _extract_signin_url(html)
         else:
             result.update(
                 status="api-empty",
-                message="Couldn't read Gemini usage from the page",
+                message=plain.get("page-empty") or f"{page_label} loaded without required RPC tokens",
             )
         return result
 
     try:
-        rpc_status, text = post_gemini_batchexecute(jar, timeout, GEMINI_USAGE_INFO_RPC, at, bl, sid)
+        rpc_status, text = post_fn(jar, timeout, rpc_id, at, bl, sid)
     except Exception as exc:
         if _is_timeout_exc(exc):
-            result.update(status="timeout", message="Gemini request timed out")
+            result.update(status="timeout", message=f"{service_name} request timed out")
         else:
-            result.update(status="api-error", message="Couldn't reach Gemini")
+            result.update(status="api-error", message=plain.get("unreachable") or scrub_credentials(str(exc))[:160])
         return result
     if rpc_status == 401 or rpc_status == 403:
-        result.update(status="unauthorized", message="Gemini session expired — sign in to gemini.google.com in your browser",
-                      actionUrl=GEMINI_SIGNIN_FALLBACK)
+        result.update(status="unauthorized", message=plain.get("unauthorized") or f"{rpc_label} rejected session cookies ({rpc_status})")
+        if signin_fallback_url is not None:
+            result["actionUrl"] = signin_fallback_url
         return result
     if rpc_status < 200 or rpc_status >= 300:
-        result.update(status="api-error", message="Gemini usage service is temporarily unavailable")
+        result.update(status="api-error", message=plain.get("http-error") or f"{rpc_label} returned HTTP {rpc_status}")
         return result
 
     try:
-        payload = parse_batchexecute_payload(text, GEMINI_USAGE_INFO_RPC)
-        limits = parse_gemini_usage_info(payload)
-    except Exception:
-        result.update(status="api-error", message="Couldn't read Gemini usage response")
+        payload = parse_batchexecute_payload(text, rpc_id)
+        parsed = parse_fn(payload)
+    except Exception as exc:
+        result.update(
+            status="api-error",
+            message=plain.get("parse-error") or f"{parse_error_prefix}: {scrub_credentials(str(exc))[:120]}",
+        )
         return result
-    if limits:
-        _save_gemini_tokens(at, bl, sid)
-    result.update(
-        status="ok" if limits else "api-empty",
-        message="Read Gemini usage" if limits else "Gemini didn't return any usage limits",
-        limits=limits,
-    )
+    if not is_valid_fn(parsed):
+        result.update(status="api-empty", message=empty_message)
+        return result
+
+    save_tokens_fn(at, bl, sid)
+    return build_ok_fn(result, parsed)
+
+
+def run_gemini_web(cookies: list[BrowserCookie], timeout: float) -> dict[str, Any]:
     # gemini.google.com never returns the tier; apply_cost_summaries propagates it.
     # → tests/test_providers.py::test_gemini_web_result_never_carries_a_tier
-    return result
+    return _run_batchexecute_provider(
+        cookies,
+        timeout,
+        result={
+            "label": "Gemini",
+            "status": "missing-cookies",
+            "source": "gemini-web",
+            "message": "No gemini.google.com browser session cookies",
+            "limits": [],
+        },
+        domains=GEMINI_DOMAINS,
+        page_url=GEMINI_USAGE_URL,
+        rpc_id=GEMINI_USAGE_INFO_RPC,
+        service_name="Gemini",
+        page_label="Gemini usage page",
+        rpc_label="Gemini quota RPC",
+        signin_host="gemini.google.com",
+        parse_error_prefix="Gemini usage parse failed",
+        empty_message="Gemini didn't return any usage limits",
+        load_tokens_fn=_load_gemini_tokens,
+        save_tokens_fn=_save_gemini_tokens,
+        post_fn=post_gemini_batchexecute,
+        parse_fn=parse_gemini_usage_info,
+        is_valid_fn=bool,
+        build_ok_fn=_gemini_ok_result,
+        signin_fallback_url=GEMINI_SIGNIN_FALLBACK,
+        plain_messages={
+            "unreachable": "Couldn't reach Gemini",
+            "unauthorized": "Gemini session expired — sign in to gemini.google.com in your browser",
+            "http-error": "Gemini usage service is temporarily unavailable",
+            "page-empty": "Couldn't read Gemini usage from the page",
+            "parse-error": "Couldn't read Gemini usage response",
+        },
+    )
 
 
 def post_google_one_batchexecute(
@@ -299,33 +406,23 @@ def post_google_one_batchexecute(
     bl: str,
     sid: str,
 ) -> tuple[int, str]:
-    params = urllib.parse.urlencode(
-        {
-            "rpcids": rpc_id,
-            "source-path": "/ai/activity",
-            "bl": bl,
-            "f.sid": sid,
-            "hl": "en",
+    return _post_batchexecute(
+        GOOGLE_ONE_BATCH_URL,
+        jar,
+        timeout,
+        rpc_id=rpc_id,
+        at=at,
+        bl=bl,
+        sid=sid,
+        source_path="/ai/activity",
+        origin="https://one.google.com",
+        referer=GOOGLE_ONE_ACTIVITY_URL,
+        rpc_payload="[null,[]]",
+        rpc_tag="1",
+        extra_params={
             "soc-app": "727",
             "soc-platform": "1",
             "soc-device": "1",
-            "_reqid": str(int(time.time()) % 900_000 + 100_000),
-            "rt": "c",
-        }
-    )
-    f_req = json.dumps([[[rpc_id, "[null,[]]", None, "1"]]], separators=(",", ":"))
-    body = urllib.parse.urlencode({"f.req": f_req, "at": at}).encode("utf-8")
-    return http_text(
-        f"{GOOGLE_ONE_BATCH_URL}?{params}",
-        jar,
-        timeout,
-        method="POST",
-        body=body,
-        headers={
-            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-            "Origin": "https://one.google.com",
-            "Referer": GOOGLE_ONE_ACTIVITY_URL,
-            "X-Same-Domain": "1",
         },
     )
 
@@ -366,20 +463,6 @@ def _google_one_ok_result(result: dict[str, Any], credits: dict[str, Any]) -> di
     return result
 
 
-def _google_one_credits_via_post(jar: Any, timeout: float, at: str, bl: str, sid: str) -> dict[str, Any] | None:
-    """POST the batchexecute credit RPC with the given tokens and return the parsed credits
-    dict, or None if the call didn't cleanly yield a balance (non-2xx, unparseable, empty,
-    or a transport error). Used by the cached fast path, which treats None as 'fall back to
-    the full HTML scrape' — so a stale/expired token never surfaces as an error."""
-    try:
-        rpc_status, text = post_google_one_batchexecute(jar, timeout, GOOGLE_ONE_CREDITS_RPC, at, bl, sid)
-        if rpc_status < 200 or rpc_status >= 300:
-            return None
-        return parse_google_one_credits(parse_batchexecute_payload(text, GOOGLE_ONE_CREDITS_RPC))
-    except Exception:
-        return None
-
-
 # The Google One AI credit pool changes over hours/days. Re-fetching it every refresh means
 # an authenticated one.google.com batchexecute RPC each cycle. Throttle it exactly like the Claude credit/overage GETs
 # (claude.CREDIT_REFRESH_SECONDS): reuse the previous snapshot's balance when it was fetched
@@ -404,88 +487,31 @@ def run_google_one_credits(cookies: list[BrowserCookie], timeout: float) -> dict
     real Ultra/Pro AI credit pool, used to replace the misleading Code Assist
     "Pro" prompt/flow figures in the Antigravity section.
     """
-    result: dict[str, Any] = {
-        "status": "missing-cookies",
-        "source": "google-one-ai",
-        "message": "No one.google.com browser session cookies",
-        "creditBalance": None,
-    }
-    if not has_session_cookies(cookies, GOOGLE_ONE_DOMAINS):
-        return result
-
-    jar = cookiejar_for_domains(cookies, GOOGLE_ONE_DOMAINS)
-
-    cached = _load_google_one_tokens()
-    if cached is not None:
-        credits = _google_one_credits_via_post(jar, timeout, *cached)
-        if credits is not None:
-            return _google_one_ok_result(result, credits)
-
-    try:
-        status, html = http_text(
-            GOOGLE_ONE_ACTIVITY_URL,
-            jar,
-            timeout,
-            headers={
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            },
-        )
-    except Exception as exc:
-        if _is_timeout_exc(exc):
-            result.update(status="timeout", message="Google One request timed out")
-        else:
-            result.update(status="api-error", message=scrub_credentials(str(exc))[:160])
-        return result
-    if status == 401 or status == 403:
-        result.update(status="unauthorized", message=f"Google One rejected session cookies ({status})")
-        return result
-    if status < 200 or status >= 300:
-        result.update(status="api-error", message=f"Google One activity page returned HTTP {status}")
-        return result
-
-    at = extract_embedded_config_value(html, "SNlM0e")
-    bl = extract_embedded_config_value(html, "cfb2h")
-    sid = extract_embedded_config_value(html, "FdrFJe")
-    if not at or not bl or not sid:
-        if _looks_signed_out(html, at, bl, sid):
-            result.update(
-                status="unauthorized",
-                message="Google session signed out — sign in to one.google.com in your browser",
-            )
-        else:
-            result.update(
-                status="api-empty",
-                message="Google One activity page loaded without required RPC tokens",
-            )
-        return result
-
-    try:
-        rpc_status, text = post_google_one_batchexecute(jar, timeout, GOOGLE_ONE_CREDITS_RPC, at, bl, sid)
-    except Exception as exc:
-        if _is_timeout_exc(exc):
-            result.update(status="timeout", message="Google One request timed out")
-        else:
-            result.update(status="api-error", message=scrub_credentials(str(exc))[:160])
-        return result
-    if rpc_status == 401 or rpc_status == 403:
-        result.update(status="unauthorized", message=f"Google One credits RPC rejected session cookies ({rpc_status})")
-        return result
-    if rpc_status < 200 or rpc_status >= 300:
-        result.update(status="api-error", message=f"Google One credits RPC returned HTTP {rpc_status}")
-        return result
-
-    try:
-        payload = parse_batchexecute_payload(text, GOOGLE_ONE_CREDITS_RPC)
-        credits = parse_google_one_credits(payload)
-    except Exception as exc:
-        result.update(status="api-error", message=f"Google One credits parse failed: {scrub_credentials(str(exc))[:120]}")
-        return result
-    if credits is None:
-        result.update(status="api-empty", message="Google One credits RPC returned no recognizable balance")
-        return result
-
-    _save_google_one_tokens(at, bl, sid)
-    return _google_one_ok_result(result, credits)
+    return _run_batchexecute_provider(
+        cookies,
+        timeout,
+        result={
+            "status": "missing-cookies",
+            "source": "google-one-ai",
+            "message": "No one.google.com browser session cookies",
+            "creditBalance": None,
+        },
+        domains=GOOGLE_ONE_DOMAINS,
+        page_url=GOOGLE_ONE_ACTIVITY_URL,
+        rpc_id=GOOGLE_ONE_CREDITS_RPC,
+        service_name="Google One",
+        page_label="Google One activity page",
+        rpc_label="Google One credits RPC",
+        signin_host="one.google.com",
+        parse_error_prefix="Google One credits parse failed",
+        empty_message="Google One credits RPC returned no recognizable balance",
+        load_tokens_fn=_load_google_one_tokens,
+        save_tokens_fn=_save_google_one_tokens,
+        post_fn=post_google_one_batchexecute,
+        parse_fn=parse_google_one_credits,
+        is_valid_fn=lambda v: v is not None,
+        build_ok_fn=_google_one_ok_result,
+    )
 
 
 
