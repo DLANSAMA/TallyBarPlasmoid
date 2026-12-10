@@ -209,6 +209,10 @@ PlasmaCore.PopupPlasmaWindow {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
 
+            HoverHandler {
+                id: settingsHover
+            }
+
         ColumnLayout {
             id: settingsColumn
 
@@ -734,6 +738,33 @@ PlasmaCore.PopupPlasmaWindow {
                 text: i18n("When the browser route has no Claude reading, ask Anthropic's usage endpoint with the access token Claude Code keeps on this computer. Anthropic's terms limit plan sign-in to its own apps, so this is off unless you turn it on.")
             }
         }
+
+            Rectangle {
+                anchors.right: parent.right
+                anchors.rightMargin: 1
+                y: Math.max(0, Math.min(settingsScroller.height - height, settingsScroller.visibleArea.yPosition * settingsScroller.height))
+                width: 3
+                height: Math.max(28, settingsScroller.visibleArea.heightRatio * settingsScroller.height)
+                radius: width / 2
+                visible: settingsScroller.interactive
+                color: Qt.rgba(1, 1, 1, (settingsScroller.moving || settingsHover.hovered) ? 0.32 : 0.24)
+                // macOS overlay scrollbar: hidden at rest, fades in on scroll or hover.
+                opacity: (settingsScroller.moving || settingsHover.hovered) ? 0.85 : 0
+
+                Behavior on opacity {
+                    NumberAnimation {
+                        duration: settingsScroller.moving ? 120 : 450
+                        easing.type: Easing.OutCubic
+                    }
+                }
+
+                Behavior on color {
+                    ColorAnimation {
+                        duration: 160
+                        easing.type: Easing.OutCubic
+                    }
+                }
+            }
         }
     }
 }

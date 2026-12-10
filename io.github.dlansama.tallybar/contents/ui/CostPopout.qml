@@ -49,6 +49,8 @@ PlasmaCore.PopupPlasmaWindow {
             Qt.callLater(costPopout.focusSelectedTab);
         } else {
             chartArea.clearTip();
+            tokenCard.copiedVisible = false;
+            copiedTimer.stop();
             // Hand focus back to the control that opened the popout (CostSection when opened
             // from the keyboard) so the next Tab continues from there.
             const opener = root.costOpener;
@@ -93,6 +95,15 @@ PlasmaCore.PopupPlasmaWindow {
             event.accepted = true;
         }
 
+        property bool copiedVisible: false
+
+        Timer {
+            id: copiedTimer
+            interval: 1200
+            repeat: false
+            onTriggered: tokenCard.copiedVisible = false
+        }
+
         // Copy a bucket's full breakdown (date + total + per-model rows) to the
         // clipboard on right-click. QML has no clipboard API, so route the text through an
         // off-screen TextEdit and use its selectAll()/copy().
@@ -110,6 +121,8 @@ PlasmaCore.PopupPlasmaWindow {
             clipboardHelper.selectAll();
             clipboardHelper.copy();
             clipboardHelper.deselect();
+            copiedVisible = true;
+            copiedTimer.restart();
         }
 
         ColumnLayout {
@@ -422,11 +435,10 @@ PlasmaCore.PopupPlasmaWindow {
                     Rectangle {
                         anchors.left: parent.left
                         anchors.right: parent.right
-                        anchors.bottom: barBase.top
-                        anchors.bottomMargin: -1
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: root.costGraphMode === "day" ? 19 : 21
                         height: 1
-                        // Bars share a baseline in both Day and Week mode (barBase keeps its
-                        // geometry while hidden, so anchoring to barBase.top is valid in Day too).
+                        // Sits at the bar baseline above dayLabel (Week) and hourLabel (Day).
                         visible: root.costGraphMode !== "month"
                         color: root.separatorColor(0.11)
                     }
@@ -1024,6 +1036,19 @@ epsilon: 0.01
 
                     }
 
+                    // Measures unwrapped tip width so chartTip can cap width and wrap
+                    // chartTipLabel without a width <-> implicitWidth binding loop.
+                    Text {
+                        id: chartTipMeasure
+
+                        visible: false
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        lineHeight: 1.25
+                        textFormat: Text.PlainText
+                        text: chartArea.tipText
+                    }
+
                     Rectangle {
                         id: chartTip
 
@@ -1037,7 +1062,7 @@ epsilon: 0.01
                         color: Qt.rgba(0.1, 0.11, 0.13, 0.96)
                         border.width: 1
                         border.color: root.separatorColor(0.18)
-                        width: chartTipLabel.implicitWidth + 16
+                        width: Math.min(Math.max(0, chartArea.width + 20), chartTipMeasure.implicitWidth + 16)
                         height: chartTipLabel.implicitHeight + 10
                         // Follow the pointer (right-of-cursor on the chart's left half,
                         // left-of-cursor on the right half, so the edge days stay visible),
@@ -1083,6 +1108,8 @@ epsilon: 0.01
                             id: chartTipLabel
 
                             anchors.centerIn: parent
+                            width: Math.max(0, chartTip.width - 16)
+                            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                             color: root.primaryTextColor(0.95)
                             font.family: root.uiFont
                             font.pixelSize: 11
@@ -1518,6 +1545,40 @@ epsilon: 0.01
                 text: i18n("Estimates at list prices, not a bill")
             }
 
+        }
+
+        // Transient confirmation badge for right-click bucket copy. Lives outside
+        // ColumnLayout so it never affects drawerHeightFor() or chartTipTimer.
+        Rectangle {
+            id: copiedBadge
+
+            visible: opacity > 0
+            opacity: tokenCard.copiedVisible ? 1 : 0
+            z: 60
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            anchors.topMargin: 12
+            width: copiedLabel.implicitWidth + 16
+            height: copiedLabel.implicitHeight + 8
+            radius: 5
+            color: Qt.rgba(0.1, 0.11, 0.13, 0.96)
+            border.width: 1
+            border.color: root.separatorColor(0.22)
+
+            Behavior on opacity {
+                NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+            }
+
+            Text {
+                id: copiedLabel
+
+                anchors.centerIn: parent
+                color: root.primaryTextColor(0.95)
+                font.family: root.uiFont
+                font.pixelSize: 11
+                font.weight: Font.Medium
+                text: i18n("Copied")
+            }
         }
 
     }

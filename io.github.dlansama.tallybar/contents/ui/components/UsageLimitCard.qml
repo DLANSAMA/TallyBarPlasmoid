@@ -71,7 +71,7 @@ Item {
         font.weight: Font.DemiBold
         textFormat: Text.PlainText
         text: (modelData && modelData.label) ? modelData.label : i18n("Usage")
-        width: Math.min(implicitWidth, Math.max(0, parent.width - (sublabel.visible ? sublabel.implicitWidth + 7 : 0)))
+        width: Math.min(implicitWidth, parent.width)
     }
 
     Text {
@@ -168,6 +168,7 @@ Item {
         anchors.right: parent.right
         anchors.top: track.bottom
         anchors.topMargin: 5
+        width: Math.min(implicitWidth, Math.max(0, parent.width / 2))
         color: (root && root.mutedTextColor) ? root.mutedTextColor(0.64) : "#888888"
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""
@@ -200,6 +201,7 @@ Item {
         anchors.right: parent.right
         anchors.top: usedText.bottom
         anchors.topMargin: 2
+        width: Math.min(implicitWidth, Math.max(0, parent.width / 2))
         color: (root && root.mutedTextColor) ? root.mutedTextColor(0.64) : "#888888"
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""
