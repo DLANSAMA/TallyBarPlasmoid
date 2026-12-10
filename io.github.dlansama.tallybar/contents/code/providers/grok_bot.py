@@ -276,19 +276,19 @@ def _timestamp_iso(value: Any) -> str:
         if isinstance(value, str) and value.strip():
             stamp = dt.datetime.fromisoformat(value.strip())
             if stamp.tzinfo is None:
-                stamp = stamp.replace(tzinfo=dt.timezone.utc)
+                stamp = stamp.replace(tzinfo=dt.UTC)
         elif isinstance(value, dict):
             seconds = float(value.get("seconds") or 0)
             nanos = float(value.get("nanos") or 0)
             if seconds > 0:
-                stamp = dt.datetime.fromtimestamp(seconds + nanos / 1e9, dt.timezone.utc)
+                stamp = dt.datetime.fromtimestamp(seconds + nanos / 1e9, dt.UTC)
         else:
             number = _finite(value)
             if number is not None and number > 0:
-                stamp = dt.datetime.fromtimestamp(number / 1000.0 if number > 1e12 else number, dt.timezone.utc)
+                stamp = dt.datetime.fromtimestamp(number / 1000.0 if number > 1e12 else number, dt.UTC)
     except (TypeError, ValueError, OverflowError, OSError):
         return ""
-    return stamp.astimezone(dt.timezone.utc).isoformat() if stamp is not None else ""
+    return stamp.astimezone(dt.UTC).isoformat() if stamp is not None else ""
 
 
 def map_grok_bot_weekly(usage: Any) -> dict[str, Any] | None:

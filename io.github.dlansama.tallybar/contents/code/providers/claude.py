@@ -95,8 +95,8 @@ def _usage_summary_skip_since(prev: Any) -> str | None:
     except ValueError:
         return None
     if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=dt.timezone.utc)
-    age = (dt.datetime.now(dt.timezone.utc) - ts).total_seconds()
+        ts = ts.replace(tzinfo=dt.UTC)
+    age = (dt.datetime.now(dt.UTC) - ts).total_seconds()
     return since if 0 <= age < USAGE_SUMMARY_RETRY_SECONDS else None
 
 
@@ -119,8 +119,8 @@ def _rate_limited_until(prev: Any, key: str = "rateLimitedUntil") -> dt.datetime
     except ValueError:
         return None
     if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=dt.timezone.utc)
-    now = dt.datetime.now(dt.timezone.utc)
+        ts = ts.replace(tzinfo=dt.UTC)
+    now = dt.datetime.now(dt.UTC)
     if ts <= now or (ts - now).total_seconds() > RATE_LIMIT_BACKOFF_RANGE[1]:
         return None
     return ts
@@ -131,7 +131,7 @@ def _backoff_until(data: Any) -> dt.datetime:
     if not isinstance(wait, (int, float)):
         wait = RATE_LIMIT_BACKOFF_SECONDS
     lo, hi = RATE_LIMIT_BACKOFF_RANGE
-    return dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=min(hi, max(lo, float(wait))))
+    return dt.datetime.now(dt.UTC) + dt.timedelta(seconds=min(hi, max(lo, float(wait))))
 
 
 def _rate_limited_message(until: dt.datetime, host: str = "claude.ai") -> str:
@@ -183,7 +183,7 @@ def _parse_iso_utc(value: Any) -> dt.datetime | None:
         ts = dt.datetime.fromisoformat(value)
     except ValueError:
         return None
-    return ts if ts.tzinfo is not None else ts.replace(tzinfo=dt.timezone.utc)
+    return ts if ts.tzinfo is not None else ts.replace(tzinfo=dt.UTC)
 
 
 def claude_statusline_limits(capture: Any, now: dt.datetime | None = None) -> list[dict[str, Any]]:
@@ -197,7 +197,7 @@ def claude_statusline_limits(capture: Any, now: dt.datetime | None = None) -> li
     windows = capture.get("rateLimits")
     if not isinstance(windows, dict):
         return []
-    current = now or dt.datetime.now(dt.timezone.utc)
+    current = now or dt.datetime.now(dt.UTC)
     rows: list[dict[str, Any]] = []
     for key, label, window_minutes in _STATUSLINE_WINDOWS:
         w = windows.get(key)
@@ -235,7 +235,7 @@ def apply_claude_statusline_fallback(provider: dict[str, Any], capture: Any,
         return provider
     if provider.get("limits") and not provider.get("stale"):
         return provider
-    current = now or dt.datetime.now(dt.timezone.utc)
+    current = now or dt.datetime.now(dt.UTC)
     captured = _parse_iso_utc((capture or {}).get("capturedAt") if isinstance(capture, dict) else None)
     if captured is None:
         return provider
@@ -329,7 +329,7 @@ async def run_claude_oauth(timeout: float, prev: dict[str, Any] | None = None) -
         result.update(status="api-error", message=_rate_limited_message(limited_until, "Claude usage API"),
                       **{OAUTH_RATE_LIMIT_KEY: prev[OAUTH_RATE_LIMIT_KEY]})  # type: ignore[index]
         return result
-    token = _access_token(oauth, dt.datetime.now(dt.timezone.utc))
+    token = _access_token(oauth, dt.datetime.now(dt.UTC))
     if token is None:
         result.update(status="unauthorized", message=_OAUTH_RENEW_MESSAGE)
         return result

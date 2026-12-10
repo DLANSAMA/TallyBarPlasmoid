@@ -236,7 +236,7 @@ def _cached_log_records(root: Path, pattern: str, cache_path: Path | None,
 # changed (_ClaudeLogStore). Both stay pure functions of file bytes: the state holds token
 # counts and timestamps, never a price.
 
-_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
 def _epoch_seconds(value: Any) -> int | None:
@@ -1237,7 +1237,7 @@ def local_claude_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, projects_dir, "claude_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
+    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
     today = current.date()
     # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
     # subtracting a timedelta from now keeps it 30 across a DST change.
@@ -1369,7 +1369,7 @@ def local_codex_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, sessions_dir, "codex_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
+    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
     today = current.date()
     # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
     # subtracting a timedelta from now keeps it 30 across a DST change.
@@ -1476,7 +1476,7 @@ def local_grok_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, logs_dir, "grok_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
+    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
     today = current.date()
     # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
     # subtracting a timedelta from now keeps it 30 across a DST change.
@@ -1842,7 +1842,7 @@ def local_gemini_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, gemini_dir, "gemini_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
+    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
     today = current.date()
     # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
     # subtracting a timedelta from now keeps it 30 across a DST change.

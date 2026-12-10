@@ -1080,7 +1080,7 @@ def antigravity_token_expiry_seconds(credentials: dict[str, Any]) -> float | Non
         except Exception:
             return None
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+            parsed = parsed.replace(tzinfo=dt.UTC)
         return parsed.timestamp()
     if seconds > 10_000_000_000:
         seconds /= 1000.0
@@ -1263,7 +1263,7 @@ def refresh_antigravity_credentials(
             credentials["id_token"] = data["id_token"]
         expires_in = data.get("expires_in")
         if isinstance(expires_in, (int, float)):
-            expiry = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=float(expires_in))
+            expiry = dt.datetime.now(dt.UTC) + dt.timedelta(seconds=float(expires_in))
             if isinstance(raw_data.get("token"), dict):
                 credentials["expiry"] = expiry.isoformat()
             else:
@@ -1465,8 +1465,8 @@ def _gemini_quota_is_five_hour(models: Any) -> bool:
     except ValueError:
         return False
     if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=dt.timezone.utc)
-    left = (ts - dt.datetime.now(dt.timezone.utc)).total_seconds()
+        ts = ts.replace(tzinfo=dt.UTC)
+    left = (ts - dt.datetime.now(dt.UTC)).total_seconds()
     return 0 < left <= _FIVE_HOUR_WINDOW_SECONDS
 
 
