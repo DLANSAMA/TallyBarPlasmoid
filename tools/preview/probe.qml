@@ -12,6 +12,7 @@
 //   provider=<key>       selected provider tab           (default claude)
 //   loading=<0|1>        the widget's `loading` flag     (default 0)
 //   live=<0|1>           the widget's `liveLoaded` flag  (default 1)
+//   hostExpanded=<0|1>   the widget's `hostExpanded` flag (default 1)
 //   lastError=<text>     the widget's `lastError`
 //   expr=<json array>    JS expressions; `item` is the loaded component
 //
@@ -75,7 +76,7 @@ Window {
             if ("lastError" in item)
                 item.lastError = probe.argValue("lastError", "");
             if ("hostExpanded" in item)
-                item.hostExpanded = true;
+                item.hostExpanded = probe.argValue("hostExpanded", "1") === "1";
             if ("screenGeometry" in item)
                 item.screenGeometry = Qt.rect(0, 0, 1920, 1080);
             settle.start();
