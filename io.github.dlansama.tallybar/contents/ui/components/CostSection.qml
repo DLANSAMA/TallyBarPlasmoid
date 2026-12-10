@@ -161,7 +161,7 @@ Item {
                 costSection.keyboardWindow = "30d";
         }
         onClicked: {
-            root.toggleCostPopout();
+            root.toggleCostPopout(false);
         }
         Keys.onPressed: (event) => {
             if (event.key === Qt.Key_Up) {
@@ -174,7 +174,7 @@ Item {
                 costTip.resetDismissed();
             } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                 event.accepted = true;
-                root.toggleCostPopout();
+                root.toggleCostPopout(true);
             }
         }
     }
