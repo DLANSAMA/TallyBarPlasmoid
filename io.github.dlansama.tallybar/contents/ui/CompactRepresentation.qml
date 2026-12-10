@@ -143,6 +143,10 @@ Item {
         return root.providerData().accentColor || Fmt.providerAccent(root.selectedProvider);
     }
 
+    function accentTextColor() {
+        return Fmt.accentTextColor(root.accentColor());
+    }
+
     function compactFillColor() {
         // Provider colour at every percentage; width and the warning pulse convey fullness.
         // → tests/test_enforced_rules.py::test_usage_bars_never_recolour_by_percentage
@@ -264,9 +268,9 @@ Item {
         anchors.centerIn: parent
         textFormat: Text.PlainText
         text: root.panelText()
-        color: root.compactFillColor()
-        // Dim (not recolour) on a bad status.
-        opacity: (root.warning ? root.warningPulse : 0.95) * (root.statusBad ? 0.5 : 1.0)
+        color: root.accentTextColor()
+        // Dim (not recolour) on a bad status; bounded to [0.82, 1.0] for WCAG AA contrast.
+        opacity: root.statusBad ? 0.82 : (root.warning ? (0.82 + (root.warningPulse - 0.62) / 0.38 * 0.18) : 1.0)
         font.pixelSize: root.vertical ? 11 : 12
         font.weight: Font.DemiBold
         font.family: root.uiFont
