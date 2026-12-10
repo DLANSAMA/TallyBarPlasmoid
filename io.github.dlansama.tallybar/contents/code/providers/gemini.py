@@ -269,12 +269,13 @@ def _run_batchexecute_provider(
     build_ok_fn: Callable[[dict[str, Any], Any], dict[str, Any]],
     signin_fallback_url: str | None = None,
     plain_messages: dict[str, str] | None = None,
+    pinned_store: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     plain = plain_messages or {}
-    if not has_session_cookies(cookies, domains):
+    if not has_session_cookies(cookies, domains, pinned_store=pinned_store):
         return result
 
-    jar = cookiejar_for_domains(cookies, domains)
+    jar = cookiejar_for_domains(cookies, domains, pinned_store=pinned_store)
 
     cached = load_tokens_fn()
     if cached is not None:
@@ -387,7 +388,11 @@ def _run_batchexecute_provider(
     return build_ok_fn(result, parsed)
 
 
-def run_gemini_web(cookies: list[BrowserCookie], timeout: float) -> dict[str, Any]:
+def run_gemini_web(
+    cookies: list[BrowserCookie],
+    timeout: float,
+    pinned_store: tuple[str, str] | None = None,
+) -> dict[str, Any]:
     # gemini.google.com never returns the tier; apply_cost_summaries propagates it.
     # → tests/test_providers.py::test_gemini_web_result_never_carries_a_tier
     return _run_batchexecute_provider(
@@ -424,6 +429,7 @@ def run_gemini_web(cookies: list[BrowserCookie], timeout: float) -> dict[str, An
             "page-empty": "Couldn't read Gemini usage from the page",
             "parse-error": "Couldn't read Gemini usage response",
         },
+        pinned_store=pinned_store,
     )
 
 
@@ -510,7 +516,11 @@ def google_one_credit_fresh(prev: Any) -> dict[str, Any] | None:
     return fresh_credit_balance(prev, GOOGLE_ONE_REFRESH_SECONDS, source="google-one-ai")
 
 
-def run_google_one_credits(cookies: list[BrowserCookie], timeout: float) -> dict[str, Any]:
+def run_google_one_credits(
+    cookies: list[BrowserCookie],
+    timeout: float,
+    pinned_store: tuple[str, str] | None = None,
+) -> dict[str, Any]:
     """Fetch the Google One AI credit balance via the DrWK4 batchexecute RPC.
 
     Returns a result dict whose ``creditBalance`` (when status is ``ok``) is the
@@ -542,6 +552,7 @@ def run_google_one_credits(cookies: list[BrowserCookie], timeout: float) -> dict
         parse_fn=parse_google_one_credits,
         is_valid_fn=lambda v: v is not None,
         build_ok_fn=_google_one_ok_result,
+        pinned_store=pinned_store,
     )
 
 

@@ -45,7 +45,7 @@ Item {
                 root.settingsDrawerOpen = true;
         }
     }
-    property var tabs: ["codex", "claude", "gemini", "antigravity", "grok"]
+    property var tabs: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
     property var screenGeometry: null
     property bool hostExpanded: true
     property bool costDrawerOpen: false
@@ -398,10 +398,9 @@ Item {
         return root.tabAccentTintColor(root.selectedProvider, alpha);
     }
 
-    // Six tabs (54+56+56+66+54+54 = 340) must fit the popup's padded dock width (~347);
-    // wider, the row runs past the 16px side padding toward the card edge.
+    // Tab widths sized for legible labels inside the adaptive scrollable dock.
     function switcherTabWidth(provider) {
-        if (provider === "claude" || provider === "gemini") return 56;
+        if (provider === "claude" || provider === "gemini" || provider === "copilot") return 56;
         if (provider === "antigravity") return 66;
         return 54;
     }
@@ -438,13 +437,12 @@ Item {
         const count = root.switcherTabs().length + (root.switcherShowsAddButton() ? 1 : 0);
         if (count <= 1) return 0;
         const available = Math.max(0, containerWidth - root.switcherOuterPadding() * 2);
-        // Cap the inter-tab gap. The dock Row is horizontalCenter-anchored, so with providers
-        // hidden via the visibility feature the raw fill gap balloons (~190px at 2 tabs) and
-        // pins the tabs to opposite dock edges; clamping it clusters few-tab layouts centered.
-        // The 4- and 5-tab defaults sit below the cap (~23px / ~4px), so the row still
-        // spans the full padded width there.
+        // When all tabs fit, distribute space up to a 24px cap so few-tab layouts stay
+        // centered. When tabs exceed the dock width, use a fixed 4px gap inside the
+        // horizontally scrollable Flickable strip instead of cramping tabs together.
         const raw = (available - root.switcherContentWidth()) / (count - 1);
-        return Math.max(1, Math.min(24, raw));
+        if (raw < 1) return 4;
+        return Math.min(24, raw);
     }
 
     function providerTabFontSize(provider) {
@@ -563,15 +561,19 @@ Item {
             return "";
         if (limit.idle)
             return i18n("Not started");
-        const hasPercent = limit.percent !== undefined && limit.percent !== null && isFinite(Number(limit.percent));
+        const formattedRemaining = String(limit.formattedRemainingText || "").trim();
+        const formattedUsed = String(limit.formattedUsedText || "").trim();
+        const hasPercent = (typeof limit.percent === "number"
+            || (typeof limit.percent === "string" && limit.percent.trim().length > 0))
+            && isFinite(Number(limit.percent));
         if (root.showRemainingUsage()) {
             if (hasPercent)
                 return i18n("%1% left", UIHelpers.formatQuotaPercent(limit.percent, true));
-            return String(limit.formattedRemainingText || "").trim();
+            return formattedRemaining;
         }
         if (hasPercent)
             return i18n("%1% used", UIHelpers.formatQuotaPercent(limit.percent, false));
-        return String(limit.formattedUsedText || "").trim();
+        return formattedUsed;
     }
 
     function metricDetailLeftText(limit) {
@@ -947,6 +949,8 @@ Item {
         case "codex": return i18n("Codex isn't running — start the Codex app to read usage.");
         case "antigravity": return i18n("Antigravity isn't running — open it to read live session usage.");
         case "grok": return i18n("No Grok usage found — use the grok CLI or sign in to the Grok Bot app to see the shared weekly limit.");
+        case "copilot": return i18n("No GitHub Copilot credentials found — sign in to Copilot in VS Code or your editor, then refresh.");
+        case "cursor": return i18n("No Cursor credentials found — open Cursor and sign in, then refresh.");
         default: return i18n("%1 isn't running.", root.tabLabel(providerKey));
         }
     }
@@ -986,28 +990,21 @@ Item {
             && root.providerLoginUrl(root.selectedProvider).length > 0;
     }
 
-    // Actionable hint for a missing-cookies state: name the browser/profile to log into,
-    // or say no profiles were found. Reads the per-store stats the backend already ships in
-    // diagnostics.browser.stores ({browser, profile, rows, decrypted, matched}).
+    // True when the empty state should offer a "Change profile" button next to Sign in.
+    function emptyStateShowsChangeProfile() {
+        return root.emptyStateShowsSignIn();
+    }
+
+    // Actionable hint for a missing-cookies state: name the pinned browser profile when set,
+    // or the most recently active Chromium/Gecko profile in Auto mode.
     function cookieHint() {
-        const d = root.telemetry && root.telemetry.diagnostics;
-        const browser = d && d.browser ? d.browser : null;
-        const stores = browser && browser.stores ? browser.stores : [];
         const site = root.providerLoginSite(root.selectedProvider);
+        const target = UIHelpers.resolveCookieHintTarget(root.telemetry, root.selectedProvider);
         let hint = "";
-        if (!stores || stores.length === 0) {
+        if (!target)
             hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser.", site);
-        } else {
-            // Pick the store with the most decrypted rows — the one most likely to be the user's
-            // active profile — and tell them to sign in there.
-            let best = stores[0];
-            for (let i = 1; i < stores.length; ++i) {
-                if (Number(stores[i].decrypted || 0) > Number(best.decrypted || 0))
-                    best = stores[i];
-            }
-            const where = best.profile ? best.browser + " (" + best.profile + ")" : best.browser;
-            hint = i18n("Sign in to %1 in %2, then refresh.", site, where);
-        }
+        else
+            hint = i18n("Sign in to %1 in %2, then refresh.", site, target.label);
         if (root.selectedProvider === "codex")
             return hint + " " + i18n("Or install the Codex CLI and run codex login.");
         return hint;
@@ -1422,16 +1419,8 @@ Item {
         return total;
     }
 
-    function maxWeekTokens() {
-        return root.maxCostTokens(root.costWeekHistory(), false);
-    }
-
     function maxMonthTokens() {
         return root.maxCostTokens(root.costMonthHistory(), true);
-    }
-
-    function maxHourTokens() {
-        return root.maxCostTokens(root.costHourHistory(), false);
     }
 
     // Locale-aware date formatting (QML's Date.prototype.toLocaleDateString extension) so
@@ -1683,6 +1672,13 @@ Item {
         root.settingsDrawerOpen = !root.settingsDrawerOpen;
     }
 
+    function openProfileSettings(opener) {
+        root.costDrawerOpen = false;
+        const win = root.Window.window;
+        root.settingsOpener = opener || (win ? win.activeFocusItem : null);
+        root.settingsDrawerOpen = true;
+    }
+
     function openRequestedSettings() {
         if (!root.settingsRequested || !root.hostExpanded)
             return;
@@ -1724,6 +1720,27 @@ Item {
     function claudeSignInFallbackValue() {
         return root.configValue("claudeSignInFallback", false) === true;
     }
+    readonly property var cookieSourceProviderKeys: ["claude", "gemini", "codex"]
+    function cookieSourcesValue() {
+        return {
+            "claude": UIHelpers.cookieSourceForProvider(root.telemetry, "claude"),
+            "gemini": UIHelpers.cookieSourceForProvider(root.telemetry, "gemini"),
+            "codex": UIHelpers.cookieSourceForProvider(root.telemetry, "codex")
+        };
+    }
+    function cookieSourceFor(providerKey) {
+        return UIHelpers.cookieSourceForProvider(root.telemetry, providerKey);
+    }
+    function setCookieSource(providerKey, source) {
+        const next = root.cookieSourcesValue();
+        next[providerKey] = source;
+        root.configChangeRequested({
+            "cookieSources": next
+        });
+    }
+    function availableBrowserStores() {
+        return UIHelpers.availableBrowserStores(root.telemetry);
+    }
     function thresholdsValue() {
         const t = root.configValue("notificationThresholds", [90, 100]);
         return Array.isArray(t) ? t : [90, 100];
@@ -1747,7 +1764,7 @@ Item {
         });
     }
 
-    readonly property var allProviderKeys: ["codex", "claude", "gemini", "antigravity", "grok"]
+    readonly property var allProviderKeys: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
     function providersValue() {
         const p = root.configValue("providers", root.allProviderKeys);
         return Array.isArray(p) && p.length > 0 ? p : root.allProviderKeys;
