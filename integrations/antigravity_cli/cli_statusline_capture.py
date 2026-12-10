@@ -27,7 +27,7 @@ import os as _os
 import sys as _sys
 import tempfile as _tempfile
 from pathlib import Path as _Path
-from typing import Any, Optional
+from typing import Any
 
 try:
     import fcntl as _fcntl
@@ -73,7 +73,7 @@ def _tokens_from_block(tok: dict) -> dict[str, int]:
     }
 
 
-def _extract(payload: dict) -> tuple[Optional[str], dict[str, int]]:
+def _extract(payload: dict) -> tuple[str | None, dict[str, int]]:
     """Return (session_id, summed {u,c,o,t,x}) from a statusLine telemetry payload."""
     session_id = _first(payload, "sessionId", "session_id", "conversation_id") or (
         (payload.get("session") or {}).get("id") if isinstance(payload.get("session"), dict) else None
