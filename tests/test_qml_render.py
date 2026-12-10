@@ -1045,3 +1045,104 @@ Window {{
     assert err.count("openExternalUrlSafe https://example.com/signin") == 2, err
     assert "noLink tab=false visible=false staticRole=true" in err, err
 
+
+def test_activate_area_derives_accessible_checkable_from_role():
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    m = re.search(r"Accessible\.checkable\s*:\s*([^\n]+(?:\n\s+\|\|[^\n]+)*)", area)
+    assert m, "ActivateArea.qml must define a default Accessible.checkable binding"
+    expr = m.group(1)
+    for role in ("Accessible.CheckBox", "Accessible.RadioButton", "Accessible.PageTab"):
+        assert f"Accessible.role === {role}" in expr, f"ActivateArea Accessible.checkable default must include {role}"
+
+
+def _strip_nested_braces(body: str) -> str:
+    """Remove nested brace blocks so only direct bindings of an object remain."""
+    out = []
+    depth = 0
+    for ch in body:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            out.append(ch)
+    return "".join(out)
+
+
+def test_no_qml_control_sets_accessible_checked_without_checkable_semantics():
+    """Every QML control that binds Accessible.checked must also expose checkable semantics."""
+    checkable_roles = {"Accessible.CheckBox", "Accessible.RadioButton", "Accessible.PageTab"}
+    offenders = []
+    checked_count = 0
+
+    for path in sorted(UI.rglob("*.qml")):
+        src = path.read_text(encoding="utf-8")
+        src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+        src = re.sub(r"//[^\n]*", "", src)
+        for m in re.finditer(r"\bAccessible\.checked\s*:", src):
+            checked_count += 1
+            depth, open_brace = 0, m.start() - 1
+            while open_brace >= 0:
+                ch = src[open_brace]
+                if ch == "}":
+                    depth += 1
+                elif ch == "{":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                open_brace -= 1
+            assert open_brace >= 0, f"{path.relative_to(REPO)}: unclosed block around Accessible.checked"
+            type_match = re.search(r"([A-Za-z_][\w.]*)\s*$", src[:open_brace])
+            obj_type = type_match.group(1) if type_match else ""
+            depth, i = 1, open_brace + 1
+            while i < len(src) and depth:
+                depth += {"{": 1, "}": -1}.get(src[i], 0)
+                i += 1
+            direct = _strip_nested_braces(src[open_brace + 1:i - 1])
+            has_explicit_checkable = bool(re.search(r"\bAccessible\.checkable\s*:", direct))
+            role_match = re.search(r"\bAccessible\.role\s*:\s*(Accessible\.\w+)", direct)
+            inherits_checkable = obj_type == "ActivateArea" and role_match is not None and role_match.group(1) in checkable_roles
+            if not (has_explicit_checkable or inherits_checkable):
+                offenders.append(f"{path.relative_to(REPO)}: {obj_type or '<unknown>'} sets Accessible.checked without checkable semantics")
+
+    assert checked_count >= 5, f"expected at least 5 Accessible.checked bindings, found {checked_count}"
+    assert not offenders, "Accessible.checked without checkable semantics:\n" + "\n".join(offenders)
+
+
+def test_settings_option_chips_quota_display_and_custom_budget_a11y():
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+
+    # OptionChip derives accessibleCheckable from CheckBox/RadioButton and binds it on chipArea.
+    _, _, option_chip = _inline_component_block(settings, "OptionChip")
+    checkable_prop = re.search(r"property\s+bool\s+accessibleCheckable\s*:\s*([^\n]+(?:\n\s+\|\|[^\n]+)*)", option_chip)
+    assert checkable_prop, "OptionChip must define property bool accessibleCheckable"
+    assert "chip.accessibleRole === Accessible.CheckBox" in checkable_prop.group(1)
+    assert "chip.accessibleRole === Accessible.RadioButton" in checkable_prop.group(1)
+    chip_area = _qml_block(option_chip, r"ActivateArea\s*\{\s*id:\s*chipArea\b")
+    assert "Accessible.checkable: chip.accessibleCheckable" in chip_area
+
+    # Non-checkable action chips stay non-checkable.
+    for btn_id in ("budgetApplyButton", "budgetCancelButton"):
+        btn = _qml_block(settings, rf"OptionChip\s*\{{\s*id:\s*{btn_id}\b")
+        assert "accessibleRole: Accessible.Button" in btn
+        assert "accessibleCheckable: true" not in btn
+
+    # Quota Display uses OptionChip instead of the inline Rectangle/udMouse delegate.
+    assert "udMouse" not in settings
+    quota_chip = _qml_block(settings, r"delegate:\s*OptionChip\s*\{[^}]*usageDisplayModeValue\(\)")
+    assert "selected: root.usageDisplayModeValue() === modelData.m" in quota_chip
+    assert "accessibleRole: Accessible.RadioButton" in quota_chip
+    assert 'accessibleName: i18n("Quota display %1", modelData.l)' in quota_chip
+
+    # customBudgetChip exposes dynamic name with dollar amount, checkable, checked, and editor description.
+    custom = _qml_block(settings, r"OptionChip\s*\{\s*id:\s*customBudgetChip\b")
+    assert "accessibleRole: Accessible.Button" in custom
+    assert "accessibleCheckable: true" in custom
+    assert "accessibleChecked: settingsPopout.budgetIsCustom" in custom
+    assert re.search(r"accessibleName\s*:\s*settingsPopout\.budgetIsCustom\b", custom)
+    assert '"$" + root.monthlyBudgetValue()' in custom
+    assert 'i18n("Set a custom monthly budget")' in custom
+    assert re.search(r'accessibleName\s*:.*i18n\([^)]*"\$"\s*\+\s*root\.monthlyBudgetValue\(\)', custom, re.S)
+    assert re.search(r"accessibleDescription\s*:\s*i18n\(", custom)
+
+
