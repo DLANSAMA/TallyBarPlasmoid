@@ -34,7 +34,7 @@ Item {
         const base = row.showRemaining
             ? (label.length > 0 ? i18n("%1 · %2% left", label, pctText) : i18n("%1% left", pctText))
             : (label.length > 0 ? i18n("%1 · %2% used", label, pctText) : i18n("%1% used", pctText));
-        return row.provider.stale === true ? base + i18n(" (cached)") : base;
+        return row.provider.stale === true ? i18n("%1 (cached)", base) : base;
     }
 
     function resetDisplayText() {
