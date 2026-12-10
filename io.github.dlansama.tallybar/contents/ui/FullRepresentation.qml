@@ -63,7 +63,9 @@ Item {
     property bool costHistoryLoading: false
     property string costHistoryError: ""
     property var costHistoryData: null
-    readonly property real settingsWidth: 300
+    // Wide enough for all 7 providers' 14 reorder buttons to meet the 24 px WCAG 2.2 SC 2.5.8 target floor:
+    // (390 - 28 - 2 * 13) / 14 = 24.0 px.
+    readonly property real settingsWidth: 390
     // QML font.family takes a single family name (not a CSS fallback stack), so
     // resolve to the first installed family from an Apple-first preference list via Fmt.pickFont.
     // SF Pro Text/Display mirror macOS's optical-size split (body vs. headings).
