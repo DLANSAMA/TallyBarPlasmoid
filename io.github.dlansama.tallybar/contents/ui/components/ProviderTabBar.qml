@@ -174,6 +174,7 @@ Item {
 
                     anchors.fill: tabSurface
                     ringRadius: tabSurface.radius
+                    activateOnArrowStep: true
                     selected: providerTab.selected
                     accessibleName: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
                     accessibleDescription: providerTab.hasStatusTip && providerTab.statusTipText.length > 0

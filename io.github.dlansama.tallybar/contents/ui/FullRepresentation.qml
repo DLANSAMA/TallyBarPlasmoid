@@ -7,6 +7,7 @@ import "components"
 
 Item {
     id: root
+    focus: true
 
     // Alias for passing this item into child components and delegates: binding `root: root`
     // triggers qmllint's [id-shadows-member] warning and inside a delegate resolves to the
@@ -1838,11 +1839,47 @@ Item {
     }
     onHostExpandedChanged: {
         root.openRequestedSettings();
-        if (!root.hostExpanded) {
+        if (root.hostExpanded) {
+            root.forceActiveFocus(Qt.PopupFocusReason);
+        } else {
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
         }
 
+    }
+
+    Keys.onEscapePressed: (event) => {
+        event.accepted = true;
+        if (event.isAutoRepeat)
+            return;
+        if (root.settingsDrawerOpen)
+            root.settingsDrawerOpen = false;
+        else if (root.costDrawerOpen)
+            root.costDrawerOpen = false;
+        else
+            root.closeRequested();
+    }
+
+    Keys.onPressed: (event) => {
+        if (event.matches(StandardKey.Refresh) || (event.key === Qt.Key_R && event.modifiers === Qt.NoModifier)) {
+            event.accepted = true;
+            if (!event.isAutoRepeat && !root.loading)
+                root.refreshRequested();
+        } else if (event.matches(StandardKey.Preferences) || (event.key === Qt.Key_Comma && event.modifiers === Qt.ControlModifier)) {
+            event.accepted = true;
+            if (!event.isAutoRepeat)
+                root.toggleSettingsPopout();
+        } else if (event.modifiers === Qt.NoModifier && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
+            event.accepted = true;
+            if (!event.isAutoRepeat) {
+                const tabs = root.switcherTabs();
+                const idx = event.key - Qt.Key_1;
+                if (idx < tabs.length) {
+                    root.costDrawerOpen = false;
+                    root.providerRequested(tabs[idx]);
+                }
+            }
+        }
     }
     onTelemetryChanged: {
         if (root.costDrawerOpen && !root.hasCostSection())

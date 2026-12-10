@@ -17,6 +17,7 @@ MouseArea {
     // Non-zero enables Up / Down stepping by `gridColumns` in a Grid container.
     property int gridColumns: 0
     property bool stepWithArrows: true
+    property bool activateOnArrowStep: false
     property bool focusOnPress: true
     property bool keyboardOnlyRing: false
     property bool pointerFocused: false
@@ -69,6 +70,8 @@ MouseArea {
             const cand = siblings[i];
             if (cand && cand !== area && cand.enabled && cand.visible && cand.parent && cand.parent.visible) {
                 cand.forceActiveFocus(reason);
+                if (cand.activateOnArrowStep)
+                    cand.activated();
                 return true;
             }
         }

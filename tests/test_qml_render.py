@@ -978,3 +978,311 @@ Window {{
     assert err.count("openExternalUrlSafe https://example.com/signin") == 2, err
     assert "noLink tab=false visible=false staticRole=true" in err, err
 
+
+def test_popup_keyboard_shortcuts_and_arrow_navigation_static():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    root_head = re.search(r"Item\s*\{\s*id:\s*root\b(.*?)\n    property var telemetry:", full, re.S)
+    assert root_head and "focus: true" in root_head.group(1)
+
+    expanded = re.search(r"onHostExpandedChanged:\s*\{(.*?)\n    \}", full, re.S)
+    assert expanded and "root.forceActiveFocus(Qt.PopupFocusReason)" in expanded.group(1)
+
+    esc = re.search(r"Keys\.onEscapePressed:\s*\(event\)\s*=>\s*\{(.*?)\n    \}", full, re.S)
+    assert esc, "FullRepresentation must handle Keys.onEscapePressed"
+    esc_body = esc.group(1)
+    assert "event.isAutoRepeat" in esc_body
+    assert esc_body.index("root.settingsDrawerOpen") < esc_body.index("root.closeRequested()")
+    assert esc_body.index("root.costDrawerOpen") < esc_body.index("root.closeRequested()")
+
+    keys = re.search(r"Keys\.onPressed:\s*\(event\)\s*=>\s*\{(.*?)\n    \}", full, re.S)
+    assert keys, "FullRepresentation must handle Keys.onPressed"
+    keys_body = keys.group(1)
+    assert "StandardKey.Refresh" in keys_body
+    assert "Qt.Key_R" in keys_body and "Qt.NoModifier" in keys_body
+    assert "!root.loading" in keys_body and "root.refreshRequested()" in keys_body
+    assert "StandardKey.Preferences" in keys_body and "root.toggleSettingsPopout()" in keys_body
+    assert "Qt.Key_1" in keys_body and "Qt.Key_9" in keys_body
+    assert "root.switcherTabs()" in keys_body and "root.providerRequested(" in keys_body
+    assert "event.isAutoRepeat" in keys_body
+
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    assert "property bool activateOnArrowStep: false" in area
+    step_by = re.search(r"function stepBy\(delta\)\s*\{(.*?)\n    \}", area, re.S)
+    assert step_by and "if (cand.activateOnArrowStep)" in step_by.group(1) and "cand.activated();" in step_by.group(1)
+
+    tabs = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    tab_btn = re.search(r"AccessibleTabButton\s*\{\s*id:\s*tabMouse\b(.*?)\n                \}", tabs, re.S)
+    assert tab_btn and "activateOnArrowStep: true" in tab_btn.group(1)
+    add_btn = re.search(r"ActivateArea\s*\{\s*id:\s*addMouse\b(.*?)\n            \}", tabs, re.S)
+    assert add_btn and "activateOnArrowStep: true" not in add_btn.group(1)
+
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    qa = re.search(r"ActivateArea\s*\{\s*id:\s*quickActionMouse\b(.*?)\n                    \}", footer, re.S)
+    assert qa, "quickActionMouse must use ActivateArea"
+    qa_body = qa.group(1)
+    assert "ringRadius: 8" in qa_body
+    assert "ringColor: root.accentColor()" in qa_body
+    assert "keyboardOnlyRing: true" in qa_body
+    assert "onActivated:" in qa_body
+    assert "quickActionTip.dismiss()" in qa_body
+
+
+def test_popup_keyboard_shortcuts_and_escape_order(tmp_path):
+    ui_url = UI.resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "popup_keys", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{ui_url}" as UI
+
+Window {{
+    id: win
+    width: 400; height: 600; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    UI.FullRepresentation {{
+        id: popup
+        anchors.fill: parent
+        hostExpanded: false
+        tabs: ["codex", "claude"]
+        selectedProvider: "claude"
+        telemetry: ({{
+            "providers": {{
+                "codex": {{ "label": "Codex", "status": "ok", "limits": [] }},
+                "claude": {{ "label": "Claude", "status": "ok", "limits": [] }}
+            }}
+        }})
+        onRefreshRequested: console.log("refreshRequested")
+        onProviderRequested: (p) => console.log("providerRequested " + p)
+        onCloseRequested: console.log("closeRequested")
+    }}
+
+    property int step: 0
+    Timer {{
+        interval: 60; running: true; repeat: true
+        onTriggered: {{
+            if (win.step === 0) {{
+                popup.hostExpanded = true;
+                console.log("expandedFocus=" + popup.activeFocus);
+                ev.keyClick(Qt.Key_R, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_F5, Qt.NoModifier, 0);
+                popup.loading = true;
+                ev.keyClick(Qt.Key_R, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_F5, Qt.NoModifier, 0);
+                popup.loading = false;
+                ev.keyClick(Qt.Key_1, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_2, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_3, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_9, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_Comma, Qt.ControlModifier, 0);
+                console.log("afterPrefs settings=" + popup.settingsDrawerOpen);
+                win.requestActivate();
+                popup.forceActiveFocus(Qt.PopupFocusReason);
+            }} else if (win.step === 1) {{
+                ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
+                console.log("afterEsc1 settings=" + popup.settingsDrawerOpen + " cost=" + popup.costDrawerOpen);
+                popup.costDrawerOpen = true;
+                win.requestActivate();
+                popup.forceActiveFocus(Qt.PopupFocusReason);
+            }} else if (win.step === 2) {{
+                ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
+                console.log("afterEsc2 settings=" + popup.settingsDrawerOpen + " cost=" + popup.costDrawerOpen);
+                ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
+                Qt.exit(0);
+            }}
+            win.step += 1;
+        }}
+    }}
+}}
+""")
+    assert "expandedFocus=true" in err, err
+    assert err.count("refreshRequested") == 2, err
+    providers = [line.rsplit(" ", 1)[1] for line in err.splitlines() if "providerRequested " in line]
+    assert providers == ["all", "codex", "claude"], err
+    assert "afterPrefs settings=true" in err, err
+    assert "afterEsc1 settings=false cost=false" in err, err
+    assert "afterEsc2 settings=false cost=false" in err, err
+    assert err.count("closeRequested") == 1, err
+
+
+def test_provider_tab_bar_arrow_activation_and_add_button_skip(tmp_path):
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "tab_arrows", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{comp_url}" as Comp
+
+Window {{
+    id: win
+    width: 380; height: 80; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    QtObject {{
+        id: stubRoot
+        property var telemetry: ({{ "providers": {{}} }})
+        property string selectedProvider: "codex"
+        property bool costDrawerOpen: false
+        property string uiFont: "sans-serif"
+        readonly property int switcherAddButtonWidth: 34
+        function switcherTabs() {{ return ["codex", "claude"]; }}
+        function switcherShowsAddButton() {{ return true; }}
+        function switcherComputedGap() {{ return 6; }}
+        function switcherTabWidth() {{ return 56; }}
+        function providerSessionPercent() {{ return 20; }}
+        function showRemainingUsage() {{ return false; }}
+        function providerHasUsageLimit() {{ return true; }}
+        function tabStatusBad(k) {{ return k === "codex"; }}
+        function providerMuted() {{ return false; }}
+        function tabStatusMessage() {{ return "Timeout"; }}
+        function neutralUsageColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function tabUsageColor() {{ return "#4285f4"; }}
+        function logoPixelSize() {{ return 16; }}
+        function switcherIconSource() {{ return ""; }}
+        function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function providerTabFontSize() {{ return 11; }}
+        function tabLabel(k) {{ return k; }}
+        function providerRequested(k) {{
+            selectedProvider = k;
+            console.log("providerRequested " + k);
+        }}
+        function toggleSettingsPopout() {{ console.log("toggleSettingsPopout"); }}
+    }}
+
+    Item {{
+        anchors.fill: parent
+        Keys.onEscapePressed: (event) => {{
+            console.log("parentEscape");
+            event.accepted = true;
+        }}
+        Comp.ProviderTabBar {{
+            id: bar
+            anchors.fill: parent
+            root: stubRoot
+        }}
+    }}
+
+    Timer {{
+        interval: 200; running: true; repeat: false
+        onTriggered: {{
+            const row = bar.children[0];
+            const areas = [];
+            for (let i = 0; i < row.children.length; ++i) {{
+                const slot = row.children[i];
+                if (!slot || !slot.children) continue;
+                for (let j = 0; j < slot.children.length; ++j) {{
+                    if (slot.children[j] && slot.children[j].isActivateArea)
+                        areas.push(slot.children[j]);
+                }}
+            }}
+            areas[0].forceActiveFocus(Qt.TabFocusReason);
+            ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
+            console.log("addFocused=" + areas[2].activeFocus);
+            ev.keyClick(Qt.Key_Left, Qt.NoModifier, 0);
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    providers = [line.rsplit(" ", 1)[1] for line in err.splitlines() if "providerRequested " in line]
+    assert providers == ["claude", "claude"], err
+    assert "addFocused=true" in err, err
+    assert "toggleSettingsPopout" not in err, err
+    assert err.count("parentEscape") == 1, err
+
+
+def test_action_footer_quick_action_arrow_stepping_skips_busy(tmp_path):
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "footer_arrows", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{comp_url}" as Comp
+
+Window {{
+    id: win
+    width: 360; height: 120; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    QtObject {{
+        id: stubRoot
+        property bool loading: true
+        property bool allAiExpanded: false
+        property bool costDrawerOpen: false
+        property string uiFont: "sans-serif"
+        readonly property int allAiRowBaseHeight: 28
+        readonly property int allAiBreakdownRowHeight: 22
+        function actionFooterHeight() {{ return 46; }}
+        function allAiSectionHeight() {{ return 0; }}
+        function allAiHeaderHeight() {{ return 0; }}
+        function allAiBreakdownHeight() {{ return 0; }}
+        function allAiTotals() {{ return ({{ "has": false, "mtd": 0, "m30": 0, "entries": [] }}); }}
+        function monthlyBudgetValue() {{ return 0; }}
+        function separatorColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function accentColor() {{ return "#4285f4"; }}
+        function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function neutralUsageColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function compactUsd(v) {{ return "$" + v; }}
+        function quickActionRows() {{
+            return [
+                {{ "command": "dashboard", "label": "Dashboard", "icon": "globe" }},
+                {{ "command": "refresh", "label": "Refresh", "icon": "view-refresh" }},
+                {{ "command": "settings", "label": "Settings", "icon": "configure" }}
+            ];
+        }}
+        function systemActionRows() {{ return []; }}
+        function actionRowHeight() {{ return 0; }}
+        function triggerAction(action) {{ console.log("triggerAction " + action.command); }}
+    }}
+
+    Comp.ActionFooter {{
+        id: footer
+        anchors.fill: parent
+        root: stubRoot
+    }}
+
+    Timer {{
+        interval: 200; running: true; repeat: false
+        onTriggered: {{
+            const strip = footer.children[2];
+            const row = strip.children[0];
+            const areas = [];
+            for (let i = 0; i < row.children.length; ++i) {{
+                const slot = row.children[i];
+                if (!slot || !slot.children) continue;
+                for (let j = 0; j < slot.children.length; ++j) {{
+                    if (slot.children[j] && slot.children[j].isActivateArea)
+                        areas.push(slot.children[j]);
+                }}
+            }}
+            areas[0].forceActiveFocus(Qt.TabFocusReason);
+            ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
+            console.log("skippedBusy=" + areas[2].activeFocus);
+            ev.keyClick(Qt.Key_Space, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Left, Qt.NoModifier, 0);
+            console.log("backToFirst=" + areas[0].activeFocus);
+            stubRoot.loading = false;
+            ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
+            console.log("landedRefresh=" + areas[1].activeFocus);
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "skippedBusy=true" in err, err
+    assert "triggerAction settings" in err, err
+    assert "backToFirst=true" in err, err
+    assert "landedRefresh=true" in err, err
+
+
