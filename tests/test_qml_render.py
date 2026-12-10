@@ -805,17 +805,30 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
     # Provider reorder buttons in SettingsPopout.qml: 24 px height and >= 24 px computed width.
     reorder_m = re.search(r"model\s*:\s*root\.providerReorderButtons\(\)", settings)
     assert reorder_m, "providerReorderButtons() Repeater not found in SettingsPopout.qml"
+    reorder_container_m = list(re.finditer(r"\b(Flow|Row)\s*\{", settings[:reorder_m.start()]))
+    assert reorder_container_m and reorder_container_m[-1].group(1) == "Flow", (
+        "providerReorderButtons() must sit in a wrapping Flow so targets stay >= 24 px wide"
+    )
     reorder_delegate = _qml_block(settings[reorder_m.start():], r"delegate\s*:\s*Rectangle")
     assert re.search(r"\bheight\s*:\s*root\.minPointerTargetSize\b", reorder_delegate), (
         "provider reorder button height must bind root.minPointerTargetSize"
     )
+    slots_per_row_m = re.search(
+        r"readonly\s+property\s+int\s+slotsPerRow\s*:\s*Math\.min\(\s*root\.allProviderKeys\.length\s*,\s*(\d+)\s*\)\s*\*\s*2",
+        reorder_delegate,
+    )
+    assert slots_per_row_m, "provider reorder delegate must cap slotsPerRow via Math.min(root.allProviderKeys.length, N) * 2"
+    assert re.search(
+        r"\bwidth\s*:\s*\(\s*root\.settingsWidth\s*-\s*28\s*-\s*2\s*\*\s*\(\s*slotsPerRow\s*-\s*1\s*\)\s*\)\s*/\s*slotsPerRow\b",
+        reorder_delegate,
+    ), "provider reorder button width must divide by slotsPerRow"
     settings_w_m = re.search(r"readonly\s+property\s+real\s+settingsWidth\s*:\s*(\d+)", full)
     providers_m = re.search(r"readonly\s+property\s+var\s+allProviderKeys\s*:\s*\[([^\]]+)\]", full)
     assert settings_w_m and providers_m
     settings_w = int(settings_w_m.group(1))
     provider_count = len(re.findall(r'"[^"]+"', providers_m.group(1)))
-    slot_count = provider_count * 2
-    reorder_w = (settings_w - 28 - 2 * (slot_count - 1)) / slot_count
+    slots_per_row = min(provider_count, int(slots_per_row_m.group(1))) * 2
+    reorder_w = (settings_w - 28 - 2 * (slots_per_row - 1)) / slots_per_row
     assert reorder_w >= min_target, f"provider reorder button width ({reorder_w:.2f}) < {min_target}"
 
     # Degraded banner strip + degradedActionButton target size and popupChromeHeight mirror.
