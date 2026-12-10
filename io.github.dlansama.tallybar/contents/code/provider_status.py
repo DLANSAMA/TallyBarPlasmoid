@@ -1,6 +1,6 @@
-"""Concurrent cached status-page poller for TallyBar's five providers.
+"""Concurrent cached status-page poller for TallyBar's seven providers.
 
-Fetches public JSON status feeds from three uncredentialed HTTPS hosts (zero cookies,
+Fetches public JSON status feeds from five uncredentialed HTTPS hosts (zero cookies,
 zero Authorization headers), caches normalized results in
 ``~/.tallybar/provider_status_cache.json`` with a 5-minute TTL, and maps each host's
 active incident onto the corresponding TallyBar provider keys.
@@ -60,6 +60,21 @@ STATUS_FEEDS: tuple[dict[str, Any], ...] = (
         "kind": "google_apps",
         "providers": ("gemini", "antigravity"),
     },
+    {
+        "host": "www.githubstatus.com",
+        "feed_url": "https://www.githubstatus.com/api/v2/summary.json",
+        "page_url": "https://www.githubstatus.com/",
+        "kind": "statuspage",
+        "providers": ("copilot",),
+        "component_names": ("copilot",),
+    },
+    {
+        "host": "status.cursor.com",
+        "feed_url": "https://status.cursor.com/api/v2/summary.json",
+        "page_url": "https://status.cursor.com/",
+        "kind": "statuspage",
+        "providers": ("cursor",),
+    },
 )
 
 _LEVEL_RANK: dict[str, int] = {
@@ -67,6 +82,20 @@ _LEVEL_RANK: dict[str, int] = {
     "minor": 2,
     "major": 3,
     "critical": 4,
+}
+
+_COMPONENT_STATUS_LEVEL: dict[str, str] = {
+    "under_maintenance": "maintenance",
+    "degraded_performance": "minor",
+    "partial_outage": "major",
+    "major_outage": "critical",
+}
+
+_COMPONENT_STATUS_LABEL: dict[str, str] = {
+    "under_maintenance": "Under Maintenance",
+    "degraded_performance": "Degraded Performance",
+    "partial_outage": "Partial Outage",
+    "major_outage": "Major Outage",
 }
 
 
@@ -136,10 +165,62 @@ def _normalize_incident(
     }
 
 
-def parse_statuspage_summary(payload: Any, fallback_url: str) -> dict[str, str] | None:
+def _normalize_component_status(raw: Any) -> tuple[str, str] | None:
+    if not isinstance(raw, str):
+        return None
+    token = raw.strip().lower()
+    if token in _COMPONENT_STATUS_LEVEL:
+        return _COMPONENT_STATUS_LEVEL[token], _COMPONENT_STATUS_LABEL[token]
+    level = _normalize_level(token)
+    if level is not None:
+        return level, f"Service {level} issue"
+    return None
+
+
+def _matches_component_filter(name: Any, filter_tokens: tuple[str, ...]) -> bool:
+    if not isinstance(name, str):
+        return False
+    lowered = name.strip().lower()
+    if not lowered:
+        return False
+    return any(token in lowered for token in filter_tokens)
+
+
+def _matching_incident_components(
+    item: dict[str, Any],
+    filter_tokens: tuple[str, ...],
+) -> tuple[bool, list[dict[str, Any]]]:
+    raw_components = item.get("components")
+    named_components = [
+        comp
+        for comp in raw_components
+        if isinstance(comp, dict) and isinstance(comp.get("name"), str) and comp["name"].strip()
+    ] if isinstance(raw_components, list) else []
+    if named_components:
+        matched = [
+            comp for comp in named_components
+            if _matches_component_filter(comp.get("name"), filter_tokens)
+        ]
+        return bool(matched), matched
+    # Early Statuspage incidents can arrive with an empty components list; fall back
+    # to substring matching on the incident name so Copilot outages still surface.
+    return _matches_component_filter(item.get("name"), filter_tokens), []
+
+
+def parse_statuspage_summary(
+    payload: Any,
+    fallback_url: str,
+    component_names: Collection[str] | None = None,
+) -> dict[str, str] | None:
     """Extract the highest-severity active incident from a Statuspage v2 summary payload."""
     if not isinstance(payload, dict):
         return None
+
+    filter_tokens = tuple(
+        token
+        for raw in (component_names or ())
+        if isinstance(raw, str) and (token := raw.strip().lower())
+    )
 
     raw_page = payload.get("page")
     page: dict[str, Any] = raw_page if isinstance(raw_page, dict) else {}
@@ -155,14 +236,30 @@ def parse_statuspage_summary(payload: Any, fallback_url: str) -> dict[str, str] 
             status = str(item.get("status") or "").strip().lower()
             if status in ("resolved", "postmortem", "completed") or item.get("resolved_at"):
                 continue
+            matched_components: list[dict[str, Any]] = []
+            if filter_tokens:
+                matches, matched_components = _matching_incident_components(item, filter_tokens)
+                if not matches:
+                    continue
             impact = item.get("impact")
             level = _normalize_level(impact)
             if level is None:
-                # Some active incidents carry impact="none" while still investigating; fall
-                # back to the top-level status indicator if it signals an issue.
-                raw_top = payload.get("status")
-                top_status: dict[str, Any] = raw_top if isinstance(raw_top, dict) else {}
-                level = _normalize_level(top_status.get("indicator")) or "minor"
+                if filter_tokens:
+                    best_comp_level: str | None = None
+                    for comp in matched_components:
+                        comp_info = _normalize_component_status(comp.get("status"))
+                        if comp_info is not None and (
+                            best_comp_level is None
+                            or _LEVEL_RANK.get(comp_info[0], 0) > _LEVEL_RANK.get(best_comp_level, 0)
+                        ):
+                            best_comp_level = comp_info[0]
+                    level = best_comp_level or "minor"
+                else:
+                    # Some active incidents carry impact="none" while still investigating; fall
+                    # back to the top-level status indicator if it signals an issue.
+                    raw_top = payload.get("status")
+                    top_status: dict[str, Any] = raw_top if isinstance(raw_top, dict) else {}
+                    level = _normalize_level(top_status.get("indicator")) or "minor"
             updated_at = item.get("updated_at") or item.get("created_at") or page_updated
             inc = _normalize_incident(
                 level=level,
@@ -179,6 +276,38 @@ def parse_statuspage_summary(payload: Any, fallback_url: str) -> dict[str, str] 
 
     if best is not None:
         return best[1]
+
+    if filter_tokens:
+        raw_components = payload.get("components")
+        if isinstance(raw_components, list):
+            best_comp: tuple[tuple[int, str], dict[str, str]] | None = None
+            for comp in raw_components:
+                if not isinstance(comp, dict):
+                    continue
+                if not _matches_component_filter(comp.get("name"), filter_tokens):
+                    continue
+                comp_info = _normalize_component_status(comp.get("status"))
+                if comp_info is None:
+                    continue
+                comp_level, comp_label = comp_info
+                comp_name = _clean_text(comp.get("name"))
+                if not comp_name:
+                    continue
+                inc = _normalize_incident(
+                    level=comp_level,
+                    title=f"{comp_name}: {comp_label}",
+                    updated_at=comp.get("updated_at") or page_updated,
+                    url=page_url,
+                    fallback_url=page_url,
+                )
+                if inc is None:
+                    continue
+                rank = (_LEVEL_RANK.get(inc["level"], 0), inc["updatedAt"])
+                if best_comp is None or rank > best_comp[0]:
+                    best_comp = (rank, inc)
+            if best_comp is not None:
+                return best_comp[1]
+        return None
 
     summary_status = payload.get("status")
     if isinstance(summary_status, dict):
@@ -390,7 +519,11 @@ async def _poll_single_feed(
     if kind == "google_apps":
         incident = parse_google_apps_incidents(payload, page_url)
     else:
-        incident = parse_statuspage_summary(payload, page_url)
+        incident = parse_statuspage_summary(
+            payload,
+            page_url,
+            component_names=feed.get("component_names"),
+        )
     return host, incident, None
 
 
