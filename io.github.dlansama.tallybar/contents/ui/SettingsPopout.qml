@@ -505,7 +505,7 @@ PlasmaCore.PopupPlasmaWindow {
                         id: provChip
                         required property var modelData
 
-                        // 4 chips per row across the settings card (28px horizontal margins, 3×6px gaps).
+                        // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
                         label: root.providerShortLabel(modelData)
@@ -522,9 +522,9 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            // Reorder enabled providers left/right; flat Row so ActivateArea Left/Right
-            // arrow keys step across every move button in the row.
-            Row {
+            // Reorder enabled providers left/right; flat Flow so ActivateArea Left/Right
+            // arrow keys step across every move button while matching the 4-provider Flow above.
+            Flow {
                 Layout.fillWidth: true
                 Layout.topMargin: -5
                 visible: root.providersValue().length >= 2
@@ -536,7 +536,8 @@ PlasmaCore.PopupPlasmaWindow {
                     delegate: Rectangle {
                         required property var modelData
 
-                        readonly property int slotCount: root.allProviderKeys.length * 2
+                        // 4 providers (8 buttons) per row across the 300px settings card, matching SHOW PROVIDERS above.
+                        readonly property int slotCount: Math.min(root.allProviderKeys.length, 4) * 2
                         width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
                         height: root.minPointerTargetSize
                         radius: 5
@@ -585,7 +586,7 @@ PlasmaCore.PopupPlasmaWindow {
                         id: openChip
                         required property var modelData
 
-                        // 4 chips per row across the settings card (28px horizontal margins, 3×6px gaps).
+                        // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
                         labelPixelSize: 10
@@ -619,7 +620,7 @@ PlasmaCore.PopupPlasmaWindow {
                     delegate: OptionChip {
                         required property var modelData
 
-                        // 4 chips per row across the settings card (28px horizontal margins, 3×6px gaps).
+                        // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
                         label: root.providerShortLabel(modelData)
