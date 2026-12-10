@@ -146,6 +146,216 @@ def test_parse_google_apps_incidents_filters_product_and_active_state():
     }
 
 
+@pytest.mark.parametrize("bad_url", [
+    "https://untrusted.example/incident",
+    "https://status.claude.com@untrusted.example/",
+    "https://user:pass@status.claude.com/incident",
+    "https://@status.claude.com/incident",
+    "https://status.claude.com.untrusted.example/incident",
+    "https://status.claude.com:8443/incident",
+    "https://status.claude.com/inc ident",
+    "https://status.claude.com/incident\nfoo",
+    "https://status.claude.com/incident\x00foo",
+    "https://status.claude.com\\@untrusted.example/",
+    "https://status.openai.com/cross-feed",
+    "http://status.claude.com/incident",
+])
+def test_parse_statuspage_summary_rejects_untrusted_and_spoofed_urls(bad_url):
+    fallback = "https://status.claude.com/"
+    payload = {
+        "page": {"url": "https://untrusted.example/page", "updated_at": "2026-12-09T12:00:00Z"},
+        "status": {"indicator": "major", "description": "Partial Outage"},
+        "incidents": [{
+            "name": "Test incident",
+            "status": "investigating",
+            "impact": "major",
+            "updated_at": "2026-12-09T12:05:00Z",
+            "shortlink": bad_url,
+        }],
+    }
+    inc = provider_status.parse_statuspage_summary(payload, fallback)
+    assert inc is not None
+    assert inc["url"] == fallback
+
+    # Also verify indicator-only fallback rejects untrusted page.url
+    indicator_payload = {
+        "page": {"url": bad_url, "updated_at": "2026-12-09T12:00:00Z"},
+        "status": {"indicator": "minor", "description": "Degraded"},
+        "incidents": [],
+    }
+    inc_ind = provider_status.parse_statuspage_summary(indicator_payload, fallback)
+    assert inc_ind is not None
+    assert inc_ind["url"] == fallback
+
+
+def test_parse_statuspage_summary_accepts_stspg_shortlink_and_canonical_host():
+    fallback = "https://status.openai.com/"
+    payload = {
+        "page": {"url": "https://status.openai.com/", "updated_at": "2026-12-09T12:00:00Z"},
+        "incidents": [{
+            "name": "API latency",
+            "status": "investigating",
+            "impact": "minor",
+            "updated_at": "2026-12-09T12:05:00Z",
+            "shortlink": "https://stspg.io/openai-inc",
+        }],
+    }
+    inc = provider_status.parse_statuspage_summary(payload, fallback)
+    assert inc is not None and inc["url"] == "https://stspg.io/openai-inc"
+
+
+@pytest.mark.parametrize("bad_uri", [
+    "https://untrusted.example/google-incident",
+    "https://www.google.com@untrusted.example/",
+    "https://www.google.com.untrusted.example/incidents/1",
+    "https://www.google.com:8443/appsstatus/dashboard/incidents/1",
+    "https://www.google.com/appsstatus/dashboard/incidents/1\tbad",
+    "https://stspg.io/not-allowed-for-google",
+    "//untrusted.example/proto-relative",
+    "javascript:alert(1)",
+])
+def test_parse_google_apps_incidents_rejects_untrusted_and_spoofed_urls(bad_uri):
+    fallback = "https://www.google.com/appsstatus/dashboard/products/npdyhgECDJ6tB66MxXyo/history"
+    payload = [{
+        "external_desc": "Test Gemini outage",
+        "end": None,
+        "uri": bad_uri,
+        "status_impact": "SERVICE_DISRUPTION",
+        "affected_products": [{"id": provider_status.GOOGLE_GEMINI_PRODUCT_ID}],
+    }]
+    inc = provider_status.parse_google_apps_incidents(payload, fallback)
+    assert inc is not None
+    assert inc["url"] == fallback
+
+
+def test_parse_google_apps_incidents_accepts_absolute_google_url():
+    fallback = "https://www.google.com/appsstatus/dashboard/products/npdyhgECDJ6tB66MxXyo/history"
+    valid_url = "https://www.google.com/appsstatus/dashboard/incidents/xyz789"
+    payload = [{
+        "external_desc": "Gemini latency",
+        "end": None,
+        "uri": valid_url,
+        "status_impact": "SERVICE_DISRUPTION",
+        "affected_products": [{"id": provider_status.GOOGLE_GEMINI_PRODUCT_ID}],
+    }]
+    inc = provider_status.parse_google_apps_incidents(payload, fallback)
+    assert inc is not None
+    assert inc["url"] == valid_url
+
+
+@pytest.mark.asyncio
+async def test_poisoned_cache_replaces_only_untrusted_url_with_canonical_page_url():
+    now = time.time()
+    provider_status._save_cache({
+        "status.claude.com": {
+            "fetchedAt": now,
+            "incident": {
+                "level": "major",
+                "title": "Claude outage",
+                "updatedAt": "2026-12-09T12:00:00Z",
+                "url": "https://untrusted.example/phish",
+            },
+        },
+        "status.openai.com": {
+            "fetchedAt": now,
+            "incident": {
+                "level": "minor",
+                "title": "OpenAI latency",
+                "updatedAt": "2026-12-09T12:00:00Z",
+                "url": "https://status.openai.com@untrusted.example/",
+            },
+        },
+        "www.google.com": {
+            "fetchedAt": now,
+            "incident": {
+                "level": "critical",
+                "title": "Gemini outage",
+                "updatedAt": "2026-12-09T12:00:00Z",
+                "url": "https://stspg.io/not-google",
+            },
+        },
+    })
+
+    cached = provider_status.load_cached_statuses(now=now)
+    assert cached["claude"]["title"] == "Claude outage"
+    assert cached["claude"]["url"] == "https://status.claude.com/"
+    assert cached["codex"]["title"] == "OpenAI latency"
+    assert cached["codex"]["url"] == "https://status.openai.com/"
+    expected_google = (
+        f"{provider_status.GOOGLE_STATUS_DASHBOARD_BASE}"
+        f"products/{provider_status.GOOGLE_GEMINI_PRODUCT_ID}/history"
+    )
+    assert cached["gemini"]["title"] == "Gemini outage"
+    assert cached["gemini"]["url"] == expected_google
+    assert cached["antigravity"]["url"] == expected_google
+
+    polled, err = await provider_status.poll_provider_statuses(no_network=True)
+    assert err is None
+    assert polled["claude"]["url"] == "https://status.claude.com/"
+    assert polled["codex"]["url"] == "https://status.openai.com/"
+    assert polled["gemini"]["url"] == expected_google
+
+
+def test_backend_cli_no_network_sanitizes_poisoned_status_cache(monkeypatch, capsys):
+    now = time.time()
+    provider_status._save_cache({
+        "status.claude.com": {
+            "fetchedAt": now,
+            "incident": {
+                "level": "major",
+                "title": "Claude outage",
+                "updatedAt": "2026-12-09T12:00:00Z",
+                "url": "https://untrusted.example/phish",
+            },
+        },
+        "status.openai.com": {
+            "fetchedAt": now,
+            "incident": {
+                "level": "minor",
+                "title": "OpenAI latency",
+                "updatedAt": "2026-12-09T12:00:00Z",
+                "url": "https://status.openai.com@untrusted.example/",
+            },
+        },
+        "www.google.com": {
+            "fetchedAt": now,
+            "incident": {
+                "level": "critical",
+                "title": "Gemini outage",
+                "updatedAt": "2026-12-09T12:00:00Z",
+                "url": "https://stspg.io/not-google",
+            },
+        },
+    })
+    expected_google = (
+        f"{provider_status.GOOGLE_STATUS_DASHBOARD_BASE}"
+        f"products/{provider_status.GOOGLE_GEMINI_PRODUCT_ID}/history"
+    )
+    monkeypatch.setattr(backend, "poll_provider_statuses", provider_status.poll_provider_statuses)
+
+    async def _ok_rpc(*a, **k):
+        return {"label": "Codex", "status": "ok", "source": "json-rpc", "limits": []}
+
+    async def _benign_threaded(func, *a, **k):
+        return {"label": "OK", "status": "ok", "limits": []}
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value=None), \
+         patch("backend.collect_browser_sessions", return_value=([], {})), \
+         patch("backend.run_codex_rpc", side_effect=_ok_rpc), \
+         patch("backend.run_threaded_provider", side_effect=_benign_threaded), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}), \
+         patch.object(sys, "argv", ["backend.py", "--once", "--no-network"]):
+        rc = backend.main()
+
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["providers"]["claude"]["incident"]["url"] == "https://status.claude.com/"
+    assert out["providers"]["codex"]["incident"]["url"] == "https://status.openai.com/"
+    assert out["providers"]["gemini"]["incident"]["url"] == expected_google
+    assert out["providers"]["antigravity"]["incident"]["url"] == expected_google
+
+
 # ---------------------------------------------------------------------------
 # Security: HTTPS-only, zero cookies, zero Authorization headers
 # ---------------------------------------------------------------------------
@@ -511,6 +721,7 @@ def test_full_representation_incident_strip_contracts():
     assert "import org.kde.kirigami as Kirigami" in src
     assert "textFormat: Text.PlainText" in banner_block
     assert "root.openExternalUrlSafe(root.incidentBannerUrl())" in banner_block
+    assert "UIHelpers.safeIncidentUrl(" in src
     assert "Accessible.role: Accessible.Link" in banner_block
     assert re.search(r"Accessible\.name:\s*i18n\(", banner_block)
 
