@@ -813,7 +813,9 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
         "provider reorder button height must bind root.minPointerTargetSize"
     )
     settings_w_m = re.search(r"readonly\s+property\s+real\s+settingsWidth\s*:\s*(\d+)", full)
-    providers_m = re.search(r"readonly\s+property\s+var\s+allProviderKeys\s*:\s*\[([^\]]+)\]", full)
+    assert re.search(r"readonly\s+property\s+var\s+allProviderKeys\s*:\s*UIHelpers\.ALL_PROVIDER_KEYS\b", full)
+    ui_helpers_src = (UI / "lib" / "ui_helpers.js").read_text(encoding="utf-8")
+    providers_m = re.search(r"const\s+ALL_PROVIDER_KEYS\s*=\s*\[([^\]]+)\]", ui_helpers_src)
     assert settings_w_m and providers_m
     settings_w = int(settings_w_m.group(1))
     provider_count = len(re.findall(r'"[^"]+"', providers_m.group(1)))
