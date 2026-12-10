@@ -17,8 +17,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from accounting import (
     antigravity_credit_state,
@@ -377,7 +378,7 @@ def _agy_descendant_env(agy_pid: int, proc_root: str = "/proc") -> tuple[str, st
 # is pure duplicated work. Cache the first scan for the life of THIS process only. SAFE ONLY
 # because the backend is one-shot: do NOT reuse this memo in a long-lived/daemon context,
 # where processes come and go and a cached list would go stale.
-_process_scan_cache: "list[tuple[int, str, str]] | None" = None
+_process_scan_cache: list[tuple[int, str, str]] | None = None
 # Explicit (scheme, port) pairs reported by daemon discovery JSON files for this one-shot run,
 # tried before falling back to antigravity_ports(pid). Cleared with _process_scan_cache.
 _daemon_endpoints: dict[int, list[tuple[str, int]]] = {}
@@ -462,7 +463,7 @@ def _scan_antigravity_processes() -> list[tuple[int, str, str]]:
         if not _owned_by_current_user(int(pid_str)):
             continue
         try:
-            with open(f"/proc/{pid_str}/cmdline", "r", encoding="utf-8", errors="replace") as f:
+            with open(f"/proc/{pid_str}/cmdline", encoding="utf-8", errors="replace") as f:
                 cmdline = f.read()
         except OSError:
             continue
@@ -548,7 +549,7 @@ def antigravity_ports_from_proc(pid: int) -> list[int]:
     ports: list[int] = []
     for proc_file in (f"/proc/{pid}/net/tcp", f"/proc/{pid}/net/tcp6"):
         try:
-            with open(proc_file, "r", encoding="ascii") as handle:
+            with open(proc_file, encoding="ascii") as handle:
                 next(handle, None)
                 for line in handle:
                     parts = line.split()
@@ -752,8 +753,8 @@ class RpcHarvest:
 
 def collect_antigravity_rpc_usage(
     timeout: float,
-    known: "dict[str, str] | None" = None,
-    deadline: "float | None" = None,
+    known: dict[str, str] | None = None,
+    deadline: float | None = None,
 ) -> RpcHarvest:
     """Harvest per-generation token usage from the local Antigravity language server.
 
@@ -1236,10 +1237,6 @@ def _iter_antigravity_oauth_clients(credentials: dict[str, Any]) -> Iterator[tup
             continue
         if yielded_from_binary:
             return
-
-
-def antigravity_oauth_clients(credentials: dict[str, Any]) -> list[tuple[str, str]]:
-    return list(_iter_antigravity_oauth_clients(credentials))
 
 
 def refresh_antigravity_credentials(

@@ -209,8 +209,8 @@ def test_a_refresh_after_one_append_rewrites_only_the_small_hot_file(tmp_path, m
         writes = []
         real_write = lp.atomic_write_text
         monkeypatch.setattr(lp, "atomic_write_text",
-                            lambda path, text: (writes.append((Path(path).name, len(text))),
-                                                real_write(path, text)))
+                            lambda path, text, **kwargs: (writes.append((Path(path).name, len(text))),
+                                                          real_write(path, text, **kwargs)))
         assert _summary(root, cache) == _reference_summary(root, _NOW)
     assert [name for name, _ in writes] == ["claude_logs.hot.json"]
     assert writes[0][1] < cold_bytes / 20                    # the new line, not the history
@@ -479,7 +479,7 @@ def test_warm_refresh_skips_older_monthly_shards_and_writes_nothing(tmp_path, mo
                             staticmethod(lambda path: (opened.append(Path(path).name), real_read(path))[1]))
         writes = []
         monkeypatch.setattr(lp, "atomic_write_text",
-                            lambda path, text: writes.append(Path(path).name))
+                            lambda path, text, **kwargs: writes.append(Path(path).name))
         dumps = []
         real_dump = lp._ClaudeLogStore._dump
         monkeypatch.setattr(lp._ClaudeLogStore, "_dump",
@@ -655,3 +655,90 @@ def test_cached_claude_states_without_window_start_returns_all_entries(tmp_path,
     window_states = lp._cached_claude_states(
         root, cache, window_start=int((_NOW - dt.timedelta(days=30)).timestamp()))
     assert {p.name for p, _off, _s in window_states} == {"new.jsonl"}
+
+
+def test_parse_cache_writes_skip_fsync(tmp_path, monkeypatch):
+    root = _project(tmp_path, sessions=2)
+    cache = tmp_path / "cache"
+    fsync_calls = []
+    write_kwargs = []
+    real_write = lp.atomic_write_text
+
+    def tracked_write(path, text, **kwargs):
+        write_kwargs.append((Path(path).name, kwargs))
+        return real_write(path, text, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", lambda fd: fsync_calls.append(fd))
+    monkeypatch.setattr(lp, "atomic_write_text", tracked_write)
+
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        monkeypatch.setattr(lp, "_CLAUDE_HOT_LIMIT", 1)
+        _summary(root, cache)  # cold compaction: shard + hot + idx
+        monkeypatch.setattr(lp, "_CLAUDE_HOT_LIMIT", 256 * 1024)
+        _append(root / "proj" / "sess1.jsonl", random.Random(21))
+        _summary(root, cache)  # incremental hot write
+
+    lp._save_parse_cache(cache / "codex_logs.json", lp._CODEX_PARSE_VERSION, {"a": {"records": []}})
+
+    assert fsync_calls == []
+    assert [name for name, _ in write_kwargs] == [
+        "claude_logs.m2026-05.json",
+        "claude_logs.hot.json",
+        "claude_logs.idx.json",
+        "claude_logs.hot.json",
+        "codex_logs.json",
+    ]
+    assert all(kw.get("fsync") is False for _, kw in write_kwargs)
+
+
+def test_compaction_precheck_skips_discarded_hot_dump(tmp_path, monkeypatch):
+    root = _project(tmp_path, sessions=2)
+    cache = tmp_path / "cache"
+    dumps = []
+    real_dump = lp._ClaudeLogStore._dump
+
+    def tracked_dump(files):
+        dumps.append(len(files))
+        return real_dump(files)
+
+    monkeypatch.setattr(lp, "_CLAUDE_HOT_LIMIT", 1)
+    monkeypatch.setattr(lp._ClaudeLogStore, "_dump", staticmethod(tracked_dump))
+
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        assert _summary(root, cache) == _reference_summary(root, _NOW)
+
+    # empty hot (0 files) + 1 dirty monthly shard (4 files) + idx (4 files) = 3 dumps, not 4.
+    assert dumps == [0, 4, 4]
+    assert json.loads((cache / "claude_logs.hot.json").read_text())["files"] == {}
+
+
+def test_compaction_fallback_compacts_underestimated_payload(tmp_path, monkeypatch):
+    root = tmp_path / "projects"
+    sub = root / "proj" / "sess0" / "subagents"
+    sub.mkdir(parents=True)
+    # One message with many distinct line uuids creates a large nested visible-char dict
+    # in state["g"][key][6], making the exact JSON much larger than _estimate_hot_bytes(hot).
+    rng = random.Random(42)
+    lines = [_line(rng, _NOW, key="shared-msg", out=5, final=False) for _ in range(40)]
+    path = sub / "agent-a.jsonl"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    st = path.stat()
+    end = lp._safe_resume_offset(path)
+    state = lp._claude_state(lp._parse_claude_file(path, 0, end))
+    hot = {str(path): {"mtime": st.st_mtime_ns, "size": st.st_size, "off": end,
+                       "fp": lp._offset_fingerprint(path, end), "s": state}}
+    estimated = lp._estimate_hot_bytes(hot)
+    exact = len(lp._ClaudeLogStore._dump(hot))
+    assert estimated < exact
+
+    cache = tmp_path / "cache"
+    # Place the limit strictly between the estimate and the exact serialized length so
+    # the pre-check does not trigger and the exact-size fallback must compact.
+    monkeypatch.setattr(lp, "_CLAUDE_HOT_LIMIT", estimated + 1)
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        assert _summary(root, cache) == _reference_summary(root, _NOW)
+
+    assert json.loads((cache / "claude_logs.hot.json").read_text())["files"] == {}
+    assert str(path) in json.loads((cache / "claude_logs.m2026-05.json").read_text())["files"]
+    assert str(path) in json.loads((cache / "claude_logs.idx.json").read_text())["files"]

@@ -24,6 +24,7 @@ from .pricing import (
     _usage_counts,
     has_catalog_price,
     slim_usage,
+    slim_usage_if_nonzero,
     usage_split,
     usage_token_total,
 )
@@ -97,7 +98,7 @@ def _save_parse_cache(cache_path: Path, parse_version: int,
     except (TypeError, ValueError):
         return
     try:
-        atomic_write_text(cache_path, body)
+        atomic_write_text(cache_path, body, fsync=False)
     except OSError:
         pass
 
@@ -248,9 +249,14 @@ def _epoch_seconds(value: Any) -> int | None:
     """parse_timestamp's instant as whole seconds since the epoch, rounded down. Every
     window and day boundary the summary compares against is a whole second, so the
     rounded value lands on the same side of each as the exact instant."""
-    parsed = parse_timestamp(value)
-    if parsed is None:
+    if not isinstance(value, str) or not value:
         return None
+    try:
+        parsed = dt.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.UTC)
     delta = parsed - _EPOCH
     return delta.days * 86400 + delta.seconds
 
@@ -358,7 +364,7 @@ def _bucket_for_hi(hi: int | None) -> str:
     if hi is None:
         return "m0000-00"
     try:
-        day = dt.datetime.fromtimestamp(hi, tz=dt.timezone.utc)
+        day = dt.datetime.fromtimestamp(hi, tz=dt.UTC)
     except (OverflowError, OSError, ValueError):
         return "m0000-00"
     return f"m{day.year:04d}-{day.month:02d}"
@@ -369,6 +375,23 @@ def _valid_index_row(row: Any) -> bool:
             and isinstance(row[0], str) and bool(_BUCKET_RE.match(row[0]))
             and type(row[1]) is int and type(row[2]) is int
             and (row[3] is None or type(row[3]) is int))
+
+
+def _estimate_hot_bytes(hot: dict[str, dict[str, Any]]) -> int:
+    """Conservative lower-bound estimate of ``len(_ClaudeLogStore._dump(hot))`` in O(len(hot))
+    time so compaction can skip a discarded JSON serialization of ``hot``."""
+    total = 45  # JSON envelope overhead
+    for key, entry in hot.items():
+        total += len(key) + 80
+        state = entry.get("s")
+        if isinstance(state, dict):
+            groups = state.get("g")
+            if isinstance(groups, dict):
+                total += len(groups) * 140
+            keyless = state.get("k")
+            if isinstance(keyless, list):
+                total += len(keyless) * 90
+    return total
 
 
 class _ClaudeLogStore:
@@ -641,8 +664,11 @@ class _ClaudeLogStore:
                 elif entry["delta"] is not None:
                     hot[key] = {**meta, "s": entry["delta"], "base": entry["cold"]["off"],
                                 "bfp": entry["cold"]["fp"]}
-            body = self._dump(hot)
-            if complete and len(body) > _CLAUDE_HOT_LIMIT:
+            compact = complete and bool(hot) and _estimate_hot_bytes(hot) > _CLAUDE_HOT_LIMIT
+            if not compact:
+                body = self._dump(hot)
+                compact = complete and bool(hot) and len(body) > _CLAUDE_HOT_LIMIT
+            if compact:
                 for key in hot:
                     folded = updated.get(key)
                     if folded is None:
@@ -667,11 +693,12 @@ class _ClaudeLogStore:
                 body = self._dump({})
         try:
             for bucket in sorted(dirty):
-                atomic_write_text(self._path(bucket), self._dump(self.cold.get(bucket, {})))
+                atomic_write_text(self._path(bucket), self._dump(self.cold.get(bucket, {})),
+                                  fsync=False)
             if body is not None:
-                atomic_write_text(self._path("hot"), body)
+                atomic_write_text(self._path("hot"), body, fsync=False)
             if complete and index_dirty:
-                atomic_write_text(self._path("idx"), self._dump(self.index))
+                atomic_write_text(self._path("idx"), self._dump(self.index), fsync=False)
             if complete:
                 for old_path in self.migrated_hash_shards:
                     try:
@@ -880,10 +907,11 @@ def _advisor_usages(usage: Any) -> list[list[Any]]:
     for entry in iterations:
         if not isinstance(entry, dict) or entry.get("type") != "advisor_message":
             continue
-        if usage_token_total(entry) <= 0:
+        slim = slim_usage_if_nonzero(entry)
+        if slim is None:
             continue
         model = entry.get("model")
-        out.append([model if isinstance(model, str) and model else None, slim_usage(entry)])
+        out.append([model if isinstance(model, str) and model else None, slim])
     return out
 
 
@@ -908,8 +936,9 @@ def _parse_claude_file(path: Path, start: int = 0,
     why only this one is parsed incrementally (``_cached_claude_states``).
 
     Opened in binary so ``start`` is a real byte offset: text-mode ``seek()`` only accepts
-    opaque cookies from ``tell()``. ``json.loads`` takes bytes directly, and decoding a
-    mangled line raises UnicodeDecodeError, which is skipped alongside JSONDecodeError.
+    opaque cookies from ``tell()``. Candidate lines are decoded as UTF-8 (stripping any
+    leading BOM) before ``json.loads``; a mangled line raises UnicodeDecodeError, which is
+    skipped alongside JSONDecodeError.
 
     The dedup key ``r`` is the API message id, falling back to ``requestId`` and then the
     line uuid. Every line of one message (one per content block, each carrying the full
@@ -947,10 +976,16 @@ def _parse_claude_file(path: Path, start: int = 0,
                 remaining -= len(line)
                 if remaining < 0:
                     break
-            if (b'"assistant"' not in line or b'"usage"' not in line) and b"\\u" not in line:
+            if (
+                (b'"assistant"' not in line or b'"usage"' not in line)
+                and b"\\u006" not in line
+                and b"\\u007" not in line
+            ):
                 continue
+            if line.startswith(b"\xef\xbb\xbf"):
+                line = line[3:]
             try:
-                record = json.loads(line)
+                record = json.loads(line.decode("utf-8"))
             except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
             if not isinstance(record, dict):
@@ -959,9 +994,9 @@ def _parse_claude_file(path: Path, start: int = 0,
                 continue
             message = as_dict(record.get("message"))
             usage = message.get("usage") or record.get("usage")
-            if usage_token_total(usage) <= 0:
+            slim = slim_usage_if_nonzero(usage)
+            if slim is None:
                 continue
-            slim = slim_usage(usage)
             advisor = _advisor_usages(usage)
             if advisor:
                 slim["advisor"] = advisor

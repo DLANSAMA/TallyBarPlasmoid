@@ -29,25 +29,30 @@ def scrub_credentials(text: str) -> str:
 
     Covers the credentials this backend actually handles: HTTP bearer tokens, OpenAI keys,
     Claude browser session cookies (sessionKey=sk-ant-sid01-…), Google OAuth access/refresh
-    tokens + client secrets (Antigravity Cloud Code), Google API-key literals (AIza…), OAuth
-    body k/v forms (access_token/refresh_token=…), the Antigravity CSRF token (--csrf_token=…
-    in process cmdlines), and the Gemini/Google-One batchexecute session tokens (at=SNlM0e /
-    sid=FdrFJe). Also covers Google browser session cookies (SID/HSID/APISID/SAPISID/OSID and
-    their __Secure- variants) and generic JWTs (eyJ.eyJ.sig, e.g. the Antigravity id_token).
+    tokens + client secrets (Antigravity Cloud Code), Google API-key literals (AIza…), GitHub
+    tokens (ghu_/gho_/ghp_/ghs_/ghr_/github_pat_), OAuth body k/v and JSON forms
+    (access_token/refresh_token), the Antigravity CSRF token (--csrf_token=… in process
+    cmdlines), and the Gemini/Google-One batchexecute session tokens (at=SNlM0e / sid=FdrFJe).
+    Also covers Google browser session cookies (SID/HSID/APISID/SAPISID/OSID and their
+    __Secure- variants) and generic JWTs (eyJ.eyJ.sig, e.g. the Antigravity id_token).
     urllib's exception strings don't currently echo request URLs/bodies, so these are
     defense-in-depth against a future code path that does interpolate a token into a
     surfaced message."""
     if not isinstance(text, str):
         return text
     text = re.sub(r"(?i)\bBearer\s+[a-zA-Z0-9_\-\.~+/=]+", "Bearer [REDACTED]", text)
+    text = re.sub(r"(?i)(authorization\s*[:=]\s*token\s+)[a-zA-Z0-9_\-\.~+/=]+", r"\1[REDACTED]", text)
+    text = re.sub(r"\b(gh[oup]_|github_pat_)[A-Za-z0-9_]+", r"\1[REDACTED]", text)
     text = re.sub(r"(?<![a-zA-Z0-9_\-])sk-[a-zA-Z0-9_\-]{8,}", "sk-[REDACTED]", text)
-    text = re.sub(r"ya29\.[a-zA-Z0-9_\-]+", "ya29.[REDACTED]", text)
+    text = re.sub(r"ya29\.[a-zA-Z0-9_\-]+(?:\.[a-zA-Z0-9_\-]+)*", "ya29.[REDACTED]", text)
     text = re.sub(r"GOCSPX-[a-zA-Z0-9_\-]+", "GOCSPX-[REDACTED]", text)
     text = re.sub(r"1//[a-zA-Z0-9_\-]{20,}", "1//[REDACTED]", text)
     text = re.sub(r"AIza[0-9A-Za-z_\-]{35}", "AIza[REDACTED]", text)
+    text = re.sub(r"\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]+", r"\1[REDACTED]", text)
     text = re.sub(r"sessionKey=[^&\s\"']+", "sessionKey=[REDACTED]", text)
     text = re.sub(r"csrf_token[\"']?\s*[=:]\s*[\"']?[^&\s\"']+", "csrf_token=[REDACTED]", text)
-    text = re.sub(r"\b(access_token|refresh_token)=[^&\s\"']+", r"\1=[REDACTED]", text)
+    text = re.sub(r"\b(access_token|refresh_token)([\"']?\s*[=:]\s*[\"']?)[^&\s\"',}\]]+",
+                  r"\1\2[REDACTED]", text)
     text = re.sub(r"\b(at|f\.sid|sid)=[^&\s\"']+", r"\1=[REDACTED]", text)
     # Google browser session cookies (SID/HSID/APISID/SAPISID/OSID + __Secure- variants).
     # '_' is a word char, so __Secure- has no leading \b; anchor on start-or-non-word instead.

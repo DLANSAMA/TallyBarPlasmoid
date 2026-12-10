@@ -2342,6 +2342,8 @@ def test_claude_parser_prefilter_skips_json_loads_on_non_assistant_lines(tmp_pat
         json.dumps({"type": "system", "timestamp": ts, "content": "init"}),
         json.dumps({"type": "summary", "timestamp": ts, "summary": "done"}),
         json.dumps({"type": "assistant", "timestamp": ts, "message": {"id": "msg_no_usage", "content": []}}),
+        '{"type": "user", "timestamp": "' + ts + '", "text": "\\u001b[32mok\\u001b[0m"}',
+        '{"type": "user", "timestamp": "' + ts + '", "text": "em\\u2014dash"}',
     ]
     valid_assistant = json.dumps({
         "type": "assistant",
@@ -2356,7 +2358,6 @@ def test_claude_parser_prefilter_skips_json_loads_on_non_assistant_lines(tmp_pat
     # False positives: fall through to json.loads and are discarded by record.get("type") != "assistant".
     false_positives = [
         json.dumps({"type": "user", "timestamp": ts, "role": "assistant", "usage": {"input_tokens": 1}}),
-        '{"type": "user", "timestamp": "' + ts + '", "text": "\\u001b[32mok\\u001b[0m"}',
     ]
     f = tmp_path / "session.jsonl"
     f.write_text("\n".join(skipped_lines + [valid_assistant] + false_positives) + "\n", encoding="utf-8")
@@ -2679,5 +2680,88 @@ def test_claude_summary_explicit_total_edge_cases(tmp_path):
         )
     expected = ref_acc.build("local-claude-logs")
     assert actual == expected
+
+
+def test_slim_usage_if_nonzero_matches_total_and_slim():
+    import accounting.pricing as pricing
+
+    cases = [
+        None,
+        "bad",
+        {},
+        {"input_tokens": 0, "output_tokens": -3},
+        {"input_tokens": 100, "output_tokens": 25, "service_tier": "standard"},
+        {
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 500,
+            "cache_creation": {
+                "ephemeral_1h_input_tokens": 300,
+                "ephemeral_5m_input_tokens": 200,
+                "ignored": 99,
+            },
+            "speed": "fast",
+        },
+        {"input_tokens": 10, "speed": "standard"},
+        {"total_tokens": 42},
+        # Nested-only cache_creation must return None (matches usage_token_total == 0).
+        {"cache_creation": {"ephemeral_5m_input_tokens": 1000}},
+        {"input_tokens": 0, "cache_creation": {"ephemeral_1h_input_tokens": 400}},
+        # Fractional floats below 1 truncate to 0 in usage_token_total, so must return None.
+        {"input_tokens": 0.5},
+        {"input_tokens": 0.99, "output_tokens": 0.1},
+        # Mixed fractional + >= 1 scalar keeps all positive scalar fields like slim_usage.
+        {"input_tokens": 0.5, "output_tokens": 2},
+    ]
+    for usage in cases:
+        expected = pricing.slim_usage(usage) if pricing.usage_token_total(usage) > 0 else None
+        assert pricing.slim_usage_if_nonzero(usage) == expected, f"mismatch for {usage!r}"
+
+
+def test_claude_parser_handles_utf8_bom(tmp_path):
+    ts = _NOW.isoformat()
+    line = json.dumps({
+        "type": "assistant",
+        "timestamp": ts,
+        "requestId": "req_bom",
+        "message": {
+            "id": "msg_bom",
+            "model": "claude-sonnet-4-5-20250929",
+            "usage": {"input_tokens": 50, "output_tokens": 12},
+        },
+    })
+    f = tmp_path / "bom.jsonl"
+    f.write_bytes(b"\xef\xbb\xbf" + line.encode("utf-8") + b"\n")
+    records = _lp._parse_claude_file(f)
+    assert records is not None
+    assert len(records) == 1
+    assert records[0]["r"] == "msg_bom"
+    assert records[0]["u"] == {"input_tokens": 50, "output_tokens": 12}
+
+
+def test_epoch_seconds_parity_with_parse_timestamp():
+    samples = [
+        None,
+        "",
+        12345,
+        "not-a-timestamp",
+        "2026-04-01T12:34:56Z",
+        "2026-04-01T12:34:56.789123Z",
+        "2026-04-01T12:34:56+05:30",
+        "2026-04-01T12:34:56-07:00",
+        "2026-04-01T12:34:56",
+        "1970-01-01T00:00:00Z",
+        "1969-12-31T23:59:59.500000Z",
+        "1969-12-31T23:59:59Z",
+    ]
+    for value in samples:
+        parsed = accounting.parse_timestamp(value)
+        if parsed is None:
+            expected = None
+        else:
+            delta = parsed - _lp._EPOCH
+            expected = delta.days * 86400 + delta.seconds
+        assert _lp._epoch_seconds(value) == expected, f"mismatch for {value!r}"
+    # Explicitly confirm pre-1970 sub-second timestamps round down to -1, not 0.
+    assert _lp._epoch_seconds("1969-12-31T23:59:59.500000Z") == -1
 
 

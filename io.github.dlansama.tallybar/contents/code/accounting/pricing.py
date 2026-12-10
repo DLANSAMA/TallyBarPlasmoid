@@ -523,6 +523,38 @@ def slim_usage(usage: Any) -> Any:
     return out
 
 
+def slim_usage_if_nonzero(usage: Any) -> dict[str, Any] | None:
+    """Single-pass ``slim_usage`` that returns ``None`` when no scalar token field is >= 1.
+
+    Equivalent to checking ``usage_token_total(usage) <= 0`` before calling ``slim_usage``,
+    without traversing ``usage.items()`` twice. Nested ``cache_creation`` fields alone and
+    fractional floats below ``1`` do not count as nonzero tokens.
+    """
+    if not isinstance(usage, dict):
+        return None
+    out: dict[str, Any] = {}
+    has_tokens = False
+    scalar_fields = _USAGE_SCALAR_FIELDS
+    for k, v in usage.items():
+        if k in scalar_fields and isinstance(v, (int, float)) and v > 0:
+            out[k] = v
+            if v >= 1:
+                has_tokens = True
+    if not has_tokens:
+        return None
+    detail = usage.get("cache_creation")
+    if isinstance(detail, dict):
+        kept = {
+            k: v for k, v in detail.items()
+            if k in _USAGE_CACHE_CREATION_FIELDS and isinstance(v, (int, float)) and v > 0
+        }
+        if kept:
+            out["cache_creation"] = kept
+    if usage.get("speed") == "fast":
+        out["speed"] = "fast"
+    return out
+
+
 def _explicit_total(usage: Any) -> int | None:
     if not isinstance(usage, dict):
         return None
