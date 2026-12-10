@@ -3,7 +3,6 @@ the atomic 0600 OAuth-credential write (mkstemp), and the Gemini in-fetch
 timeout classification."""
 
 import json
-import socket
 import stat
 import sys
 import urllib.error
@@ -47,8 +46,6 @@ def test_save_antigravity_credentials_merges_token(tmp_path):
 
 def test_gemini_is_timeout_exc():
     assert gmod._is_timeout_exc(TimeoutError()) is True
-    assert gmod._is_timeout_exc(socket.timeout()) is True
-    assert gmod._is_timeout_exc(urllib.error.URLError(socket.timeout())) is True
     assert gmod._is_timeout_exc(urllib.error.URLError(TimeoutError())) is True
     # Non-timeouts must NOT be classified as timeouts.
     assert gmod._is_timeout_exc(ValueError("boom")) is False

@@ -27,11 +27,10 @@ from parsers import (
 def _is_timeout_exc(exc: Exception) -> bool:
     """True for a socket/connect timeout (incl. one wrapped in urllib.error.URLError),
     so an in-fetch timeout is labelled status='timeout' rather than 'api-error'."""
-    import socket
     import urllib.error
-    if isinstance(exc, (socket.timeout, TimeoutError)):
+    if isinstance(exc, TimeoutError):
         return True
-    return isinstance(exc, urllib.error.URLError) and isinstance(getattr(exc, "reason", None), (socket.timeout, TimeoutError))
+    return isinstance(exc, urllib.error.URLError) and isinstance(getattr(exc, "reason", None), TimeoutError)
 
 
 GEMINI_DOMAINS = ("gemini.google.com", "google.com", "accounts.google.com")
