@@ -346,11 +346,11 @@ PlasmoidItem {
                     ? i18n("%1% left", UIHelpers.displayQuotaPercent(pct, true))
                     : UIHelpers.displayPercent(pct) + "%";
                 let line = (p.label || key) + " " + metric;
-                const reset = UIHelpers.resetText(primary, Date.now()).trim();
+                const reset = root.formatResetText(primary).trim();
                 if (reset.length > 0)
-                    line += " · " + reset;
+                    line = i18n("%1 · %2", line, reset);
                 if (p.stale === true)
-                    line += i18n(" (cached)");
+                    line = i18n("%1 (cached)", line);
                 lines.push(line);
             }
             return lines.join("\n");

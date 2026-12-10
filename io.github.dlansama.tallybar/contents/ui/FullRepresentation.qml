@@ -1073,8 +1073,7 @@ Item {
     }
 
     function costWindowValue(cost, costKey, tokensKey, fallbackLine, fallbackLabel) {
-        // The baked line decides whether the window shows; the numbers only format it.
-        // → tests/test_frontend_display_state.py::test_cost_section_height_collapses_without_week_line
+        // An empty baked line hides the window. → tests/test_frontend_display_state.py::test_cost_section_height_collapses_without_week_line
         if (!cost || String(fallbackLine || "").length === 0)
             return "";
         if (cost[costKey] !== undefined || cost[tokensKey] !== undefined) {
