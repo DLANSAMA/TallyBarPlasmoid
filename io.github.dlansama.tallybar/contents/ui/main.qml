@@ -967,6 +967,12 @@ PlasmoidItem {
                 "body": i18n("%1 usage has passed %2% (%3%).", label, threshold, pct)
             };
         }
+        if (kind === "quota-reset") {
+            return {
+                "title": i18n("%1: %2 quota reset", plabel, label),
+                "body": i18n("%1 usage reset (%2% used) — ready to resume.", label, pct)
+            };
+        }
         if (kind === "budget-threshold") {
             const mtdText = root.formatNotificationUsd(n.mtd, 2);
             const budgetText = root.formatNotificationUsd(n.budget, 0);
@@ -1033,8 +1039,21 @@ PlasmoidItem {
             root.costHistoryActiveSource = "";
             root.costHistoryLoading = false;
             if (exitCode !== 0) {
-                root.costHistoryError = stderr.length > 0
-                    ? stderr.trim()
+                let errMsg = "";
+                const trimmedOut = stdout.trim();
+                if (trimmedOut.length > 0) {
+                    try {
+                        const parsedErr = JSON.parse(trimmedOut);
+                        if (parsedErr && parsedErr.error !== undefined && parsedErr.error !== null)
+                            errMsg = String(parsedErr.error).trim();
+                    } catch (e) {
+                        // Fall back to stderr or exit-code message below.
+                    }
+                }
+                if (errMsg.length === 0)
+                    errMsg = stderr.trim();
+                root.costHistoryError = errMsg.length > 0
+                    ? errMsg
                     : i18n("History query failed (exit %1)", exitCode);
                 return;
             }

@@ -882,14 +882,14 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
     assert re.search(r"\bLayout\.minimumHeight\s*:\s*settingsPopout\.root\.minPointerTargetSize\b", toggle_comp)
 
     # SettingsPopout toggles: ToggleRow must size its ToggleSwitch to at least 24x24 px,
-    # and notifToggle, pulseToggle, and signInToggle must all use ToggleRow without shrinking below 24 px.
+    # and notifToggle, resetAlertsToggle, pulseToggle, and signInToggle must all use ToggleRow without shrinking below 24 px.
     _, _, toggle_row_body = _inline_component_block(settings, "ToggleRow")
     switch_block = _qml_block(toggle_row_body, r"ToggleSwitch\s*\{")
     assert _layout_int(toggle_row_body, "preferredHeight") >= min_target, f"ToggleRow height < {min_target}"
     assert _layout_int(switch_block, "preferredWidth") >= min_target, f"ToggleRow ToggleSwitch width < {min_target}"
     assert _layout_int(switch_block, "preferredHeight") >= min_target, f"ToggleRow ToggleSwitch height < {min_target}"
 
-    for toggle_id in ("notifToggle", "pulseToggle", "signInToggle"):
+    for toggle_id in ("notifToggle", "resetAlertsToggle", "pulseToggle", "signInToggle"):
         block = _qml_block(settings, rf"ToggleRow\s*\{{\s*id:\s*{re.escape(toggle_id)}\b")
         for height in re.findall(r"\b(?:Layout\.preferredHeight|implicitHeight|height)\s*:\s*(\d+)\b", block):
             assert int(height) >= min_target, f"{toggle_id} shrinks height to {height} (< {min_target})"
@@ -966,18 +966,18 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
         "degradedBannerStripHeight must be >= 32 px to pad the 24 px action pill"
     )
     assert re.search(
-        r"readonly\s+property\s+int\s+degradedBannerHeight\s*:\s*root\.degradedBannerStripHeight\s*\+\s*8\b",
+        r"readonly\s+property\s+int\s+degradedBannerHeight\s*:\s*\(root\.degradedBannerExpanded\s*\?\s*root\.degradedBannerExpandedHeight\s*:\s*root\.degradedBannerStripHeight\)\s*\+\s*8\b",
         full,
-    ), "degradedBannerHeight must be root.degradedBannerStripHeight + 8"
+    ), "degradedBannerHeight must bind root.degradedBannerStripHeight (when collapsed) + 8"
     assert re.search(
         r"readonly\s+property\s+real\s+popupChromeHeight\s*:[^\n]*root\.actionFooterHeight\(\)[^\n]*root\.degradedText\(\)\.length\s*>\s*0\s*\?\s*root\.degradedBannerHeight\s*:\s*0",
         full,
     ), "popupChromeHeight must mirror actionFooterHeight() and degradedBannerHeight"
     degraded_banner = _object_block_for_id(full, "degradedBanner")
     assert re.search(
-        r"Layout\.preferredHeight\s*:\s*visible\s*\?\s*root\.degradedBannerStripHeight\s*:\s*0\b",
+        r"Layout\.preferredHeight\s*:\s*visible\s*\?\s*\(root\.degradedBannerExpanded\s*\?\s*root\.degradedBannerExpandedHeight\s*:\s*root\.degradedBannerStripHeight\)\s*:\s*0\b",
         degraded_banner,
-    ), "degradedBanner Layout.preferredHeight must bind root.degradedBannerStripHeight"
+    ), "degradedBanner Layout.preferredHeight must bind root.degradedBannerStripHeight when collapsed"
     degraded_btn = _object_block_for_id(full, "degradedActionButton")
     assert re.search(r"Layout\.preferredHeight\s*:\s*root\.minPointerTargetSize\b", degraded_btn)
     assert re.search(
@@ -1135,7 +1135,7 @@ def test_compact_representation_uses_activate_area_for_keyboard_and_a11y():
 def test_empty_state_section_uses_activate_area_for_link_and_buttons():
     src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
     assert not re.search(r"\b(?:HoverHandler|TapHandler)\s*\{", src)
-    for area_id in ("emptyStateLinkArea", "unlockMouse", "signInMouse"):
+    for area_id in ("emptyStateLinkArea", "actionMouse", "compactHideTabMouse", "fullHideTabMouse"):
         assert re.search(r"ActivateArea\s*\{\s*id:\s*%s\b" % area_id, src), area_id
     assert "enabled: emptyStateText.isLink" in src
     assert "visible: emptyStateText.isLink" in src
@@ -1144,7 +1144,7 @@ def test_empty_state_section_uses_activate_area_for_link_and_buttons():
     assert "onActivated: root.openExternalUrlSafe(emptyStateText.actionUrl)" in src
     assert "Accessible.role: Accessible.Link" in src
     assert "Accessible.role: Accessible.StaticText" in src
-    assert "onActivated: root.openExternalUrlSafe(root.providerLoginUrl(root.selectedProvider))" in src
+    assert "root.triggerRecoveryAction(actionButton.modelData)" in src
     assert "Qt.openUrlExternally" not in src
 
 
@@ -1283,6 +1283,11 @@ Window {{
         function emptyStateShowsSignIn() {{ return false; }}
         function emptyStateShowsRetry() {{ return false; }}
         function emptyStateShowsHide() {{ return false; }}
+        function emptyStateRecoveryActions() {{ return []; }}
+        function emptyStateShowsHideTab() {{ return false; }}
+        function emptyStateActionLabel() {{ return ""; }}
+        function emptyStateActionAccessibleName() {{ return ""; }}
+        function triggerRecoveryAction() {{}}
         function accentTextColor() {{ return "#4285f4"; }}
         function tabLabel(key) {{ return key; }}
         property bool loading: false
@@ -1326,6 +1331,36 @@ Window {{
     assert "linkFocus ring=true underline=true role=true" in err, err
     assert err.count("openExternalUrlSafe https://example.com/signin") == 2, err
     assert "noLink tab=false visible=false staticRole=true" in err, err
+
+
+def test_quota_reset_alerts_toggle_and_notification_formatter():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert re.search(
+        r'function resetAlertsEnabledValue\(\)\s*\{\s*return root\.configValue\("resetAlertsEnabled",\s*true\)\s*!==\s*false;',
+        full,
+        re.S,
+    )
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    toggle_comp = _inline_component_block(settings, "ToggleSwitch")[2]
+    assert "property bool controlEnabled: true" in toggle_comp
+    assert "enabled: toggle.controlEnabled" in toggle_comp
+
+    toggle_row_comp = _inline_component_block(settings, "ToggleRow")[2]
+    assert "property bool controlEnabled: true" in toggle_row_comp
+    assert "controlEnabled: toggleRow.controlEnabled" in toggle_row_comp
+
+    toggle = _qml_block(settings, r"ToggleRow\s*\{\s*id:\s*resetAlertsToggle\b")
+    assert "opacity: root.notificationsEnabledValue() ? 1.0 : 0.4" in toggle
+    assert 'label: i18n("Quota reset alerts")' in toggle
+    assert "checked: root.resetAlertsEnabledValue()" in toggle
+    assert "controlEnabled: root.notificationsEnabledValue()" in toggle
+    assert '"resetAlertsEnabled": !resetAlertsToggle.checked' in toggle
+
+    main = (UI / "main.qml").read_text(encoding="utf-8")
+    assert 'if (kind === "quota-reset")' in main
+    assert 'i18n("%1: %2 quota reset", plabel, label)' in main
+    assert 'i18n("%1 usage reset (%2% used) — ready to resume.", label, pct)' in main
 
 
 def test_popout_keyboard_modality_propagation_and_pointer_open_ring_suppression():
@@ -1423,7 +1458,8 @@ def test_safe_opener_restoration_and_view_switch_focus_handoff():
 
     empty = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", empty)
-    assert re.search(r"ActivateArea\s*\{\s*id:\s*hideMouse\b", empty)
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*compactHideTabMouse\b", empty)
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*fullHideTabMouse\b", empty)
     assert "Qt.callLater(root.focusAfterProviderSwitch)" in empty
 
 
@@ -1435,12 +1471,11 @@ def test_busy_triggers_use_activate_area_without_dropping_focus():
     assert "enabled: !root.loading" not in refresh_block
 
     empty = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
-    for mouse_id in ("unlockMouse", "retryMouse"):
-        block = _object_block_for_id(empty, mouse_id)
-        assert "busy: root.loading" in block
-        assert 'i18n("Refreshing…")' in block
-        assert "enabled: !root.loading" not in block
-        assert "activeFocusOnTab: !root.loading" not in block
+    action_block = _object_block_for_id(empty, "actionMouse")
+    assert "busy: actionButton.isBusy" in action_block
+    assert 'i18n("Refreshing…")' in action_block
+    assert "enabled: !actionButton.isBusy" not in action_block
+    assert "activeFocusOnTab: !actionButton.isBusy" not in action_block
 
     footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
     qa_block = _object_block_for_id(footer, "quickActionMouse")
@@ -1450,11 +1485,12 @@ def test_busy_triggers_use_activate_area_without_dropping_focus():
     assert "activeFocusOnTab: !quickAction.isBusy" not in qa_block
 
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    deg_block = _object_block_for_id(full, "degradedActionMouse")
-    assert "busy: root.loading" in deg_block
-    assert 'i18n("Refreshing…")' in deg_block
-    assert "enabled: !root.loading" not in deg_block
-    assert "activeFocusOnTab: !root.loading" not in deg_block
+    for mouse_id in ("degradedActionMouse", "bannerRetryMouse"):
+        deg_block = _object_block_for_id(full, mouse_id)
+        assert "busy: root.loading" in deg_block
+        assert 'i18n("Refreshing…")' in deg_block
+        assert "enabled: !root.loading" not in deg_block
+        assert "activeFocusOnTab: !root.loading" not in deg_block
 
 
 def test_activate_area_soft_busy_and_modality_qml_probe(tmp_path):
