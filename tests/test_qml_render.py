@@ -812,6 +812,19 @@ def test_empty_state_section_uses_activate_area_for_link_and_buttons():
     assert "Qt.openUrlExternally" not in src
 
 
+def test_action_footer_uses_activate_area_for_all_controls():
+    src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", src)
+    assert src.count("ActivateArea {") == 4
+    for area_id in ("allAiMouse", "entryMouse", "quickActionMouse", "actionMouse"):
+        assert re.search(r"ActivateArea\s*\{\s*id:\s*%s\b" % area_id, src), area_id
+    assert src.count("stepWithArrows: false") == 4
+    assert src.count("focusOnPress: false") == 4
+    assert src.count("keyboardOnlyRing: true") == 4
+    assert "allAiTip.dismiss()" in src
+    assert "quickActionTip.dismiss()" in src
+
+
 def _run_qml_probe(tmp_path, name, qml_source):
     qml6 = shutil.which("qml6")
     if qml6 is None or os.environ.get("CI"):
