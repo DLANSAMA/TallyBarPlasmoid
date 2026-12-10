@@ -104,7 +104,90 @@ function pickFont(availableFonts, prefs) {
     return "";
 }
 
+function _srgbChannelToLinear(c8) {
+    const c = c8 / 255.0;
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function _relativeLuminance(r, g, b) {
+    return 0.2126 * _srgbChannelToLinear(r)
+        + 0.7152 * _srgbChannelToLinear(g)
+        + 0.0722 * _srgbChannelToLinear(b);
+}
+
+function _contrastRatio(l1, l2) {
+    const hi = Math.max(l1, l2);
+    const lo = Math.min(l1, l2);
+    return (hi + 0.05) / (lo + 0.05);
+}
+
+function _parseHexRgb(hexColor) {
+    if (typeof hexColor !== "string") return null;
+    const trimmed = hexColor.trim();
+    const m6 = trimmed.match(/^#([0-9a-fA-F]{6})$/);
+    if (m6) {
+        const h = m6[1];
+        return [
+            parseInt(h.substring(0, 2), 16),
+            parseInt(h.substring(2, 4), 16),
+            parseInt(h.substring(4, 6), 16)
+        ];
+    }
+    const m3 = trimmed.match(/^#([0-9a-fA-F]{3})$/);
+    if (m3) {
+        const h = m3[1];
+        return [
+            parseInt(h.charAt(0) + h.charAt(0), 16),
+            parseInt(h.charAt(1) + h.charAt(1), 16),
+            parseInt(h.charAt(2) + h.charAt(2), 16)
+        ];
+    }
+    return null;
+}
+
+function _rgbToHex(r, g, b) {
+    const parts = [r, g, b];
+    let out = "#";
+    for (let i = 0; i < 3; ++i) {
+        const v = Math.max(0, Math.min(255, Math.round(parts[i])));
+        out += (v < 16 ? "0" : "") + v.toString(16);
+    }
+    return out;
+}
+
+// Lift an accent hex color toward #ffffff until it reaches minContrast against Breeze Dark
+// (#232629, the lightest supported dark surface) so normal-size accent text stays WCAG AA
+// legible at 1.0 and 0.82 opacity. → tests/test_enforced_rules.py::test_accent_text_color_meets_wcag_contrast
+function accentTextColor(hexColor, minContrast) {
+    const rgb = _parseHexRgb(hexColor);
+    if (!rgb) return hexColor;
+    const rawTarget = Number(minContrast);
+    const target = (minContrast !== undefined && isFinite(rawTarget) && rawTarget > 0) ? rawTarget : 6.2;
+    const bgLum = _relativeLuminance(0x23, 0x26, 0x29);
+    if (_contrastRatio(_relativeLuminance(rgb[0], rgb[1], rgb[2]), bgLum) >= target)
+        return _rgbToHex(rgb[0], rgb[1], rgb[2]);
+
+    let lo = 0.0;
+    let hi = 1.0;
+    for (let i = 0; i < 24; ++i) {
+        const mid = (lo + hi) / 2.0;
+        const r = Math.round(rgb[0] + (255 - rgb[0]) * mid);
+        const g = Math.round(rgb[1] + (255 - rgb[1]) * mid);
+        const b = Math.round(rgb[2] + (255 - rgb[2]) * mid);
+        if (_contrastRatio(_relativeLuminance(r, g, b), bgLum) >= target)
+            hi = mid;
+        else
+            lo = mid;
+    }
+    return _rgbToHex(
+        Math.round(rgb[0] + (255 - rgb[0]) * hi),
+        Math.round(rgb[1] + (255 - rgb[1]) * hi),
+        Math.round(rgb[2] + (255 - rgb[2]) * hi)
+    );
+}
+
 if (typeof module !== 'undefined') {
     module.exports = { compactCount: compactCount, trimDecimals: trimDecimals,
-                       providerAccent: providerAccent, pickFont: pickFont };
+                       providerAccent: providerAccent, pickFont: pickFont,
+                       accentTextColor: accentTextColor };
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import functools
 import glob
 import json
 import os
@@ -578,6 +579,29 @@ def _is_loopback_https(url: str) -> bool:
     return parts.scheme == "https" and parts.hostname in ("127.0.0.1", "localhost")
 
 
+@functools.lru_cache(maxsize=1)
+def _loopback_ssl_context() -> ssl.SSLContext:
+    """Unverified client context for the language server's self-signed loopback cert; skips the OS CA bundle load."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+@functools.lru_cache(maxsize=1)
+def _verified_ssl_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    context.check_hostname = True
+    context.verify_mode = ssl.CERT_REQUIRED
+    return context
+
+
+def _local_ssl_context(url: str) -> ssl.SSLContext:
+    if _is_loopback_https(url):
+        return _loopback_ssl_context()
+    return _verified_ssl_context()
+
+
 def _open_local_request(request: urllib.request.Request, timeout: float) -> Any:
     """Open a local RPC request with loopback-only TLS relaxation and strict 3xx refusal.
 
@@ -587,17 +611,11 @@ def _open_local_request(request: urllib.request.Request, timeout: float) -> Any:
     targets. Building a dedicated opener with ``_RefuseRedirects`` keeps self-signed loopback
     TLS working while turning any 3xx into an ``HTTPError``.
     """
-    context = ssl.create_default_context()
-    if _is_loopback_https(request.full_url):
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
+    if urllib.parse.urlsplit(request.full_url).scheme == "https":
+        handlers: list[Any] = [_RefuseRedirects(), urllib.request.HTTPSHandler(context=_local_ssl_context(request.full_url))]
     else:
-        context.check_hostname = True
-        context.verify_mode = ssl.CERT_REQUIRED
-    opener = urllib.request.build_opener(
-        _RefuseRedirects(),
-        urllib.request.HTTPSHandler(context=context),
-    )
+        handlers = [_RefuseRedirects()]
+    opener = urllib.request.build_opener(*handlers)
     return opener.open(request, timeout=timeout)
 
 

@@ -16,12 +16,13 @@ PlasmaCore.PopupPlasmaWindow {
     property var root
     property Item anchorItem
 
-    // Free-entry monthly budget. The presets row stays; a "Custom…" chip reveals a
-    // numeric field. budgetIsCustom is true when the saved value isn't one of the presets.
+    // Free-entry monthly budget. The presets row stays; a "Custom…" chip morphs into a
+    // full-width inline editor. budgetIsCustom is true when the saved value isn't a preset.
     readonly property var budgetPresets: [0, 50, 100, 250, 500]
     readonly property bool budgetIsCustom: root.monthlyBudgetValue() > 0
                                            && budgetPresets.indexOf(root.monthlyBudgetValue()) < 0
     property bool budgetEditing: false
+    property string budgetError: ""
 
     visualParent: anchorItem
     popupDirection: Qt.LeftEdge
@@ -46,6 +47,8 @@ PlasmaCore.PopupPlasmaWindow {
             settingsPopout.keyNavigating = false;
             Qt.callLater(settingsPopout.focusFirstControl);
         } else {
+            settingsPopout.budgetEditing = false;
+            settingsPopout.budgetError = "";
             // Hand focus back to the control that opened Settings (the footer button when
             // opened from the keyboard) so the next Tab continues from there.
             const opener = root.settingsOpener;
@@ -53,6 +56,21 @@ PlasmaCore.PopupPlasmaWindow {
             if (opener)
                 opener.forceActiveFocus(Qt.OtherFocusReason);
         }
+    }
+
+    function startBudgetEdit() {
+        settingsPopout.budgetError = "";
+        settingsPopout.budgetEditing = true;
+        budgetField.text = settingsPopout.budgetIsCustom ? String(root.monthlyBudgetValue()) : "";
+        budgetField.forceActiveFocus(Qt.OtherFocusReason);
+        budgetField.selectAll();
+    }
+
+    function cancelBudgetEdit() {
+        settingsPopout.budgetEditing = false;
+        settingsPopout.budgetError = "";
+        if (settingsPopout.visible)
+            customBudgetChip.takeFocus();
     }
 
     function focusFirstControl() {
@@ -72,6 +90,10 @@ PlasmaCore.PopupPlasmaWindow {
     // Scroll the card so the focused control is on screen (the card is height-capped).
     function reveal(item) {
         const view = settingsScroller;
+        // Focus lands on open before the window has sized the card; a 0-high view would
+        // scroll everything past the header.
+        if (view.height <= 0)
+            return;
         const top = item.mapToItem(view.contentItem, 0, 0).y;
         if (top < view.contentY)
             view.contentY = Math.max(0, top - 8);
@@ -101,6 +123,8 @@ PlasmaCore.PopupPlasmaWindow {
         property bool selected: false
         property bool highlightedBorder: chip.selected
         property int chipHeight: 30
+        property int labelPixelSize: 11
+        property bool elideLabel: false
         property color activeColor: settingsPopout.root.accentTintColor(0.22)
         property color activeBorderColor: settingsPopout.root.accentTintColor(0.4)
         property real inactiveTextAlpha: 0.7
@@ -109,8 +133,13 @@ PlasmaCore.PopupPlasmaWindow {
         property int accessibleRole: Accessible.RadioButton
         property string accessibleName: ""
         property bool accessibleChecked: chip.selected
+        property string accessibleDescription: ""
 
         signal activated()
+
+        function takeFocus() {
+            chipArea.forceActiveFocus(Qt.OtherFocusReason);
+        }
 
         height: chip.chipHeight
         radius: 7
@@ -122,11 +151,14 @@ PlasmaCore.PopupPlasmaWindow {
 
         Text {
             anchors.centerIn: parent
+            width: chip.elideLabel ? Math.max(0, parent.width - 4) : implicitWidth
+            horizontalAlignment: Text.AlignHCenter
+            elide: chip.elideLabel ? Text.ElideRight : Text.ElideNone
             color: chip.selected
                    ? settingsPopout.root.primaryTextColor()
                    : settingsPopout.root.primaryTextColor(chip.inactiveTextAlpha)
             font.family: settingsPopout.root.uiFont
-            font.pixelSize: 11
+            font.pixelSize: chip.labelPixelSize
             textFormat: Text.PlainText
             text: chip.label
         }
@@ -141,6 +173,7 @@ PlasmaCore.PopupPlasmaWindow {
             Accessible.role: chip.accessibleRole
             Accessible.name: chip.accessibleName
             Accessible.checked: chip.accessibleChecked
+            Accessible.description: chip.accessibleDescription
         }
     }
 
@@ -152,7 +185,7 @@ PlasmaCore.PopupPlasmaWindow {
 
         signal activated()
 
-        radius: 11
+        radius: 12
         color: toggle.checked ? settingsPopout.root.accentTintColor(0.55) : Qt.rgba(1, 1, 1, 0.12)
 
         Behavior on color {
@@ -160,9 +193,9 @@ PlasmaCore.PopupPlasmaWindow {
         }
 
         Rectangle {
-            width: 18
-            height: 18
-            radius: 9
+            width: 20
+            height: 20
+            radius: 10
             y: 2
             x: toggle.checked ? parent.width - width - 2 : 2
             color: "#f5f6f8"
@@ -174,7 +207,7 @@ PlasmaCore.PopupPlasmaWindow {
 
         ActivateArea {
             anchors.fill: parent
-            ringRadius: 11
+            ringRadius: 12
             cursorShape: Qt.PointingHandCursor
             onActivated: toggle.activated()
             Accessible.role: Accessible.CheckBox
@@ -209,6 +242,10 @@ PlasmaCore.PopupPlasmaWindow {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
 
+            HoverHandler {
+                id: settingsHover
+            }
+
         ColumnLayout {
             id: settingsColumn
 
@@ -227,7 +264,7 @@ PlasmaCore.PopupPlasmaWindow {
             // --- Header: title + saving/error status + close --------------------
             RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 22
+                Layout.preferredHeight: 24
 
                 Text {
                     Layout.fillWidth: true
@@ -247,16 +284,28 @@ PlasmaCore.PopupPlasmaWindow {
                 }
 
                 Text {
+                    id: saveFailedLabel
                     visible: !root.configSaving && root.configError.length > 0
                     color: "#ff665d"
                     font.family: root.uiFont
                     font.pixelSize: 11
                     text: i18n("Save failed")
+
+                    HoverHandler {
+                        id: saveFailedHover
+                    }
+
+                    PlainToolTip {
+                        parent: saveFailedLabel
+                        delay: 300
+                        text: root.configError
+                        visible: saveFailedHover.hovered && root.configError.length > 0
+                    }
                 }
 
                 Text {
-                    Layout.preferredWidth: 22
-                    Layout.preferredHeight: 22
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
                     color: closeSettingsMouse.containsMouse ? root.primaryTextColor() : root.mutedTextColor(0.7)
                     font.family: root.uiFont
                     font.pixelSize: 21
@@ -275,6 +324,22 @@ PlasmaCore.PopupPlasmaWindow {
                         Accessible.name: i18n("Close settings")
                     }
                 }
+            }
+
+            Text {
+                id: configErrorDetail
+                Layout.fillWidth: true
+                visible: !root.configSaving && root.configError.length > 0
+                color: "#ff8a82"
+                font.family: root.uiFont
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: root.configError
+                Accessible.role: Accessible.StaticText
+                Accessible.name: i18n("Save failed: %1", root.configError)
             }
 
             // --- Panel icon shows ----------------------------------------------
@@ -394,7 +459,7 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            // --- Provider visibility -------------------------------------------
+            // --- Provider visibility and order ---------------------------------
             SectionHeader {
                 text: i18n("SHOW PROVIDERS")
             }
@@ -404,7 +469,7 @@ PlasmaCore.PopupPlasmaWindow {
                 spacing: 6
 
                 Repeater {
-                    model: root.allProviderKeys
+                    model: root.orderedProviderKeys()
 
                     delegate: OptionChip {
                         id: provChip
@@ -427,6 +492,53 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
+            // Reorder enabled providers left/right; flat Row so ActivateArea Left/Right
+            // arrow keys step across every move button in the row.
+            Row {
+                Layout.fillWidth: true
+                Layout.topMargin: -5
+                visible: root.providersValue().length >= 2
+                spacing: 2
+
+                Repeater {
+                    model: root.providerReorderButtons()
+
+                    delegate: Rectangle {
+                        required property var modelData
+
+                        readonly property int slotCount: root.allProviderKeys.length * 2
+                        width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
+                        height: 20
+                        radius: 5
+                        opacity: modelData.enabled ? 1.0 : 0.28
+                        color: (modelData.enabled && moveMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.04)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.82)
+                            font.family: root.uiFont
+                            font.pixelSize: 12
+                            textFormat: Text.PlainText
+                            text: modelData.delta < 0 ? "‹" : "›"
+                        }
+
+                        ActivateArea {
+                            id: moveMouse
+                            anchors.fill: parent
+                            ringRadius: 5
+                            hoverEnabled: true
+                            enabled: modelData.enabled
+                            cursorShape: modelData.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: root.moveProvider(modelData.key, modelData.delta)
+                            Accessible.role: Accessible.Button
+                            Accessible.name: modelData.delta < 0
+                                ? i18n("Move %1 left", root.providerShortLabel(modelData.key))
+                                : i18n("Move %1 right", root.providerShortLabel(modelData.key))
+                        }
+                    }
+                }
+            }
+
             // --- Tab the widget opens on ---------------------------------------
             SectionHeader {
                 text: i18n("OPENS ON")
@@ -437,18 +549,23 @@ PlasmaCore.PopupPlasmaWindow {
                 spacing: 6
 
                 Repeater {
-                    model: root.allProviderKeys
+                    model: ["all"].concat(root.orderedProviderKeys())
 
                     delegate: OptionChip {
                         id: openChip
                         required property var modelData
 
+                        // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
-                        label: root.providerShortLabel(modelData)
+                        labelPixelSize: 10
+                        elideLabel: true
+                        label: modelData === "all" ? i18n("All") : root.providerShortLabel(modelData)
                         selected: root.defaultProviderValue() === modelData
                         accessibleRole: Accessible.RadioButton
-                        accessibleName: i18n("Open on %1", root.providerShortLabel(modelData))
+                        accessibleName: modelData === "all"
+                            ? i18n("Open on All")
+                            : i18n("Open on %1", root.providerShortLabel(modelData))
                         // Clicking the chosen one again clears it.
                         onActivated: root.configChangeRequested({
                             "defaultProvider": openChip.selected ? "" : modelData
@@ -547,7 +664,7 @@ PlasmaCore.PopupPlasmaWindow {
                     // Matches the sibling toggle at the "50 x 24" pill above. The knob inside
                     // reads parent.width, which the layout still resolves to 40 at runtime.
                     Layout.preferredWidth: 40
-                    Layout.preferredHeight: 22
+                    Layout.preferredHeight: 24
                     checked: root.notificationsEnabledValue()
                     accessibleName: i18n("Usage notifications")
                     onActivated: root.configChangeRequested({
@@ -600,6 +717,34 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
+            // --- Warning pulse animation on/off --------------------------------
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 24
+                spacing: 10
+
+                Text {
+                    Layout.fillWidth: true
+                    color: root.primaryTextColor(0.92)
+                    elide: Text.ElideRight
+                    font.family: root.uiFont
+                    font.pixelSize: 13
+                    text: i18n("Warning pulse animation")
+                }
+
+                ToggleSwitch {
+                    id: pulseToggle
+
+                    Layout.preferredWidth: 40
+                    Layout.preferredHeight: 22
+                    checked: root.warningPulseEnabledValue()
+                    accessibleName: i18n("Warning pulse animation")
+                    onActivated: root.configChangeRequested({
+                        "warningPulseEnabled": !pulseToggle.checked
+                    })
+                }
+            }
+
             // --- Monthly cost budget -------------------------------------------
             SectionHeader {
                 text: i18n("MONTHLY BUDGET")
@@ -624,67 +769,124 @@ PlasmaCore.PopupPlasmaWindow {
                         accessibleName: modelData.v === 0 ? i18n("No monthly budget") : i18n("Monthly budget %1", modelData.l)
                         onActivated: {
                             settingsPopout.budgetEditing = false;
+                            settingsPopout.budgetError = "";
                             root.configChangeRequested({ "monthlyBudget": modelData.v });
                         }
                     }
                 }
             }
 
-            // Custom… chip + inline numeric field. The chip reads selected when a
-            // non-preset value is saved (and shows it).
-            Row {
+            // Custom… chip that morphs in place into a full-width editor with Apply/Cancel
+            // and inline validation. The chip reads selected (and shows the value) when a
+            // non-preset budget is saved.
+            ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 8
+                spacing: 4
 
                 OptionChip {
                     id: customBudgetChip
 
-                    width: 84
+                    visible: !settingsPopout.budgetEditing
+                    Layout.preferredWidth: 84
+                    Layout.preferredHeight: 30
                     label: settingsPopout.budgetIsCustom ? ("$" + root.monthlyBudgetValue()) : i18n("Custom…")
                     selected: settingsPopout.budgetIsCustom
-                    highlightedBorder: customBudgetChip.selected || settingsPopout.budgetEditing
                     accessibleRole: Accessible.Button
                     accessibleName: i18n("Set a custom monthly budget")
                     accessibleChecked: false
-                    onActivated: {
-                        settingsPopout.budgetEditing = true;
-                        budgetField.text = settingsPopout.budgetIsCustom ? String(root.monthlyBudgetValue()) : "";
-                        budgetField.forceActiveFocus();
+                    onActivated: settingsPopout.startBudgetEdit()
+                }
+
+                RowLayout {
+                    id: budgetEditorRow
+
+                    visible: settingsPopout.budgetEditing
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Keys.onEscapePressed: (event) => {
+                        settingsPopout.cancelBudgetEdit();
+                        event.accepted = true;
+                    }
+
+                    AccessibleTextField {
+                        id: budgetField
+
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 30
+                        prefixText: "$"
+                        prefixColor: root.primaryTextColor(0.6)
+                        textColor: root.primaryTextColor()
+                        fontFamily: root.uiFont
+                        fontPixelSize: 12
+                        placeholderText: i18n("0–1,000,000")
+                        placeholderColor: root.mutedTextColor(0.55)
+                        borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : Qt.rgba(1, 1, 1, 0.14)
+                        accessibleName: i18n("Custom monthly budget")
+                        accessibleDescription: i18n("Enter a monthly budget in US dollars between 0 and 1,000,000")
+                        inputMethodHints: Qt.ImhFormattedNumbersOnly
+
+                        function commit() {
+                            // Parse with the RUNTIME locale's separators, the ones the user types.
+                            const loc = Qt.locale();
+                            const v = UIHelpers.parseLocaleAmount(budgetField.text, loc.decimalPoint, loc.groupSeparator);
+                            if (isNaN(v) || v < 0 || v > 1000000) {
+                                settingsPopout.budgetError = i18n("Enter a number between 0 and 1,000,000");
+                                return;
+                            }
+                            settingsPopout.budgetError = "";
+                            settingsPopout.budgetEditing = false;
+                            root.configChangeRequested({ "monthlyBudget": v });
+                            if (settingsPopout.visible)
+                                customBudgetChip.takeFocus();
+                        }
+
+                        onTextEdited: settingsPopout.budgetError = ""
+                        onAccepted: budgetField.commit()
+                        Keys.onEscapePressed: (event) => {
+                            settingsPopout.cancelBudgetEdit();
+                            event.accepted = true;
+                        }
+                    }
+
+                    OptionChip {
+                        id: budgetApplyButton
+
+                        Layout.preferredWidth: 30
+                        Layout.preferredHeight: 30
+                        label: "✓"
+                        selected: true
+                        accessibleRole: Accessible.Button
+                        accessibleName: i18n("Apply custom monthly budget")
+                        accessibleDescription: i18n("Save the entered monthly budget")
+                        accessibleChecked: false
+                        onActivated: budgetField.commit()
+                    }
+
+                    OptionChip {
+                        id: budgetCancelButton
+
+                        Layout.preferredWidth: 30
+                        Layout.preferredHeight: 30
+                        label: "×"
+                        accessibleRole: Accessible.Button
+                        accessibleName: i18n("Cancel custom monthly budget")
+                        accessibleDescription: i18n("Discard changes and keep the current monthly budget")
+                        accessibleChecked: false
+                        onActivated: settingsPopout.cancelBudgetEdit()
                     }
                 }
 
-                AccessibleTextField {
-                    id: budgetField
-                    // The editor: visible while editing or when a custom value is already set.
-                    width: root.settingsWidth - 28 - 84 - 8
-                    height: 30
-                    visible: settingsPopout.budgetEditing || settingsPopout.budgetIsCustom
-                    prefixText: "$"
-                    prefixColor: root.primaryTextColor(0.6)
-                    textColor: root.primaryTextColor()
-                    fontFamily: root.uiFont
-                    fontPixelSize: 12
-                    accessibleName: i18n("Custom monthly budget")
-                    accessibleDescription: i18n("Enter a custom monthly budget amount in dollars")
-                    inputMethodHints: Qt.ImhFormattedNumbersOnly
-                    validator: DoubleValidator { bottom: 0; top: 1000000; decimals: 2; notation: DoubleValidator.StandardNotation }
-                    text: settingsPopout.budgetIsCustom ? String(root.monthlyBudgetValue()) : ""
-
-                    function commit() {
-                        // Parse with the RUNTIME locale's separators — the same locale the
-                        // DoubleValidator accepted the text under.
-                        const loc = Qt.locale();
-                        const v = UIHelpers.parseLocaleAmount(budgetField.text, loc.decimalPoint, loc.groupSeparator);
-                        if (!isNaN(v) && v >= 0 && v <= 1000000)
-                            root.configChangeRequested({ "monthlyBudget": v });
-                        settingsPopout.budgetEditing = false;
-                    }
-
-                    onAccepted: budgetField.commit()
-                    onActiveFocusChanged: {
-                        if (!activeFocus && settingsPopout.budgetEditing)
-                            budgetField.commit();
-                    }
+                Text {
+                    id: budgetErrorText
+                    visible: settingsPopout.budgetEditing && settingsPopout.budgetError.length > 0
+                    Layout.fillWidth: true
+                    color: "#ff665d"
+                    font.family: root.uiFont
+                    font.pixelSize: 10
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: settingsPopout.budgetError
                 }
             }
 
@@ -714,7 +916,7 @@ PlasmaCore.PopupPlasmaWindow {
                     id: signInToggle
 
                     Layout.preferredWidth: 40
-                    Layout.preferredHeight: 22
+                    Layout.preferredHeight: 24
                     checked: root.claudeSignInFallbackValue()
                     accessibleName: i18n("Claude Code sign-in fallback")
                     onActivated: root.configChangeRequested({
@@ -732,6 +934,35 @@ PlasmaCore.PopupPlasmaWindow {
                 text: i18n("When the browser route has no Claude reading, ask Anthropic's usage endpoint with the access token Claude Code keeps on this computer. Anthropic's terms limit plan sign-in to its own apps, so this is off unless you turn it on.")
             }
         }
+        }
+
+        Rectangle {
+            // A sibling of the Flickable, not a child: children land in its contentItem and
+            // would scroll away with the content.
+            anchors.right: settingsScroller.right
+            anchors.rightMargin: 1
+            y: settingsScroller.y + Math.max(0, Math.min(settingsScroller.height - height, settingsScroller.visibleArea.yPosition * settingsScroller.height))
+            width: 3
+            height: Math.max(28, settingsScroller.visibleArea.heightRatio * settingsScroller.height)
+            radius: width / 2
+            visible: settingsScroller.interactive
+            color: Qt.rgba(1, 1, 1, (settingsScroller.moving || settingsHover.hovered) ? 0.32 : 0.24)
+            // macOS overlay scrollbar: hidden at rest, fades in on scroll or hover.
+            opacity: (settingsScroller.moving || settingsHover.hovered) ? 0.85 : 0
+
+            Behavior on opacity {
+                NumberAnimation {
+                    duration: settingsScroller.moving ? 120 : 450
+                    easing.type: Easing.OutCubic
+                }
+            }
+
+            Behavior on color {
+                ColorAnimation {
+                    duration: 160
+                    easing.type: Easing.OutCubic
+                }
+            }
         }
     }
 }

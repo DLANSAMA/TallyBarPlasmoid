@@ -22,7 +22,6 @@ import binascii
 import json
 import math
 import re
-import socket
 import time
 import urllib.error
 from http.cookiejar import CookieJar
@@ -349,9 +348,9 @@ def grok_bot_prepaid_text(billing: Any) -> str:
 
 
 def _is_timeout(exc: BaseException) -> bool:
-    if isinstance(exc, (TimeoutError, socket.timeout)):
+    if isinstance(exc, TimeoutError):
         return True
-    return isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, (TimeoutError, socket.timeout))
+    return isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError)
 
 
 def _connect_error_code(body: str) -> str:

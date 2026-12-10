@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
 import "lib/format.js" as Fmt
 import "lib/ui_helpers.js" as UIHelpers
 import "components"
@@ -16,6 +17,7 @@ Item {
     })
     property string selectedProvider: "claude"
     property bool loading: false
+    property string refreshingProvider: ""
     property string lastError: ""
     // True once a live fetch has painted (mirrors main.qml's liveLoaded). When false the
     // body is showing the cold-start cache, so the subtitle prefixes "Cached · ".
@@ -24,23 +26,35 @@ Item {
     property string configError: ""
     property string notifyError: ""
 
-    // The only config-save error surface ("Save failed" + tooltip) lives inside the
-    // settingsPopout, which auto-closes on focus-out. A --set-config write completes
-    // asynchronously, so it can fail AFTER the popout has closed (flock contention,
-    // disk-full, the ~25s config watchdog) — leaving the failure invisible and the stale
-    // value silently persisted. Re-open the popout whenever a fresh error appears so the
-    // user always sees it. A successful save clears configError to "" (no re-open).
+    // Clear optimistic interval selection whenever a save finishes (success, failure, or
+    // configWatchdog timeout) so a failed write never wedges pendingRefreshInterval.
+    onConfigSavingChanged: {
+        if (!root.configSaving)
+            root.pendingRefreshInterval = 0;
+    }
+
+    // Re-open the settings popout when a fresh save error arrives ONLY while the main
+    // popup is actually expanded and visible — never pop a stray window over other desktop
+    // windows after the user closed the popup. If the popup was closed, degradedText()
+    // surfaces a one-line save error notice when it next opens, and Settings keeps showing
+    // root.configError until the next save succeeds.
     onConfigErrorChanged: {
-        if (root.configError.length > 0)
-            root.settingsDrawerOpen = true;
+        if (root.configError.length > 0) {
+            root.pendingRefreshInterval = 0;
+            if (root.hostExpanded && root.visible)
+                root.settingsDrawerOpen = true;
+        }
     }
     property var tabs: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
     property var screenGeometry: null
     property bool hostExpanded: true
     property bool costDrawerOpen: false
     property bool settingsDrawerOpen: false
+    property bool allAiExpanded: false
     // The item that had keyboard focus when Settings opened; SettingsPopout refocuses it on close.
     property Item settingsOpener: null
+    // The item that had keyboard focus when CostPopout opened; CostPopout refocuses it on close.
+    property Item costOpener: null
     // Set by the host (the panel's right-click "Settings" action) to ask for the Settings view;
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
@@ -64,10 +78,15 @@ Item {
     // spacing (5). Change a row's height in ONE place and both the row and the mirror follow.
     readonly property int costFooterSpacing: 5
     readonly property int costBurnRowHeight: 18
+    readonly property int costBudgetPaceRowHeight: 18
     readonly property int costModelRowHeight: 16
     readonly property int costTypeRowHeight: 16
     // Header + tabs + chart + the three Today/7d/30d rows.
     readonly property int costDrawerBaseHeight: 360
+    // Weekday header row above the Month calendar grid, mirrored in drawerHeightFor().
+    readonly property int costMonthHeaderHeight: 18
+    // Day-mode hour-stepper bar below chartArea (mirrored in drawerHeightFor()).
+    readonly property int costHourControlHeight: 28
     // The estimate note under the footer: its height plus the column spacing (10) above it.
     readonly property int costEstimateNoteHeight: 14
     // "BY TYPE": separator (3 top margin + 1 + 5 spacing) plus the header.
@@ -81,12 +100,21 @@ Item {
     // (the documented foot-gun; the metric rows + cost section are already single-sourced
     // via rowMetricHeight()/costSectionHeight()).
     readonly property int extraUsageBodyHeight: 86
+    // Single-sourced height for each compact row in the "All" overview tab, shared by
+    // OverviewProviderRow's Layout.preferredHeight and metricsBodyHeight().
+    readonly property int overviewRowHeight: 62
 
     function drawerHeightFor() {
         const cost = root.costSummary() || ({});
         let h = root.costDrawerBaseHeight + root.costEstimateNoteHeight + 10;
+        if (root.costGraphMode === "month")
+            h += root.costMonthHeaderHeight;
+        if (root.costGraphMode === "day")
+            h += root.costHourControlHeight + 10;
         if (Number(cost.burnRatePerDay || 0) > 0)
             h += root.costBurnRowHeight + root.costFooterSpacing;
+        if (root.monthlyBudgetValue() > 0)
+            h += root.costBudgetPaceRowHeight + root.costFooterSpacing;
         const types = root.costTypeRows(root.costTypePeriod()).length;
         if (types > 0)
             h += root.costTypeSeparatorHeight + root.costTypeHeaderHeight + types * (root.costTypeRowHeight + root.costFooterSpacing);
@@ -100,6 +128,7 @@ Item {
 
     signal providerRequested(string provider)
     signal refreshRequested()
+    signal providerRefreshRequested(string provider)
     signal settingsRequestHandled()
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
@@ -132,7 +161,59 @@ Item {
         root.refreshIntervalRequested(Number(minutes));
     }
 
+    function isAllView() {
+        return root.selectedProvider === "all" && root.overviewProviders().length >= 2;
+    }
+
+    function overviewProviders() {
+        const source = root.tabs || [];
+        return source.length > 0 ? source : root.allProviderKeys;
+    }
+
+    function headerTitleText() {
+        return root.isAllView() ? i18n("All Providers") : root.providerData().label;
+    }
+
+    function overviewPrimaryLimit(providerKey) {
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        return UIHelpers.providerPrimaryLimit(providers[providerKey]);
+    }
+
+    function overviewStatusCue(providerKey) {
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        const p = providers[providerKey] || ({});
+        const s = String(p.status || "");
+        if (root.loading && (s === "" || s === "ok" || s === "loading"))
+            return i18n("Refreshing…");
+        switch (s) {
+        case "missing-cookies":
+        case "unauthorized":
+            return i18n("Sign-in needed");
+        case "wallet-locked":
+        case "wallet-state-unknown":
+            return i18n("KWallet locked");
+        case "missing-dependency":
+            return i18n("PyGObject missing");
+        case "not-running":
+            return i18n("Not running");
+        case "missing-cli":
+            return i18n("Not installed");
+        case "timeout":
+            return i18n("Timed out");
+        default:
+            return String(p.message || "") || i18n("No usage data");
+        }
+    }
+
     function providerData() {
+        if (root.isAllView()) {
+            return {
+                "label": i18n("All Providers"),
+                "limits": [],
+                "status": "ok",
+                "source": "all"
+            };
+        }
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({
         });
         return providers[root.selectedProvider] || {
@@ -168,6 +249,8 @@ Item {
     }
 
     function hasExtraUsage() {
+        if (root.isAllView())
+            return false;
         const provider = root.providerData();
         return provider.formattedExtraUsageDetail !== undefined && String(provider.formattedExtraUsageDetail).length > 0;
     }
@@ -180,6 +263,8 @@ Item {
 
 
     function tabLabel(provider) {
+        if (provider === "all")
+            return i18n("All");
         return UIHelpers.tabLabel(provider);
     }
 
@@ -210,11 +295,22 @@ Item {
     // a silent TypeError. Per-provider accents come from the backend; the pre-telemetry
     // fallback lives in lib/format.js (Fmt.providerAccent), shared with CompactRepresentation.
     function accentColor() {
-        return root.providerData().accentColor || Fmt.providerAccent(root.selectedProvider);
+        return root.tabAccentColor(root.selectedProvider);
+    }
+
+    function accentTextColor() {
+        return Fmt.accentTextColor(root.accentColor());
     }
 
     function tabAccentColor(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        if (providerKey === "all") {
+            const enabled = root.overviewProviders();
+            const best = UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProvidersValue())
+                || (enabled.length > 0 ? enabled[0] : "claude");
+            const bp = providers[best] || {};
+            return bp.accentColor || Fmt.providerAccent(best);
+        }
         const p = providers[providerKey] || {};
         return p.accentColor || Fmt.providerAccent(providerKey);
     }
@@ -236,7 +332,15 @@ Item {
 
     function switcherTabs() {
         const source = root.tabs || [];
-        return source.length === 0 ? [] : source;
+        if (source.length === 0)
+            return [];
+        return source.length >= 2 ? ["all"].concat(source) : source;
+    }
+
+    readonly property int switcherAddButtonWidth: 34
+
+    function switcherShowsAddButton() {
+        return (root.tabs || []).length < root.allProviderKeys.length;
     }
 
     function switcherContentWidth() {
@@ -245,6 +349,8 @@ Item {
         for (let i = 0; i < source.length; ++i) {
             width += root.switcherTabWidth(source[i]);
         }
+        if (root.switcherShowsAddButton())
+            width += root.switcherAddButtonWidth;
         return width;
     }
 
@@ -253,7 +359,7 @@ Item {
     }
 
     function switcherComputedGap(containerWidth) {
-        const count = root.switcherTabs().length;
+        const count = root.switcherTabs().length + (root.switcherShowsAddButton() ? 1 : 0);
         if (count <= 1) return 0;
         const available = Math.max(0, containerWidth - root.switcherOuterPadding() * 2);
         // When all tabs fit, distribute space up to a 24px cap so few-tab layouts stay
@@ -275,7 +381,9 @@ Item {
     }
 
     function mutedTextColor(alpha) {
-        return Qt.rgba(0.86, 0.9, 1, alpha);
+        // 0.55 alpha floor keeps muted text >= 4.5:1 on #232629, #1c1c1e, and #141416.
+        const a = Number(alpha);
+        return Qt.rgba(0.86, 0.9, 1, isFinite(a) ? Math.max(0.55, a) : 0.55);
     }
 
     function separatorColor(alpha) {
@@ -303,6 +411,11 @@ Item {
     // a limit labelled Session, else the first non-extra-usage limit.
     function providerSessionPercent(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        if (providerKey === "all") {
+            const enabled = root.overviewProviders();
+            const best = UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProvidersValue());
+            return best ? UIHelpers.providerWorstPercent(providers[best]) : 0;
+        }
         const provider = providers[providerKey] || ({});
         const limits = provider.limits || [];
         let firstUsage = -1;
@@ -317,6 +430,11 @@ Item {
 
     function providerHasUsageLimit(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        if (providerKey === "all") {
+            const enabled = root.overviewProviders();
+            const best = UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProvidersValue());
+            return best ? UIHelpers.usageLimits(providers[best] && providers[best].limits).length > 0 : false;
+        }
         const provider = providers[providerKey] || ({});
         const limits = provider.limits || [];
         for (let i = 0; i < limits.length; ++i) {
@@ -392,28 +510,47 @@ Item {
         return provider.costSummary || provider.cost || null;
     }
 
-    // Cross-provider "All AI" cost totals — summed from every provider's costSummary, the
-    // data the --once snapshot already carries (only the --cost export surfaced it before).
-    // Guarded like cost_export: a provider with no costSummary is skipped, never a throw.
+    // Whether a provider is in scope for All-AI totals and budget tracking: enabled in
+    // config.providers and not muted in config.mutedProviders.
+    function providerInBudgetScope(key) {
+        return UIHelpers.providerInBudgetScope(key, root.providersValue(), root.mutedProvidersValue());
+    }
+
+    // Cross-provider "All AI" cost totals — summed from in-scope providers' costSummary,
+    // excluding hidden and muted providers, with per-provider breakdown entries sorted by
+    // spend descending. Guarded so a provider with no costSummary is skipped, never a throw.
     // mtd = true month-to-date (sum of inMonth calendar buckets), matching the budget.
     function allAiTotals() {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
-        let m30 = 0, mtd = 0, any = false;
-        for (const key in providers) {
-            const c = providers[key] ? providers[key].costSummary : null;
-            if (!c)
-                continue;
-            any = true;
-            // 30-day total = the sum of each provider's "Last 30 days" line, so the All-AI
-            // figure ADDS UP to what every tab shows. mtd (calendar month-to-date) is kept
-            // only for the monthly-budget comparison, where it is the correct window.
-            m30 += Number(c.cost30d || 0);
-            const buckets = c.monthlyTokenUsage || [];
-            for (let i = 0; i < buckets.length; ++i)
-                if (buckets[i] && buckets[i].inMonth)
-                    mtd += Number(buckets[i].cost || 0);
+        return UIHelpers.allAiTotals(
+            providers,
+            root.providersValue(),
+            root.mutedProvidersValue(),
+            root.monthlyBudgetValue(),
+            root.tabAccentColor
+        );
+    }
+
+    function allAiProjectedMonthCost() {
+        return UIHelpers.allAiProjectedMonthCost(root.allAiTotals().mtd, new Date());
+    }
+
+    function budgetPaceStatus() {
+        return UIHelpers.allAiBudgetStatus(root.allAiProjectedMonthCost(), root.monthlyBudgetValue());
+    }
+
+    function budgetPaceText() {
+        const budget = root.monthlyBudgetValue();
+        if (!(budget > 0))
+            return "";
+        const cost = root.costSummary() || ({});
+        const providerProj = Number(cost.projectedMonthlyCost || 0);
+        const allProj = root.allAiProjectedMonthCost();
+        if (providerProj > 0) {
+            const sharePct = UIHelpers.displayPercent((providerProj / budget) * 100);
+            return i18n("%1% · All AI ~%2 / %3", sharePct, root.compactUsd(allProj), root.compactUsd(budget));
         }
-        return { "has": any, "m30": m30, "mtd": mtd };
+        return i18n("All AI ~%1 / %2", root.compactUsd(allProj), root.compactUsd(budget));
     }
 
     function monthlyBudgetValue() {
@@ -425,7 +562,7 @@ Item {
     function degradedText() {
         const d = root.telemetry && root.telemetry.diagnostics;
         if (!d)
-            return root.refreshFailedText() || root.notifyError;
+            return root.refreshFailedText() || root.configErrorBannerText() || root.notifyError;
         // A whole-refresh fatal, or a post-snapshot (cache/notify) failure, reprints STALE
         // cached data with ok:true — the most severe cases, surfaced first. Truncate to ~80
         // chars so a stack string can't overflow the one-line banner (no raw tracebacks).
@@ -436,6 +573,9 @@ Item {
         const failed = root.refreshFailedText();
         if (failed.length > 0)
             return failed;
+        const cfgErr = root.configErrorBannerText();
+        if (cfgErr.length > 0)
+            return cfgErr;
         // A worker scan still running outranks the plain timeout (both flags are set): the
         // totals are not stale for lack of a scan but waiting on one.
         if (d.cost_scan_running)
@@ -516,6 +656,14 @@ Item {
         if (root.lastError.indexOf("Backend did not respond") >= 0)
             return i18n("Refresh failed — Backend did not respond in time");
         return i18n("Refresh failed — showing last values");
+    }
+
+    // A settings save that failed (including one that completed after the popup closed):
+    // surface a one-line notice in the degraded strip until the next save succeeds.
+    function configErrorBannerText() {
+        if (root.configSaving || root.configError.length === 0)
+            return "";
+        return i18n("Settings save failed: %1", root.configError.slice(0, 80));
     }
 
     // A short, actionable hint for a provider whose local server/CLI isn't running
@@ -639,6 +787,8 @@ Item {
     // no limits and a status that is not ok, but cost or extra-usage data still shows below
     // it, so the message and its action take a short strip above them. "none" otherwise.
     function emptyStateMode() {
+        if (root.isAllView())
+            return "none";
         if (root.providerLimits().length > 0)
             return "none";
         if (!root.hasCostSection() && !root.hasExtraUsage())
@@ -646,37 +796,29 @@ Item {
         return String(root.providerData().status || "") !== "ok" ? "compact" : "none";
     }
 
-    // The compact strip: a message of up to three 12 px lines, plus the action button
-    // (32 px and one 8 px gap) when the status has one.
+    // The compact strip: a message of up to three 12 px lines, plus any action buttons
+    // (32 px and one 8 px gap each).
     readonly property int emptyStateCompactMessageHeight: 50
     readonly property int emptyStateCompactButtonHeight: 40
-    readonly property int emptyStateCompactHintHeight: 32
-    // The first-run hint adds up to two more 12 px lines to the strip, and a blank line plus
-    // up to two 13 px lines to the full body.
-    readonly property int emptyStateFullHintHeight: 52
     function emptyStateCompactHeight() {
-        return root.emptyStateCompactMessageHeight + (root.emptyStateHint().length > 0 ? root.emptyStateCompactHintHeight : 0)
-            + (root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0);
+        return root.emptyStateCompactMessageHeight
+            + (root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0)
+            + (root.emptyStateShowsHide() ? root.emptyStateCompactButtonHeight : 0);
+    }
+
+    // Inline secondary "Hide <Provider>" button for a never-worked tab with a bad status,
+    // only when more than one tab is visible (never hide the last remaining tab).
+    function emptyStateShowsHide() {
+        return root.emptyStateMode() !== "none"
+            && root.providerNeverWorked(root.selectedProvider)
+            && root.statusIsBad(String(root.providerData().status || ""))
+            && root.switcherTabs().length > 1;
     }
 
     // The empty-state message, enriched with a remediation hint per status. Falls
     // back to the provider message / generic "No usage data".
     function emptyStateMessage() {
-        const base = root.emptyStateBaseMessage();
-        const hint = root.emptyStateHint();
-        if (hint.length === 0)
-            return base;
-        return base + (root.emptyStateMode() === "compact" ? "\n" : "\n\n") + hint;
-    }
-
-    // First-run line under the message of a tab that has never worked. It names the Settings
-    // control through the same msgid SettingsPopout renders, so a translation keeps them equal.
-    function emptyStateHint() {
-        if (root.emptyStateMode() === "none" || !root.providerNeverWorked(root.selectedProvider)
-                || !root.statusIsBad(String(root.providerData().status || "")))
-            return "";
-        return i18n("Not using %1? Hide its tab in Settings under %2.", root.tabLabel(root.selectedProvider),
-                    i18n("SHOW PROVIDERS"));
+        return root.emptyStateBaseMessage();
     }
 
     // True while the provider has never returned a live reading on this machine (the backend
@@ -743,23 +885,75 @@ Item {
         return UIHelpers.statusIsBad(status);
     }
 
-    // A provider tab whose live status is bad while it may still show cached limits — the
-    // message is otherwise invisible, so the tab gets a warning glyph + tooltip.
+    function providerIncident(providerKey) {
+        const key = providerKey !== undefined ? providerKey : root.selectedProvider;
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        const p = providers[key];
+        if (!p || !p.incident || typeof p.incident !== "object")
+            return null;
+        const title = String(p.incident.title || "").trim();
+        return title.length > 0 ? p.incident : null;
+    }
+
+    function incidentBannerText() {
+        const inc = root.providerIncident(root.selectedProvider);
+        return inc ? String(inc.title || "").trim() : "";
+    }
+
+    function incidentBannerUrl() {
+        const inc = root.providerIncident(root.selectedProvider);
+        const url = inc ? String(inc.url || "").trim() : "";
+        if (url.indexOf("https://") === 0)
+            return url;
+        return UIHelpers.statusUrl(root.selectedProvider);
+    }
+
+    // A provider tab whose live status is bad or that has an active service incident while
+    // it may still show cached limits — the message is otherwise invisible, so the tab gets
+    // a warning glyph + tooltip.
     function tabStatusBad(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        if (providerKey === "all")
+            return UIHelpers.anyStatusBad(providers, root.overviewProviders(), root.mutedProvidersValue(),
+                                          root.overviewProviders().filter(root.providerNeverWorked));
         const p = providers[providerKey];
         if (!p)
             return false;
-        // A muted provider never shows the amber warning glyph / bad-status badge.
-        if (root.providerMuted(providerKey))
+        // A muted or never-worked provider never shows the amber warning glyph / bad-status badge.
+        if (root.providerMuted(providerKey) || root.providerNeverWorked(providerKey))
             return false;
+        if (root.providerIncident(providerKey) !== null)
+            return true;
         return root.statusIsBad(String(p.status || ""));
     }
 
     function tabStatusMessage(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        if (providerKey === "all") {
+            const enabled = root.overviewProviders();
+            const msgs = [];
+            for (let i = 0; i < enabled.length; ++i) {
+                const k = enabled[i];
+                if (root.tabStatusBad(k)) {
+                    const p = providers[k] || {};
+                    msgs.push((p.label || root.tabLabel(k)) + ": " + (String(p.message || "") || String(p.status || "")));
+                }
+            }
+            return msgs.join("\n");
+        }
         const p = providers[providerKey];
-        return p ? (String(p.message || "") || String(p.status || "")) : "";
+        if (!p)
+            return "";
+        const inc = root.providerIncident(providerKey);
+        const incTitle = inc ? String(inc.title || "").trim() : "";
+        const statusBad = root.statusIsBad(String(p.status || ""));
+        if (incTitle.length > 0 && statusBad) {
+            const msg = String(p.message || "") || String(p.status || "");
+            return msg ? (incTitle + " · " + msg) : incTitle;
+        }
+        if (incTitle.length > 0)
+            return incTitle;
+        return String(p.message || "") || String(p.status || "");
     }
 
     // The cost block's title, marked "as of" when the backend kept previous totals because
@@ -819,6 +1013,8 @@ Item {
     // Only show the cost section when we actually have data — empty
     // "Local estimate unavailable" placeholders look broken.
     function hasCostSection() {
+        if (root.isAllView())
+            return false;
         return root.hasCostSummary();
     }
 
@@ -895,23 +1091,84 @@ Item {
         return root.costHistoryTotal(monthMode ? root.costMonthHistory() : root.costWeekHistory(), monthMode);
     }
 
+    // Optional YYYY-MM-DD override for offscreen render baselines (tools/preview/screenshot.qml);
+    // empty in the live widget so local today advances automatically via nowTick.
+    property string todayOverride: ""
+
+    function todayIsoDate() {
+        const _ = root.nowTick;
+        if (root.todayOverride && root.todayOverride.length > 0)
+            return root.todayOverride;
+        return UIHelpers.localIsoDate(Date.now());
+    }
+
+    function monthGraphName() {
+        const history = root.costMonthHistory();
+        for (let i = 0; i < history.length; ++i) {
+            const cell = history[i];
+            if (cell && cell.inMonth === true) {
+                const m = String(cell.date || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+                if (m) {
+                    const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+                    return date.toLocaleDateString(Qt.locale(), "MMMM");
+                }
+            }
+        }
+        return "";
+    }
+
     function costGraphSubtitle() {
         const total = Fmt.compactCount(root.costGraphTotal());
         if (root.costGraphMode === "day")
             return i18n("%1 today", total);
 
-        return root.costGraphMode === "month" ? i18n("%1 this month", total) : i18n("%1 this week", total);
+        if (root.costGraphMode === "month") {
+            const monthName = root.monthGraphName();
+            return monthName.length > 0
+                ? i18n("%1 · %2 tokens", monthName, total)
+                : i18n("%1 this month", total);
+        }
+        return i18n("%1 this week", total);
     }
 
-    function monthCellOpacity(cell) {
+    function monthCellTemporalState(cell) {
+        return UIHelpers.monthCellTemporalState(cell, root.todayIsoDate());
+    }
+
+    function monthCellIsToday(cell) {
+        return root.monthCellTemporalState(cell) === "today";
+    }
+
+    function monthCellDayText(cell) {
+        if (!cell || cell.inMonth !== true)
+            return "";
+        return UIHelpers.isoDayNumber(cell.date);
+    }
+
+    function monthCellTextColor(cell) {
+        const state = root.monthCellTemporalState(cell);
+        if (state === "out")
+            return "transparent";
+        if (state === "today")
+            return root.primaryTextColor(0.96);
+        const tokens = Number(cell.tokens || 0);
+        if (tokens > 0)
+            return root.primaryTextColor(0.95);
+        if (state === "future")
+            return root.mutedTextColor(0.55);
+        return root.mutedTextColor(0.72);
+    }
+
+    function monthCellOpacity(cell, maxTokens) {
         if (!cell || cell.inMonth !== true)
             return 0;
 
         const tokens = Number(cell.tokens || 0);
         if (tokens <= 0)
-            return 1;
+            return root.monthCellTemporalState(cell) === "future" ? 0.7 : 1;
 
-        const ratio = Math.max(0, Math.min(1, tokens / root.maxMonthTokens()));
+        const peak = (maxTokens !== undefined && maxTokens > 0) ? maxTokens : root.maxMonthTokens();
+        const ratio = Math.max(0, Math.min(1, tokens / peak));
         return root.usageOpacityFromRatio(ratio, 0.28, 0.92);
     }
 
@@ -920,8 +1177,11 @@ Item {
             return "transparent";
 
         const tokens = Number(cell.tokens || 0);
-        if (tokens <= 0)
-            return root.neutralUsageColor(0.16);
+        if (tokens <= 0) {
+            return root.monthCellTemporalState(cell) === "future"
+                ? root.neutralUsageColor(0.06)
+                : root.neutralUsageColor(0.16);
+        }
 
         return root.accentColor();
     }
@@ -953,8 +1213,12 @@ Item {
             return "";
         const dateLabel = root.longMonthDate(cell.date);
         const tokens = Number(cell.tokens || 0);
-        if (tokens <= 0)
-            return dateLabel + "\n" + i18n("No usage");
+        if (tokens <= 0) {
+            const emptyLabel = root.monthCellTemporalState(cell) === "future"
+                ? i18n("Upcoming")
+                : i18n("No usage");
+            return dateLabel + "\n" + emptyLabel;
+        }
         const costValue = Number(cell.cost || 0);
         const costText = costValue > 0 ? " · " + root.formatTooltipUsd(costValue) : "";
         return dateLabel + "\n" + i18n("%1 tok", Fmt.compactCount(tokens)) + costText;
@@ -1031,8 +1295,11 @@ Item {
         }
         root.settingsDrawerOpen = false;  // the two flyouts are mutually exclusive
         // Always (re)open on the Week tab — Day/Month are opt-in each time.
-        if (!root.costDrawerOpen)
+        if (!root.costDrawerOpen) {
+            const win = root.Window.window;
+            root.costOpener = win ? win.activeFocusItem : null;
             root.costGraphMode = "week";
+        }
         root.costDrawerOpen = !root.costDrawerOpen;
     }
 
@@ -1080,6 +1347,9 @@ Item {
     function notificationsEnabledValue() {
         return root.configValue("notificationsEnabled", true) !== false;
     }
+    function warningPulseEnabledValue() {
+        return root.configValue("warningPulseEnabled", true) !== false;
+    }
     function claudeSignInFallbackValue() {
         return root.configValue("claudeSignInFallback", false) === true;
     }
@@ -1111,6 +1381,31 @@ Item {
         const p = root.configValue("providers", root.allProviderKeys);
         return Array.isArray(p) && p.length > 0 ? p : root.allProviderKeys;
     }
+    function orderedProviderKeys() {
+        const enabled = root.providersValue();
+        const out = [];
+        for (let i = 0; i < enabled.length; ++i) {
+            const k = enabled[i];
+            if (root.allProviderKeys.indexOf(k) >= 0 && out.indexOf(k) < 0)
+                out.push(k);
+        }
+        for (let i = 0; i < root.allProviderKeys.length; ++i) {
+            const k = root.allProviderKeys[i];
+            if (out.indexOf(k) < 0)
+                out.push(k);
+        }
+        return out;
+    }
+    function providerReorderButtons() {
+        const enabled = root.providersValue();
+        const out = [];
+        for (let i = 0; i < enabled.length; ++i) {
+            const k = enabled[i];
+            out.push({ "key": k, "delta": -1, "enabled": i > 0 });
+            out.push({ "key": k, "delta": 1, "enabled": i < enabled.length - 1 });
+        }
+        return out;
+    }
     function providerEnabled(key) {
         return root.providersValue().indexOf(key) >= 0;
     }
@@ -1124,9 +1419,21 @@ Item {
         } else {
             p.push(key);
         }
-        const ordered = root.allProviderKeys.filter((k) => p.indexOf(k) >= 0);
         root.configChangeRequested({
-            "providers": ordered
+            "providers": p
+        });
+    }
+    function moveProvider(key, delta) {
+        let p = root.providersValue().slice();
+        const i = p.indexOf(key);
+        const target = i + delta;
+        if (i < 0 || target < 0 || target >= p.length)
+            return ;
+        const tmp = p[target];
+        p[target] = p[i];
+        p[i] = tmp;
+        root.configChangeRequested({
+            "providers": p
         });
     }
     // Per-provider mute. A muted provider raises no notifications and is dropped
@@ -1170,17 +1477,7 @@ Item {
     function quickActionRows() {
         // The strip is a fixed-height (44px) centered Row, so dropping an entry doesn't touch
         // actionFooterHeight()'s mirror.
-        return [{
-            "label": i18n("Usage Dashboard"),
-            "shortLabel": i18n("Usage"),
-            "icon": root.actionIcon("usage-dashboard"),
-            "url": root.dashboardUrl()
-        }, {
-            "label": i18n("Status Page"),
-            "shortLabel": i18n("Status"),
-            "icon": root.actionIcon("status-page"),
-            "url": root.statusUrl()
-        }, {
+        const common = [{
             "label": i18n("Refresh Now"),
             "shortLabel": i18n("Refresh"),
             "icon": "view-refresh",
@@ -1191,6 +1488,19 @@ Item {
             "icon": "configure",
             "command": "settings"
         }];
+        if (root.isAllView())
+            return common;
+        return [{
+            "label": i18n("Usage Dashboard"),
+            "shortLabel": i18n("Usage"),
+            "icon": root.actionIcon("usage-dashboard"),
+            "url": root.dashboardUrl()
+        }, {
+            "label": i18n("Status Page"),
+            "shortLabel": i18n("Status"),
+            "icon": root.actionIcon("status-page"),
+            "url": root.statusUrl()
+        }].concat(common);
     }
 
     function systemActionRows() {
@@ -1205,10 +1515,31 @@ Item {
         return 30;
     }
 
-    function allAiRowHeight() {
+    // Single-sourced All-AI footer heights shared by ActionFooter.qml and actionFooterHeight():
+    // the header row (27, or 37 with the 4 px budget progress track) plus the expanded
+    // per-provider breakdown.
+    readonly property int allAiRowBaseHeight: 27
+    readonly property int allAiBudgetTrackHeight: 10
+    readonly property int allAiBreakdownRowHeight: 22
+    readonly property int allAiBreakdownPadding: 6
+
+    function allAiHeaderHeight() {
+        return root.allAiRowBaseHeight + (root.monthlyBudgetValue() > 0 ? root.allAiBudgetTrackHeight : 0);
+    }
+
+    function allAiBreakdownHeight() {
+        if (!root.allAiExpanded)
+            return 0;
+        const entries = root.allAiTotals().entries || [];
+        if (entries.length === 0)
+            return 0;
+        return entries.length * root.allAiBreakdownRowHeight + root.allAiBreakdownPadding;
+    }
+
+    function allAiSectionHeight() {
         if (!root.allAiTotals().has)
             return 0;
-        return root.monthlyBudgetValue() > 0 ? 37 : 27;
+        return root.allAiHeaderHeight() + root.allAiBreakdownHeight();
     }
 
     function actionFooterHeight() {
@@ -1217,10 +1548,10 @@ Item {
         for (let i = 0; i < rows.length; ++i) {
             height += root.actionRowHeight(rows[i], i);
         }
-        // All-AI cross-provider total row (27 without a budget, 37 with the 4 px budget
-        // progress bar), shown only when some provider has cost data; then 1px rule +
-        // quick-action strip (44) + 1px rule + system action rows (Quit).
-        const allAi = root.allAiRowHeight();
+        // All-AI cross-provider section (header + optional budget track + optional expanded
+        // per-provider breakdown), shown only when some in-scope provider has cost data;
+        // then 1px rule + quick-action strip (44) + 1px rule + system action rows (Quit).
+        const allAi = root.allAiSectionHeight();
         return allAi + 1 + 44 + 1 + height;
     }
 
@@ -1261,8 +1592,10 @@ Item {
     }
 
     function providerSubtitleText() {
-        const tier = root.providerTierText();
         const updated = root.updatedText();
+        if (root.isAllView())
+            return updated + " · " + i18n("%1 active", root.overviewProviders().length);
+        const tier = root.providerTierText();
         return tier.length > 0 ? updated + " · " + tier : updated;
     }
 
@@ -1288,14 +1621,19 @@ Item {
     // snapshot's timestamp is fresh whenever the OTHER providers refreshed.
     function snapshotAgeSeconds() {
         const _ = root.nowTick;  // register the per-minute tick as a binding dependency
-        return UIHelpers.readingAgeSeconds(root.providerData(), root.telemetry ? root.telemetry.timestamp : "", Date.now());
+        const p = root.isAllView() ? null : root.providerData();
+        return UIHelpers.readingAgeSeconds(p, root.telemetry ? root.telemetry.timestamp : "", Date.now());
+    }
+
+    function isSelectedProviderRefreshing() {
+        return root.loading && (root.refreshingProvider === "" || root.refreshingProvider === root.selectedProvider);
     }
 
     // 0 = fresh, 1 = stale (older than ~2× the refresh interval). Keyed off nowTick so it
     // advances while the popup is open. While loading we treat data as fresh (a refresh is
     // already in flight). Cache paints keep their original timestamp, so age is honest.
     function stalenessLevel() {
-        if (root.loading)
+        if (root.isSelectedProviderRefreshing())
             return 0;
         const secs = root.snapshotAgeSeconds();
         if (secs < 0)
@@ -1313,7 +1651,7 @@ Item {
     }
 
     function updatedText() {
-        if (root.loading)
+        if (root.isSelectedProviderRefreshing())
             return i18n("Refreshing");
 
         if (root.telemetry && root.telemetry.timestamp) {
@@ -1386,12 +1724,16 @@ Item {
     // Layout.preferredHeight AND the metricsBodyHeight() mirror, so the two can never
     // diverge (the documented scrollbar foot-gun).
     readonly property int costSectionBaseHeight: 107
+    readonly property int costWeekLineHeight: 21
     readonly property int costBreakdownLineHeight: 20
     readonly property int costUnpricedLineHeight: 20
     function costSectionHeight() {
         if (!root.hasCostSection())
             return 0;
+        const cost = root.costSummary() || ({});
+        const hasWeek = root.hasCostSummary() && root.weekCostText(cost).length > 0;
         return root.costSectionBaseHeight
+            - (hasWeek ? 0 : root.costWeekLineHeight)
             + (root.costBreakdownText().length > 0 ? root.costBreakdownLineHeight : 0)
             + (root.unpricedModelsText().length > 0 ? root.costUnpricedLineHeight : 0);
     }
@@ -1522,6 +1864,12 @@ Item {
     }
 
     function metricsBodyHeight() {
+        if (root.isAllView()) {
+            const count = root.overviewProviders().length;
+            if (count === 0)
+                return 130;
+            return count * root.overviewRowHeight + (count - 1) * 8;
+        }
         let parts = [];
         const rows = root.usageLimits();
         for (let i = 0; i < rows.length; ++i)
@@ -1537,11 +1885,12 @@ Item {
             parts.unshift(root.emptyStateCompactHeight());
 
         if (parts.length === 0)
-            // Empty state. The action button (Unlock / Sign in / Retry) needs ~44px more
-            // than the bare message — keep this mirror in lockstep with the empty-state
-            // ColumnLayout. (The buttons are mutually exclusive by status, so one 44px add.)
+            // Empty state. The primary action button (Unlock / Sign in / Retry — mutually
+            // exclusive by status) and the secondary "Hide <Provider>" button each add
+            // 44 px (32 px height + 12 px gap) — keep this mirror in lockstep with the
+            // empty-state ColumnLayout.
             return (root.emptyStateShowsAction() ? 174 : 130)
-                + (root.emptyStateHint().length > 0 ? root.emptyStateFullHintHeight : 0);
+                + (root.emptyStateShowsHide() ? 44 : 0);
 
         let total = 0;
         for (let i = 0; i < parts.length; ++i)
@@ -1552,9 +1901,11 @@ Item {
 
     // Chrome around the scrollable body, excluding the footer (actionFooterHeight()).
     readonly property int popupChromeFixedHeight: 6 + 58 + 8 + 50 + 8 + 10 + 8 + 10
+    // Inline service incident strip, when shown: its own strip plus one ColumnLayout gap.
+    readonly property int incidentBannerHeight: 28 + 8
     // The degraded banner, when shown: its own strip plus one ColumnLayout gap above the body.
     readonly property int degradedBannerHeight: 28 + 8
-    readonly property real popupChromeHeight: root.popupChromeFixedHeight + root.actionFooterHeight() + (root.degradedText().length > 0 ? root.degradedBannerHeight : 0)
+    readonly property real popupChromeHeight: root.popupChromeFixedHeight + root.actionFooterHeight() + (root.incidentBannerText().length > 0 ? root.incidentBannerHeight : 0) + (root.degradedText().length > 0 ? root.degradedBannerHeight : 0)
     readonly property real popupScreenCap: Math.max(440, root.availableScreenHeight - 96)
     readonly property real popupFitHeight: Math.max(360, Math.min(root.popupScreenCap, root.popupChromeHeight + root.metricsBodyHeight() + 6))
 
@@ -1597,7 +1948,7 @@ Item {
 
         anchors.left: parent.left
         anchors.verticalCenter: parent.verticalCenter
-        anchors.verticalCenterOffset: 240
+        anchors.verticalCenterOffset: Math.min(240, Math.max(0, parent.height / 2 - 24))
         width: 1
         height: 1
     }
@@ -1639,6 +1990,77 @@ Item {
         ProviderHeader {
             id: heroPanel
             root: host
+        }
+
+        // Inline service incident strip: surfaces an active status-page outage directly
+        // below the provider header without pushing metricsScroller into a scrollbar.
+        // Its height (28) + one ColumnLayout gap (8) is mirrored in popupChromeHeight.
+        Rectangle {
+            id: incidentBanner
+
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible ? 28 : 0
+            visible: root.incidentBannerText().length > 0
+            radius: 6
+            color: incidentMouse.containsMouse ? Qt.rgba(0.92, 0.6, 0.2, 0.24) : Qt.rgba(0.92, 0.6, 0.2, 0.16)
+            border.width: 1
+            border.color: incidentMouse.activeFocus ? root.accentColor() : Qt.rgba(0.96, 0.7, 0.3, 0.36)
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 9
+                anchors.rightMargin: 9
+                spacing: 6
+
+                Kirigami.Icon {
+                    Layout.preferredWidth: 12
+                    Layout.preferredHeight: 12
+                    Layout.alignment: Qt.AlignVCenter
+                    source: "data-warning"
+                    isMask: true
+                    color: "#e0a23c"
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    verticalAlignment: Text.AlignVCenter
+                    horizontalAlignment: Text.AlignLeft
+                    elide: Text.ElideRight
+                    color: Qt.rgba(1, 0.92, 0.78, 0.96)
+                    font.family: root.uiFont
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                    textFormat: Text.PlainText
+                    text: root.incidentBannerText()
+                }
+
+                Text {
+                    Layout.alignment: Qt.AlignVCenter
+                    color: Qt.rgba(1, 0.88, 0.68, 0.8)
+                    font.family: root.uiFont
+                    font.pixelSize: 11
+                    text: "↗"
+                }
+            }
+
+            MouseArea {
+                id: incidentMouse
+
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Link
+                Accessible.name: i18n("Service incident: %1. Open status page.", root.incidentBannerText())
+                onClicked: root.openExternalUrlSafe(root.incidentBannerUrl())
+                Keys.onPressed: (event) => {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                        event.accepted = true;
+                        root.openExternalUrlSafe(root.incidentBannerUrl());
+                    }
+                }
+            }
         }
 
         // Degraded-state banner: first UI consumer of telemetry.diagnostics (cost-scan
@@ -1693,8 +2115,9 @@ Item {
                     Layout.preferredHeight: 20
                     Layout.preferredWidth: degradedActionText.implicitWidth + 16
                     visible: actionKind.length > 0
+                    opacity: root.loading ? 0.5 : 1.0
                     radius: 10
-                    color: degradedActionMouse.containsMouse ? Qt.rgba(0.98, 0.78, 0.36, 0.30) : Qt.rgba(0.98, 0.78, 0.36, 0.20)
+                    color: (!root.loading && degradedActionMouse.containsMouse) ? Qt.rgba(0.98, 0.78, 0.36, 0.30) : Qt.rgba(0.98, 0.78, 0.36, 0.20)
                     border.width: 1
                     border.color: Qt.rgba(0.99, 0.84, 0.48, 0.32)
 
@@ -1721,9 +2144,10 @@ Item {
                             ? i18n("Run a foreground refresh that prompts for the KWallet password")
                             : i18n("Refresh usage data now")
                         anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
+                        enabled: !root.loading
+                        cursorShape: root.loading ? Qt.ArrowCursor : Qt.PointingHandCursor
                         hoverEnabled: true
-                        activeFocusOnTab: true
+                        activeFocusOnTab: !root.loading
                         onClicked: root.triggerDegradedAction()
                         Keys.onPressed: (event) => {
                             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
@@ -1770,6 +2194,14 @@ Item {
                 spacing: 8
 
                 Repeater {
+                    model: root.isAllView() ? root.overviewProviders().length : 0
+
+                    delegate: OverviewProviderRow {
+                        root: host
+                    }
+                }
+
+                Repeater {
                     // Model is the COUNT (a stable int), not the array — so a refresh that
                     // returns the same number of limits does NOT destroy/recreate the
                     // delegates. Each delegate looks its row up reactively below, so on
@@ -1777,7 +2209,7 @@ Item {
                     // to the new one instead of snapping to 0 and growing back up (which is
                     // what array-model delegate churn caused: a brand-new fill evaluates
                     // parent.width as 0 pre-layout, then the Behavior animates 0 -> value).
-                    model: root.usageLimits().length
+                    model: root.isAllView() ? 0 : root.usageLimits().length
 
                     delegate: UsageLimitCard {
                         root: host   // NOT `root: root` — see `host` above

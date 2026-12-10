@@ -102,6 +102,14 @@ _AT_DOTTED_SUFFIX_RE = re.compile(r"\d+\.\d+")
 # Google AI subscription tier (shared by Gemini + Antigravity)
 # ---------------------------------------------------------------------------
 
+def apply_google_tier_to_gemini(providers: dict[str, dict[str, Any]]) -> None:
+    """Gemini and Antigravity share one Google AI subscription; only Antigravity's userTier
+    exposes the exact tier (Ultra/Pro/Free), so a healthy Gemini entry takes it from there."""
+    google_tier = google_ai_subscription_tier(providers)
+    if google_tier and (providers.get("gemini") or {}).get("status") == "ok":
+        providers["gemini"]["tier"] = google_tier
+
+
 def google_ai_subscription_tier(providers: dict[str, dict[str, Any]]) -> str | None:
     """The Google AI subscription tier (e.g. "Google AI Ultra") shared by Gemini
     and Antigravity. Only Antigravity's GetUserStatus exposes the exact name."""
@@ -1587,11 +1595,7 @@ def apply_cost_summaries(providers: dict[str, dict[str, Any]],
     half of the cost scan. Runs only AFTER the provider fetches finish (it reads the
     Antigravity tier) and AFTER a clean await of the concurrent scan (so a timeout skips
     it entirely, leaving the snapshot untouched)."""
-    # Gemini and Antigravity share one Google AI subscription; only Antigravity's
-    # userTier exposes the exact tier (Ultra/Pro/Free). Propagate it to Gemini.
-    google_tier = google_ai_subscription_tier(providers)
-    if google_tier and (providers.get("gemini") or {}).get("status") == "ok":
-        providers["gemini"]["tier"] = google_tier
+    apply_google_tier_to_gemini(providers)
 
     for provider, label, source in (
         ("codex", "Codex", "json-rpc"),

@@ -221,12 +221,12 @@ async def run_threaded_provider(
 ) -> dict[str, Any]:
     try:
         return await asyncio.wait_for(to_daemon_thread(func, *args), timeout=timeout)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         result = dict(fallback)
         result.update(status="timeout", message=f"{fallback['label']} telemetry timed out")
         return result
-    except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
-        if isinstance(exc, (TimeoutError, socket.timeout)) or (isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, (TimeoutError, socket.timeout))):
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
             result = dict(fallback)
             result.update(status="timeout", message=f"{fallback['label']} telemetry timed out")
             return result
@@ -242,7 +242,7 @@ async def run_threaded_provider(
 async def bounded_provider(coro: Any, timeout: float, fallback: dict[str, Any]) -> dict[str, Any]:
     try:
         return await asyncio.wait_for(coro, timeout=timeout)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         result = dict(fallback)
         result.update(status="timeout", message=f"{fallback['label']} telemetry timed out")
         return result

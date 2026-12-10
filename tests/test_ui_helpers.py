@@ -40,6 +40,7 @@ def _run_js_fn(fn_name: str, *args):
 
 
 def test_tab_label():
+    assert _run_js_fn("tabLabel", "all") == "All"
     assert _run_js_fn("tabLabel", "gemini") == "Gemini"
     assert _run_js_fn("tabLabel", "antigravity") == "Antigravity"
     assert _run_js_fn("tabLabel", "codex") == "Codex"
@@ -51,6 +52,7 @@ def test_tab_label():
 
 
 def test_provider_short_label():
+    assert _run_js_fn("providerShortLabel", "all") == "All"
     assert _run_js_fn("providerShortLabel", "antigravity") == "Antigr."
     assert _run_js_fn("providerShortLabel", "codex") == "Codex"
     assert _run_js_fn("providerShortLabel", "copilot") == "Copilot"
@@ -166,19 +168,25 @@ def test_budget_overrun(mtd, budget, expected):
     assert _run_js_fn("budgetOverrun", mtd, budget) is expected
 
 
-@pytest.mark.parametrize("provider, muted, expected", [
-    ({"status": "ok", "limits": [{"percent": 95}]}, False, True),                         # capacity window
-    ({"status": "ok", "limits": [{"percent": 50}, {"percent": 97, "isExtraUsage": True}]}, False, False),  # overage row ignored
-    ({"status": "ok", "limits": [{"percent": 89.9}]}, False, False),
-    ({"status": "unauthorized", "limits": []}, False, True),                             # actionable status
-    ({"status": "wallet-state-unknown", "limits": []}, False, True),
-    ({"status": "missing-dependency", "limits": []}, False, True),
-    ({"status": "timeout", "limits": []}, False, False),                                 # transient: no flap
-    ({"status": "unauthorized", "limits": [{"percent": 99}]}, True, False),              # muted never
-    (None, False, False),
+@pytest.mark.parametrize("provider, muted, never_worked, expected", [
+    ({"status": "ok", "limits": [{"percent": 95}]}, False, False, True),                        # capacity window
+    ({"status": "ok", "limits": [{"percent": 50}, {"percent": 97, "isExtraUsage": True}]}, False, False, False),  # overage row ignored
+    ({"status": "ok", "limits": [{"percent": 89.9}]}, False, False, False),
+    ({"status": "unauthorized", "limits": []}, False, False, True),                             # actionable status
+    ({"status": "wallet-state-unknown", "limits": []}, False, False, True),
+    ({"status": "missing-dependency", "limits": []}, False, False, True),
+    ({"status": "timeout", "limits": []}, False, False, False),                                 # transient: no flap
+    ({"status": "unauthorized", "limits": [{"percent": 99}]}, True, False, False),              # muted never
+    ({"status": "unauthorized", "limits": []}, False, True, False),                             # never-worked suppressed
+    ({"status": "missing-cookies", "limits": []}, False, True, False),
+    ({"status": "wallet-locked", "limits": []}, False, True, False),
+    ({"status": "ok", "limits": [{"percent": 95}]}, False, True, True),                         # live capacity >= 90% still alerts
+    (None, False, False, False),
 ])
-def test_needs_attention(provider, muted, expected):
-    assert _run_js_fn("needsAttention", provider, muted) is expected
+def test_needs_attention(provider, muted, never_worked, expected):
+    assert _run_js_fn("needsAttention", provider, muted, False, never_worked) is expected
+    if not never_worked:
+        assert _run_js_fn("needsAttention", provider, muted) is expected
 
 
 @pytest.mark.parametrize("provider, muted, mtd, budget, expected", [
@@ -224,3 +232,102 @@ def test_status_is_bad_is_not_re_inlined_in_qml():
         body = m.group(1)
         assert "UIHelpers.statusIsBad(" in body and "case " not in body, (
             f"{qml.name} re-implements statusIsBad instead of delegating to ui_helpers.js")
+
+
+def test_local_iso_date():
+    import datetime as dt
+    # Noon local time cannot shift across a calendar boundary in any timezone.
+    noon = dt.datetime(2026, 4, 5, 12, 0, 0).timestamp() * 1000
+    assert _run_js_fn("localIsoDate", noon) == "2026-04-05"
+    assert _run_js_fn("localIsoDate", "not-a-date") == ""
+
+
+@pytest.mark.parametrize("iso, expected", [
+    ("2026-04-01", "1"),
+    ("2026-04-09", "9"),
+    ("2026-04-15", "15"),
+    ("2026-12-31", "31"),
+    ("2026-12-31T23:59:59Z", "31"),
+    ("2026-04-00", ""),
+    ("2026-04-32", ""),
+    ("", ""),
+    (None, ""),
+    ("invalid", ""),
+])
+def test_iso_day_number(iso, expected):
+    assert _run_js_fn("isoDayNumber", iso) == expected
+
+
+@pytest.mark.parametrize("cell, today_iso, expected", [
+    ({"date": "2026-04-14", "inMonth": True}, "2026-04-15", "past"),
+    ({"date": "2026-04-15", "inMonth": True}, "2026-04-15", "today"),
+    ({"date": "2026-04-16", "inMonth": True}, "2026-04-15", "future"),
+    # Midnight rollover: advancing today_iso shifts yesterday to past and new day to today.
+    ({"date": "2026-04-15", "inMonth": True}, "2026-04-16", "past"),
+    ({"date": "2026-04-16", "inMonth": True}, "2026-04-16", "today"),
+    # Out-of-month padding cells always classify as "out".
+    ({"date": "2026-03-31", "inMonth": False}, "2026-04-15", "out"),
+    ({"date": "2026-05-01"}, "2026-04-15", "out"),
+    (None, "2026-04-15", "out"),
+    # Missing or malformed dates fall back safely to "past".
+    ({"date": "", "inMonth": True}, "2026-04-15", "past"),
+    ({"date": "2026-04-15", "inMonth": True}, "", "past"),
+])
+def test_month_cell_temporal_state(cell, today_iso, expected):
+    assert _run_js_fn("monthCellTemporalState", cell, today_iso) == expected
+
+
+def test_provider_primary_limit_and_worst_percent():
+    prov = {
+        "limits": [
+            {"label": "Weekly", "percent": 40},
+            {"label": "Session", "percent": 68},
+            {"label": "Credits", "percent": 99, "isExtraUsage": True},
+        ]
+    }
+    assert _run_js_fn("providerPrimaryLimit", prov)["label"] == "Session"
+    assert _run_js_fn("providerWorstPercent", prov) == 68
+    weekly_only = {"limits": [{"label": "Weekly", "percent": 19}]}
+    assert _run_js_fn("providerPrimaryLimit", weekly_only)["label"] == "Weekly"
+    assert _run_js_fn("providerPrimaryLimit", {"limits": []}) is None
+
+
+def test_highest_pressure_provider_key_respects_mute_and_custom_order():
+    providers = {
+        "claude": {"status": "ok", "limits": [{"label": "Session", "percent": 68}]},
+        "codex": {"status": "ok", "limits": [{"label": "Session", "percent": 84}]},
+        "gemini": {"status": "ok", "limits": [{"label": "Session", "percent": 84}]},
+        "grok": {"status": "ok", "limits": [{"label": "Weekly", "percent": 95}]},
+    }
+    # Highest non-muted wins.
+    assert _run_js_fn("highestPressureProviderKey", providers, ["claude", "codex", "gemini", "grok"], []) == "grok"
+    # Muted provider is skipped; ties break by custom enabled order.
+    assert _run_js_fn("highestPressureProviderKey", providers, ["claude", "gemini", "codex", "grok"], ["grok"]) == "gemini"
+    assert _run_js_fn("highestPressureProviderKey", providers, ["claude", "codex", "gemini", "grok"], ["grok"]) == "codex"
+    # All muted falls back to first enabled provider.
+    assert _run_js_fn("highestPressureProviderKey", providers, ["claude", "codex"], ["claude", "codex"]) == "claude"
+
+
+def test_any_needs_attention_and_any_status_bad():
+    providers = {
+        "claude": {"status": "ok", "limits": [{"label": "Session", "percent": 50}]},
+        "codex": {"status": "ok", "limits": [{"label": "Session", "percent": 92}]},
+        "gemini": {"status": "unauthorized", "limits": []},
+        "grok": {"status": "timeout", "limits": []},
+    }
+    assert _run_js_fn("anyNeedsAttention", providers, ["claude", "codex"], []) is True
+    assert _run_js_fn("anyNeedsAttention", providers, ["claude", "codex"], ["codex"]) is False
+    assert _run_js_fn("anyNeedsAttention", providers, ["claude", "gemini"], []) is True
+    assert _run_js_fn("anyNeedsAttention", providers, ["claude", "grok"], []) is False
+    assert _run_js_fn("anyStatusBad", providers, ["claude", "grok"], []) is True
+    assert _run_js_fn("anyStatusBad", providers, ["claude", "grok"], ["grok"]) is False
+    assert _run_js_fn("anyStatusBad", providers, ["claude", "codex"], []) is False
+
+
+def test_all_tab_ignores_never_worked_providers():
+    providers = {
+        "claude": {"status": "ok", "limits": [{"label": "Session", "percent": 50}]},
+        "gemini": {"status": "unauthorized", "limits": []},
+    }
+    assert _run_js_fn("anyNeedsAttention", providers, ["claude", "gemini"], [], False, ["gemini"]) is False
+    assert _run_js_fn("anyStatusBad", providers, ["claude", "gemini"], [], ["gemini"]) is False
