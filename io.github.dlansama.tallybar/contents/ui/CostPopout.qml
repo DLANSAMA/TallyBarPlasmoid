@@ -114,7 +114,8 @@ PlasmaCore.PopupPlasmaWindow {
 
     onVisibleChanged: {
         if (visible) {
-            costPopout.keyNavigating = false;
+            costPopout.keyNavigating = root.costOpenedByKeyboard === true;
+            root.costOpenedByKeyboard = false;
             chartArea.weekFocusIndex = 0;
             chartArea.hourFocusIndex = 0;
             chartArea.monthFocusIndex = -1;
@@ -124,10 +125,12 @@ PlasmaCore.PopupPlasmaWindow {
             tokenCard.copiedVisible = false;
             copiedTimer.stop();
             // Hand focus back to the control that opened the popout (CostSection when opened
-            // from the keyboard) so the next Tab continues from there.
+            // from the keyboard) or a visible fallback so the next Tab continues in order.
             const opener = root.costOpener;
             root.costOpener = null;
-            if (opener)
+            if (root && root.restoreFocusOrFallback)
+                root.restoreFocusOrFallback(opener);
+            else if (opener)
                 opener.forceActiveFocus(Qt.OtherFocusReason);
         }
     }
@@ -143,7 +146,8 @@ PlasmaCore.PopupPlasmaWindow {
         id: tokenCard
 
         // Empty while the popout is hidden so background refreshes and tab switches
-        // instantiate no footer rows.
+        // instantiate no footer rows or evaluate cost summaries.
+        readonly property var activeCostSummary: costPopout.visible ? (root.costSummary() || ({})) : ({})
         readonly property var typeRows: costPopout.visible ? root.costTypeRows(root.costTypePeriod()) : []
         readonly property var modelRows: costPopout.visible ? root.costModelBreakdown(4) : []
 
@@ -231,7 +235,7 @@ PlasmaCore.PopupPlasmaWindow {
 	                            font.family: root.uiFont
 	                            font.pixelSize: 11
 	                            textFormat: Text.PlainText
-	                            text: root.costGraphSubtitle()
+	                            text: costPopout.visible ? root.costGraphSubtitle() : ""
 	                        }
 
                 }
@@ -583,7 +587,6 @@ PlasmaCore.PopupPlasmaWindow {
                         chartTipTimer.stop();
                         chartTipHideTimer.stop();
                     }
-
                     Connections {
                         target: root
                         function onCostGraphModeChanged() {
@@ -1441,7 +1444,7 @@ epsilon: 0.01
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
-                        text: root.todayCostValue(root.costSummary() || ({}))
+                        text: costPopout.visible ? root.todayCostValue(tokenCard.activeCostSummary) : ""
                     }
 
                 }
@@ -1471,7 +1474,7 @@ epsilon: 0.01
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
-                        text: root.weekCostValue(root.costSummary() || ({}))
+                        text: costPopout.visible ? root.weekCostValue(tokenCard.activeCostSummary) : ""
                     }
 
                 }
@@ -1501,7 +1504,7 @@ epsilon: 0.01
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
-                        text: root.monthCostValue(root.costSummary() || ({}))
+                        text: costPopout.visible ? root.monthCostValue(tokenCard.activeCostSummary) : ""
                     }
 
                 }
@@ -1511,7 +1514,7 @@ epsilon: 0.01
                     Layout.fillWidth: true
                     Layout.preferredHeight: root.costBurnRowHeight  // mirrored in drawerHeightFor()
                     spacing: 10
-                    visible: Number((root.costSummary() || ({})).burnRatePerDay || 0) > 0
+                    visible: costPopout.visible && Number(tokenCard.activeCostSummary.burnRatePerDay || 0) > 0
 
                     Text {
                         Layout.minimumWidth: 64
@@ -1527,14 +1530,16 @@ epsilon: 0.01
                     Text {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 80
-                        color: root.accentTextColor()
+                        color: costPopout.visible ? root.accentTextColor() : root.primaryTextColor(0.86)
                         elide: Text.ElideRight
                         font.family: root.uiFont
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
                         text: {
-                            const c = root.costSummary() || ({});
+                            if (!costPopout.visible)
+                                return "";
+                            const c = tokenCard.activeCostSummary;
                             return i18n("%1/day · ~%2/mo",
                                 root.compactUsd(Number(c.burnRatePerDay || 0)),
                                 root.compactUsd(Number(c.projectedMonthlyCost || 0)));
@@ -1562,6 +1567,8 @@ epsilon: 0.01
                     Text {
                         Layout.fillWidth: true
                         color: {
+                            if (!costPopout.visible)
+                                return root.primaryTextColor(0.86);
                             const status = root.budgetPaceStatus();
                             if (status === "over")
                                 return "#e88358";
@@ -1574,7 +1581,7 @@ epsilon: 0.01
                         font.pixelSize: 12
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
-                        text: root.budgetPaceText()
+                        text: costPopout.visible ? root.budgetPaceText() : ""
                     }
 
                 }

@@ -67,8 +67,9 @@ PlasmoidItem {
     // --set-config call returns, well before a slower concurrent refresh's backend process exits.
     property int configWriteSeq: 0
     property int configSeqAtRefreshStart: 0
-    property var providerOrder: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+    property var providerOrder: UIHelpers.ALL_PROVIDER_KEYS
     property var activeProviders: activeProviderTabs()
+    property var chartHistory: ({})
     property var telemetry: ({
         "ok": false,
         "timestamp": "",
@@ -146,7 +147,7 @@ PlasmoidItem {
     // Passing a valid provider key narrows the run to that single provider (--provider).
     function backendCommand(background, provider) {
         const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
-        let cmd = root.pythonExec + " " + root.shellQuote(backend) + " --once --timeout " + root.backendTimeoutSeconds;
+        let cmd = root.pythonExec + " " + root.shellQuote(backend) + " --once --timeout " + root.backendTimeoutSeconds + " --omit-charts";
         if (background !== false)
             cmd += " --background";
         if (typeof provider === "string" && root.providerOrder.indexOf(provider) >= 0)
@@ -162,14 +163,20 @@ PlasmoidItem {
 
     function lastSnapshotCommand() {
         const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
-        return root.pythonExec + " " + root.shellQuote(backend) + " --last-snapshot";
+        return root.pythonExec + " " + root.shellQuote(backend) + " --last-snapshot --omit-charts";
+    }
+
+    function chartHistoryCommand() {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend) + " --chart-history";
+    }
+
+    function loadChartHistory() {
+        chartLoader.exec(root.chartHistoryCommand());
     }
 
     function telemetryWithConfig(config) {
-        const copy = JSON.parse(JSON.stringify(root.telemetry || ({
-        })));
-        copy.config = config;
-        return copy;
+        return Object.assign({}, root.telemetry || ({}), { "config": config });
     }
 
     function writeRefreshInterval(minutes) {
@@ -240,14 +247,24 @@ PlasmoidItem {
         root.costHistoryData = null;
     }
 
-    function handleError(context, exitCode, stdout, stderr) {
-        if (exitCode !== 0)
-            return stderr.length > 0 ? stderr.trim() : i18n("%1 exited with %2", context, exitCode);
+    function parseBackendResponse(context, exitCode, stdout, stderr) {
+        if (exitCode !== 0) {
+            return {
+                "error": stderr.length > 0 ? stderr.trim() : i18n("%1 exited with %2", context, exitCode),
+                "parsed": null
+            };
+        }
         try {
             const parsed = JSON.parse(stdout);
-            return parsed.ok ? "" : (parsed.message || "");
+            return {
+                "error": parsed && parsed.ok ? "" : ((parsed && parsed.message) || ""),
+                "parsed": parsed
+            };
         } catch (error) {
-            return i18n("invalid backend JSON: %1", error);
+            return {
+                "error": i18n("invalid backend JSON: %1", error),
+                "parsed": null
+            };
         }
     }
 
@@ -295,24 +312,11 @@ PlasmoidItem {
     }
 
     function neverWorkedList() {
-        const d = root.telemetry && root.telemetry.diagnostics;
-        const list = d && d.neverWorked;
-        const out = [];
-        if (list)
-            for (let i = 0; i < list.length; ++i)
-                out.push(list[i]);
-        return out;
+        return UIHelpers.neverWorkedProviders(root.telemetry);
     }
 
     function providerNeverWorked(provider) {
-        const d = root.telemetry && root.telemetry.diagnostics;
-        const list = d && d.neverWorked;
-        if (!list)
-            return false;
-        for (let i = 0; i < list.length; ++i)
-            if (list[i] === provider)
-                return true;
-        return false;
+        return UIHelpers.isProviderNeverWorked(root.telemetry, provider);
     }
 
     function syncActiveProviders() {
@@ -366,22 +370,117 @@ PlasmoidItem {
         return i18n("%1d ago", age.n);
     }
 
+    function localizedLimitLabel(limitOrKey, fallbackLabel) {
+        const key = UIHelpers.canonicalLabelKey(limitOrKey, fallbackLabel);
+        switch (key) {
+        case "session": return i18n("Session");
+        case "weekly": return i18n("Weekly");
+        case "plan": return i18n("Plan");
+        case "credits": return i18n("Credits");
+        case "on-demand": return i18n("On-demand");
+        default:
+            if (limitOrKey && typeof limitOrKey === "object")
+                return String(limitOrKey.label || "").trim();
+            return String(fallbackLabel !== undefined ? fallbackLabel : (limitOrKey || "")).trim();
+        }
+    }
+
+    function localizedStatusKey(providerKey, messageKey, plabel) {
+        const key = String(messageKey || "").trim();
+        if (key.length === 0)
+            return "";
+        const label = String(plabel || UIHelpers.tabLabel(providerKey));
+        switch (key) {
+        case "no-usage-data":
+            return i18n("No usage data");
+        case "missing-cookies":
+            return i18n("No matching browser cookies");
+        case "timeout":
+            return i18n("%1 request timed out", label);
+        case "unreachable":
+            return i18n("Couldn't reach %1", label);
+        case "unauthorized":
+            return i18n("%1 session expired — sign in to %2 in your browser", label, UIHelpers.providerLoginSite(providerKey));
+        case "google-signed-out":
+            return i18n("Google session signed out — sign in to %1 in your browser", UIHelpers.providerLoginSite(providerKey));
+        case "service-unavailable":
+            return i18n("%1 usage service is temporarily unavailable", label);
+        case "page-empty":
+            return i18n("Couldn't read %1 usage from the page", label);
+        case "parse-error":
+            return i18n("Couldn't read %1 usage response", label);
+        case "no-usage-limits":
+            return i18n("%1 didn't return any usage limits", label);
+        case "request-rejected":
+            return i18n("%1 usage service rejected the request", label);
+        case "wallet-locked":
+            return i18n("KWallet is locked — unlock it to read the Grok Bot sign-in");
+        case "wallet-state-unknown":
+            return i18n("KWallet couldn't be checked, so the Grok Bot sign-in is unreadable");
+        case "grok-bot-not-signed-in":
+            return i18n("Open Grok Bot and sign in to see its weekly usage");
+        case "grok-bot-sign-in-again":
+            return i18n("Grok Bot rejected its saved sign-in — open Grok Bot and sign in again");
+        case "grok-bot-undecryptable":
+            return i18n("Couldn't decrypt the Grok Bot sign-in");
+        case "grok-bot-store-error":
+            return i18n("Couldn't read Grok Bot's sign-in store");
+        case "grok-bot-pooled-allowance":
+            return i18n("This account uses your team's pooled Grok Bot allowance");
+        case "grok-bot-no-weekly":
+            return i18n("Grok Bot reported no weekly usage figure for this account");
+        default:
+            return "";
+        }
+    }
+
+    function providerStatusText(providerKey, p) {
+        if (!p)
+            return i18n("No usage data");
+        const keyMsg = root.localizedStatusKey(providerKey, p.messageKey, p.label);
+        if (keyMsg.length > 0)
+            return keyMsg;
+        const s = String(p.status || "");
+        switch (s) {
+        case "missing-cookies":
+        case "unauthorized":
+        case "missing-oauth":
+        case "oauth-expired":
+        case "oauth-unavailable":
+            return i18n("Sign-in needed");
+        case "wallet-locked":
+        case "wallet-state-unknown":
+            return i18n("KWallet locked");
+        case "missing-dependency":
+            return i18n("PyGObject missing");
+        case "cookie-decrypt-failed":
+            return i18n("Cookie error");
+        case "not-running":
+        case "no-port":
+            return i18n("Not running");
+        case "missing-cli":
+            return i18n("Not installed");
+        case "timeout":
+            return i18n("Timed out");
+        case "api-error":
+        case "error":
+        case "partial":
+            return i18n("Unavailable");
+        case "api-empty":
+        case "idle":
+            return i18n("No usage data");
+        default:
+            return String(p.message || "") || s || i18n("No usage data");
+        }
+    }
+
     function formatResetText(limit) {
-        const p = UIHelpers.resetParts(limit, Date.now());
-        if (p.kind === "due")
-            return i18n("Reset due");
-        if (p.kind === "dh")
-            return i18n("Resets in %1d %2h", p.days, p.hours);
-        if (p.kind === "hm")
-            return i18n("Resets in %1h %2m", p.hours, p.minutes);
-        if (p.kind === "m")
-            return i18n("Resets in %1m", p.minutes);
-        return p.text;
+        const _ = root.nowTick;
+        return UIHelpers.formatResetText(limit, Date.now(), i18n);
     }
 
     function showRemainingUsage() {
-        const cfg = root.telemetry && root.telemetry.config;
-        return cfg && String(cfg.usageDisplayMode || "used") === "remaining";
+        return UIHelpers.isRemainingUsageMode(root.telemetry);
     }
 
     function tooltipText() {
@@ -397,7 +496,7 @@ PlasmoidItem {
                 const p = root.providerData(key);
                 const primary = UIHelpers.providerPrimaryLimit(p);
                 if (!primary) {
-                    lines.push((p.label || key) + ": " + (p.message || p.status || i18n("No usage data")));
+                    lines.push((p.label || key) + ": " + root.providerStatusText(key, p));
                     continue;
                 }
                 const pct = Math.max(0, Math.min(100, Number(primary.percent || 0)));
@@ -420,7 +519,7 @@ PlasmoidItem {
             return i18n("Refreshing %1 usage", provider.label);
 
         if (limits.length === 0)
-            return provider.label + ": " + (provider.message || provider.status || i18n("No usage data"));
+            return provider.label + ": " + root.providerStatusText(root.selectedProvider, provider);
 
         // One line per usage window — "<label> <pct>% · <reset>" — so the tooltip
         // shows the pace/reset breakdown for the selected provider without opening the popup.
@@ -429,7 +528,7 @@ PlasmoidItem {
         for (let i = 0; i < limits.length; ++i) {
             const limit = limits[i];
             const pct = Math.max(0, Math.min(100, Number(limit.percent || 0)));
-            const label = String(limit.label || "").trim();
+            const label = root.localizedLimitLabel(limit);
             const metric = limit.idle
                 ? i18n("Not started")
                 : (showRemaining
@@ -582,8 +681,7 @@ PlasmoidItem {
     // logic (they stay visible in the popup). Reads config.mutedProviders written via the
     // config-write DataSource.
     function mutedProvidersList() {
-        const cfg = root.telemetry && root.telemetry.config;
-        return cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
+        return UIHelpers.mutedProviders(root.telemetry);
     }
 
     function providerMuted(provider) {
@@ -662,10 +760,11 @@ PlasmoidItem {
             root.refreshingProvider = "";
             executable.disconnectSource(sourceName);
             
-            root.lastError = root.handleError("backend", exitCode, stdout, stderr);
-            if (root.lastError === "" && exitCode === 0) {
+            const result = root.parseBackendResponse("backend", exitCode, stdout, stderr);
+            root.lastError = result.error;
+            if (root.lastError === "" && exitCode === 0 && result.parsed) {
                 try {
-                    const parsed = JSON.parse(stdout);
+                    const parsed = result.parsed;
                     // A write in flight or landed mid-refresh: this refresh's parsed.config
                     // predates it, so keep the newer in-memory one.
                     const configWriteLandedMidRefresh = root.configWriteSeq !== root.configSeqAtRefreshStart;
@@ -690,6 +789,8 @@ PlasmoidItem {
                             root.lastRefreshMs = Date.now();
                     }
                     root.syncActiveProviders();
+                    if (fullRepresentationItem && fullRepresentationItem.costDrawerOpen)
+                        root.loadChartHistory();
                     // Threshold notifications: the backend already de-duped these (only
                     // newly-crossed limits arrive here) and attaches them ONLY to the live
                     // --once stdout, never the cached snapshot — so this can't re-fire on
@@ -736,6 +837,35 @@ PlasmoidItem {
         }
     }
 
+    // On-demand chart loader: reads per-provider chart arrays from the cached
+    // snapshot on disk only when CostPopout opens or a live refresh finishes
+    // while CostPopout is visible, avoiding shipping chart arrays on every tick.
+    Plasma5Support.DataSource {
+        id: chartLoader
+
+        function exec(command) {
+            chartLoader.connectSource(command);
+        }
+
+        engine: "executable"
+        connectedSources: []
+        onNewData: (sourceName, data) => {
+            const stdout = data["stdout"] || "";
+            const exitCode = Number(data["exit code"] || 0);
+            chartLoader.disconnectSource(sourceName);
+            if (exitCode !== 0)
+                return ;
+
+            try {
+                const parsed = JSON.parse(stdout);
+                if (parsed && parsed.ok && parsed.charts)
+                    root.chartHistory = parsed.charts;
+            } catch (e) {
+                console.error("io.github.dlansama.tallybar: failed to parse/process chart history JSON in chartLoader: " + e + "\n" + e.stack);
+            }
+        }
+    }
+
     // Fires desktop notifications via notify-send (libnotify) — routes through the same
     // org.freedesktop.Notifications D-Bus service KDE owns, so alerts appear in the
     // Plasma notification popup/history and respect the user's notification settings.
@@ -772,8 +902,7 @@ PlasmoidItem {
     property int notifySeq: 0
 
     function formatNotificationUsd(value, decimals) {
-        const amount = Math.max(0, Number(value || 0));
-        return "$" + amount.toLocaleString(Qt.locale(), 'f', decimals);
+        return UIHelpers.formatLocaleUsd(value, decimals, Qt.locale());
     }
 
     // Format a backend notification from its structured semantic fields through i18n()
@@ -783,13 +912,13 @@ PlasmoidItem {
             return null;
         const kind = String(n.kind || "");
         const plabel = String(n.providerLabel || "");
-        const label = String(n.label || "");
+        const label = root.localizedLimitLabel(n.labelKey, n.label);
         const pct = UIHelpers.displayPercent(n.percent);
         const threshold = Math.round(Number(n.threshold || 0));
 
         if (kind === "status") {
             const status = String(n.status || "");
-            const msg = String(n.message || "").trim();
+            const keyMsg = root.localizedStatusKey(String(n.provider || ""), n.messageKey, plabel);
             if (status === "wallet-locked")
                 return {
                     "title": i18n("%1: KWallet locked", plabel),
@@ -808,7 +937,7 @@ PlasmoidItem {
             if (status === "unauthorized")
                 return {
                     "title": i18n("%1: sign-in needed", plabel),
-                    "body": msg.length > 0 ? msg : i18n("%1 rejected the saved session — sign in again to restore usage.", plabel)
+                    "body": keyMsg.length > 0 ? keyMsg : i18n("%1 rejected the saved session — sign in again to restore usage.", plabel)
                 };
             if (status === "timeout")
                 return {
@@ -817,7 +946,7 @@ PlasmoidItem {
                 };
             return {
                 "title": i18n("%1: usage error", plabel),
-                "body": msg.length > 0 ? msg : i18n("Couldn't load %1 usage.", plabel)
+                "body": keyMsg.length > 0 ? keyMsg : i18n("Couldn't load %1 usage.", plabel)
             };
         }
         if (kind === "weekly-threshold") {
@@ -940,11 +1069,14 @@ PlasmoidItem {
             configExecutable.disconnectSource(sourceName);
             root.configSaving = false;
             
-            root.configError = root.handleError("config", exitCode, stdout, stderr);
-            if (root.configError === "" && exitCode === 0) {
+            const result = root.parseBackendResponse("config", exitCode, stdout, stderr);
+            root.configError = result.error;
+            if (root.configError === "" && exitCode === 0 && result.parsed) {
                 try {
-                    const parsed = JSON.parse(stdout);
+                    const parsed = result.parsed;
                     if (parsed && parsed.config) {
+                        const prevSources = JSON.stringify((root.telemetry && root.telemetry.config && root.telemetry.config.providerSources) || ({}));
+                        const nextSources = JSON.stringify(parsed.config.providerSources || ({}));
                         root.telemetry = root.telemetryWithConfig(parsed.config);
                         root.configWriteSeq++;
                         // Re-sync after a config write too (the fetch paths already do):
@@ -952,6 +1084,8 @@ PlasmoidItem {
                         // selectedProvider to a visible tab so the body/tab/popout/icon
                         // follow immediately instead of orphaning until the next refresh.
                         root.syncActiveProviders();
+                        if (prevSources !== nextSources)
+                            Qt.callLater(root.refresh);
                     }
                 } catch (e) {
                     console.error("io.github.dlansama.tallybar: failed to parse/process config JSON in configExecutable: " + e + "\n" + e.stack);
@@ -1008,7 +1142,13 @@ PlasmoidItem {
         screenGeometry: Plasmoid.containment ? Plasmoid.containment.screenGeometry : null
         tabs: root.activeProviders
         telemetry: root.telemetry
+        nowTick: root.nowTick
+        chartHistory: root.chartHistory
         loading: root.loading
+        onCostDrawerOpenChanged: {
+            if (fullRepresentationItem.costDrawerOpen)
+                root.loadChartHistory();
+        }
         refreshingProvider: root.refreshingProvider
         liveLoaded: root.liveLoaded
         lastError: root.lastError

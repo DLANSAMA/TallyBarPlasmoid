@@ -18,6 +18,10 @@ from .formatting import parse_timestamp
 from .pricing import (
     DEFAULT_MODEL_FOR_PROVIDER,
     UsageSplit,
+    _ResolvedRates,
+    _resolve_rates,
+    _split_from_lanes,
+    _usage_counts,
     has_catalog_price,
     slim_usage,
     slim_usage_if_nonzero,
@@ -1389,6 +1393,130 @@ class _SummaryAccumulator:
         return _with_unpriced(summary, self.model_costs if unpriced_models is None else unpriced_models)
 
 
+def _accumulate_claude_records(
+    acc: _SummaryAccumulator,
+    records: Any,
+) -> None:
+    """Price and accumulate deduplicated Claude records ``(usage, model, t, _out)``.
+
+    Resolves per-MTok model rates once per distinct ``(model, day_key)`` pair for this
+    refresh, classifies each request's (and advisor sub-inference's) prompt tier
+    individually, and sums integer token lanes per bucket-and-rate group before pricing
+    and calling ``acc.add_split``."""
+    # Local day and hour per epoch MINUTE: every zone's offset is a whole number of
+    # minutes, so all seconds of a minute share them.
+    local_slots: dict[int, tuple[str, int, bool, int]] = {}
+    rate_cache: dict[tuple[Any, str], _ResolvedRates] = {}
+    groups: dict[tuple[str, bool, int, Any, bool, bool], list[int]] = {}
+
+    def _accum_part(
+        part_usage: Any,
+        part_model: Any,
+        day_key: str,
+        hour: int,
+        in_30d: bool,
+        is_today: bool,
+        hour_key: int,
+    ) -> None:
+        if not isinstance(part_usage, dict):
+            split = usage_split(part_usage, part_model, day_key)
+            acc.add_split(split, part_model, day_key, hour, in_30d=in_30d, is_today=is_today)
+            return
+        n = _usage_counts(part_usage)
+        typed_total = (
+            n.uncached_input + n.tool + n.output
+            + n.cache_read_separate + n.cached_within_input
+            + n.cache_create_tokens
+        )
+        if n.explicit_total is not None:
+            unsplit = n.explicit_total - typed_total
+            if unsplit < 0:
+                split = usage_split(part_usage, part_model, day_key)
+                acc.add_split(split, part_model, day_key, hour, in_30d=in_30d, is_today=is_today)
+                return
+        else:
+            unsplit = 0
+        rate_key = (part_model, day_key)
+        rates = rate_cache.get(rate_key)
+        if rates is None:
+            rates = rate_cache[rate_key] = _resolve_rates(part_model, day_key)
+        prompt = n.input + n.tool + n.cache_create + n.cache_read_separate
+        is_long = bool(rates.threshold and prompt > rates.threshold)
+        is_fast = n.fast and rates.is_claude
+        group_key = (day_key, in_30d, hour_key, part_model, is_long, is_fast)
+        lanes = groups.get(group_key)
+        if lanes is None:
+            groups[group_key] = [
+                n.uncached_input,
+                n.output,
+                n.tool,
+                n.cache_create_1h,
+                n.cache_create - n.cache_create_1h,
+                n.cache_read_separate,
+                n.cached_within_input,
+                n.cache_create_tokens,
+                unsplit,
+            ]
+        else:
+            lanes[0] += n.uncached_input
+            lanes[1] += n.output
+            lanes[2] += n.tool
+            lanes[3] += n.cache_create_1h
+            lanes[4] += n.cache_create - n.cache_create_1h
+            lanes[5] += n.cache_read_separate
+            lanes[6] += n.cached_within_input
+            lanes[7] += n.cache_create_tokens
+            lanes[8] += unsplit
+
+    for usage, model, t, _out in records:
+        minute = t // 60
+        slot = local_slots.get(minute)
+        if slot is None:
+            local = dt.datetime.fromtimestamp(minute * 60)
+            is_today = local.date() == acc.today
+            slot = local_slots[minute] = (
+                local.date().isoformat(),
+                local.hour,
+                is_today,
+                local.hour if is_today else -1,
+            )
+        day_key, hour, is_today, hour_key = slot
+        in_30d = t >= acc.month_window_start
+        # The request itself, then each advisor sub-inference it carried: every part is
+        # one inference, priced alone (its own prompt picks its own tier) under its own
+        # model. → tests/test_claude_advisor.py
+        _accum_part(usage, model, day_key, hour, in_30d, is_today, hour_key)
+        if type(usage) is dict and "advisor" in usage:
+            for part_usage, part_model in _advisor_parts(usage, model):
+                _accum_part(part_usage, part_model, day_key, hour, in_30d, is_today, hour_key)
+
+    for (day_key, in_30d, hour_key, part_model, is_long, is_fast), lanes in groups.items():
+        rates = rate_cache[(part_model, day_key)]
+        split = _split_from_lanes(
+            rates,
+            is_long=is_long,
+            is_fast=is_fast,
+            uncached_input=lanes[0],
+            output=lanes[1],
+            tool=lanes[2],
+            cache_create_1h=lanes[3],
+            cache_create_5m=lanes[4],
+            cache_read_separate=lanes[5],
+            cached_within_input=lanes[6],
+            cache_create_tokens=lanes[7],
+            unsplit_tokens=lanes[8],
+        )
+        is_today = hour_key >= 0
+        acc.add_split(
+            split,
+            part_model,
+            day_key,
+            hour_key if is_today else 0,
+            in_30d=in_30d,
+            is_today=is_today,
+        )
+
+
 def local_claude_token_summary(
     projects_dir: Path | None = None,
     now: dt.datetime | None = None,
@@ -1450,26 +1578,7 @@ def local_claude_token_summary(
         entry[0] = {**entry[0], "output_tokens": estimate}
         entry[3] = estimate
 
-    # Local day and hour per epoch MINUTE: every zone's offset is a whole number of
-    # minutes, so all seconds of a minute share them.
-    local_slots: dict[int, tuple[str, int, bool]] = {}
-    for usage, model, t, _out in (*best.values(), *keyless):
-        slot = local_slots.get(t // 60)
-        if slot is None:
-            local = dt.datetime.fromtimestamp(t // 60 * 60)
-            slot = local_slots[t // 60] = (local.date().isoformat(), local.hour,
-                                           local.date() == acc.today)
-        day_key, hour, is_today = slot
-        # The request itself, then each advisor sub-inference it carried: every part is
-        # one inference, priced alone (its own prompt picks its own tier) under its own
-        # model. → tests/test_claude_advisor.py
-        parts = [(usage, model)]
-        if type(usage) is dict and "advisor" in usage:
-            parts += _advisor_parts(usage, model)
-        in_30d = t >= acc.month_window_start
-        for part_usage, part_model in parts:
-            split = usage_split(part_usage, part_model, day_key)
-            acc.add_split(split, part_model, day_key, hour, in_30d=in_30d, is_today=is_today)
+    _accumulate_claude_records(acc, (*best.values(), *keyless))
 
     return acc.build("local-claude-logs", estimated_output_tokens=estimated_output)
 

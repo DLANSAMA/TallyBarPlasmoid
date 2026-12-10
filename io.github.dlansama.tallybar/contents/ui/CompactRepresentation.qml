@@ -21,10 +21,7 @@ Item {
     readonly property real secondaryPercent: percentAt(1)
     readonly property real primaryDisplayPercent: displayPercentAt(0)
     readonly property real secondaryDisplayPercent: displayPercentAt(1)
-    readonly property bool showRemaining: {
-        const cfg = root.telemetry && root.telemetry.config;
-        return cfg && String(cfg.usageDisplayMode || "used") === "remaining";
-    }
+    readonly property bool showRemaining: UIHelpers.isRemainingUsageMode(root.telemetry)
     // Worst of EVERY capacity window, not just the two drawn: Antigravity's Claude · GPT lanes
     // and Claude's per-model caps sit at index 2+, and a near-exhausted one must still pulse.
     readonly property real worstPercent: worstUsagePercent()
@@ -46,12 +43,11 @@ Item {
             return cfg.providers;
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         const keys = Object.keys(providers);
-        return keys.length > 0 ? keys : ["codex", "claude", "gemini", "antigravity", "grok"];
+        return keys.length > 0 ? keys : UIHelpers.ALL_PROVIDER_KEYS;
     }
 
     function mutedProviders() {
-        const cfg = root.telemetry && root.telemetry.config;
-        return cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
+        return UIHelpers.mutedProviders(root.telemetry);
     }
 
     function effectiveProviderKey() {
@@ -97,11 +93,7 @@ Item {
     }
 
     function worstUsagePercent() {
-        const limits = root.usageRows();
-        let worst = 0;
-        for (let i = 0; i < limits.length; ++i)
-            worst = Math.max(worst, Math.min(100, Number(limits[i].percent || 0)));
-        return worst;
+        return UIHelpers.providerWorstPercent(root.providerData());
     }
 
     function usageSummary() {
@@ -153,16 +145,10 @@ Item {
     // A provider that has never returned a live reading on this machine does not raise
     // the panel bad-status badge on first run (matching backend.compute_notifications).
     function neverWorkedProviders() {
-        const d = root.telemetry && root.telemetry.diagnostics;
-        const list = d && d.neverWorked;
-        const out = [];
-        if (list)
-            for (let i = 0; i < list.length; ++i)
-                out.push(list[i]);
-        return out;
+        return UIHelpers.neverWorkedProviders(root.telemetry);
     }
     function isNeverWorked() {
-        return root.neverWorkedProviders().indexOf(root.selectedProvider) >= 0;
+        return UIHelpers.isProviderNeverWorked(root.telemetry, root.selectedProvider);
     }
     readonly property bool statusBad: root.selectedProvider === "all"
         ? UIHelpers.anyStatusBad(root.telemetry && root.telemetry.providers, root.enabledProviders(), root.mutedProviders(), root.neverWorkedProviders())
@@ -173,9 +159,18 @@ Item {
     // Bumped every 30 s by main.qml so the panel's reset countdown advances.
     property int nowTick: 0
 
-    // Short human phrase for the bad status, for the screen-reader description.
-    function statusText() {
-        switch (root.providerStatus()) {
+    function badStatusKeys() {
+        return UIHelpers.badStatusProviderKeys(
+            root.telemetry && root.telemetry.providers,
+            root.enabledProviders(),
+            root.mutedProviders(),
+            root.neverWorkedProviders()
+        );
+    }
+
+    // Short human phrase for a bad status, for the screen-reader description.
+    function statusTextFor(status) {
+        switch (String(status || "")) {
         case "missing-cookies":
         case "unauthorized":
             return i18n("sign-in needed");
@@ -195,6 +190,20 @@ Item {
         default:
             return i18n("unavailable");
         }
+    }
+
+    function statusText() {
+        if (root.selectedProvider === "all") {
+            const badKeys = root.badStatusKeys();
+            if (badKeys.length === 1) {
+                const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+                const p = providers[badKeys[0]] || ({});
+                return root.statusTextFor(p.status);
+            }
+            if (badKeys.length > 1)
+                return i18np("%1 provider needs attention", "%1 providers need attention", badKeys.length);
+        }
+        return root.statusTextFor(root.providerStatus());
     }
 
     function accentColor() {
@@ -498,11 +507,30 @@ Item {
         Accessible.name: root.selectedProvider === "all"
             ? i18n("All providers usage monitor")
             : i18n("%1 usage monitor", root.providerData().label)
-        Accessible.description: root.statusBad
-            ? i18n("%1 — %2, display mode: %3", root.providerData().label, root.statusText(), root.panelModeLabel())
-            : (root.readingStale
-                ? i18n("%1 %2 (cached), display mode: %3", root.providerData().label, root.usageSummary(), root.panelModeLabel())
-                : i18n("%1 %2, display mode: %3", root.providerData().label, root.usageSummary(), root.panelModeLabel()))
+        Accessible.description: {
+            const modeLabel = root.panelModeLabel();
+            if (root.statusBad) {
+                if (root.selectedProvider === "all") {
+                    const badKeys = root.badStatusKeys();
+                    if (badKeys.length === 1) {
+                        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+                        const key = badKeys[0];
+                        const p = providers[key] || ({});
+                        const label = String(p.label || UIHelpers.tabLabel(key) || key);
+                        return i18n("%1 — %2, display mode: %3", label, root.statusTextFor(p.status), modeLabel);
+                    }
+                    if (badKeys.length > 1)
+                        return i18n("All providers — %1, display mode: %2",
+                            i18np("%1 provider needs attention", "%1 providers need attention", badKeys.length),
+                            modeLabel);
+                }
+                return i18n("%1 — %2, display mode: %3", root.providerData().label, root.statusText(), modeLabel);
+            }
+            const metric = root.textMode ? root.panelText() : root.usageSummary();
+            return root.readingStale
+                ? i18n("%1 %2 (cached), display mode: %3", root.providerData().label, metric, modeLabel)
+                : i18n("%1 %2, display mode: %3", root.providerData().label, metric, modeLabel);
+        }
 
         onEntered: () => {
             root.hovered = true;
