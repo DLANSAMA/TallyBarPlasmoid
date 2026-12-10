@@ -256,6 +256,7 @@ def test_every_settings_control_is_keyboard_reachable():
         body_without_defs.count("ActivateArea {")
         + body_without_defs.count("OptionChip {")
         + body_without_defs.count("ToggleSwitch {")
+        + body_without_defs.count("StepTargetButton {")
     )
     assert controls >= 14
     assert 'i18n("BROWSER PROFILES")' in src
@@ -839,6 +840,10 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    tab_bar = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    step_btn_path = UI / "components" / "StepTargetButton.qml"
+    assert step_btn_path.is_file(), "StepTargetButton.qml must exist under ui/components/"
+    step_btn = step_btn_path.read_text(encoding="utf-8")
 
     # Shared minimum pointer target constant in FullRepresentation.qml.
     min_target_m = re.search(r"readonly\s+property\s+int\s+minPointerTargetSize\s*:\s*(\d+)", full)
@@ -880,33 +885,71 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
         assert _layout_int(block, "preferredWidth") >= min_target, f"{toggle_id} width < {min_target}"
         assert _layout_int(block, "preferredHeight") >= min_target, f"{toggle_id} height < {min_target}"
 
-    # Provider reorder buttons in SettingsPopout.qml: 24 px height and >= 24 px computed width.
-    reorder_m = re.search(r"id\s*:\s*reorderRepeater\b", settings)
-    assert reorder_m, "reorderRepeater not found in SettingsPopout.qml"
-    reorder_delegate = _qml_block(settings[reorder_m.start():], r"delegate\s*:\s*Rectangle")
-    assert re.search(r"\bheight\s*:\s*root\.minPointerTargetSize\b", reorder_delegate), (
-        "provider reorder button height must bind root.minPointerTargetSize"
+    # Shared StepTargetButton component enforces 24 px minimum dimensions (Technique C42)
+    # and wraps ActivateArea with Accessible.Button semantics.
+    assert re.search(r"\bimplicitWidth\s*:\s*root\.minPointerTargetSize\b", step_btn)
+    assert re.search(r"\bimplicitHeight\s*:\s*root\.minPointerTargetSize\b", step_btn)
+    assert re.search(r"\bLayout\.minimumWidth\s*:\s*root\.minPointerTargetSize\b", step_btn)
+    assert re.search(r"\bLayout\.minimumHeight\s*:\s*root\.minPointerTargetSize\b", step_btn)
+    assert "ActivateArea {" in step_btn, "StepTargetButton must wrap ActivateArea"
+    assert "Accessible.role: Accessible.Button" in step_btn
+    assert "Accessible.name: btn.accessibleName" in step_btn
+
+    # Provider reorder buttons in SettingsPopout.qml: paired StepTargetButton controls inside
+    # the 4-column Flow tile (showProvidersRepeater), each >= 24x24 px with 3 px spacing.
+    show_m = re.search(r"id\s*:\s*showProvidersRepeater\b", settings)
+    assert show_m, "showProvidersRepeater not found in SettingsPopout.qml"
+    container_matches = list(re.finditer(r"\b(Row|Flow)\s*\{", settings[:show_m.start()]))
+    assert container_matches and container_matches[-1].group(1) == "Flow", (
+        "provider tiles must sit in a 4-column Flow container"
     )
-    settings_w_m = re.search(r"readonly\s+property\s+real\s+settingsWidth\s*:\s*(\d+)", full)
-    providers_m = re.search(r"readonly\s+property\s+var\s+allProviderKeys\s*:\s*\[([^\]]+)\]", full)
-    assert settings_w_m and providers_m
-    settings_w = int(settings_w_m.group(1))
-    provider_count = len(re.findall(r'"[^"]+"', providers_m.group(1)))
-    slot_m = re.search(r"readonly\s+property\s+int\s+slotCount\s*:\s*([^\n]+)", reorder_delegate)
-    assert slot_m, "slotCount not found in provider reorder button delegate"
-    slot_expr = slot_m.group(1).strip()
-    if cap_m := re.fullmatch(r"Math\.min\(\s*root\.allProviderKeys\.length\s*,\s*(\d+)\s*\)\s*\*\s*2", slot_expr):
-        # Wrapping across rows requires a Flow container so buttons don't overflow the card.
-        container_matches = list(re.finditer(r"\b(Row|Flow)\s*\{", settings[:reorder_m.start()]))
-        assert container_matches and container_matches[-1].group(1) == "Flow", (
-            "capped provider reorder buttons must sit in a Flow container"
+    prov_tile = _object_block_for_id(settings, "provTile")
+    assert re.search(r"\bwidth\s*:\s*\(root\.settingsWidth\s*-\s*28\s*-\s*6\s*\*\s*3\)\s*/\s*4\b", prov_tile), (
+        "provTile must keep fixed 4-column width"
+    )
+    pair_row = _object_block_for_id(prov_tile, "reorderPairRow")
+    assert re.search(r"\bvisible\s*:\s*provTile\.showReorderPair\b", pair_row)
+    assert re.search(r"\bspacing\s*:\s*3\b", pair_row)
+    for btn_id in ("moveLeftBtn", "moveRightBtn"):
+        assert re.search(rf"\bStepTargetButton\s*\{{\s*id:\s*{btn_id}\b", pair_row), (
+            f"{btn_id} must be a StepTargetButton inside reorderPairRow"
         )
-        slot_count = min(provider_count, int(cap_m.group(1))) * 2
-    else:
-        assert slot_expr == "root.allProviderKeys.length * 2", f"unexpected slotCount expression: {slot_expr}"
-        slot_count = provider_count * 2
-    reorder_w = (settings_w - 28 - 2 * (slot_count - 1)) / slot_count
+        btn_block = _object_block_for_id(pair_row, btn_id)
+        assert re.search(r"\bwidth\s*:\s*\(provTile\.width\s*-\s*3\)\s*/\s*2\b", btn_block)
+        assert re.search(r"\bheight\s*:\s*root\.minPointerTargetSize\b", btn_block)
+    settings_w_m = re.search(r"readonly\s+property\s+real\s+settingsWidth\s*:\s*(\d+)", full)
+    assert settings_w_m
+    settings_w = int(settings_w_m.group(1))
+    tile_w = (settings_w - 28 - 6 * 3) / 4
+    reorder_w = (tile_w - 3) / 2
     assert reorder_w >= min_target, f"provider reorder button width ({reorder_w:.2f}) < {min_target}"
+    # Also holds at the 300px compact card floor (63.5px tile -> 30.25px per arrow).
+    compact_reorder_w = ((300 - 28 - 6 * 3) / 4 - 3) / 2
+    assert compact_reorder_w >= min_target
+
+    # ProviderTabBar.qml overflow scroll chevrons: docked StepTargetButton controls (>= 24x24 px)
+    # in a horizontal RowLayout outside tabFlickable with 4 px spacing and zero z: 2 overlay.
+    assert "z: 2" not in tab_bar, "ProviderTabBar chevrons must not overlay tabFlickable with z: 2"
+    dock_layout = _object_block_for_id(tab_bar, "dockLayout")
+    assert re.search(r"\bRowLayout\s*\{\s*id:\s*dockLayout\b", tab_bar)
+    assert re.search(r"\bspacing\s*:\s*providerDock\.overflows\s*\?\s*4\s*:\s*0\b", dock_layout)
+    assert "root.switcherOuterPadding()" in dock_layout
+    left_pos = dock_layout.index("id: leftChevron")
+    flick_pos = dock_layout.index("id: tabFlickable")
+    right_pos = dock_layout.index("id: rightChevron")
+    assert left_pos < flick_pos < right_pos, "chevrons must flank tabFlickable in dockLayout"
+    for chevron_id, can_scroll_prop in (("leftChevron", "canScrollLeft"), ("rightChevron", "canScrollRight")):
+        assert re.search(rf"\bStepTargetButton\s*\{{\s*id:\s*{chevron_id}\b", dock_layout), (
+            f"{chevron_id} must be a StepTargetButton inside dockLayout"
+        )
+        ch_block = _object_block_for_id(dock_layout, chevron_id)
+        assert re.search(r"\bLayout\.preferredWidth\s*:\s*root\.minPointerTargetSize\b", ch_block)
+        assert _layout_int(ch_block, "preferredHeight") >= min_target
+        assert re.search(r"\bvisible\s*:\s*providerDock\.overflows\b", ch_block)
+        assert re.search(rf"\bcontrolEnabled\s*:\s*providerDock\.{can_scroll_prop}\b", ch_block)
+    flick_block = _object_block_for_id(dock_layout, "tabFlickable")
+    assert "Layout.fillWidth: true" in flick_block
+    assert "clip: true" in flick_block
 
     # Degraded banner strip + degradedActionButton target size and popupChromeHeight mirror.
     strip_m = re.search(r"readonly\s+property\s+int\s+degradedBannerStripHeight\s*:\s*(\d+)", full)
@@ -1333,11 +1376,11 @@ def test_settings_provider_repeaters_use_stable_count_models_and_reorder_focus()
     assert 'model: ["all"].concat(root.orderedProviderKeys())' not in settings
 
     assert "model: root.allProviderKeys.length" in settings
-    assert "model: root.providersValue().length * 2" in settings
     assert "model: root.allProviderKeys.length + 1" in settings
     assert "function focusMovedProviderButton()" in settings
+    assert "showProvidersRepeater.itemAt(i)" in settings
     assert "function onTelemetryChanged()" in settings
-    assert "settingsPopout.pendingReorderFocusKey = reorderBtn.providerKey;" in settings
+    assert "settingsPopout.pendingReorderFocusKey = provTile.providerKey;" in settings
 
 
 def test_safe_opener_restoration_and_view_switch_focus_handoff():
