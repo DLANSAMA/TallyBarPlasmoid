@@ -10,6 +10,13 @@ Item {
     Layout.fillWidth: true
     Layout.preferredHeight: 50
 
+    function focusRefreshButton() {
+        if (!heroPanel.visible || !refreshProviderButton.visible || !refreshProviderMouse.visible || !refreshProviderMouse.enabled)
+            return false;
+        refreshProviderMouse.forceActiveFocus(Qt.OtherFocusReason);
+        return true;
+    }
+
     Text {
         anchors.left: parent.left
         anchors.right: refreshProviderButton.left
@@ -97,39 +104,30 @@ Item {
                 : root.primaryTextColor(root.loading ? 0.36 : 0.72)
         }
 
-        MouseArea {
+        ActivateArea {
             id: refreshProviderMouse
 
             Accessible.role: Accessible.Button
-            Accessible.name: i18n("Refresh %1", root.providerData().label)
-            Accessible.description: i18n("Refresh usage data for %1", root.providerData().label)
+            Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Refresh %1", root.providerData().label)
+            Accessible.description: root.loading
+                ? i18n("A refresh is already in progress")
+                : i18n("Refresh usage data for %1", root.providerData().label)
 
             anchors.fill: parent
-            enabled: !root.loading
-            cursorShape: root.loading ? Qt.ArrowCursor : Qt.PointingHandCursor
+            busy: root.loading
             hoverEnabled: true
-            activeFocusOnTab: true
-            onClicked: {
+            stepWithArrows: false
+            ringRadius: 6
+            ringColor: root.accentColor()
+            onActivated: {
                 refreshProviderButton.requestRefresh();
             }
             Keys.onPressed: (event) => {
                 if (event.key === Qt.Key_Escape && refreshProviderTip.visible) {
                     event.accepted = true;
                     refreshProviderTip.dismiss();
-                } else if (!root.loading && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)) {
-                    event.accepted = true;
-                    refreshProviderButton.requestRefresh();
                 }
             }
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            radius: 6
-            color: "transparent"
-            border.width: 2
-            border.color: root.accentColor()
-            visible: refreshProviderMouse.activeFocus
         }
     }
 
