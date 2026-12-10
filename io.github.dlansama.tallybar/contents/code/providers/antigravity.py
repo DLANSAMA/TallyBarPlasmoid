@@ -1238,10 +1238,6 @@ def _iter_antigravity_oauth_clients(credentials: dict[str, Any]) -> Iterator[tup
             return
 
 
-def antigravity_oauth_clients(credentials: dict[str, Any]) -> list[tuple[str, str]]:
-    return list(_iter_antigravity_oauth_clients(credentials))
-
-
 def refresh_antigravity_credentials(
     credentials: dict[str, Any],
     path: Path,

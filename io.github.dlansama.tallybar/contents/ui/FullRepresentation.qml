@@ -1163,16 +1163,8 @@ Item {
         return total;
     }
 
-    function maxWeekTokens() {
-        return root.maxCostTokens(root.costWeekHistory(), false);
-    }
-
     function maxMonthTokens() {
         return root.maxCostTokens(root.costMonthHistory(), true);
-    }
-
-    function maxHourTokens() {
-        return root.maxCostTokens(root.costHourHistory(), false);
     }
 
     // Locale-aware date formatting (QML's Date.prototype.toLocaleDateString extension) so

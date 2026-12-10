@@ -376,10 +376,6 @@ def _decode_plaintext_with_digest(plaintext: bytes, host_digest: bytes) -> str |
     return None
 
 
-def decode_plaintext(host: str, plaintext: bytes) -> str | None:
-    return _decode_plaintext_with_digest(plaintext, hashlib.sha256(host.encode("utf-8")).digest())
-
-
 def _decrypt_chromium_value_with_keys(
     decryptor: Any,
     host_digest: bytes,

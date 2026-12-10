@@ -353,14 +353,6 @@ def _is_timeout(exc: BaseException) -> bool:
     return isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError)
 
 
-def _connect_error_code(body: str) -> str:
-    """The Connect error ``code`` (e.g. ``permission_denied``) — the only part of an error
-    body that ever reaches a message, and only in this validated shape."""
-    data = _json_object(body) if isinstance(body, str) else None
-    code = data.get("code") if data else None
-    return code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code) else ""
-
-
 def _request_headers(bearer: str, checksum: str, team_id: int | None) -> dict[str, str]:
     headers = {
         "Content-Type": "application/json",
