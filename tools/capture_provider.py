@@ -43,7 +43,13 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent
                        / "io.github.dlansama.tallybar" / "contents" / "code"))
-from http_helpers import scrub_credentials  # noqa: E402
+from http_helpers import (  # noqa: E402
+    MAX_JSON_BODY_BYTES,
+    MAX_JSON_ERROR_BYTES,
+    _RefuseRedirects,
+    _require_https,
+    scrub_credentials,
+)
 
 TIMEOUT = 20.0
 
@@ -103,14 +109,16 @@ def _cursor_token() -> tuple[str | None, str]:
 
 
 def _request(url: str, headers: dict[str, str], body: bytes | None = None) -> dict[str, Any]:
-    req = urllib.request.Request(url, data=body, headers=headers,
-                                 method="POST" if body is not None else "GET")
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            raw = resp.read().decode("utf-8", "replace")
+        _require_https(url)
+        req = urllib.request.Request(url, data=body, headers=headers,
+                                     method="POST" if body is not None else "GET")
+        opener = urllib.request.build_opener(_RefuseRedirects())
+        with opener.open(req, timeout=TIMEOUT) as resp:
+            raw = resp.read(MAX_JSON_BODY_BYTES).decode("utf-8", "replace")
             status = resp.status
     except urllib.error.HTTPError as exc:
-        raw = exc.read().decode("utf-8", "replace") if exc.fp else ""
+        raw = exc.read(MAX_JSON_ERROR_BYTES).decode("utf-8", "replace") if exc.fp else ""
         status = exc.code
     except Exception as exc:
         return {"error": scrub_credentials(f"{exc.__class__.__name__}: {exc}")}

@@ -167,10 +167,10 @@ def _parse_period_ts(s: Any) -> dt.datetime | None:
     if not isinstance(s, str) or not s:
         return None
     try:
-        ts = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(s)
     except ValueError:
         return None
-    return ts if ts.tzinfo is not None else ts.replace(tzinfo=dt.timezone.utc)
+    return ts if ts.tzinfo is not None else ts.replace(tzinfo=dt.UTC)
 
 
 def roll_period_forward(start: dt.datetime | None, end: dt.datetime, period_type: str,
@@ -218,7 +218,7 @@ def grok_billing_period(log_path: Path | None = None,
     end = _parse_period_ts(period.get("end"))
     if start is None or end is None or start >= end:
         return None
-    current = now or dt.datetime.now(dt.timezone.utc)
+    current = now or dt.datetime.now(dt.UTC)
     new_start, new_end, _ended = roll_period_forward(start, end, str(period.get("type") or ""), current)
     if new_start is None or new_end is None:
         return None
@@ -229,7 +229,7 @@ def _billing_event_age_seconds(ts_iso: str) -> float | None:
     stamp = _parse_period_ts(ts_iso)
     if stamp is None:
         return None
-    return (dt.datetime.now(dt.timezone.utc) - stamp).total_seconds()
+    return (dt.datetime.now(dt.UTC) - stamp).total_seconds()
 
 
 def _grok_access_token(home: Path) -> str | None:
@@ -246,7 +246,7 @@ def _grok_access_token(home: Path) -> str | None:
         return None
     if not isinstance(data, dict):
         return None
-    cutoff = dt.datetime.now(dt.timezone.utc) + dt.timedelta(
+    cutoff = dt.datetime.now(dt.UTC) + dt.timedelta(
         seconds=_TOKEN_EXPIRY_MARGIN_SECONDS
     )
     best: tuple[dt.datetime, str] | None = None
@@ -303,7 +303,7 @@ def _live_billing_event(
     period = parsed.get("period") or {}
     if "end" in period:
         end = _parse_period_ts(period["end"])
-        if end is None or end <= dt.datetime.now(dt.timezone.utc):
+        if end is None or end <= dt.datetime.now(dt.UTC):
             return None
     if not parsed.get("percentExplicit") and log_event is not None:
         logged = parse_grok_billing_config(log_event)
@@ -415,7 +415,7 @@ def run_grok_local(
     period = parsed.get("period")
     if period:
         result["period"] = period
-        _roll_ended_period(result, period, now or dt.datetime.now(dt.timezone.utc))
+        _roll_ended_period(result, period, now or dt.datetime.now(dt.UTC))
     return result
 
 

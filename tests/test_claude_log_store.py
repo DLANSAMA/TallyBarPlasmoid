@@ -108,7 +108,7 @@ def _reference_summary(root: Path, now: dt.datetime):
             type_split_add(split_today, split)
             bucket_add(hourly[timestamp.hour], tokens, cost, model)
     return token_summary(today_tokens, month_tokens, "local-claude-logs", today_cost, month_cost,
-                         None, now=current,
+                         now=current,
                          type_split={"today": split_today, "7d": split_week, "30d": split_month},
                          daily=weekly_token_usage(daily), monthly=monthly_token_usage(monthly_buckets),
                          hourly=hourly_token_usage(hourly), model_costs=model_costs,
