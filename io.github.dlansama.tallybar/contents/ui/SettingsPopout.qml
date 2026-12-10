@@ -90,6 +90,10 @@ PlasmaCore.PopupPlasmaWindow {
     // Scroll the card so the focused control is on screen (the card is height-capped).
     function reveal(item) {
         const view = settingsScroller;
+        // Focus lands on open before the window has sized the card; a 0-high view would
+        // scroll everything past the header.
+        if (view.height <= 0)
+            return;
         const top = item.mapToItem(view.contentItem, 0, 0).y;
         if (top < view.contentY)
             view.contentY = Math.max(0, top - 8);
@@ -275,11 +279,23 @@ PlasmaCore.PopupPlasmaWindow {
                 }
 
                 Text {
+                    id: saveFailedLabel
                     visible: !root.configSaving && root.configError.length > 0
                     color: "#ff665d"
                     font.family: root.uiFont
                     font.pixelSize: 11
                     text: i18n("Save failed")
+
+                    HoverHandler {
+                        id: saveFailedHover
+                    }
+
+                    PlainToolTip {
+                        parent: saveFailedLabel
+                        delay: 300
+                        text: root.configError
+                        visible: saveFailedHover.hovered && root.configError.length > 0
+                    }
                 }
 
                 Text {
@@ -303,6 +319,22 @@ PlasmaCore.PopupPlasmaWindow {
                         Accessible.name: i18n("Close settings")
                     }
                 }
+            }
+
+            Text {
+                id: configErrorDetail
+                Layout.fillWidth: true
+                visible: !root.configSaving && root.configError.length > 0
+                color: "#ff8a82"
+                font.family: root.uiFont
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: root.configError
+                Accessible.role: Accessible.StaticText
+                Accessible.name: i18n("Save failed: %1", root.configError)
             }
 
             // --- Panel icon shows ----------------------------------------------
@@ -627,6 +659,34 @@ PlasmaCore.PopupPlasmaWindow {
                         accessibleName: i18n("Alert at %1 percent usage", modelData)
                         onActivated: root.toggleThreshold(modelData)
                     }
+                }
+            }
+
+            // --- Warning pulse animation on/off --------------------------------
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 24
+                spacing: 10
+
+                Text {
+                    Layout.fillWidth: true
+                    color: root.primaryTextColor(0.92)
+                    elide: Text.ElideRight
+                    font.family: root.uiFont
+                    font.pixelSize: 13
+                    text: i18n("Warning pulse animation")
+                }
+
+                ToggleSwitch {
+                    id: pulseToggle
+
+                    Layout.preferredWidth: 40
+                    Layout.preferredHeight: 22
+                    checked: root.warningPulseEnabledValue()
+                    accessibleName: i18n("Warning pulse animation")
+                    onActivated: root.configChangeRequested({
+                        "warningPulseEnabled": !pulseToggle.checked
+                    })
                 }
             }
 

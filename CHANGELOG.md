@@ -18,6 +18,9 @@ Notable changes to TallyBar. Format follows
 - Providers that have never returned a live reading no longer show amber tab warning
   triangles, panel bad-status badges, or `NeedsAttention` status on first run; previously
   working providers still alert normally if they later hit `unauthorized` or `wallet-locked`.
+- Warning pulse animations on the panel icon and usage bars now stop automatically when
+  KDE Plasma disables animations (`Kirigami.Units.longDuration === 0`), and a new
+  **Warning pulse animation** toggle in Settings lets you pause or resume pulsing at any time.
 - A new **Quota display** setting (**Used** / **Remaining**) switches usage cards, provider
   tab preview bars, panel bars/pace text, and tooltips between consumed usage (`% used`) and
   remaining capacity (`% left`), inverting bar fills and pace markers while keeping warning

@@ -398,6 +398,54 @@ def test_month_calendar_padding_cells_are_ignored_for_accessibility():
     assert "Accessible.role: inMonthCell ? Accessible.Button : Accessible.NoRole" in body
 
 
+def test_warning_pulses_respect_reduced_motion_and_settings_toggle():
+    # Static checks (run in CI as well as locally): both infinite pulse animations must gate
+    # on Plasma's animation speed (Kirigami.Units.longDuration > 0) and warningPulseEnabled,
+    # and reset opacity to 1.0 immediately when pulsing stops.
+    card = (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
+    assert "import org.kde.kirigami as Kirigami" in card
+    assert re.search(
+        r"readonly property bool pulseActive:.*row\.warning.*Kirigami\.Units\.longDuration\s*>\s*0.*warningPulseEnabledValue",
+        card,
+        re.S,
+    )
+    assert re.search(
+        r"id:\s*rowPulseAnim\b.*?running:\s*!!\(root && root\.visible && root\.hostExpanded && row\.pulseActive\)",
+        card,
+        re.S,
+    )
+    assert re.search(
+        r"id:\s*rowPulseAnim\b.*?onRunningChanged:\s*\{\s*if\s*\(\s*!running\s*\)\s*row\.pulse\s*=\s*1\.0\s*;",
+        card,
+        re.S,
+    )
+
+    compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert "import org.kde.kirigami as Kirigami" in compact
+    assert re.search(r"function warningPulseEnabled\(\)\s*\{.*?warningPulseEnabled\s*!==\s*false", compact, re.S)
+    assert re.search(
+        r"readonly property bool pulseActive:\s*root\.warning\s*&&\s*Kirigami\.Units\.longDuration\s*>\s*0\s*&&\s*root\.warningPulseEnabled\(\)",
+        compact,
+    )
+    assert re.search(r"id:\s*pulseAnim\b.*?running:\s*root\.visible\s*&&\s*root\.pulseActive", compact, re.S)
+    assert re.search(r"onPulseActiveChanged:\s*\{\s*if \(!pulseActive\)\s*\{\s*pulseAnim\.stop\(\);\s*warningPulse = 1\.0;", compact, re.S)
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert re.search(
+        r'function warningPulseEnabledValue\(\)\s*\{\s*return root\.configValue\("warningPulseEnabled",\s*true\)\s*!==\s*false;',
+        full,
+        re.S,
+    )
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    toggle = re.search(r"ToggleSwitch\s*\{\s*id:\s*pulseToggle\b(.*?)\n                \}", settings, re.S)
+    assert toggle, "pulseToggle must use the shared ToggleSwitch"
+    body = toggle.group(1)
+    assert "checked: root.warningPulseEnabledValue()" in body
+    assert 'accessibleName: i18n("Warning pulse animation")' in body
+    assert '"warningPulseEnabled": !pulseToggle.checked' in body
+
+
 def test_usage_limit_card_gates_pulse_animation_on_host_expanded():
     # Static, so it runs in CI (which has no QtQuick modules).
     # In Plasma 6, closing the popup leaves root.visible true while hostExpanded goes false;
@@ -406,7 +454,7 @@ def test_usage_limit_card_gates_pulse_animation_on_host_expanded():
     anim = re.search(r"SequentialAnimation\s*\{\s*id:\s*rowPulseAnim\b(.*?)\n    \}", card, re.S)
     assert anim, "rowPulseAnim SequentialAnimation not found in UsageLimitCard.qml"
     body = anim.group(1)
-    assert re.search(r"running\s*:[^\n]*root\.visible[^\n]*root\.hostExpanded[^\n]*row\.warning", body), body
+    assert re.search(r"running\s*:[^\n]*root\.visible[^\n]*root\.hostExpanded[^\n]*row\.pulseActive", body), body
     assert re.search(r"onRunningChanged\s*:\s*\{\s*if\s*\(\s*!running\s*\)\s*row\.pulse\s*=\s*1\.0\s*;", body, re.S), body
     assert "rowPulseAnim.stop()" not in card
 
@@ -685,3 +733,220 @@ def test_custom_budget_editor_controls_have_accessibility_metadata():
         assert "accessibleRole: Accessible.Button" in block
         assert "accessibleName: i18n(" in block
         assert "accessibleDescription: i18n(" in block
+
+
+def test_activate_area_supports_panel_safe_options():
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    assert "property bool stepWithArrows: true" in area
+    assert "property bool focusOnPress: true" in area
+    assert "property bool keyboardOnlyRing: false" in area
+    assert "if (area.focusOnPress)" in area
+    assert "area.stepWithArrows &&" in area
+    assert "mouse.button === Qt.LeftButton" in area
+
+
+def test_compact_representation_uses_activate_area_for_keyboard_and_a11y():
+    src = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert 'import "components"' in src
+    assert not re.search(r"\bMouseArea\s*\{", src)
+    assert src.count("ActivateArea {") == 1
+    assert "stepWithArrows: false" in src
+    assert "focusOnPress: false" in src
+    assert "keyboardOnlyRing: true" in src
+    assert "acceptedButtons: Qt.LeftButton | Qt.MiddleButton" in src
+    assert "onActivated: root.toggleRequested()" in src
+    assert "Qt.Key_PageUp" in src and "Qt.Key_Up" in src
+    assert "Qt.Key_PageDown" in src and "Qt.Key_Down" in src
+    assert "!root.vertical" in src
+    assert "root.cycleModeRequested(1)" in src and "root.cycleModeRequested(-1)" in src
+    # Accessible.* must live on the focusable ActivateArea, not on the non-focusable root Item.
+    before_area, after_area = src.split("ActivateArea {", 1)
+    assert "Accessible.role:" not in before_area
+    assert "Accessible.role: Accessible.Button" in after_area
+    assert "Accessible.name:" in after_area
+    assert "Accessible.description:" in after_area
+    assert "root.panelModeLabel()" in after_area
+
+
+def test_empty_state_section_uses_activate_area_for_link_and_buttons():
+    src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\b(?:HoverHandler|TapHandler)\s*\{", src)
+    for area_id in ("emptyStateLinkArea", "unlockMouse", "signInMouse"):
+        assert re.search(r"ActivateArea\s*\{\s*id:\s*%s\b" % area_id, src), area_id
+    assert "enabled: emptyStateText.isLink" in src
+    assert "visible: emptyStateText.isLink" in src
+    assert "activeFocusOnTab: emptyStateText.isLink" in src
+    assert "emptyStateLinkArea.containsMouse || emptyStateLinkArea.activeFocus" in src
+    assert "onActivated: root.openExternalUrlSafe(emptyStateText.actionUrl)" in src
+    assert "Accessible.role: Accessible.Link" in src
+    assert "Accessible.role: Accessible.StaticText" in src
+    assert "onActivated: root.openExternalUrlSafe(root.providerLoginUrl(root.selectedProvider))" in src
+    assert "Qt.openUrlExternally" not in src
+
+
+def _run_qml_probe(tmp_path, name, qml_source):
+    qml6 = shutil.which("qml6")
+    if qml6 is None or os.environ.get("CI"):
+        pytest.skip("qml6/QtQuick not available; offscreen QML test skipped")
+    script = tmp_path / f"{name}.qml"
+    script.write_text(qml_source, encoding="utf-8")
+    proc = subprocess.run([qml6, str(script)], cwd=REPO, env=dict(os.environ, **SHOT_ENV),
+                          capture_output=True, text=True, timeout=60)
+    if re.search(r"Could not load the Qt platform plugin|module \"QtTest\" is not installed", proc.stderr):
+        pytest.skip(f"offscreen QtTest unavailable here: {proc.stderr[-200:]}")
+    assert "TypeError" not in proc.stderr and "ReferenceError" not in proc.stderr, proc.stderr[-800:]
+    assert proc.returncode == 0, proc.stderr[-800:]
+    return proc.stderr
+
+
+def test_compact_representation_keyboard_activation_and_mode_cycling(tmp_path):
+    ui_url = UI.resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "compact_keys", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{ui_url}" as UI
+
+Window {{
+    id: win
+    width: 120; height: 60; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    Item {{
+        id: panelHost
+        anchors.fill: parent
+        Keys.onPressed: (event) => {{
+            console.log("parentKey " + event.key);
+            event.accepted = true;
+        }}
+        UI.CompactRepresentation {{
+            id: compact
+            anchors.centerIn: parent
+            width: 36; height: 24
+            selectedProvider: "claude"
+            telemetry: ({{
+                "config": {{ "panelDisplayMode": "percent" }},
+                "providers": {{ "claude": {{ "label": "Claude", "status": "ok", "limits": [{{ "percent": 42 }}] }} }}
+            }})
+            onToggleRequested: console.log("toggleRequested")
+            onCycleModeRequested: (dir) => console.log("cycleModeRequested " + dir)
+        }}
+    }}
+
+    Timer {{
+        interval: 200; running: true; repeat: false
+        onTriggered: {{
+            let area = null;
+            for (let i = 0; i < compact.children.length; ++i) {{
+                if (compact.children[i].ringShown !== undefined)
+                    area = compact.children[i];
+            }}
+            ev.mouseClick(compact, compact.width / 2, compact.height / 2, Qt.LeftButton, Qt.NoModifier, 0);
+            console.log("afterClick ringShown=" + area.ringShown + " focus=" + area.activeFocus);
+            area.forceActiveFocus(Qt.TabFocusReason);
+            console.log("afterTab ringShown=" + area.ringShown + " focus=" + area.activeFocus);
+            ev.keyClick(Qt.Key_Return, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Space, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Up, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_PageUp, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Down, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_PageDown, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Left, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
+            compact.vertical = true;
+            ev.keyClick(Qt.Key_Up, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Down, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_PageUp, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_PageDown, Qt.NoModifier, 0);
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "afterClick ringShown=false focus=false" in err, err
+    assert "afterTab ringShown=true focus=true" in err, err
+    assert err.count("toggleRequested") == 3, err
+    cycles = [line.rsplit(" ", 1)[1] for line in err.splitlines() if "cycleModeRequested " in line]
+    assert cycles == ["1", "1", "-1", "-1", "1", "-1"], err
+    parent_keys = [line.rsplit(" ", 1)[1] for line in err.splitlines() if "parentKey " in line]
+    assert len(parent_keys) == 4, err
+
+
+def test_empty_state_link_keyboard_activation_and_non_link_skip(tmp_path):
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "empty_state_keys", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{comp_url}" as Comp
+
+Window {{
+    id: win
+    width: 320; height: 200; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    QtObject {{
+        id: stubRoot
+        property string actionUrl: "https://example.com/signin"
+        property string uiFont: "sans-serif"
+        property string selectedProvider: "gemini"
+        function emptyStateMode() {{ return "full"; }}
+        function emptyStateCompactHeight() {{ return 50; }}
+        function providerActionUrl() {{ return actionUrl; }}
+        function accentColor() {{ return "#4285f4"; }}
+        function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function emptyStateHint() {{ return ""; }}
+        function emptyStateMessage() {{ return "Sign in to Gemini"; }}
+        function emptyStateShowsUnlock() {{ return false; }}
+        function emptyStateShowsSignIn() {{ return false; }}
+        function emptyStateShowsRetry() {{ return false; }}
+        function emptyStateShowsHide() {{ return false; }}
+        function accentTextColor() {{ return "#4285f4"; }}
+        function tabLabel(key) {{ return key; }}
+        property bool loading: false
+        function providerLoginSite() {{ return "gemini.google.com"; }}
+        function providerLoginUrl() {{ return "https://gemini.google.com"; }}
+        function openExternalUrlSafe(url) {{ console.log("openExternalUrlSafe " + url); }}
+        function unlockWalletRequested() {{}}
+    }}
+
+    Comp.EmptyStateSection {{
+        id: section
+        anchors.fill: parent
+        root: stubRoot
+        availableHeight: 180
+    }}
+
+    Timer {{
+        interval: 200; running: true; repeat: false
+        onTriggered: {{
+            const txt = section.children[0];
+            let linkArea = null;
+            for (let i = 0; i < txt.children.length; ++i) {{
+                if (txt.children[i].ringShown !== undefined)
+                    linkArea = txt.children[i];
+            }}
+            linkArea.forceActiveFocus(Qt.TabFocusReason);
+            console.log("linkFocus ring=" + linkArea.ringShown + " underline=" + txt.font.underline
+                        + " role=" + (linkArea.Accessible.role === Accessible.Link));
+            ev.keyClick(Qt.Key_Return, Qt.NoModifier, 0);
+            ev.keyClick(Qt.Key_Space, Qt.NoModifier, 0);
+            // Qt refuses activeFocusOnTab=false on the item that holds active focus.
+            linkArea.focus = false;
+            stubRoot.actionUrl = "";
+            console.log("noLink tab=" + linkArea.activeFocusOnTab + " visible=" + linkArea.visible
+                        + " staticRole=" + (txt.Accessible.role === Accessible.StaticText));
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "linkFocus ring=true underline=true role=true" in err, err
+    assert err.count("openExternalUrlSafe https://example.com/signin") == 2, err
+    assert "noLink tab=false visible=false staticRole=true" in err, err
+
