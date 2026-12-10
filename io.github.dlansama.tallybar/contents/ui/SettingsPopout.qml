@@ -132,6 +132,8 @@ PlasmaCore.PopupPlasmaWindow {
         property int controlCursorShape: Qt.PointingHandCursor
         property int accessibleRole: Accessible.RadioButton
         property string accessibleName: ""
+        property bool accessibleCheckable: chip.accessibleRole === Accessible.CheckBox
+                                           || chip.accessibleRole === Accessible.RadioButton
         property bool accessibleChecked: chip.selected
         property string accessibleDescription: ""
 
@@ -172,6 +174,7 @@ PlasmaCore.PopupPlasmaWindow {
             onActivated: chip.activated()
             Accessible.role: chip.accessibleRole
             Accessible.name: chip.accessibleName
+            Accessible.checkable: chip.accessibleCheckable
             Accessible.checked: chip.accessibleChecked
             Accessible.description: chip.accessibleDescription
         }
@@ -397,39 +400,17 @@ PlasmaCore.PopupPlasmaWindow {
                         "m": "remaining", "l": i18n("Remaining")
                     }]
 
-                    delegate: Rectangle {
+                    delegate: OptionChip {
                         required property var modelData
 
-                        property bool sel: root.usageDisplayModeValue() === modelData.m
-
                         width: (root.settingsWidth - 28 - 6) / 2
-                        height: 30
-                        radius: 7
-                        color: sel ? root.accentTintColor(0.22) : (udMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
-                        border.width: sel ? 1 : 0
-                        border.color: root.accentTintColor(0.4)
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
-                            font.family: root.uiFont
-                            font.pixelSize: 11
-                            textFormat: Text.PlainText
-                            text: modelData.l
-                        }
-
-                        ActivateArea {
-                            id: udMouse
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            hoverEnabled: true
-                            onActivated: root.configChangeRequested({
-                                "usageDisplayMode": modelData.m
-                            })
-                            Accessible.role: Accessible.RadioButton
-                            Accessible.name: i18n("Quota display %1", modelData.l)
-                            Accessible.checked: parent.sel
-                        }
+                        label: modelData.l
+                        selected: root.usageDisplayModeValue() === modelData.m
+                        accessibleRole: Accessible.RadioButton
+                        accessibleName: i18n("Quota display %1", modelData.l)
+                        onActivated: root.configChangeRequested({
+                            "usageDisplayMode": modelData.m
+                        })
                     }
                 }
             }
@@ -804,8 +785,12 @@ PlasmaCore.PopupPlasmaWindow {
                     label: settingsPopout.budgetIsCustom ? ("$" + root.monthlyBudgetValue()) : i18n("Custom…")
                     selected: settingsPopout.budgetIsCustom
                     accessibleRole: Accessible.Button
-                    accessibleName: i18n("Set a custom monthly budget")
-                    accessibleChecked: false
+                    accessibleName: settingsPopout.budgetIsCustom
+                        ? i18n("Custom monthly budget %1", "$" + root.monthlyBudgetValue())
+                        : i18n("Set a custom monthly budget")
+                    accessibleCheckable: true
+                    accessibleChecked: settingsPopout.budgetIsCustom
+                    accessibleDescription: i18n("Open the custom monthly budget editor")
                     onActivated: settingsPopout.startBudgetEdit()
                 }
 
