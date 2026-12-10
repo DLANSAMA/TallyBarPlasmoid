@@ -2402,6 +2402,7 @@ async def test_build_snapshot_single_provider_skips_other_providers_and_cost_sca
     cached_snapshot = {
         "ok": True,
         "timestamp": cached_ts,
+        "diagnostics": {"unpriced_models": {"claude": ["claude-new-model"]}},
         "providers": {
             "codex": {"label": "Codex", "status": "ok", "source": "json-rpc", "limits": [{"label": "Session", "percent": 40}], "fetchedAt": cached_ts},
             "claude": {"label": "Claude", "status": "ok", "source": "browser-api", "limits": [{"label": "Session", "percent": 10}], "costSummary": cached_cost},
@@ -2449,6 +2450,7 @@ async def test_build_snapshot_single_provider_skips_other_providers_and_cost_sca
     assert claude["limits"][0]["formattedUsedText"] == "55% used"
     assert isinstance(claude.get("fetchedAt"), str) and claude["fetchedAt"] != cached_ts
     assert claude["costSummary"] == cached_cost
+    assert snap["diagnostics"]["unpriced_models"] == {"claude": ["claude-new-model"]}
     # Untouched provider preserved verbatim from cache
     assert snap["providers"]["codex"]["limits"][0]["percent"] == 40
     assert snap["providers"]["codex"]["fetchedAt"] == cached_ts

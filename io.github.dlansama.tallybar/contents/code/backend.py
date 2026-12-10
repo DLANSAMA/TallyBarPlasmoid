@@ -1690,6 +1690,11 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         if (isinstance(prev_target, dict) and isinstance(prev_target.get("costSummary"), dict)
                 and not isinstance(providers[selected_provider].get("costSummary"), dict)):
             providers[selected_provider]["costSummary"] = copy.deepcopy(prev_target["costSummary"])
+        # The carried costSummaries keep the unpriced-models note that describes them.
+        prev_diag = cached_snapshot.get("diagnostics") if isinstance(cached_snapshot, dict) else None
+        prev_unpriced = prev_diag.get("unpriced_models") if isinstance(prev_diag, dict) else None
+        if isinstance(prev_unpriced, dict) and prev_unpriced:
+            diagnostics["unpriced_models"] = copy.deepcopy(prev_unpriced)
     else:
         try:
             pending: set[str] = set()
