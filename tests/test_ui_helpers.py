@@ -97,6 +97,8 @@ def test_safe_incident_url():
     assert _run_js_fn("safeIncidentUrl", google_inc, "gemini") == google_inc
     assert _run_js_fn("safeIncidentUrl", google_inc, "antigravity") == google_inc
     assert _run_js_fn("safeIncidentUrl", "https://status.x.ai/inc", "grok") == "https://status.x.ai/inc"
+    assert _run_js_fn("safeIncidentUrl", "https://www.githubstatus.com/incidents/1", "copilot") == "https://www.githubstatus.com/incidents/1"
+    assert _run_js_fn("safeIncidentUrl", "https://status.cursor.com/incidents/1", "cursor") == "https://status.cursor.com/incidents/1"
 
     # Untrusted domains, spoofing, cross-provider hosts, non-standard ports, and control chars fall back
     claude_fallback = "https://status.claude.com/"

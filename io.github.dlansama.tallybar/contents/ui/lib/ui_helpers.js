@@ -90,6 +90,10 @@ function statusAllowedHosts(providerKey) {
         return ["status.claude.com", "stspg.io"];
     if (providerKey === "grok")
         return ["status.x.ai"];
+    if (providerKey === "copilot")
+        return ["www.githubstatus.com"];
+    if (providerKey === "cursor")
+        return ["status.cursor.com"];
     return ["status.openai.com", "stspg.io"];
 }
 
