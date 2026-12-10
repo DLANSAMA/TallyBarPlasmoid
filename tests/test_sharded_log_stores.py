@@ -435,7 +435,10 @@ def test_warm_refresh_never_opens_out_of_window_monthly_shards(tmp_path, monkeyp
             lambda self, path: (opened.append(Path(path).name), real_read(self, path))[1],
         )
         writes: list[str] = []
-        monkeypatch.setattr(lp, "atomic_write_text", lambda path, text: writes.append(Path(path).name))
+        monkeypatch.setattr(
+            lp, "atomic_write_text",
+            lambda path, text, **kwargs: writes.append(Path(path).name),
+        )
 
         assert accounting.local_codex_token_summary(sessions_dir=codex_dir, now=_NOW, cache_dir=cache) == c_truth
         assert accounting.local_grok_token_summary(logs_dir=grok_dir, now=_NOW, cache_dir=cache) == g_truth
@@ -711,8 +714,13 @@ def test_codex_hot_delta_append_rewrites_only_hot_file_and_recovers_from_crash(t
         # Append 1 line -> only hot.json written, containing a delta with "base"
         writes: list[str] = []
         real_write = lp.atomic_write_text
-        monkeypatch.setattr(lp, "atomic_write_text",
-                            lambda path, text: (writes.append(Path(path).name), real_write(path, text))[1])
+        monkeypatch.setattr(
+            lp, "atomic_write_text",
+            lambda path, text, **kwargs: (
+                writes.append(Path(path).name),
+                real_write(path, text, **kwargs),
+            )[1],
+        )
         with f.open("a", encoding="utf-8") as h:
             t51 = {"input_tokens": 5100, "output_tokens": 510, "total_tokens": 5610}
             h.write(_codex_event(_NOW, last={"input_tokens": 100, "output_tokens": 10, "total_tokens": 110},
