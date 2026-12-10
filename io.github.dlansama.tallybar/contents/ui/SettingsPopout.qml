@@ -72,6 +72,10 @@ PlasmaCore.PopupPlasmaWindow {
     // Scroll the card so the focused control is on screen (the card is height-capped).
     function reveal(item) {
         const view = settingsScroller;
+        // Focus lands on open before the window has sized the card; a 0-high view would
+        // scroll everything past the header.
+        if (view.height <= 0)
+            return;
         const top = item.mapToItem(view.contentItem, 0, 0).y;
         if (top < view.contentY)
             view.contentY = Math.max(0, top - 8);
