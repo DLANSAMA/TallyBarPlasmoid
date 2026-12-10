@@ -3,6 +3,7 @@
 // Imported by FullRepresentation.qml (`import "lib/ui_helpers.js" as UIHelpers`).
 
 function tabLabel(provider) {
+    if (provider === "all") return "All";
     if (provider === "gemini") return "Gemini";
     if (provider === "antigravity") return "Antigravity";
     if (provider === "codex") return "Codex";
@@ -12,6 +13,7 @@ function tabLabel(provider) {
 }
 
 function providerShortLabel(key) {
+    if (key === "all") return "All";
     if (key === "codex") return "Codex";
     if (key === "claude") return "Claude";
     if (key === "gemini") return "Gemini";
@@ -123,17 +125,109 @@ function budgetOverrun(mtd, budget) {
 
 // Whether the panel should raise NeedsAttention: a cross-provider monthly budget overrun
 // (even when the selected provider tab is muted), or for an unmuted provider an actionable
-// status or a capacity window at >= 90%. Extra-usage rows never count.
-function needsAttention(provider, muted, isBudgetOverrun) {
+// status or a capacity window at >= 90%. Extra-usage rows never count. A provider that has
+// never worked on this machine does not raise attention on its unconfigured status
+// (matching backend.compute_notifications).
+function needsAttention(provider, muted, isBudgetOverrun, neverWorked) {
     if (isBudgetOverrun)
         return true;
     if (muted || !provider)
         return false;
-    if (ATTENTION_STATUSES.indexOf(String(provider.status || "")) >= 0)
+    if (!neverWorked && ATTENTION_STATUSES.indexOf(String(provider.status || "")) >= 0)
         return true;
     const rows = usageLimits(provider.limits);
     for (let i = 0; i < rows.length; ++i) {
         if (Number(rows[i].percent || 0) >= 90)
+            return true;
+    }
+    return false;
+}
+
+// Primary capacity window for a provider: a Session-labelled window if present, else the
+// first non-extra-usage, non-idle window. Returns null when the provider has no capacity rows.
+function providerPrimaryLimit(provider) {
+    const rows = usageLimits(provider && provider.limits);
+    if (rows.length === 0)
+        return null;
+    for (let i = 0; i < rows.length; ++i) {
+        if (String(rows[i].label || "").toLowerCase().indexOf("session") >= 0)
+            return rows[i];
+    }
+    return rows[0];
+}
+
+// Highest clamped capacity percentage across all non-extra-usage, non-idle windows.
+function providerWorstPercent(provider) {
+    const rows = usageLimits(provider && provider.limits);
+    let worst = 0;
+    for (let i = 0; i < rows.length; ++i) {
+        const pct = Number(rows[i].percent || 0);
+        if (isFinite(pct))
+            worst = Math.max(worst, Math.max(0, Math.min(100, pct)));
+    }
+    return worst;
+}
+
+// Pick the enabled, non-muted provider with the highest quota pressure (breaking ties by
+// enabledKeys order). When all non-muted providers are at 0%, prefers one that has limits
+// or a bad status. Falls back to the first enabled provider if every enabled provider is muted.
+function highestPressureProviderKey(providers, enabledKeys, mutedKeys) {
+    const map = providers || {};
+    const keys = enabledKeys || [];
+    const muted = mutedKeys || [];
+    let bestKey = "";
+    let bestPct = -1;
+    let bestHasData = false;
+    for (let i = 0; i < keys.length; ++i) {
+        const key = keys[i];
+        if (!key || muted.indexOf(key) >= 0)
+            continue;
+        const p = map[key] || {};
+        const rows = usageLimits(p.limits);
+        const pct = providerWorstPercent(p);
+        const hasData = rows.length > 0 || statusIsBad(String(p.status || ""));
+        if (bestKey === "" || pct > bestPct || (pct === bestPct && hasData && !bestHasData)) {
+            bestKey = key;
+            bestPct = pct;
+            bestHasData = hasData;
+        }
+    }
+    if (bestKey !== "")
+        return bestKey;
+    return keys.length > 0 ? String(keys[0] || "") : "";
+}
+
+// True when a cross-provider monthly budget overrun is active or any enabled, non-muted
+// provider needs attention (>= 90% or actionable status).
+function anyNeedsAttention(providers, enabledKeys, mutedKeys, isBudgetOverrun, neverWorkedKeys) {
+    if (isBudgetOverrun)
+        return true;
+    const map = providers || {};
+    const keys = enabledKeys || [];
+    const muted = mutedKeys || [];
+    const never = neverWorkedKeys || [];
+    for (let i = 0; i < keys.length; ++i) {
+        const key = keys[i];
+        if (!key || muted.indexOf(key) >= 0)
+            continue;
+        if (needsAttention(map[key], false, false, never.indexOf(key) >= 0))
+            return true;
+    }
+    return false;
+}
+
+// True when any enabled, non-muted provider that has ever worked is in a bad status.
+function anyStatusBad(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
+    const map = providers || {};
+    const keys = enabledKeys || [];
+    const muted = mutedKeys || [];
+    const never = neverWorkedKeys || [];
+    for (let i = 0; i < keys.length; ++i) {
+        const key = keys[i];
+        if (!key || muted.indexOf(key) >= 0 || never.indexOf(key) >= 0)
+            continue;
+        const p = map[key];
+        if (p && statusIsBad(String(p.status || "")))
             return true;
     }
     return false;
@@ -336,10 +430,13 @@ function staleAsOfMs(provider) {
     return isNaN(carried) ? parseIsoMs(provider.fetchedAt) : carried;
 }
 
-// Age in seconds of the reading a provider shows: a stale provider from its own fetch time,
-// everything else from the snapshot timestamp. -1 when no usable timestamp exists.
+// Age in seconds of the reading a provider shows: a stale provider from its staleAsOf/fetchedAt,
+// a fresh provider from its own fetchedAt when present (e.g. after a single-provider refresh),
+// otherwise from the snapshot timestamp. -1 when no usable timestamp exists.
 function readingAgeSeconds(provider, snapshotTimestamp, nowMs) {
     let at = staleAsOfMs(provider);
+    if (isNaN(at) && provider)
+        at = parseIsoMs(provider.fetchedAt);
     if (isNaN(at))
         at = parseIsoMs(snapshotTimestamp);
     if (isNaN(at))
@@ -411,6 +508,133 @@ function prettyModelName(name) {
     return s.replace(/\b\w/g, function(c) { return c.toUpperCase(); });
 }
 
+// Local calendar YYYY-MM-DD for a JS epoch ms (defaults to now), matching the backend's
+// local-date month buckets so midnight rollovers update without waiting for a fetch.
+function localIsoDate(nowMs) {
+    const d = (nowMs === undefined || nowMs === null) ? new Date() : new Date(nowMs);
+    if (isNaN(d.getTime()))
+        return "";
+    const pad = function(n) { return n < 10 ? "0" + n : String(n); };
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+}
+
+// Day-of-month numeral ("1".."31") parsed from an ISO date string, or "" if invalid.
+function isoDayNumber(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ""));
+    if (!m)
+        return "";
+    const day = Number(m[3]);
+    return (isFinite(day) && day >= 1 && day <= 31) ? String(day) : "";
+}
+
+// Classify a month-grid cell relative to todayIso ("YYYY-MM-DD"): "out", "past", "today", or "future".
+function monthCellTemporalState(cell, todayIso) {
+    if (!cell || cell.inMonth !== true)
+        return "out";
+    const dateStr = String(cell.date || "").slice(0, 10);
+    const todayStr = String(todayIso || "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !/^\d{4}-\d{2}-\d{2}$/.test(todayStr))
+        return "past";
+    if (dateStr === todayStr)
+        return "today";
+    return dateStr > todayStr ? "future" : "past";
+}
+
+// Whether a provider is in scope for All-AI totals and budget tracking: enabled in
+// config.providers and not muted in config.mutedProviders. Mirrors backend._excluded_providers.
+function providerInBudgetScope(key, enabledProviders, mutedProviders) {
+    if (Array.isArray(enabledProviders) && enabledProviders.length > 0 && enabledProviders.indexOf(key) < 0)
+        return false;
+    if (Array.isArray(mutedProviders) && mutedProviders.indexOf(key) >= 0)
+        return false;
+    return true;
+}
+
+// Scoped All-AI totals plus per-provider breakdown entries sorted by spend descending.
+// Uses mtd (inMonth calendar buckets) when monthlyBudget > 0, else trailing 30-day cost30d.
+function allAiTotals(providers, enabledProviders, mutedProviders, budget, accentResolver) {
+    const src = providers || ({});
+    const budgetNum = Number(budget || 0);
+    const hasBudget = isFinite(budgetNum) && budgetNum > 0;
+    let m30 = 0;
+    let mtd = 0;
+    let any = false;
+    const entries = [];
+    for (const key in src) {
+        if (!providerInBudgetScope(key, enabledProviders, mutedProviders))
+            continue;
+        const p = src[key];
+        const c = p ? p.costSummary : null;
+        if (!c)
+            continue;
+        any = true;
+        const p30 = Number(c.cost30d || 0);
+        let pMtd = 0;
+        const buckets = c.monthlyTokenUsage || [];
+        for (let i = 0; i < buckets.length; ++i) {
+            if (buckets[i] && buckets[i].inMonth)
+                pMtd += Number(buckets[i].cost || 0);
+        }
+        m30 += p30;
+        mtd += pMtd;
+        const rawLabel = p && p.label ? String(p.label).trim() : "";
+        const accent = (p && p.accentColor) ? String(p.accentColor)
+            : (typeof accentResolver === "function" ? String(accentResolver(key) || "") : "");
+        entries.push({
+            "key": key,
+            "label": rawLabel.length > 0 ? rawLabel : tabLabel(key),
+            "accentColor": accent,
+            "mtd": pMtd,
+            "m30": p30,
+            "sharePct": 0
+        });
+    }
+    for (let i = 0; i < entries.length; ++i) {
+        if (hasBudget)
+            entries[i].sharePct = displayPercent((entries[i].mtd / budgetNum) * 100);
+        else
+            entries[i].sharePct = m30 > 0 ? displayPercent((entries[i].m30 / m30) * 100) : 0;
+    }
+    entries.sort(function(a, b) {
+        const primary = hasBudget ? (b.mtd - a.mtd) : (b.m30 - a.m30);
+        if (primary !== 0)
+            return primary;
+        const secondary = hasBudget ? (b.m30 - a.m30) : (b.mtd - a.mtd);
+        if (secondary !== 0)
+            return secondary;
+        return a.key < b.key ? -1 : (a.key > b.key ? 1 : 0);
+    });
+    return { "has": any, "m30": m30, "mtd": mtd, "entries": entries };
+}
+
+// Budget emphasis tier for the All-AI budget row and CostPopout budget pace row:
+// "over" (>= 100%), "near" (80%-99%), or "normal".
+function allAiBudgetStatus(amount, budget) {
+    const b = Number(budget || 0);
+    if (!isFinite(b) || b <= 0)
+        return "normal";
+    const pct = (Number(amount || 0) / b) * 100;
+    if (pct >= 100)
+        return "over";
+    if (pct >= 80)
+        return "near";
+    return "normal";
+}
+
+// Calendar-pace full-month projection mirroring backend.all_ai_projected_month_cost:
+// mtd / dayOfMonth * daysInMonth, left at mtd before day 3 of the month.
+function allAiProjectedMonthCost(mtd, nowDate) {
+    const val = Number(mtd || 0);
+    if (!isFinite(val))
+        return 0;
+    const d = nowDate instanceof Date ? nowDate : new Date();
+    const dayOfMonth = d.getDate();
+    if (dayOfMonth < 3)
+        return val;
+    const daysInMonth = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    return val / dayOfMonth * daysInMonth;
+}
+
 if (typeof module !== 'undefined') {
     module.exports = {
         tabLabel: tabLabel,
@@ -423,6 +647,11 @@ if (typeof module !== 'undefined') {
         usageLimits: usageLimits,
         budgetOverrun: budgetOverrun,
         needsAttention: needsAttention,
+        providerPrimaryLimit: providerPrimaryLimit,
+        providerWorstPercent: providerWorstPercent,
+        highestPressureProviderKey: highestPressureProviderKey,
+        anyNeedsAttention: anyNeedsAttention,
+        anyStatusBad: anyStatusBad,
         escapeNotificationMarkup: escapeNotificationMarkup,
         normalizedCostLine: normalizedCostLine,
         costLineValue: costLineValue,
@@ -439,6 +668,13 @@ if (typeof module !== 'undefined') {
         ageParts: ageParts,
         unpricedModels: unpricedModels,
         parseLocaleAmount: parseLocaleAmount,
-        prettyModelName: prettyModelName
+        prettyModelName: prettyModelName,
+        localIsoDate: localIsoDate,
+        isoDayNumber: isoDayNumber,
+        monthCellTemporalState: monthCellTemporalState,
+        providerInBudgetScope: providerInBudgetScope,
+        allAiTotals: allAiTotals,
+        allAiBudgetStatus: allAiBudgetStatus,
+        allAiProjectedMonthCost: allAiProjectedMonthCost
     };
 }

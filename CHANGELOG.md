@@ -7,6 +7,32 @@ Notable changes to TallyBar. Format follows
 ## [Unreleased]
 
 ### Added
+- First-run provider auto-detection: when no provider list is saved in `config.json`,
+  TallyBar shows only providers with live readings or local cost data (falling back to all
+  five when none are active) and opens directly on the first active tab. Newly adopted
+  tools appear automatically until you customize **SHOW PROVIDERS** in Settings.
+- A compact `+` button at the right edge of the provider tab bar whenever fewer than all
+  five providers are visible, opening Settings to show or hide tabs.
+- An inline **Hide \<Provider\>** button on unconfigured first-run empty states (when more
+  than one tab is visible), replacing the passive Settings hint.
+- Providers that have never returned a live reading no longer show amber tab warning
+  triangles, panel bad-status badges, or `NeedsAttention` status on first run; previously
+  working providers still alert normally if they later hit `unauthorized` or `wallet-locked`.
+- Warning pulse animations on the panel icon and usage bars now stop automatically when
+  KDE Plasma disables animations (`Kirigami.Units.longDuration === 0`), and a new
+  **Warning pulse animation** toggle in Settings lets you pause or resume pulsing at any time.
+- A merged **All** overview tab (shown first whenever two or more providers are enabled) displays one compact row per enabled provider in your custom order, with provider-accent bars, pace ticks, live reset countdowns, and status cues. Clicking or pressing Enter on a row opens that provider's tab. When **All** is active, the panel indicator tracks the highest-pressure non-muted provider, Plasma attention watches all enabled non-muted providers, and the hover tooltip lists every enabled provider.
+- Custom provider tab order is now preserved across restarts and config saves, with keyboard-accessible Move left/right controls under **SHOW PROVIDERS** and an **All** option under **OPENS ON** in Settings.
+- Active provider service outages now appear inline as a clickable amber incident strip below
+  the provider header (opening the provider's status page) and as a warning glyph with
+  incident tooltip on affected non-muted tabs, even while cached limits are carried forward.
+  Public status feeds (`status.claude.com`, `status.openai.com`, `status.x.ai`, and Google
+  Apps Status for Gemini/Antigravity) are polled concurrently with zero credentials and cached
+  for 5 minutes in `~/.tallybar/provider_status_cache.json`.
+- Per-provider refresh: a compact refresh button in the provider header refreshes only the
+  active provider (`backend.py --provider <key>`), skipping unrelated providers, unnecessary
+  browser cookie reads, and the local cost scan while preserving cached entries and per-tab
+  update ages. Full refreshes also skip providers hidden in Settings.
 - A new **Quota display** setting (**Used** / **Remaining**) switches usage cards, provider
   tab preview bars, panel bars/pace text, and tooltips between consumed usage (`% used`) and
   remaining capacity (`% left`), inverting bar fills and pace markers while keeping warning
@@ -17,6 +43,13 @@ Notable changes to TallyBar. Format follows
   OAuth hides the contradictory browser sign-in button, missing Codex CLI falls back to browser
   sign-in, Chromium cookie decryption failures report `cookie-decrypt-failed` instead of signed
   out, and provider errors avoid raw exceptions, `lsof` output, HTTP codes, and RPC jargon.
+- The All AI footer row is now interactive: hovering shows a per-provider spend tooltip,
+  clicking expands an inline per-provider breakdown sorted by spend (clicking a provider
+  switches to its tab), and setting a monthly budget highlights near-budget (80–99%) and
+  over-budget (≥100%) spend with a 3 px progress track.
+- The Cost popout displays a **Budget pace** row below **Burn rate** when a monthly budget
+  is configured, showing the active provider's projected share alongside the scoped All AI
+  calendar-pace projection versus the monthly budget.
 - Settings works from the keyboard: Tab and Shift+Tab move through every control, Space
   or Enter activates it, the arrow keys step along a row, and a focus ring shows where you
   are. The panel's right-click menu has a **Settings** entry that opens it directly.

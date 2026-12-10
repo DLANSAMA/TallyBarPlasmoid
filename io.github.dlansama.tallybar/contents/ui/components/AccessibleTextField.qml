@@ -6,6 +6,7 @@ FocusScope {
     id: field
 
     signal accepted()
+    signal textEdited()
 
     required property string accessibleName
     property string accessibleDescription: ""
@@ -13,6 +14,9 @@ FocusScope {
     property color fillColor: Qt.rgba(1, 1, 1, 0.06)
     property color textColor: "#f5f6f8"
     property color prefixColor: Qt.rgba(1, 1, 1, 0.6)
+    property string placeholderText: ""
+    property color placeholderColor: Qt.rgba(1, 1, 1, 0.45)
+    property color borderColor: "transparent"
     property string fontFamily: ""
     property int fontPixelSize: 12
     property int radius: 7
@@ -25,10 +29,16 @@ FocusScope {
     property alias validator: input.validator
     property alias selectByMouse: input.selectByMouse
 
+    function selectAll() {
+        input.selectAll();
+    }
+
     Rectangle {
         anchors.fill: parent
         radius: field.radius
         color: field.fillColor
+        border.width: 1
+        border.color: field.borderColor
 
         Text {
             id: prefixLabel
@@ -39,6 +49,19 @@ FocusScope {
             textFormat: Text.PlainText
             text: field.prefixText
             color: field.prefixColor
+            font.family: field.fontFamily
+            font.pixelSize: field.fontPixelSize
+        }
+
+        Text {
+            visible: input.text.length === 0 && field.placeholderText.length > 0
+            anchors.left: input.left
+            anchors.right: input.right
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            text: field.placeholderText
+            color: field.placeholderColor
             font.family: field.fontFamily
             font.pixelSize: field.fontPixelSize
         }
@@ -62,6 +85,7 @@ FocusScope {
             Accessible.name: field.accessibleName
             Accessible.description: field.accessibleDescription
             onAccepted: field.accepted()
+            onTextEdited: field.textEdited()
         }
     }
 

@@ -26,7 +26,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from io_helpers import atomic_write_text
+from io_helpers import atomic_write_text, to_daemon_thread
 
 COST_SCAN_HARD_SECONDS = 240
 # Past the cooperative deadline a scan stuck in a syscall is ended by SIGALRM.
@@ -90,7 +90,7 @@ class _ScanResult:
         self.errors: dict[str, str] = {}
         self.incomplete = False
 
-    def write(self) -> None:
+    def write(self, *, fsync: bool = False) -> None:
         doc = {
             "runId": self.run_id,
             "startedAt": self.started_at,
@@ -100,7 +100,7 @@ class _ScanResult:
             "errors": self.errors,
             "incomplete": self.incomplete,
         }
-        atomic_write_text(COST_SCAN_RESULT_PATH, json.dumps(doc, separators=(",", ":")))
+        atomic_write_text(COST_SCAN_RESULT_PATH, json.dumps(doc, separators=(",", ":")), fsync=fsync)
 
     def provider_done(self, name: str, summary: Any, error: str | None) -> None:
         self.summaries[name] = summary
@@ -111,7 +111,7 @@ class _ScanResult:
     def finish(self, incomplete: bool) -> None:
         self.incomplete = incomplete
         self.finished_at = time.time()
-        self.write()
+        self.write(fsync=True)
 
 
 def main() -> int:
@@ -234,43 +234,54 @@ async def await_scan(handle: ScanHandle, deadline: float) -> ScanOutcome:
     last_stat: tuple[int, int, int] | None = None
     seen: ScanOutcome | None = None
     respawned = False
-    while True:
-        try:
-            st = COST_SCAN_RESULT_PATH.stat()
-            stat_key: tuple[int, int, int] | None = (st.st_ino, st.st_mtime_ns, st.st_size)
-        except OSError:
-            stat_key = None
-        if stat_key != last_stat:
-            last_stat = stat_key
-            seen = _usable(handle)
-            if seen is not None and seen.finished:
-                return seen
-        code = handle.proc.poll()
-        if code not in (None, 0):
-            seen = _usable(handle)
-            if seen is not None and seen.finished:
-                return seen
-            if code == EXIT_CANNOT_LOCK:
-                return ScanOutcome(None, worker_error="cost scan lock unavailable on this filesystem",
-                                   cannot_lock=True)
-            return ScanOutcome(seen.result if seen else None,
-                               worker_error=f"cost scan worker exited with status {code}")
-        if code == 0 and not respawned:
-            # The worker found the lock held and left. If the holder has since gone without
-            # a newer run (it was finishing when this refresh started), scan again once.
-            seen = _usable(handle) or seen
-            if seen is not None and seen.finished:
-                return seen
-            if _lock_is_free():
-                respawned = True
-                try:
-                    handle.proc = start_scan().proc
-                except OSError as exc:
-                    return ScanOutcome(seen.result if seen else None,
-                                       worker_error=f"cost scan worker respawn failed: {exc}")
-        if time.monotonic() >= deadline:
-            return seen if seen is not None else ScanOutcome(None)
-        await asyncio.sleep(_POLL_SECONDS)
+
+    async def _run_bounded(func: Any, *args: Any) -> Any:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        return await asyncio.wait_for(to_daemon_thread(func, *args), timeout=remaining)
+
+    try:
+        while True:
+            try:
+                st = COST_SCAN_RESULT_PATH.stat()
+                stat_key: tuple[int, int, int] | None = (st.st_ino, st.st_mtime_ns, st.st_size)
+            except OSError:
+                stat_key = None
+            if stat_key != last_stat:
+                last_stat = stat_key
+                seen = await _run_bounded(_usable, handle)
+                if seen is not None and seen.finished:
+                    return seen
+            code = handle.proc.poll()
+            if code not in (None, 0):
+                seen = await _run_bounded(_usable, handle)
+                if seen is not None and seen.finished:
+                    return seen
+                if code == EXIT_CANNOT_LOCK:
+                    return ScanOutcome(None, worker_error="cost scan lock unavailable on this filesystem",
+                                       cannot_lock=True)
+                return ScanOutcome(seen.result if seen else None,
+                                   worker_error=f"cost scan worker exited with status {code}")
+            if code == 0 and not respawned:
+                # The worker found the lock held and left. If the holder has since gone without
+                # a newer run (it was finishing when this refresh started), scan again once.
+                if await _run_bounded(_lock_is_free):
+                    seen = await _run_bounded(_usable, handle) or seen
+                    if seen is not None and seen.finished:
+                        return seen
+                    respawned = True
+                    try:
+                        handle.proc = (await _run_bounded(start_scan)).proc
+                    except OSError as exc:
+                        return ScanOutcome(seen.result if seen else None,
+                                           worker_error=f"cost scan worker respawn failed: {exc}")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return seen if seen is not None else ScanOutcome(None)
+            await asyncio.sleep(min(_POLL_SECONDS, remaining))
+    except TimeoutError:
+        return seen if seen is not None else ScanOutcome(None)
 
 
 def settle_scan(handle: ScanHandle, outcome: ScanOutcome) -> ScanOutcome:

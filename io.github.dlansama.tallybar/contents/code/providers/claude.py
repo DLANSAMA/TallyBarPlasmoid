@@ -339,10 +339,9 @@ async def run_claude_oauth(timeout: float, prev: dict[str, Any] | None = None) -
             headers={"Authorization": f"Bearer {token}", "anthropic-beta": CLAUDE_OAUTH_BETA},
         )
     except Exception as exc:
-        import socket
         import urllib.error
         reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-        if isinstance(reason, (socket.timeout, TimeoutError)):
+        if isinstance(reason, TimeoutError):
             result.update(status="timeout", message="Claude usage API request timed out")
         else:
             result.update(status="api-error", message="Claude usage API request failed")
@@ -401,11 +400,10 @@ _FAILED_TIMEOUT = -1
 
 
 def _is_timeout(exc: BaseException) -> bool:
-    import socket
     import urllib.error
-    if isinstance(exc, (socket.timeout, TimeoutError)):
+    if isinstance(exc, TimeoutError):
         return True
-    return isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, (socket.timeout, TimeoutError))
+    return isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError)
 
 
 async def _claude_get(url: str, jar: Any, timeout: float) -> tuple[int, Any]:
