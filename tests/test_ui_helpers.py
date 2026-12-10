@@ -263,3 +263,12 @@ def test_any_needs_attention_and_any_status_bad():
     assert _run_js_fn("anyStatusBad", providers, ["claude", "grok"], []) is True
     assert _run_js_fn("anyStatusBad", providers, ["claude", "grok"], ["grok"]) is False
     assert _run_js_fn("anyStatusBad", providers, ["claude", "codex"], []) is False
+
+
+def test_all_tab_ignores_never_worked_providers():
+    providers = {
+        "claude": {"status": "ok", "limits": [{"label": "Session", "percent": 50}]},
+        "gemini": {"status": "unauthorized", "limits": []},
+    }
+    assert _run_js_fn("anyNeedsAttention", providers, ["claude", "gemini"], [], False, ["gemini"]) is False
+    assert _run_js_fn("anyStatusBad", providers, ["claude", "gemini"], [], ["gemini"]) is False
