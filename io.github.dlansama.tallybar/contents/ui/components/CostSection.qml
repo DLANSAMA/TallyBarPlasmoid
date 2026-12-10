@@ -36,7 +36,7 @@ Item {
             costSection.lastHoverWindow = costSection.pointerWindow;
     }
     // Active window for the tooltip: pointer position while hovered (latched while moving
-    // onto the tooltip surface), or the keyboard-selected window while focused.
+    // onto the tooltip surface), or the keyboard-selected window while keyboard-focused.
     readonly property string activeWindow: {
         if (!costSection.hasRealCost)
             return "";
@@ -44,7 +44,7 @@ Item {
             return costSection.pointerWindow;
         if (costTip.tooltipHovered || costTip.hoverLatched)
             return costSection.lastHoverWindow;
-        if (costMouse.activeFocus)
+        if (costMouse.keyboardFocused)
             return costSection.keyboardWindow;
         return "";
     }
@@ -142,8 +142,12 @@ Item {
         }
     }
 
-    MouseArea {
+    ActivateArea {
         id: costMouse
+        keyNavHost: root
+        stepRow: false
+        ringRadius: 6
+        ringColor: root.accentColor()
         Accessible.role: Accessible.Button
         Accessible.name: i18n("Cost details")
         Accessible.description: costSection.tipText.length > 0
@@ -155,13 +159,10 @@ Item {
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
         hoverEnabled: true
-        activeFocusOnTab: true
-        onActiveFocusChanged: {
-            if (!activeFocus)
+        onActivated: root.toggleCostPopout(costMouse.lastActivatedByKeyboard)
+        onKeyboardFocusedChanged: {
+            if (!keyboardFocused)
                 costSection.keyboardWindow = "30d";
-        }
-        onClicked: {
-            root.toggleCostPopout(false);
         }
         Keys.onPressed: (event) => {
             if (event.key === Qt.Key_Escape && (costTip.visible || costTip.shouldShow)) {
@@ -169,15 +170,14 @@ Item {
                 costTip.dismiss();
             } else if (event.key === Qt.Key_Up) {
                 event.accepted = true;
+                costMouse.noteKeyboard(true);
                 costSection.stepKeyboardWindow(-1);
                 costTip.resetDismissed();
             } else if (event.key === Qt.Key_Down) {
                 event.accepted = true;
+                costMouse.noteKeyboard(true);
                 costSection.stepKeyboardWindow(1);
                 costTip.resetDismissed();
-            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                event.accepted = true;
-                root.toggleCostPopout(true);
             }
         }
     }
@@ -190,20 +190,11 @@ Item {
         delay: 450
         text: costSection.tipText
         triggerHovered: costMouse.containsMouse
-        triggerFocused: costMouse.activeFocus
+        triggerFocused: costMouse.keyboardFocused
         onHoverLatchedChanged: {
             if (!hoverLatched && !tooltipHovered)
                 costSection.lastHoverWindow = "";
         }
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        radius: 6
-        color: "transparent"
-        border.width: 2
-        border.color: root.accentColor()
-        visible: costMouse.activeFocus
     }
 
     Text {

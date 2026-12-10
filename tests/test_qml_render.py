@@ -251,6 +251,9 @@ def test_every_settings_control_is_keyboard_reachable():
         start, end, body = _inline_component_block(src, comp)
         assert "ActivateArea {" in body, f"{comp} must wrap ActivateArea"
         spans.append((start, end))
+    tr_start, tr_end, tr_body = _inline_component_block(src, "ToggleRow")
+    assert "ToggleSwitch {" in tr_body, "ToggleRow must wrap ToggleSwitch"
+    spans.append((tr_start, tr_end))
     body_without_defs = src
     for start, end in sorted(spans, reverse=True):
         body_without_defs = body_without_defs[:start] + body_without_defs[end:]
@@ -258,6 +261,7 @@ def test_every_settings_control_is_keyboard_reachable():
         body_without_defs.count("ActivateArea {")
         + body_without_defs.count("OptionChip {")
         + body_without_defs.count("ToggleSwitch {")
+        + body_without_defs.count("ToggleRow {")
     )
     assert controls >= 14
     assert 'i18n("BROWSER PROFILES")' in src
@@ -307,6 +311,81 @@ def test_a_mouse_click_moves_focus_to_the_clicked_control(tmp_path):
 def test_activate_area_takes_focus_on_press():
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "area.forceActiveFocus(Qt.MouseFocusReason)" in area
+
+
+def test_activate_area_exposes_extended_keyboard_controls():
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    assert "property bool stepRow: true" in area
+    assert "property int gridColumns: 0" in area
+    assert "readonly property bool keyboardFocused:" in area
+    assert "signal copyRequested()" in area
+    assert "StandardKey.Copy" in area
+    assert "Qt.Key_Up" in area and "Qt.Key_Down" in area
+
+
+@pytest.mark.parametrize("rel_path,min_controls", [
+    ("CostPopout.qml", 5),
+    ("components/EmptyStateSection.qml", 5),
+    ("components/ProviderTabBar.qml", 1),
+    ("components/ActionFooter.qml", 4),
+    ("components/CostSection.qml", 1),
+])
+def test_every_audited_control_uses_activate_area_with_accessibility(rel_path, min_controls):
+    # Static, so it runs in CI without QtQuick.
+    src = (UI / rel_path).read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", src), f"bare MouseArea remains in {rel_path}"
+    controls = list(re.finditer(r"\b(ActivateArea|AccessibleTabButton)\s*\{", src))
+    assert len(controls) >= min_controls, f"expected >= {min_controls} ActivateArea/AccessibleTabButton in {rel_path}"
+    # Every ActivateArea declares Accessible.role/name; AccessibleTabButton inherits role and requires accessibleName.
+    for m in controls:
+        depth, i = 1, m.end()
+        while i < len(src) and depth:
+            depth += {"{": 1, "}": -1}.get(src[i], 0)
+            i += 1
+        body = src[m.end():i - 1]
+        if m.group(1) == "AccessibleTabButton":
+            assert "accessibleName:" in body, f"AccessibleTabButton missing accessibleName in {rel_path}"
+        else:
+            assert "Accessible.role:" in body and "Accessible.name:" in body, (
+                f"ActivateArea missing Accessible.role/name in {rel_path}"
+            )
+
+
+def test_cost_popout_focus_lifecycle_and_checked_tabs():
+    popout = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "property Item costOpener: null" in full
+    assert "root.costOpener = win ? win.activeFocusItem : null" in full
+    assert "property bool keyNavigating: false" in full
+    assert "property bool keyNavigating: false" in popout
+    assert "Qt.callLater(costPopout.focusSelectedTab)" in popout
+    assert "const opener = root.costOpener;" in popout
+    assert "selected: parent.selected" in popout
+    assert "gridColumns: 7" in popout
+    assert "readonly property bool inMonthCell: Boolean(monthCell.bucket && monthCell.bucket.inMonth === true)" in popout
+    assert "interactive: inMonthCell" in popout
+    assert "activeFocusOnTab: inMonthCell" in popout
+    assert "onCopyRequested:" in popout
+
+
+def test_empty_state_and_popup_components_keyboard_contracts():
+    empty = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    assert "HoverHandler" not in empty and "TapHandler" not in empty
+    assert "activeFocusOnTab: emptyStateText.isLink" in empty
+    assert "enabled: emptyStateText.isLink" in empty
+    assert "emptyStateLinkArea.keyboardFocused" in empty
+
+    tabs = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    assert "selected: providerTab.selected" in tabs
+    assert "triggerFocused: tabMouse.keyboardFocused" in tabs
+
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    assert "triggerFocused: quickActionMouse.keyboardFocused" in footer
+
+    cost = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
+    assert 'property string keyboardWindow: "30d"' in cost
+    assert "triggerFocused: costMouse.keyboardFocused" in cost
+    assert "Qt.Key_Up" in cost and "Qt.Key_Down" in cost
 
 
 def test_cost_popout_chart_views_share_bucket_mouse_and_hover_key_guard():
@@ -587,12 +666,10 @@ def test_warning_pulses_respect_reduced_motion_and_settings_toggle():
     )
 
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
-    toggle = re.search(r"ToggleSwitch\s*\{\s*id:\s*pulseToggle\b(.*?)\n                \}", settings, re.S)
-    assert toggle, "pulseToggle must use the shared ToggleSwitch"
-    body = toggle.group(1)
-    assert "checked: root.warningPulseEnabledValue()" in body
-    assert 'accessibleName: i18n("Warning pulse animation")' in body
-    assert '"warningPulseEnabled": !pulseToggle.checked' in body
+    toggle = _qml_block(settings, r"ToggleRow\s*\{\s*id:\s*pulseToggle\b")
+    assert "checked: root.warningPulseEnabledValue()" in toggle
+    assert 'label: i18n("Warning pulse animation")' in toggle
+    assert '"warningPulseEnabled": !pulseToggle.checked' in toggle
 
 
 def test_usage_limit_card_gates_pulse_animation_on_host_expanded():
@@ -802,11 +879,18 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
     assert re.search(r"\bLayout\.minimumWidth\s*:\s*settingsPopout\.root\.minPointerTargetSize\b", toggle_comp)
     assert re.search(r"\bLayout\.minimumHeight\s*:\s*settingsPopout\.root\.minPointerTargetSize\b", toggle_comp)
 
-    # SettingsPopout toggles: notifToggle, pulseToggle, and signInToggle must all be at least 24 px tall & wide.
+    # SettingsPopout toggles: ToggleRow must size its ToggleSwitch to at least 24x24 px,
+    # and notifToggle, pulseToggle, and signInToggle must all use ToggleRow without shrinking below 24 px.
+    _, _, toggle_row_body = _inline_component_block(settings, "ToggleRow")
+    switch_block = _qml_block(toggle_row_body, r"ToggleSwitch\s*\{")
+    assert _layout_int(toggle_row_body, "preferredHeight") >= min_target, f"ToggleRow height < {min_target}"
+    assert _layout_int(switch_block, "preferredWidth") >= min_target, f"ToggleRow ToggleSwitch width < {min_target}"
+    assert _layout_int(switch_block, "preferredHeight") >= min_target, f"ToggleRow ToggleSwitch height < {min_target}"
+
     for toggle_id in ("notifToggle", "pulseToggle", "signInToggle"):
-        block = _object_block_for_id(settings, toggle_id)
-        assert _layout_int(block, "preferredWidth") >= min_target, f"{toggle_id} width < {min_target}"
-        assert _layout_int(block, "preferredHeight") >= min_target, f"{toggle_id} height < {min_target}"
+        block = _qml_block(settings, rf"ToggleRow\s*\{{\s*id:\s*{re.escape(toggle_id)}\b")
+        for height in re.findall(r"\b(?:Layout\.preferredHeight|implicitHeight|height)\s*:\s*(\d+)\b", block):
+            assert int(height) >= min_target, f"{toggle_id} shrinks height to {height} (< {min_target})"
 
     # Provider reorder buttons in SettingsPopout.qml: 24 px height and >= 24 px computed width.
     reorder_m = re.search(r"id\s*:\s*reorderRepeater\b", settings)
@@ -1021,7 +1105,7 @@ def test_empty_state_section_uses_activate_area_for_link_and_buttons():
     assert "enabled: emptyStateText.isLink" in src
     assert "visible: emptyStateText.isLink" in src
     assert "activeFocusOnTab: emptyStateText.isLink" in src
-    assert "emptyStateLinkArea.containsMouse || emptyStateLinkArea.activeFocus" in src
+    assert "emptyStateLinkArea.containsMouse || emptyStateLinkArea.keyboardFocused" in src
     assert "onActivated: root.openExternalUrlSafe(emptyStateText.actionUrl)" in src
     assert "Accessible.role: Accessible.Link" in src
     assert "Accessible.role: Accessible.StaticText" in src
@@ -1359,8 +1443,7 @@ def test_popout_keyboard_modality_propagation_and_pointer_open_ring_suppression(
     assert "root.costOpenedByKeyboard = false;" in cost
 
     cost_sec = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
-    assert "root.toggleCostPopout(false);" in cost_sec
-    assert "root.toggleCostPopout(true);" in cost_sec
+    assert "root.toggleCostPopout(costMouse.lastActivatedByKeyboard)" in cost_sec
 
     tab_bar = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
     assert "root.toggleSettingsPopout(addMouse.lastActivatedByKeyboard)" in tab_bar

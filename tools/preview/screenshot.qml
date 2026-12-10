@@ -289,7 +289,7 @@ Window {
 
     function pressKeys() {
         const names = shot.argValue("keys", "").split(",").filter((k) => k.length > 0);
-        if (names.length === 0 || !shot.popoutWindow) {
+        if (names.length === 0 || (shot.hosted && !shot.popoutWindow)) {
             settleTimer.start();
             return;
         }
@@ -313,7 +313,7 @@ Window {
         }
         const name = shot.pendingKeys[0];
         shot.pendingKeys = shot.pendingKeys.slice(1);
-        const win = shot.popoutWindow;
+        const win = shot.popoutWindow || shot;
         const codes = { Tab: Qt.Key_Tab, Backtab: Qt.Key_Backtab, Left: Qt.Key_Left,
                         Right: Qt.Key_Right, Up: Qt.Key_Up, Down: Qt.Key_Down,
                         Space: Qt.Key_Space, Return: Qt.Key_Return, Escape: Qt.Key_Escape };
@@ -453,7 +453,7 @@ Window {
     // ---------------------------------------------------------------------
     Timer {
         interval: 1500
-        running: shot.settings || (shot.popout && shot.hasKeys)
+        running: shot.settings || shot.hasKeys
         repeat: false
         onTriggered: shot.pressKeys()
     }
@@ -462,8 +462,10 @@ Window {
         if (shot.keyHost) {
             if (shot.settings)
                 console.log("settingsDrawerOpen " + shot.keyHost.settingsDrawerOpen);
-            if (shot.popout)
+            if (shot.popout) {
                 console.log("costDrawerOpen " + shot.keyHost.costDrawerOpen);
+                console.log("costGraphMode " + shot.keyHost.costGraphMode);
+            }
         }
         const target = shot.hosted ? shot.popoutItem : backdrop;
         if (!target) {
@@ -489,10 +491,10 @@ Window {
         }
     }
 
-    // A Settings or keyed CostPopout run grabs from settleTimer, after its keys.
+    // A Settings or keys= run grabs from settleTimer, after its keys.
     Timer {
         interval: 2500
-        running: shot.walk.length === 0 && !shot.settings && !(shot.popout && shot.hasKeys)
+        running: shot.walk.length === 0 && !shot.settings && !shot.hasKeys
         repeat: false
         onTriggered: shot.grabTarget()
     }

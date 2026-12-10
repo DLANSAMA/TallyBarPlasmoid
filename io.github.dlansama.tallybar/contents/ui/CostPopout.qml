@@ -627,7 +627,6 @@ PlasmaCore.PopupPlasmaWindow {
                         chartTipTimer.stop();
                         chartTipHideTimer.stop();
                     }
-
                     Connections {
                         target: root
                         function onCostGraphModeChanged() {
