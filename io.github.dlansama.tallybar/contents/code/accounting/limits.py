@@ -7,6 +7,21 @@ from parsers import as_dict, epoch_to_utc, relative_reset
 from .formatting import compact_token_count, now_iso, numeric_value, _money_text
 
 
+_CANONICAL_LABEL_KEYS: dict[str, str] = {
+    "session": "session",
+    "weekly": "weekly",
+    "plan": "plan",
+    "credits": "credits",
+    "on-demand": "on-demand",
+}
+
+
+def _canonical_label_key(label: Any) -> str | None:
+    if not isinstance(label, str):
+        return None
+    return _CANONICAL_LABEL_KEYS.get(label.strip().lower())
+
+
 def _codex_window_label(default_label: str, window: Any) -> str:
     if not isinstance(window, dict):
         return default_label
@@ -38,6 +53,9 @@ def codex_limit_from_window(key: str, label: str, window: Any) -> dict[str, Any]
         "reset": reset_text,
         "unit": "credits" if key == "credits" else "%",
     }
+    label_key = _canonical_label_key(label)
+    if label_key:
+        limit["labelKey"] = label_key
     for used_key in ("used", "usageTotal", "usedAmount", "consumed"):
         used = window.get(used_key)
         if isinstance(used, (int, float)):
@@ -207,7 +225,7 @@ def antigravity_credit_state(data: Any) -> tuple[dict[str, Any] | None, dict[str
     if flow_available is not None:
         parts.append(f"{compact_token_count(flow_available)} flow")
     detail = f"Credits: {' / '.join(parts)} available"
-    balance = {
+    balance: dict[str, Any] = {
         "label": "Credits",
         "amount": available_total,
         "currency": "credits",
@@ -215,6 +233,10 @@ def antigravity_credit_state(data: Any) -> tuple[dict[str, Any] | None, dict[str
         "detail": detail,
         "fetchedAt": now_iso(),
     }
+    if prompt_available is not None:
+        balance["promptAvailable"] = prompt_available
+    if flow_available is not None:
+        balance["flowAvailable"] = flow_available
     if limit_total <= 0:
         return balance, None
 
@@ -222,8 +244,10 @@ def antigravity_credit_state(data: Any) -> tuple[dict[str, Any] | None, dict[str
     used_total = max(0.0, limit_total - paired_available_total)
     limit = {
         "label": "Credits",
+        "labelKey": "credits",
         "percent": max(0.0, min(100.0, used_total / limit_total * 100.0)),
         "reset": "Monthly credit pool",
+        "resetKey": "monthly-credit-pool",
         "unit": "credits",
         "used": used_total,
         "limit": limit_total,
@@ -237,6 +261,7 @@ def default_provider(label: str, source: str) -> dict[str, Any]:
         "status": "idle",
         "source": source,
         "message": "No usage data",
+        "messageKey": "no-usage-data",
         "limits": [],
     }
 
@@ -247,6 +272,7 @@ def missing_cookie_provider(label: str, source: str = "browser") -> dict[str, An
         "status": "missing-cookies",
         "source": source,
         "message": "No matching browser cookies",
+        "messageKey": "missing-cookies",
         "limits": [],
     }
 
@@ -374,6 +400,7 @@ def _attach_grok_billing_week_detail(p_data: dict[str, Any]) -> None:
         if isinstance(cost, (int, float)) and cost > 0:
             parts.append(_money_text(float(cost), "USD"))
         limit["detailText"] = " · ".join(parts)
+        limit["detailKind"] = "grok-billing-week"
         break
 
 
@@ -401,6 +428,10 @@ def enrich_ui_formatting(providers: dict[str, Any]) -> None:
         limits = p_data.get("limits") or []
         extra_limit = None
         for limit in limits:
+            if not limit.get("labelKey"):
+                label_key = _canonical_label_key(limit.get("label"))
+                if label_key:
+                    limit["labelKey"] = label_key
             unit = str(limit.get("unit") or "").lower()
             label = str(limit.get("label") or "").lower()
             if unit in ("usd", "cost", "currency") or "on-demand" in label or "extra" in label or "monthly" in label or "credits" in label:
