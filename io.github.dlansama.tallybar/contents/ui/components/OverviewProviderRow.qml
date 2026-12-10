@@ -246,7 +246,7 @@ Item {
         anchors.verticalCenter: detailLabel.verticalCenter
         color: rowMouse.containsMouse
             ? ((root && root.primaryTextColor) ? root.primaryTextColor(0.9) : "#ffffff")
-            : ((root && root.mutedTextColor) ? root.mutedTextColor(0.45) : "#888888")
+            : ((root && root.mutedTextColor) ? root.mutedTextColor(0.55) : "#888888")
         font.family: (root && root.uiFont) ? root.uiFont : ""
         font.pixelSize: 13
         text: "›"
