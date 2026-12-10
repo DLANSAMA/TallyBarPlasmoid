@@ -5,11 +5,15 @@ guards, the success paths (with all network I/O mocked), and the auth/error bran
 Everything external (HTTP, subprocess, /proc, OAuth creds) is mocked, so the tests are
 fully deterministic and offline.
 """
+import contextlib
 import datetime as dt
+import http.client
 import json
 import sys
+import threading
 import time
 import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1081,14 +1085,21 @@ _ANTIGRAVITY_QUOTA_SAMPLE = {
 
 
 class _FakeHTTPResponse:
-    """Minimal stand-in for the object `with urllib.request.urlopen(...) as r:` yields."""
+    """Minimal stand-in for both `urllib.request.urlopen` and `http.client.HTTPResponse`."""
 
-    def __init__(self, status, payload):
+    def __init__(self, status, payload, headers=None, will_close=False):
         self.status = status
-        self._payload = json.dumps(payload).encode("utf-8")
+        self._payload = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+        self._headers = {k.lower(): v for k, v in (headers or {}).items()}
+        self.will_close = will_close
 
-    def read(self, _n=-1):
-        return self._payload
+    def read(self, n=-1):
+        if n is None or n < 0:
+            return self._payload
+        return self._payload[:n]
+
+    def getheader(self, name, default=None):
+        return self._headers.get(name.lower(), default)
 
     def __enter__(self):
         return self
@@ -1097,10 +1108,48 @@ class _FakeHTTPResponse:
         return False
 
 
+def _patch_antigravity_transport(handler, *, connections=None):
+    """Patch both `urllib.request.urlopen` (OAuth token refresh) and `http.client.HTTPSConnection`
+    (Cloud Code keep-alive RPCs) through a single per-URL handler, with proxy lookup cleared so
+    the host environment cannot redirect tests onto the proxy fallback."""
+
+    class _FakeHTTPSConnection:
+        def __init__(self, host, port=None, timeout=None, context=None):
+            self.host = host
+            self.port = port
+            self.timeout = timeout
+            self.context = context
+            self.sock = None
+            self.closed = False
+            self.requests = []
+            self._pending_response = None
+            if connections is not None:
+                connections.append(self)
+
+        def request(self, method, target, body=None, headers=None):
+            netloc = f"{self.host}:{self.port}" if self.port else self.host
+            url = f"https://{netloc}{target}"
+            req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+            self.requests.append(req)
+            self._pending_response = handler(req, timeout=self.timeout, context=self.context)
+
+        def getresponse(self):
+            return self._pending_response
+
+        def close(self):
+            self.closed = True
+
+    stack = contextlib.ExitStack()
+    stack.enter_context(patch("urllib.request.urlopen", side_effect=handler))
+    stack.enter_context(patch("http.client.HTTPSConnection", side_effect=_FakeHTTPSConnection))
+    stack.enter_context(patch("urllib.request.getproxies", return_value={}))
+    return stack
+
+
 def _fake_urlopen(oauth_payload=None, oauth_raises=None,
                    load_code_assist=(200, {"currentTier": {"name": "Google AI Ultra"}}),
                    quota_summary=(200, _ANTIGRAVITY_QUOTA_SAMPLE)):
-    """Build a `urllib.request.urlopen` stand-in that routes on request URL, mirroring the
+    """Build a request stand-in that routes on request URL, mirroring the
     per-URL side_effect style used for run_claude_api / run_codex_rpc above."""
     def fake(request, timeout=None, context=None):
         url = request.full_url
@@ -1123,7 +1172,7 @@ def test_antigravity_remote_with_credentials_success(tmp_path):
         "access_token": "tok-1",
         "expiry_date": int((time.time() + 3600) * 1000),  # 1h from now, epoch-ms
     }
-    with patch("urllib.request.urlopen", side_effect=_fake_urlopen()):
+    with _patch_antigravity_transport(_fake_urlopen()):
         res = providers.antigravity.run_antigravity_remote_with_credentials(
             credentials, tmp_path / "creds.json", {}, "test-source", timeout=1.0,
         )
@@ -1155,7 +1204,7 @@ def test_antigravity_summary_without_gemini_group_takes_gemini_from_available_mo
         return base(request, timeout, context)
 
     credentials = {"access_token": "tok-1", "expiry_date": int((time.time() + 3600) * 1000)}
-    with patch("urllib.request.urlopen", side_effect=fake):
+    with _patch_antigravity_transport(fake):
         res = providers.antigravity.run_antigravity_remote_with_credentials(
             credentials, tmp_path / "creds.json", {}, "test-source", timeout=1.0,
         )
@@ -1194,7 +1243,7 @@ def test_antigravity_daily_summary_without_gemini_never_reads_prod(tmp_path):
     credentials = {"access_token": "tok-1", "expiry_date": int((time.time() + 3600) * 1000)}
     with patch.object(providers.antigravity, "antigravity_cloudcode_host",
                       return_value="daily-cloudcode-pa.googleapis.com"), \
-            patch("urllib.request.urlopen", side_effect=fake):
+            _patch_antigravity_transport(fake):
         res = providers.antigravity.run_antigravity_remote_with_credentials(
             credentials, tmp_path / "creds.json", {}, "test-source", timeout=1.0,
         )
@@ -1224,7 +1273,7 @@ def test_antigravity_daily_gemini_fill_is_labelled_by_its_reset(tmp_path, hours_
     credentials = {"access_token": "tok-1", "expiry_date": int((time.time() + 3600) * 1000)}
     with patch.object(providers.antigravity, "antigravity_cloudcode_host",
                       return_value="daily-cloudcode-pa.googleapis.com"), \
-            patch("urllib.request.urlopen", side_effect=fake):
+            _patch_antigravity_transport(fake):
         res = providers.antigravity.run_antigravity_remote_with_credentials(
             credentials, tmp_path / "creds.json", {}, "test-source", timeout=1.0)
     assert res["limits"][0]["label"] == "Gemini"
@@ -1252,7 +1301,7 @@ def test_antigravity_remote_with_credentials_expired_token_refreshes(tmp_path):
             seen_auth_headers.append(auth)
         return fake(request, timeout=timeout, context=context)
 
-    with patch("urllib.request.urlopen", side_effect=wrapped):
+    with _patch_antigravity_transport(wrapped):
         res = providers.antigravity.run_antigravity_remote_with_credentials(
             credentials, path, {}, "test-source", timeout=1.0,
         )
@@ -1277,13 +1326,190 @@ def test_antigravity_remote_with_credentials_refresh_failure(tmp_path):
         "client_secret": "GOCSPX-" + "a" * 28,
     }
     fake = _fake_urlopen(oauth_raises=OSError("network down"))
-    with patch("urllib.request.urlopen", side_effect=fake):
+    with _patch_antigravity_transport(fake):
         res = providers.antigravity.run_antigravity_remote_with_credentials(
             credentials, tmp_path / "creds.json", {}, "test-source", timeout=1.0,
         )
     assert res["status"] == "oauth-expired"
     assert "test-source" in res["message"]
     assert not (tmp_path / "creds.json").exists()  # never reached the persist step
+
+
+def test_antigravity_remote_initial_rpcs_run_concurrently(tmp_path):
+    # Barrier(2) proves loadCodeAssist and retrieveUserQuotaSummary are in-flight at the same time;
+    # sequential execution would time out at the barrier.
+    barrier = threading.Barrier(2, timeout=2.0)
+    base = _fake_urlopen()
+
+    def fake(request, timeout=None, context=None):
+        if "loadCodeAssist" in request.full_url or "retrieveUserQuotaSummary" in request.full_url:
+            barrier.wait()
+        return base(request, timeout=timeout, context=context)
+
+    credentials = {"access_token": "tok-1", "expiry_date": int((time.time() + 3600) * 1000)}
+    with _patch_antigravity_transport(fake):
+        res = providers.antigravity.run_antigravity_remote_with_credentials(
+            credentials, tmp_path / "creds.json", {}, "test-source", timeout=2.0,
+        )
+    assert res["status"] == "ok"
+    assert res["limitsSource"] == "quota-summary"
+
+
+def test_antigravity_remote_401_refresh_is_single_flight_and_retries_both(tmp_path):
+    path = tmp_path / "creds.json"
+    credentials = {
+        "access_token": "stale-tok",
+        "refresh_token": "refresh-abc",
+        "expiry_date": int((time.time() + 3600) * 1000),
+        "client_id": "111111111111-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.apps.googleusercontent.com",
+        "client_secret": "GOCSPX-" + "a" * 28,
+    }
+    oauth_calls = []
+    rpc_auth = []
+    lock = threading.Lock()
+    base = _fake_urlopen(oauth_payload={"access_token": "fresh-tok", "expires_in": 3600, "token_type": "Bearer"})
+
+    def fake(request, timeout=None, context=None):
+        url = request.full_url
+        if "oauth2.googleapis.com/token" in url:
+            with lock:
+                oauth_calls.append(url)
+            return base(request, timeout=timeout, context=context)
+        auth = request.get_header("Authorization")
+        with lock:
+            rpc_auth.append((url, auth))
+        if auth == "Bearer stale-tok":
+            return _FakeHTTPResponse(401, {"error": {"message": "UNAUTHENTICATED"}})
+        return base(request, timeout=timeout, context=context)
+
+    with _patch_antigravity_transport(fake):
+        res = providers.antigravity.run_antigravity_remote_with_credentials(
+            credentials, path, {}, "test-source", timeout=2.0,
+        )
+    assert res["status"] == "ok"
+    assert len(oauth_calls) == 1
+    assert any("loadCodeAssist" in u and a == "Bearer fresh-tok" for u, a in rpc_auth)
+    assert any("retrieveUserQuotaSummary" in u and a == "Bearer fresh-tok" for u, a in rpc_auth)
+
+
+@pytest.mark.parametrize("lca_status, expected_status", [(500, "api-error"), (401, "unauthorized")])
+def test_antigravity_remote_load_code_assist_error_precedence(tmp_path, lca_status, expected_status):
+    # Even if the concurrent summary thread raises a network exception, loadCodeAssist's
+    # 401 and non-200/403 status gates must win rather than surfacing the worker error.
+    def fake(request, timeout=None, context=None):
+        if "loadCodeAssist" in request.full_url:
+            return _FakeHTTPResponse(lca_status, {"error": {"message": f"HTTP {lca_status}"}})
+        if "retrieveUserQuotaSummary" in request.full_url:
+            raise OSError("summary network failure")
+        return _FakeHTTPResponse(404, {})
+
+    credentials = {"access_token": "tok-1", "expiry_date": int((time.time() + 3600) * 1000)}
+    with _patch_antigravity_transport(fake):
+        res = providers.antigravity.run_antigravity_remote_with_credentials(
+            credentials, tmp_path / "creds.json", {}, "test-source", timeout=2.0,
+        )
+    assert res["status"] == expected_status
+
+
+@pytest.mark.parametrize(
+    "stale_exc",
+    [
+        http.client.RemoteDisconnected("remote closed"),
+        BrokenPipeError("broken pipe"),
+        ConnectionResetError("connection reset"),
+    ],
+)
+def test_antigravity_keep_alive_session_reconnects_once_on_stale_socket(stale_exc):
+    conns = []
+    call_idx = 0
+
+    def fake(request, timeout=None, context=None):
+        nonlocal call_idx
+        call_idx += 1
+        if call_idx == 2:
+            raise stale_exc
+        return _FakeHTTPResponse(200, {"call": call_idx})
+
+    with _patch_antigravity_transport(fake, connections=conns):
+        with providers.antigravity._AntigravityHttpsSession() as session:
+            s1, d1 = providers.antigravity.antigravity_bearer_json(
+                "/v1internal:loadCodeAssist", "tok", {}, 1.0, session=session)
+            s2, d2 = providers.antigravity.antigravity_bearer_json(
+                "/v1internal:fetchAvailableModels", "tok", {}, 1.0, session=session)
+    assert (s1, d1) == (200, {"call": 1})
+    assert (s2, d2) == (200, {"call": 3})
+    # First connection was closed on stale error and replaced with a second connection, also closed on exit.
+    assert len(conns) == 2
+    assert conns[0].closed and conns[1].closed
+
+
+def test_antigravity_remote_reuses_keep_alive_connection_for_followup_rpcs(tmp_path):
+    # 4-RPC fallback path: loadCodeAssist + summary (concurrent, 2 conns) then fetchAvailableModels (403)
+    # and retrieveUserQuota (200) must reuse the caller thread's connection (still only 2 connections total).
+    conns = []
+    models = {"models": {"gemini-3-flash": {
+        "displayName": "Gemini 3 Flash",
+        "quotaInfo": {"remainingFraction": 0.5, "resetTime": "2099-06-24T00:33:30Z"},
+    }}}
+    base = _fake_urlopen(quota_summary=(200, {"groups": []}))
+
+    def fake(request, timeout=None, context=None):
+        if "fetchAvailableModels" in request.full_url:
+            return _FakeHTTPResponse(403, {"error": {"message": "PERMISSION_DENIED"}})
+        if "retrieveUserQuota" in request.full_url and "Summary" not in request.full_url:
+            return _FakeHTTPResponse(200, models)
+        return base(request, timeout=timeout, context=context)
+
+    credentials = {"access_token": "tok-1", "expiry_date": int((time.time() + 3600) * 1000)}
+    with _patch_antigravity_transport(fake, connections=conns):
+        res = providers.antigravity.run_antigravity_remote_with_credentials(
+            credentials, tmp_path / "creds.json", {}, "test-source", timeout=2.0,
+        )
+    assert res["status"] == "partial"
+    assert len(conns) == 2
+    assert sorted(len(c.requests) for c in conns) == [1, 3]
+    assert all(c.closed for c in conns)
+
+
+def test_antigravity_session_falls_back_to_urlopen_when_https_proxy_configured():
+    urlopen_calls = []
+
+    def fake_urlopen(request, timeout=None):
+        urlopen_calls.append(request.full_url)
+        return _FakeHTTPResponse(200, {"proxied": True})
+
+    with patch("urllib.request.getproxies", return_value={"https": "http://proxy.local:8080"}), \
+            patch("urllib.request.proxy_bypass", return_value=False), \
+            patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+            patch("http.client.HTTPSConnection", side_effect=AssertionError("must not bypass HTTPS proxy")):
+        status, data = providers.antigravity.antigravity_bearer_json(
+            "/v1internal:loadCodeAssist", "tok", {}, 1.0,
+        )
+    assert status == 200
+    assert data == {"proxied": True}
+    assert len(urlopen_calls) == 1
+
+
+def test_choose_antigravity_result_parity_with_concurrent_remote(tmp_path):
+    credentials = {"access_token": "tok-1", "expiry_date": int((time.time() + 3600) * 1000)}
+    with _patch_antigravity_transport(_fake_urlopen()):
+        remote = providers.antigravity.run_antigravity_remote_with_credentials(
+            credentials, tmp_path / "creds.json", {}, "test-source", timeout=1.0,
+        )
+    local = {
+        "label": "Antigravity",
+        "status": "ok",
+        "source": "antigravity-local",
+        "tier": "Google AI Pro",
+        "creditBalance": 420,
+        "limits": [],
+    }
+    merged = providers.antigravity.choose_antigravity_result(local, remote)
+    assert merged["status"] == "ok"
+    assert merged["limitsSource"] == "quota-summary"
+    assert merged["tier"] == "Google AI Pro"
+    assert merged["creditBalance"] == 420
+    assert len(merged["limits"]) == 2
 
 
 def test_antigravity_token_expiry_seconds_variants():
