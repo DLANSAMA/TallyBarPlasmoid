@@ -228,12 +228,36 @@ def test_settings_escape_closes_the_flyout(tmp_path):
     assert not out.exists()
 
 
+def _inline_component_block(src: str, name: str):
+    """Return (start, end, body) for ``component <name>: Type { ... }`` in ``src``."""
+    m = re.search(rf"\bcomponent\s+{re.escape(name)}\s*:\s*[A-Za-z_][\w.]*\s*\{{", src)
+    assert m, f"inline component {name} not found"
+    depth, i = 1, m.end()
+    while i < len(src) and depth:
+        depth += {"{": 1, "}": -1}.get(src[i], 0)
+        i += 1
+    return m.start(), i, src[m.end():i - 1]
+
+
 def test_every_settings_control_is_keyboard_reachable():
     # A bare MouseArea takes no Tab focus and has no focus ring; ActivateArea has both.
     # Static, so it runs in CI.
     src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", src)
-    assert src.count("ActivateArea {") >= 12
+    spans = []
+    for comp in ("OptionChip", "ToggleSwitch"):
+        start, end, body = _inline_component_block(src, comp)
+        assert "ActivateArea {" in body, f"{comp} must wrap ActivateArea"
+        spans.append((start, end))
+    body_without_defs = src
+    for start, end in sorted(spans, reverse=True):
+        body_without_defs = body_without_defs[:start] + body_without_defs[end:]
+    controls = (
+        body_without_defs.count("ActivateArea {")
+        + body_without_defs.count("OptionChip {")
+        + body_without_defs.count("ToggleSwitch {")
+    )
+    assert controls >= 12
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "activeFocusOnTab: true" in area and "Qt.Key_Space" in area and "border.width: 2" in area
 
