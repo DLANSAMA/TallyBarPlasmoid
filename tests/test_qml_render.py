@@ -2184,17 +2184,17 @@ def test_cost_popout_empty_chart_states_and_budget_pace_alignment():
     """Empty Day/Week/Month charts render centered plain-text copy and Budget pace matches sibling rows."""
     cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
 
-    # chartArea computes isEmptyChart across all three modes.
+    # chartArea computes isEmptyChart across all three modes, mutually exclusive with inline history states.
     assert re.search(
-        r'readonly\s+property\s+bool\s+isEmptyChart\s*:.*root\.costGraphMode === "day" && hourHistory\.length === 0'
+        r'readonly\s+property\s+bool\s+isEmptyChart\s*:\s*!hasInlineState\s*&&\s*\(.*root\.costGraphMode === "day" && hourHistory\.length === 0'
         r'.*root\.costGraphMode === "week" && weekHistory\.length === 0'
         r'.*root\.costGraphMode === "month" && monthHistory\.length === 0',
         cost,
         re.S,
     )
 
-    # Baseline rule and month weekday header hide when the active chart is empty.
-    assert 'visible: root.costGraphMode !== "month" && !chartArea.isEmptyChart' in cost
+    # Baseline rule and month weekday header hide when the active chart is empty or showing an inline state.
+    assert 'visible: !chartArea.hasInlineState && root.costGraphMode !== "month" && !chartArea.isEmptyChart' in cost
     month_hdr = _object_block_for_id(cost, "monthWeekdayHeader")
     assert "visible: !chartArea.isEmptyChart" in month_hdr
 
