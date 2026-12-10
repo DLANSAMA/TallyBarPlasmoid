@@ -509,7 +509,8 @@ def test_incident_strip_mirrors_height_and_marks_tabs(tmp_path):
         "url": "https://status.claude.com/",
     }
     plain = _snapshot()
-    plain_chrome = _probe(tmp_path, plain, ["item.popupChromeHeight"], provider="claude")[0]
+    plain_chrome, plain_fit = _probe(tmp_path, plain, ["item.popupChromeHeight", "item.popupFitHeight"],
+                                     provider="claude")
 
     snap = _snapshot(
         claude={"status": "ok", "stale": True, "incident": incident},
@@ -522,13 +523,13 @@ def test_incident_strip_mirrors_height_and_marks_tabs(tmp_path):
     )
     snap["config"]["mutedProviders"] = ["gemini"]
 
-    text, url, chrome, scroller, claude_bad, claude_msg, gemini_bad = _probe(
+    text, url, chrome, fit, claude_bad, claude_msg, gemini_bad = _probe(
         tmp_path, snap,
         [
             "item.incidentBannerText()",
             "item.incidentBannerUrl()",
             "item.popupChromeHeight",
-            _SCROLLER,
+            "item.popupFitHeight",
             "item.tabStatusBad('claude')",
             "item.tabStatusMessage('claude')",
             "item.tabStatusBad('gemini')",
@@ -538,7 +539,9 @@ def test_incident_strip_mirrors_height_and_marks_tabs(tmp_path):
     assert text == "Elevated API errors on Claude"
     assert url == "https://status.claude.com/"
     assert chrome == plain_chrome + 36
-    assert scroller is not None and scroller[0] is False, scroller
+    # The probe window has a fixed height, so the popup growing by the strip is the
+    # no-scrollbar guarantee: the real popup is sized to popupFitHeight.
+    assert fit == plain_fit + 36
     assert claude_bad is True
     assert claude_msg == "Elevated API errors on Claude"
     assert gemini_bad is False
