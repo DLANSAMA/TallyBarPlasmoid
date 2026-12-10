@@ -1046,7 +1046,7 @@ epsilon: 0.01
 
                     Text {
                         Layout.fillWidth: true
-                        color: root.accentColor()
+                        color: root.accentTextColor()
                         elide: Text.ElideRight
                         font.family: root.uiFont
                         font.pixelSize: 13
@@ -1180,7 +1180,7 @@ epsilon: 0.01
             Text {
                 Layout.fillWidth: true
                 Layout.preferredHeight: root.costEstimateNoteHeight  // mirrored in drawerHeightFor()
-                color: root.mutedTextColor(0.5)
+                color: root.mutedTextColor(0.55)
                 elide: Text.ElideRight
                 font.family: root.uiFont
                 font.pixelSize: 10
