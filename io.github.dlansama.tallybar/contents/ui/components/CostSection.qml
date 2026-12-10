@@ -17,49 +17,61 @@ Item {
     readonly property string estimateNote: costSection.estimatedOutputTokens > 0
         ? i18n("Includes about %1 estimated output tokens: some subagent messages were logged without their final usage.", Fmt.compactCount(costSection.estimatedOutputTokens))
         : ""
-    // The window shown when keyboard-focused (defaults to "30d"; Up/Down cycles while focused).
-    property string focusedWindow: "30d"
-
-    function cycleFocusedWindow(delta) {
-        const order = weekText.visible ? ["today", "7d", "30d"] : ["today", "30d"];
-        const idx = order.indexOf(costSection.focusedWindow);
-        const next = ((idx < 0 ? order.length - 1 : idx) + delta + order.length) % order.length;
-        costSection.focusedWindow = order[next];
-    }
-
+    property string keyboardWindow: "30d"
+    property string lastHoverWindow: ""
     // The window whose line the pointer is on: "today", "7d", or "30d" (the breakdown line
-    // under the 30-day line belongs to it); "" over the title. Defaults to focusedWindow
-    // ("30d" initially) when keyboard-focused.
-    readonly property string hoverWindow: {
+    // under the 30-day line belongs to it); "" over the title.
+    readonly property string pointerWindow: {
+        if (!costMouse.containsMouse || !costSection.hasRealCost)
+            return "";
+        const y = costMouse.mouseY;
+        if (y >= monthText.y - 3)
+            return "30d";
+        if (weekText.visible && y >= weekText.y - 3)
+            return "7d";
+        return y >= todayText.y - 3 ? "today" : "";
+    }
+    onPointerWindowChanged: {
+        if (costMouse.containsMouse)
+            costSection.lastHoverWindow = costSection.pointerWindow;
+    }
+    // Active window for the tooltip: pointer position while hovered (latched while moving
+    // onto the tooltip surface), or the keyboard-selected window while keyboard-focused.
+    readonly property string activeWindow: {
         if (!costSection.hasRealCost)
             return "";
-        if (costMouse.containsMouse) {
-            const y = costMouse.mouseY;
-            if (y >= monthText.y - 3)
-                return "30d";
-            if (weekText.visible && y >= weekText.y - 3)
-                return "7d";
-            return y >= todayText.y - 3 ? "today" : "";
-        }
+        if (costMouse.containsMouse)
+            return costSection.pointerWindow;
+        if (costTip.tooltipHovered || costTip.hoverLatched)
+            return costSection.lastHoverWindow;
         if (costMouse.keyboardFocused)
-            return costSection.focusedWindow;
+            return costSection.keyboardWindow;
         return "";
     }
-    // Hovering a line shows that window by type (hover only, so the height never changes);
+    function availableWindows() {
+        return weekText.visible ? ["today", "7d", "30d"] : ["today", "30d"];
+    }
+    function stepKeyboardWindow(delta) {
+        const windows = costSection.availableWindows();
+        const idx = windows.indexOf(costSection.keyboardWindow);
+        const cur = idx >= 0 ? idx : windows.length - 1;
+        costSection.keyboardWindow = windows[(cur + delta + windows.length) % windows.length];
+    }
+    // Hovering or focusing shows that window by type (tooltip only, so the height never changes);
     // the estimate note rides with the 30-day figures it is part of.
     readonly property string tipText: {
-        const split = costSection.hoverWindow.length > 0 ? root.costTypeTooltip(costSection.hoverWindow) : "";
-        if (costSection.estimateNote.length === 0 || costSection.hoverWindow === "today" || costSection.hoverWindow === "7d")
+        const split = costSection.activeWindow.length > 0 ? root.costTypeTooltip(costSection.activeWindow) : "";
+        if (costSection.estimateNote.length === 0 || costSection.activeWindow === "today" || costSection.activeWindow === "7d")
             return split;
         return split.length > 0 ? split + "\n\n" + costSection.estimateNote : costSection.estimateNote;
     }
     // Under the line it describes, so it never covers it.
     readonly property real tipY: {
-        if (costSection.hoverWindow === "today")
+        if (costSection.activeWindow === "today")
             return todayText.y + todayText.height + 4;
-        if (costSection.hoverWindow === "7d")
+        if (costSection.activeWindow === "7d")
             return weekText.y + weekText.height + 4;
-        if (costSection.hoverWindow === "30d")
+        if (costSection.activeWindow === "30d")
             return (breakdownText.visible ? breakdownText.y + breakdownText.height : monthText.y + monthText.height) + 4;
         return costTitle.y + costTitle.height + 4;
     }
@@ -138,7 +150,9 @@ Item {
         ringColor: root.accentColor()
         Accessible.role: Accessible.Button
         Accessible.name: i18n("Cost details")
-        Accessible.description: i18n("Toggle the cost graph drawer")
+        Accessible.description: costSection.tipText.length > 0
+            ? i18n("Toggle the cost graph drawer. %1", costSection.tipText.replace(/\n+/g, ". "))
+            : i18n("Toggle the cost graph drawer")
 
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
@@ -146,27 +160,39 @@ Item {
         onActivated: root.toggleCostPopout()
         onKeyboardFocusedChanged: {
             if (!keyboardFocused)
-                costSection.focusedWindow = "30d";
+                costSection.keyboardWindow = "30d";
         }
-        Keys.onUpPressed: (event) => {
-            costMouse.noteKeyboard(true);
-            costSection.cycleFocusedWindow(-1);
-            event.accepted = true;
-        }
-        Keys.onDownPressed: (event) => {
-            costMouse.noteKeyboard(true);
-            costSection.cycleFocusedWindow(1);
-            event.accepted = true;
+        Keys.onPressed: (event) => {
+            if (event.key === Qt.Key_Escape && (costTip.visible || costTip.shouldShow)) {
+                event.accepted = true;
+                costTip.dismiss();
+            } else if (event.key === Qt.Key_Up) {
+                event.accepted = true;
+                costMouse.noteKeyboard(true);
+                costSection.stepKeyboardWindow(-1);
+                costTip.resetDismissed();
+            } else if (event.key === Qt.Key_Down) {
+                event.accepted = true;
+                costMouse.noteKeyboard(true);
+                costSection.stepKeyboardWindow(1);
+                costTip.resetDismissed();
+            }
         }
     }
 
     PlainToolTip {
+        id: costTip
         parent: costSection
         x: Math.round((costSection.width - width) / 2)
         y: costSection.tipY
         delay: 450
         text: costSection.tipText
-        visible: (costMouse.containsMouse || costMouse.keyboardFocused) && costSection.tipText.length > 0
+        triggerHovered: costMouse.containsMouse
+        triggerFocused: costMouse.keyboardFocused
+        onHoverLatchedChanged: {
+            if (!hoverLatched && !tooltipHovered)
+                costSection.lastHoverWindow = "";
+        }
     }
 
     Text {
