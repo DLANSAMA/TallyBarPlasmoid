@@ -169,19 +169,18 @@ Item {
                     color: root.mutedTextColor(0.7)
                 }
 
-                MouseArea {
+                AccessibleTabButton {
                     id: tabMouse
-                    Accessible.role: Accessible.Button
-                    Accessible.name: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
-                    Accessible.description: providerTab.hasStatusTip && providerTab.statusTipText.length > 0
+
+                    anchors.fill: tabSurface
+                    ringRadius: tabSurface.radius
+                    selected: providerTab.selected
+                    accessibleName: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
+                    accessibleDescription: providerTab.hasStatusTip && providerTab.statusTipText.length > 0
                         ? i18n("Switch to the %1 provider tab. %2", root.tabLabel(providerTab.providerKey), providerTab.statusTipText)
                         : i18n("Switch to the %1 provider tab", root.tabLabel(providerTab.providerKey))
-
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    activeFocusOnTab: true
-                    onClicked: (mouse) => {
+                    Accessible.description: tabMouse.accessibleDescription
+                    onActivated: {
                         root.costDrawerOpen = false;
                         root.providerRequested(providerTab.providerKey);
                     }
@@ -189,21 +188,8 @@ Item {
                         if (event.key === Qt.Key_Escape && (tabTip.visible || tabTip.shouldShow)) {
                             event.accepted = true;
                             tabTip.dismiss();
-                        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                            event.accepted = true;
-                            root.costDrawerOpen = false;
-                            root.providerRequested(providerTab.providerKey);
                         }
                     }
-                }
-
-                Rectangle {
-                    anchors.fill: tabSurface
-                    radius: tabSurface.radius
-                    color: "transparent"
-                    border.width: 2
-                    border.color: root.accentColor()
-                    visible: tabMouse.activeFocus
                 }
             }
         }
@@ -252,36 +238,23 @@ Item {
                 }
             }
 
-            MouseArea {
+            ActivateArea {
                 id: addMouse
 
+                anchors.fill: addSurface
+                ringRadius: addSurface.radius
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
                 Accessible.role: Accessible.Button
                 Accessible.name: i18n("Add provider")
                 Accessible.description: i18n("Open Settings to show or hide provider tabs")
-
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                activeFocusOnTab: true
-                onClicked: root.toggleSettingsPopout()
+                onActivated: root.toggleSettingsPopout()
                 Keys.onPressed: (event) => {
                     if (event.key === Qt.Key_Escape && (addProviderTip.visible || addProviderTip.shouldShow)) {
                         event.accepted = true;
                         addProviderTip.dismiss();
-                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                        event.accepted = true;
-                        root.toggleSettingsPopout();
                     }
                 }
-            }
-
-            Rectangle {
-                anchors.fill: addSurface
-                radius: addSurface.radius
-                color: "transparent"
-                border.width: 2
-                border.color: root.accentColor()
-                visible: addMouse.activeFocus
             }
         }
     }

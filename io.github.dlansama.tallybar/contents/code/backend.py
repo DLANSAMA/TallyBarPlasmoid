@@ -139,7 +139,6 @@ DEFAULT_NOTIFY_THRESHOLDS = (90, 100)
 # each dip and the critical popup re-fires every few minutes. Re-arm only when usage drops
 # meaningfully below the threshold — a genuine window reset drops to ~0 and always re-arms.
 _THRESHOLD_REARM_GAP = 10
-_WEEKLY_REARM_GAP = 5
 # The projected-budget alert re-arms once the projection falls below this share of the budget.
 _PROJECTED_REARM_RATIO = 0.95
 # Monthly-budget alert levels, as a percent of total spend (not per-limit usage %).
@@ -318,12 +317,7 @@ def public_config(config: dict[str, Any], providers: dict[str, Any] | None = Non
     }
 
 
-# Weekly-alert threshold: ONE desktop notification the first time any provider's weekly
-# window crosses this used-%, independent of the configurable usage thresholds.
-_WEEKLY_ALERT_THRESHOLD = 80
-
-
-# An old-format weekly key ended in the limit's resetAt ISO timestamp, not a label.
+# Legacy weekly keys ended in the limit's resetAt ISO timestamp, not a label.
 _RESET_TIMESTAMP_KEY = re.compile(r"^\d{4}-\d{2}-\d{2}T")
 
 
@@ -523,42 +517,26 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                         pct = float(limit.get("percent") or 0.0)
                     except (TypeError, ValueError):
                         continue
-                    # Weekly-window alert, keyed by provider+label, NOT resetAt: Claude's API
-                    # recomputes resets_at on every request, so a resetAt key would re-fire every
-                    # refresh. The label also keeps a provider's two weekly rows (Claude "Weekly"
-                    # + "Fable") in separate armed slots. Re-arm only 5 points below the threshold
-                    # so a value hovering at the boundary doesn't flap.
                     # Antigravity's 5-hour and weekly lanes share a label and differ in window,
                     # so the window is part of every armed key.
                     window = str(limit.get("window") or "").strip().lower()
                     lane = f"{label}|{window}" if window else label
                     if _is_weekly_limit(limit):
-                        wkey = f"weekly80|{pkey}|{lane}"
-                        # One-time migration: drop old-format resetAt-timestamp keys.
+                        legacy_weekly_keys = [f"weekly80|{pkey}|{lane}"]
+                        if window:
+                            legacy_weekly_keys.append(f"weekly80|{pkey}|{label}")
+                        if 80 in thresholds and pct >= 80 - _THRESHOLD_REARM_GAP:
+                            key80 = f"{pkey}|{lane}|80"
+                            if (key80 not in previously_fired
+                                    and any(lk in previously_fired for lk in legacy_weekly_keys)):
+                                migrated.add(key80)
+                                now_fired.add(key80)
+                        for lk in legacy_weekly_keys:
+                            now_fired.discard(lk)
                         for stale in [k for k in now_fired
                                       if k.startswith(f"weekly80|{pkey}|")
                                       and _RESET_TIMESTAMP_KEY.match(k.rsplit("|", 1)[-1])]:
                             now_fired.discard(stale)
-                        if window:
-                            legacy_wkey = f"weekly80|{pkey}|{label}"
-                            if legacy_wkey in previously_fired and wkey not in previously_fired:
-                                migrated.add(wkey)
-                            now_fired.discard(legacy_wkey)
-                        if pct >= _WEEKLY_ALERT_THRESHOLD:
-                            if wkey not in previously_fired and wkey not in migrated and enabled:
-                                notifications.append({
-                                    "provider": pkey,
-                                    "providerLabel": plabel,
-                                    "label": label,
-                                    "percent": round(pct, 1),
-                                    "threshold": _WEEKLY_ALERT_THRESHOLD,
-                                    "urgency": "normal",
-                                    "title": f"{plabel}: weekly usage past {_WEEKLY_ALERT_THRESHOLD}%",
-                                    "body": f"{label} weekly window is at {pct:.0f}% used.",
-                                })
-                            now_fired.add(wkey)
-                        elif pct < _WEEKLY_ALERT_THRESHOLD - _WEEKLY_REARM_GAP:
-                            now_fired.discard(wkey)
                     # Arm each threshold this limit currently exceeds; re-arm only below
                     # t - _THRESHOLD_REARM_GAP, holding the armed state in the gap band.
                     for t in thresholds:
@@ -719,10 +697,10 @@ def _snapshot_has_live_data(snapshot: Any) -> bool:
 
 def _parse_iso_utc(value: Any) -> dt.datetime | None:
     try:
-        ts = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(str(value))
     except Exception:
         return None
-    return ts if ts.tzinfo is not None else ts.replace(tzinfo=dt.timezone.utc)
+    return ts if ts.tzinfo is not None else ts.replace(tzinfo=dt.UTC)
 
 
 def _stale_origin(cached: dict[str, Any], entry: dict[str, Any]) -> tuple[str, float] | None:
@@ -733,12 +711,12 @@ def _stale_origin(cached: dict[str, Any], entry: dict[str, Any]) -> tuple[str, f
     if isinstance(prior, str) and prior:
         origin = _parse_iso_utc(prior)
         if origin is not None:
-            return prior, (dt.datetime.now(dt.timezone.utc) - origin).total_seconds()
+            return prior, (dt.datetime.now(dt.UTC) - origin).total_seconds()
     cached_ts = cached.get("timestamp")
     ts = _parse_iso_utc(cached_ts)
     if ts is None:
         return None
-    return str(cached_ts), (dt.datetime.now(dt.timezone.utc) - ts).total_seconds()
+    return str(cached_ts), (dt.datetime.now(dt.UTC) - ts).total_seconds()
 
 
 _COST_CARRY_MAX_SECONDS = 6 * 3600
@@ -792,7 +770,7 @@ def fill_cost_from_finished_run(providers: dict[str, Any], doc: Any, names: Any,
         return filled
     if not 0 <= time.time() - started <= _COST_CARRY_MAX_SECONDS:
         return filled
-    started_dt = dt.datetime.fromtimestamp(started, dt.timezone.utc)
+    started_dt = dt.datetime.fromtimestamp(started, dt.UTC)
     if started_dt.astimezone().date() != dt.datetime.now().astimezone().date():
         return filled
     stamp = started_dt.astimezone().isoformat(timespec="seconds")
@@ -917,22 +895,22 @@ def carry_forward_provider_last_good(provider: dict[str, Any], cached: Any, key:
 
     cached_ts = cached.get("timestamp")
     try:
-        ts = dt.datetime.fromisoformat(str(cached_ts).replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(str(cached_ts))
     except Exception:
         return provider
     if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=dt.timezone.utc)
-    age = (dt.datetime.now(dt.timezone.utc) - ts).total_seconds()
+        ts = ts.replace(tzinfo=dt.UTC)
+    age = (dt.datetime.now(dt.UTC) - ts).total_seconds()
 
     # Age is measured from the ORIGINAL good fetch (a staleAsOf already stamped by a prior
     # carry-forward, else the cache timestamp) so the window can't ratchet.
     prior_stale_as_of = cached_entry.get("staleAsOf")
     if isinstance(prior_stale_as_of, str) and prior_stale_as_of:
         try:
-            origin = dt.datetime.fromisoformat(prior_stale_as_of.replace("Z", "+00:00"))
+            origin = dt.datetime.fromisoformat(prior_stale_as_of)
             if origin.tzinfo is None:
-                origin = origin.replace(tzinfo=dt.timezone.utc)
-            age = (dt.datetime.now(dt.timezone.utc) - origin).total_seconds()
+                origin = origin.replace(tzinfo=dt.UTC)
+            age = (dt.datetime.now(dt.UTC) - origin).total_seconds()
             stale_as_of = prior_stale_as_of
         except Exception:
             stale_as_of = str(cached_ts)
