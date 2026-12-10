@@ -30,9 +30,9 @@ async def test_run_threaded_provider_success():
     assert res == {"status": "ok", "value": 42}
 
 @pytest.mark.asyncio
-async def test_run_threaded_provider_exception():
+async def test_run_threaded_provider_exception(capsys):
     def dummy_func():
-        raise ValueError("Oops")
+        raise ValueError("Oops Bearer ya29.SECRET999")
 
     res = await http_helpers.run_threaded_provider(
         dummy_func,
@@ -40,7 +40,12 @@ async def test_run_threaded_provider_exception():
         fallback={"label": "Test", "status": "fallback"}
     )
     assert res["status"] == "api-error"
-    assert "Oops" in res["message"]
+    assert "Oops" not in res["message"]
+    assert "ya29." not in res["message"]
+    assert "Test" in res["message"]
+    err = capsys.readouterr().err
+    assert "ya29.SECRET999" not in err
+    assert "[REDACTED]" in err
 
 
 @pytest.mark.asyncio
@@ -294,7 +299,8 @@ def test_choose_antigravity_result_merges_when_both_not_ok():
     assert out["status"] == "api-error"          # remote preferred (not missing-oauth)
     assert out["limits"] == []                   # merged result clears limits
     assert out["source"] == "antigravity-only"
-    assert "LS down" in out["message"] and "cloud err" in out["message"]
+    assert out["message"] == "cloud err"
+    assert "; " not in out["message"]
 
 
 def test_choose_antigravity_result_missing_oauth_prefers_local():
@@ -1511,21 +1517,38 @@ def _cached_with_lanes(lanes):
 
 def test_partial_carry_forward_grafts_last_known_lanes():
     """A "partial" Antigravity result (authenticated, no lanes) gets the last-known lanes from the
-    cached snapshot grafted in and tagged stale."""
+    cached snapshot grafted in and tagged stale, and updates message to mention cached limits."""
     lanes = [{"label": "Session (Gemini)", "percent": 42}, {"label": "Session (Claude)", "percent": 10}]
-    prov = {"status": "partial", "limits": []}
+    neutral = providers.antigravity.ANTIGRAVITY_PARTIAL_UNAVAILABLE_MESSAGE
+    prov = {"status": "partial", "limits": [], "message": neutral}
     out = backend.carry_forward_partial_antigravity_lanes(prov, _cached_with_lanes(lanes))
     assert out["limits"] == lanes
     assert out["stale"] is True
     assert out["status"] == "partial"  # status is NOT upgraded to ok
+    assert "cached" in out["message"].lower()
 
 
 def test_partial_carry_forward_noop_without_cached_lanes():
-    """No cached lanes (cold start / cache absent) => nothing grafted, no stale tag, no crash."""
+    """No cached lanes (cold start / cache absent / expired) => nothing grafted, no stale tag,
+    neutral non-cached message preserved."""
     prov = {"status": "partial", "limits": []}
     assert backend.carry_forward_partial_antigravity_lanes(prov, None) == {"status": "partial", "limits": []}
     assert backend.carry_forward_partial_antigravity_lanes(dict(prov), {"providers": {}}) == prov
     assert backend.carry_forward_partial_antigravity_lanes(dict(prov), _cached_with_lanes([])) == prov
+
+    neutral = providers.antigravity.ANTIGRAVITY_PARTIAL_UNAVAILABLE_MESSAGE
+    expired_cache = {"timestamp": _iso(901.0), "providers": {"antigravity": {"status": "ok", "limits": [{"percent": 42}]}}}
+    out_missing = backend.carry_forward_partial_antigravity_lanes(
+        {"status": "partial", "limits": [], "message": neutral}, None)
+    assert out_missing["message"] == neutral
+    assert "cached" not in out_missing["message"].lower()
+
+    out_expired = backend.carry_forward_partial_antigravity_lanes(
+        {"status": "partial", "limits": [], "message": neutral}, expired_cache)
+    assert out_expired["limits"] == []
+    assert "stale" not in out_expired
+    assert out_expired["message"] == neutral
+    assert "cached" not in out_expired["message"].lower()
 
 
 def test_partial_carry_forward_leaves_other_statuses_untouched():
@@ -2330,10 +2353,11 @@ def test_fetch_failure_leaves_its_reason(monkeypatch):
     import urllib.request
     import pricing_data
 
-    def boom(*a, **k):
-        raise OSError("network is unreachable")
+    class _FailingOpener:
+        def open(self, *a, **k):
+            raise OSError("network is unreachable")
 
-    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: _FailingOpener())
     monkeypatch.setattr(pricing_data, "last_fetch_error", None)
     assert pricing_data._fetch_litellm_pricing(0.1) is None
     assert "network is unreachable" in pricing_data.last_fetch_error
