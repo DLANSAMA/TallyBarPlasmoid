@@ -1185,7 +1185,6 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             )
 
     prev_providers = cached_snapshot.get("providers") if isinstance(cached_snapshot, dict) else None
-    run_ts = now_iso()
     if not cost_only:
         prev_claude = prev_providers.get("claude") if isinstance(prev_providers, dict) else None
         prev_antigravity = prev_providers.get("antigravity") if isinstance(prev_providers, dict) else None
@@ -1659,6 +1658,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
 
         # Providers this run did not refresh keep their cached entry (before the incident
         # attach, so every tab still gets the current status-page incident).
+        run_ts = now_iso()
         for _name in PROVIDER_ORDER:
             if _name in target_providers:
                 entry = providers[_name]
@@ -1765,7 +1765,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     snapshot_ts = (
         cached_ts
         if selected_provider is not None and isinstance(cached_ts, str) and cached_ts
-        else run_ts
+        else now_iso()
     )
 
     return {
