@@ -399,8 +399,8 @@ def test_cost_popout_keyboard_navigation_and_copy(tmp_path):
         "keys=Tab,Tab,ReportCost,Right,Space,Copy,ReportCost,Tab,ReportCost",
         strict=True,
     )
-    states = [line.split(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: costState ")]
-    clips = [line.split(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: clipboard ")]
+    states = [line.split(" ", 2)[2] for line in err.splitlines() if line.startswith("qml: costState ")]
+    clips = [line.split(" ", 2)[2] for line in err.splitlines() if line.startswith("qml: clipboard ")]
     focus = [line.rsplit(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: focus ")]
     assert len(states) == 3 and len(focus) == 3, err[-600:]
     # First ReportCost: landed on first week bar (collapsed, tipShown=true, keyNavigating=true).
@@ -424,7 +424,7 @@ def test_cost_popout_month_grid_keyboard_navigation(tmp_path):
         "keys=Tab,ReportCost,Right,Down,Return,ReportCost",
         strict=True,
     )
-    states = [line.split(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: costState ")]
+    states = [line.split(" ", 2)[2] for line in err.splitlines() if line.startswith("qml: costState ")]
     focus = [line.rsplit(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: focus ")]
     assert len(states) == 2 and len(focus) == 2, err[-600:]
     assert states[0] == "month||true|true", err[-600:]
