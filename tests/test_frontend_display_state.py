@@ -886,11 +886,9 @@ def test_per_provider_refresh_wiring_in_qml():
     assert "root.isAllView()" in header
     assert "root.refreshRequested()" in header
     assert "root.providerRefreshRequested(root.selectedProvider)" in header
-    on_clicked = re.search(r"onClicked:\s*\{.*?\}", header, re.S).group(0)
-    assert "refreshProviderButton.requestRefresh();" in on_clicked
-    keys_pressed = re.search(r"Keys\.onPressed:\s*\(event\)\s*=>\s*\{.*?\n            \}", header, re.S).group(0)
-    assert "Qt.Key_Return" in keys_pressed and "Qt.Key_Enter" in keys_pressed and "Qt.Key_Space" in keys_pressed
-    assert "refreshProviderButton.requestRefresh();" in keys_pressed
+    assert "ActivateArea" in header
+    on_activated = re.search(r"onActivated:\s*\{.*?\}", header, re.S).group(0)
+    assert "refreshProviderButton.requestRefresh();" in on_activated
 
 
 _HEADER_REFRESH_PROBE = (
@@ -969,8 +967,9 @@ def test_empty_state_has_keyboard_accessible_retry_button_and_lockstep_height():
     empty_qml = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     assert "id: recoveryRow" in empty_qml
-    assert "ActivateArea {" in empty_qml
-    assert "root.triggerRecoveryAction(actionButton.modelData)" in empty_qml
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*actionMouse\b", empty_qml)
+    assert "busy: actionButton.isBusy" in empty_qml
+    assert "onActivated: root.triggerRecoveryAction(actionButton.modelData)" in empty_qml
     assert "Accessible.role: Accessible.Button" in empty_qml
     assert "function emptyStateShowsRetry()" in full_qml
     assert "root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0" in full_qml
@@ -1137,11 +1136,11 @@ def test_action_footer_disables_only_refresh_while_loading():
     assert 'readonly property bool isBusy: root.loading && String(quickAction.modelData.command || "") === "refresh"' in src
     assert "Layout.preferredHeight: 44" in src
     assert 'text: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label' in src
-    assert "enabled: !quickAction.isBusy" in src
-    assert "activeFocusOnTab: !quickAction.isBusy" in src
-    assert "cursorShape: quickAction.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor" in src
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*quickActionMouse\b", src)
+    assert "busy: quickAction.isBusy" in src
+    assert "enabled: !quickAction.isBusy" not in src
+    assert "activeFocusOnTab: !quickAction.isBusy" not in src
     assert 'Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label' in src
-    assert "if (quickAction.isBusy)" in src
 
 
 def test_empty_state_disables_unlock_button_while_loading():
@@ -1154,18 +1153,19 @@ def test_empty_state_disables_unlock_button_while_loading():
     assert "opacity: actionButton.isBusy ?" in body
     assert "textFormat: Text.PlainText" in body
     assert 'i18n("Refreshing…")' in body
-    assert "enabled: !actionButton.isBusy" in body
-    assert "activeFocusOnTab: !actionButton.isBusy" in body
-    assert "cursorShape: actionButton.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor" in body
-    assert "if (actionButton.isBusy)" in body
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*actionMouse\b", body)
+    assert "busy: actionButton.isBusy" in body
+    assert "enabled: !actionButton.isBusy" not in body
+    assert "activeFocusOnTab: !actionButton.isBusy" not in body
 
 
 def test_degraded_banner_action_chip_disabled_while_loading():
     src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    chip = re.search(r"(?:MouseArea|ActivateArea)\s*\{\s*id:\s*degradedActionMouse\b(.*?)\n                    \}", src, re.S)
-    assert chip, "degradedActionMouse block not found"
-    assert "enabled: !root.loading" in chip.group(1)
-    assert "activeFocusOnTab: !root.loading" in chip.group(1)
+    chip = re.search(r"ActivateArea\s*\{\s*id:\s*degradedActionMouse\b(.*?)\n                    \}", src, re.S)
+    assert chip, "degradedActionMouse ActivateArea block not found"
+    assert "busy: root.loading" in chip.group(1)
+    assert "enabled: !root.loading" not in chip.group(1)
+    assert "activeFocusOnTab: !root.loading" not in chip.group(1)
 
 
 def test_pending_refresh_interval_resets_on_save_completion_or_error():

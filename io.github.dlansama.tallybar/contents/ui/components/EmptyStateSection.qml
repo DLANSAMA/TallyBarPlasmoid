@@ -116,18 +116,12 @@ ColumnLayout {
                 ActivateArea {
                     id: actionMouse
                     anchors.fill: parent
-                    enabled: !actionButton.isBusy
-                    activeFocusOnTab: !actionButton.isBusy
+                    busy: actionButton.isBusy
                     stepWithArrows: false
                     ringRadius: actionButton.radius
                     ringColor: root.accentColor()
-                    cursorShape: actionButton.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
                     hoverEnabled: true
-                    onActivated: {
-                        if (actionButton.isBusy)
-                            return;
-                        root.triggerRecoveryAction(actionButton.modelData);
-                    }
+                    onActivated: root.triggerRecoveryAction(actionButton.modelData)
                     Accessible.role: Accessible.Button
                     Accessible.name: actionButton.isBusy
                         ? i18n("Refreshing…")
@@ -161,12 +155,16 @@ ColumnLayout {
             ActivateArea {
                 id: compactHideTabMouse
                 anchors.fill: parent
+                busy: root.configSaving
                 stepWithArrows: false
                 ringRadius: compactHideTabButton.radius
                 ringColor: root.accentColor()
-                cursorShape: Qt.PointingHandCursor
                 hoverEnabled: true
-                onActivated: root.triggerRecoveryAction("hide-tab")
+                onActivated: {
+                    root.triggerRecoveryAction("hide-tab");
+                    if (root.focusAfterProviderSwitch)
+                        Qt.callLater(root.focusAfterProviderSwitch);
+                }
                 Accessible.role: Accessible.Button
                 Accessible.name: i18n("Hide Tab")
             }
@@ -234,12 +232,16 @@ ColumnLayout {
             ActivateArea {
                 id: fullHideTabMouse
                 anchors.fill: parent
+                busy: root.configSaving
                 stepWithArrows: false
                 ringRadius: 6
                 ringColor: root.accentColor()
-                cursorShape: Qt.PointingHandCursor
                 hoverEnabled: true
-                onActivated: root.triggerRecoveryAction("hide-tab")
+                onActivated: {
+                    root.triggerRecoveryAction("hide-tab");
+                    if (root.focusAfterProviderSwitch)
+                        Qt.callLater(root.focusAfterProviderSwitch);
+                }
                 Accessible.role: Accessible.Button
                 Accessible.name: i18n("Hide Tab")
             }
