@@ -44,16 +44,18 @@ Item {
         tabFlickable.contentX = Math.max(0, Math.min(maxX, tabFlickable.contentX + delta));
     }
 
-    function revealItem(item) {
+    function ensureItemVisible(item) {
         if (!providerDock.overflows || !item || tabFlickable.width <= 0)
             return;
-        const left = item.mapToItem(tabFlickable.contentItem, 0, 0).x;
-        const right = left + item.width;
+        // 12px clearance keeps the 2px focus ring comfortably inside the scrollable viewport.
+        const clearance = 12;
+        const itemLeft = tabRow.x + item.x;
+        const itemRight = itemLeft + item.width;
         const maxX = Math.max(0, tabFlickable.contentWidth - tabFlickable.width);
-        if (left < tabFlickable.contentX)
-            tabFlickable.contentX = Math.max(0, left - 12);
-        else if (right > tabFlickable.contentX + tabFlickable.width)
-            tabFlickable.contentX = Math.min(maxX, right - tabFlickable.width + 12);
+        if (itemLeft < tabFlickable.contentX + clearance)
+            tabFlickable.contentX = Math.max(0, itemLeft - clearance);
+        else if (itemRight > tabFlickable.contentX + tabFlickable.width - clearance)
+            tabFlickable.contentX = Math.min(maxX, itemRight - tabFlickable.width + clearance);
     }
 
     function ensureSelectedVisible() {
@@ -61,19 +63,12 @@ Item {
             return;
         const tabs = root.switcherTabs();
         const idx = tabs.indexOf(root.selectedProvider);
-        if (idx < 0)
+        if (idx < 0 || idx >= providerTabRepeater.count)
             return;
-        const gap = root.switcherComputedGap(providerDock.width);
-        let tabLeft = 0;
-        for (let i = 0; i < idx; ++i)
-            tabLeft += root.switcherTabWidth(tabs[i]) + gap;
-        const tabWidth = root.switcherTabWidth(tabs[idx]);
-        const tabRight = tabLeft + tabWidth;
-        const maxX = Math.max(0, tabFlickable.contentWidth - tabFlickable.width);
-        if (tabLeft < tabFlickable.contentX)
-            tabFlickable.contentX = Math.max(0, tabLeft - 12);
-        else if (tabRight > tabFlickable.contentX + tabFlickable.width)
-            tabFlickable.contentX = Math.min(maxX, tabRight - tabFlickable.width + 12);
+        const item = providerTabRepeater.itemAt(idx);
+        if (!item)
+            return;
+        providerDock.ensureItemVisible(item);
     }
 
     Connections {
@@ -286,6 +281,7 @@ Item {
                         keyNavHost: root
                         ringRadius: tabSurface.radius
                         ringColor: root.accentColor()
+                        activateOnArrowStep: true
                         selected: providerTab.selected
                         accessibleName: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
                         accessibleDescription: providerTab.hasStatusTip && providerTab.statusTipText.length > 0
@@ -294,7 +290,7 @@ Item {
                         Accessible.description: tabMouse.accessibleDescription
                         onActiveFocusChanged: {
                             if (tabMouse.activeFocus)
-                                providerDock.revealItem(providerTab);
+                                providerDock.ensureItemVisible(providerTab);
                         }
                         onActivated: {
                             root.costDrawerOpen = false;
@@ -368,7 +364,7 @@ Item {
                     Accessible.description: i18n("Open Settings to show or hide provider tabs")
                     onActiveFocusChanged: {
                         if (addMouse.activeFocus)
-                            providerDock.revealItem(addProviderButton);
+                            providerDock.ensureItemVisible(addProviderButton);
                     }
                     onActivated: root.toggleSettingsPopout(addMouse.lastActivatedByKeyboard)
                     Keys.onPressed: (event) => {
