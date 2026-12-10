@@ -107,7 +107,6 @@ from .limits import (
     codex_spark_window,
     default_provider,
     enrich_ui_formatting,
-    merge_usage_limits,
     missing_cookie_provider,
 )
 
@@ -188,7 +187,6 @@ __all__ = [
     "_parse_gemini_file",
     "local_gemini_token_summary",
     "_UNSET",
-    "merge_usage_limits",
     "_codex_window_label",
     "codex_limit_from_window",
     "codex_spark_window",

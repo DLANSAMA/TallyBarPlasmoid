@@ -52,6 +52,22 @@ def test_notice_ships_and_points_at_logo_attribution():
     assert (APPLET_DIR / "contents" / "images" / "SOURCES.md").is_file()
 
 
+def test_provider_icons_match_provider_order():
+    # Each provider in PROVIDER_ORDER (plus the merged "all" overview tab) needs an
+    # inactive and selected switcher SVG, and no orphaned icons should ship in the
+    # packaged applet.
+    import backend
+
+    icons_dir = APPLET_DIR / "contents" / "images" / "tallybar-provider-icons"
+    actual = {p.name for p in icons_dir.iterdir()}
+    expected = {
+        f"{tab}-{state}.svg"
+        for tab in ("all", *backend.PROVIDER_ORDER)
+        for state in ("inactive", "selected")
+    }
+    assert actual == expected
+
+
 def test_backend_once_subprocess_prints_parseable_json(tmp_path):
     # Drive the REAL process boundary the widget uses: python3 backend.py --once, capture
     # stdout, json.loads it. HOME and the XDG_* dirs are redirected into tmp_path so the run

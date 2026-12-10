@@ -236,7 +236,7 @@ def _cached_log_records(root: Path, pattern: str, cache_path: Path | None,
 # changed (_ClaudeLogStore). Both stay pure functions of file bytes: the state holds token
 # counts and timestamps, never a price.
 
-_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
 def _epoch_seconds(value: Any) -> int | None:
@@ -1228,7 +1228,6 @@ def _with_unpriced(summary: dict[str, Any] | None, models: Any) -> dict[str, Any
 def local_claude_token_summary(
     projects_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
 ) -> dict[str, str] | None:
@@ -1238,7 +1237,7 @@ def local_claude_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, projects_dir, "claude_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
+    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
     today = current.date()
     # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
     # subtracting a timedelta from now keeps it 30 across a DST change.
@@ -1346,7 +1345,7 @@ def local_claude_token_summary(
                 type_split_add(split_today, split)
                 bucket_add(hourly[hour], tokens, cost, part_model)
 
-    summary = token_summary(today_tokens, month_tokens, "local-claude-logs", today_cost, month_cost, tier,
+    summary = token_summary(today_tokens, month_tokens, "local-claude-logs", today_cost, month_cost,
                             now=current,
                             type_split={"today": split_today, "7d": split_week, "30d": split_month},
                             daily=weekly_token_usage(daily),
@@ -1362,7 +1361,6 @@ def local_claude_token_summary(
 def local_codex_token_summary(
     sessions_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
 ) -> dict[str, str] | None:
@@ -1371,7 +1369,7 @@ def local_codex_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, sessions_dir, "codex_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
+    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
     today = current.date()
     # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
     # subtracting a timedelta from now keeps it 30 across a DST change.
@@ -1423,7 +1421,7 @@ def local_codex_token_summary(
             type_split_add(split_today, split)
             bucket_add(hourly[timestamp.hour], tokens, cost, model)
 
-    summary = token_summary(today_tokens, month_tokens, "local-codex-logs", today_cost, month_cost, tier,
+    summary = token_summary(today_tokens, month_tokens, "local-codex-logs", today_cost, month_cost,
                             now=current,
                             type_split={"today": split_today, "7d": split_week, "30d": split_month},
                             daily=weekly_token_usage(daily),
@@ -1468,7 +1466,6 @@ def local_grok_token_summary(
     logs_dir: Path | None = None,
     sessions_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
     week_start: dt.datetime | None = None,
@@ -1479,7 +1476,7 @@ def local_grok_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, logs_dir, "grok_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
+    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
     today = current.date()
     # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
     # subtracting a timedelta from now keeps it 30 across a DST change.
@@ -1664,7 +1661,7 @@ def local_grok_token_summary(
     except Exception:
         pass
 
-    summary = token_summary(today_tokens, month_tokens, "local-grok-logs", today_cost, month_cost, tier,
+    summary = token_summary(today_tokens, month_tokens, "local-grok-logs", today_cost, month_cost,
                             now=current,
                             type_split={"today": split_today, "7d": split_week, "30d": split_month},
                             daily=weekly_token_usage(daily),
@@ -1837,7 +1834,6 @@ def _parse_gemini_file(path: Path) -> list[dict[str, Any]] | None:
 def local_gemini_token_summary(
     gemini_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
 ) -> dict[str, str] | None:
@@ -1846,7 +1842,7 @@ def local_gemini_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, gemini_dir, "gemini_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
+    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
     today = current.date()
     # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
     # subtracting a timedelta from now keeps it 30 across a DST change.
@@ -1907,7 +1903,7 @@ def local_gemini_token_summary(
             type_split_add(split_today, split)
             bucket_add(hourly[timestamp.hour], tokens, cost, model)
 
-    summary = token_summary(today_tokens, month_tokens, "local-gemini-logs", today_cost, month_cost, tier,
+    summary = token_summary(today_tokens, month_tokens, "local-gemini-logs", today_cost, month_cost,
                             now=current,
                             type_split={"today": split_today, "7d": split_week, "30d": split_month},
                             daily=weekly_token_usage(daily),
