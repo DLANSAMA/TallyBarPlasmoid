@@ -367,6 +367,101 @@ function prettyModelName(name) {
     return s.replace(/\b\w/g, function(c) { return c.toUpperCase(); });
 }
 
+// Whether a provider is in scope for All-AI totals and budget tracking: enabled in
+// config.providers and not muted in config.mutedProviders. Mirrors backend._excluded_providers.
+function providerInBudgetScope(key, enabledProviders, mutedProviders) {
+    if (Array.isArray(enabledProviders) && enabledProviders.length > 0 && enabledProviders.indexOf(key) < 0)
+        return false;
+    if (Array.isArray(mutedProviders) && mutedProviders.indexOf(key) >= 0)
+        return false;
+    return true;
+}
+
+// Scoped All-AI totals plus per-provider breakdown entries sorted by spend descending.
+// Uses mtd (inMonth calendar buckets) when monthlyBudget > 0, else trailing 30-day cost30d.
+function allAiTotals(providers, enabledProviders, mutedProviders, budget, accentResolver) {
+    const src = providers || ({});
+    const budgetNum = Number(budget || 0);
+    const hasBudget = isFinite(budgetNum) && budgetNum > 0;
+    let m30 = 0;
+    let mtd = 0;
+    let any = false;
+    const entries = [];
+    for (const key in src) {
+        if (!providerInBudgetScope(key, enabledProviders, mutedProviders))
+            continue;
+        const p = src[key];
+        const c = p ? p.costSummary : null;
+        if (!c)
+            continue;
+        any = true;
+        const p30 = Number(c.cost30d || 0);
+        let pMtd = 0;
+        const buckets = c.monthlyTokenUsage || [];
+        for (let i = 0; i < buckets.length; ++i) {
+            if (buckets[i] && buckets[i].inMonth)
+                pMtd += Number(buckets[i].cost || 0);
+        }
+        m30 += p30;
+        mtd += pMtd;
+        const rawLabel = p && p.label ? String(p.label).trim() : "";
+        const accent = (p && p.accentColor) ? String(p.accentColor)
+            : (typeof accentResolver === "function" ? String(accentResolver(key) || "") : "");
+        entries.push({
+            "key": key,
+            "label": rawLabel.length > 0 ? rawLabel : tabLabel(key),
+            "accentColor": accent,
+            "mtd": pMtd,
+            "m30": p30,
+            "sharePct": 0
+        });
+    }
+    for (let i = 0; i < entries.length; ++i) {
+        if (hasBudget)
+            entries[i].sharePct = displayPercent((entries[i].mtd / budgetNum) * 100);
+        else
+            entries[i].sharePct = m30 > 0 ? displayPercent((entries[i].m30 / m30) * 100) : 0;
+    }
+    entries.sort(function(a, b) {
+        const primary = hasBudget ? (b.mtd - a.mtd) : (b.m30 - a.m30);
+        if (primary !== 0)
+            return primary;
+        const secondary = hasBudget ? (b.m30 - a.m30) : (b.mtd - a.mtd);
+        if (secondary !== 0)
+            return secondary;
+        return a.key < b.key ? -1 : (a.key > b.key ? 1 : 0);
+    });
+    return { "has": any, "m30": m30, "mtd": mtd, "entries": entries };
+}
+
+// Budget emphasis tier for the All-AI budget row and CostPopout budget pace row:
+// "over" (>= 100%), "near" (80%-99%), or "normal".
+function allAiBudgetStatus(amount, budget) {
+    const b = Number(budget || 0);
+    if (!isFinite(b) || b <= 0)
+        return "normal";
+    const pct = (Number(amount || 0) / b) * 100;
+    if (pct >= 100)
+        return "over";
+    if (pct >= 80)
+        return "near";
+    return "normal";
+}
+
+// Calendar-pace full-month projection mirroring backend.all_ai_projected_month_cost:
+// mtd / dayOfMonth * daysInMonth, left at mtd before day 3 of the month.
+function allAiProjectedMonthCost(mtd, nowDate) {
+    const val = Number(mtd || 0);
+    if (!isFinite(val))
+        return 0;
+    const d = nowDate instanceof Date ? nowDate : new Date();
+    const dayOfMonth = d.getDate();
+    if (dayOfMonth < 3)
+        return val;
+    const daysInMonth = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    return val / dayOfMonth * daysInMonth;
+}
+
 if (typeof module !== 'undefined') {
     module.exports = {
         tabLabel: tabLabel,
@@ -393,6 +488,10 @@ if (typeof module !== 'undefined') {
         ageParts: ageParts,
         unpricedModels: unpricedModels,
         parseLocaleAmount: parseLocaleAmount,
-        prettyModelName: prettyModelName
+        prettyModelName: prettyModelName,
+        providerInBudgetScope: providerInBudgetScope,
+        allAiTotals: allAiTotals,
+        allAiBudgetStatus: allAiBudgetStatus,
+        allAiProjectedMonthCost: allAiProjectedMonthCost
     };
 }
