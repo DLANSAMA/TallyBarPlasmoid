@@ -2273,10 +2273,11 @@ def test_fetch_failure_leaves_its_reason(monkeypatch):
     import urllib.request
     import pricing_data
 
-    def boom(*a, **k):
-        raise OSError("network is unreachable")
+    class _FailingOpener:
+        def open(self, *a, **k):
+            raise OSError("network is unreachable")
 
-    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: _FailingOpener())
     monkeypatch.setattr(pricing_data, "last_fetch_error", None)
     assert pricing_data._fetch_litellm_pricing(0.1) is None
     assert "network is unreachable" in pricing_data.last_fetch_error
