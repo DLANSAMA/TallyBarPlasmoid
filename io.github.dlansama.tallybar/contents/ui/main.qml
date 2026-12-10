@@ -1168,6 +1168,8 @@ PlasmoidItem {
                 try {
                     const parsed = result.parsed;
                     if (parsed && parsed.config) {
+                        const prevSources = JSON.stringify((root.telemetry && root.telemetry.config && root.telemetry.config.providerSources) || ({}));
+                        const nextSources = JSON.stringify(parsed.config.providerSources || ({}));
                         root.telemetry = root.telemetryWithConfig(parsed.config);
                         root.configWriteSeq++;
                         // Re-sync after a config write too (the fetch paths already do):
@@ -1175,6 +1177,8 @@ PlasmoidItem {
                         // selectedProvider to a visible tab so the body/tab/popout/icon
                         // follow immediately instead of orphaning until the next refresh.
                         root.syncActiveProviders();
+                        if (prevSources !== nextSources)
+                            Qt.callLater(root.refresh);
                     }
                 } catch (e) {
                     console.error("io.github.dlansama.tallybar: failed to parse/process config JSON in configExecutable: " + e + "\n" + e.stack);
