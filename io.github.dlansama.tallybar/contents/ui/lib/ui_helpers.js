@@ -3,6 +3,7 @@
 // Imported by FullRepresentation.qml (`import "lib/ui_helpers.js" as UIHelpers`).
 
 function tabLabel(provider) {
+    if (provider === "all") return "All";
     if (provider === "gemini") return "Gemini";
     if (provider === "antigravity") return "Antigravity";
     if (provider === "codex") return "Codex";
@@ -12,6 +13,7 @@ function tabLabel(provider) {
 }
 
 function providerShortLabel(key) {
+    if (key === "all") return "All";
     if (key === "codex") return "Codex";
     if (key === "claude") return "Claude";
     if (key === "gemini") return "Gemini";
@@ -136,6 +138,96 @@ function needsAttention(provider, muted, isBudgetOverrun, neverWorked) {
     const rows = usageLimits(provider.limits);
     for (let i = 0; i < rows.length; ++i) {
         if (Number(rows[i].percent || 0) >= 90)
+            return true;
+    }
+    return false;
+}
+
+// Primary capacity window for a provider: a Session-labelled window if present, else the
+// first non-extra-usage, non-idle window. Returns null when the provider has no capacity rows.
+function providerPrimaryLimit(provider) {
+    const rows = usageLimits(provider && provider.limits);
+    if (rows.length === 0)
+        return null;
+    for (let i = 0; i < rows.length; ++i) {
+        if (String(rows[i].label || "").toLowerCase().indexOf("session") >= 0)
+            return rows[i];
+    }
+    return rows[0];
+}
+
+// Highest clamped capacity percentage across all non-extra-usage, non-idle windows.
+function providerWorstPercent(provider) {
+    const rows = usageLimits(provider && provider.limits);
+    let worst = 0;
+    for (let i = 0; i < rows.length; ++i) {
+        const pct = Number(rows[i].percent || 0);
+        if (isFinite(pct))
+            worst = Math.max(worst, Math.max(0, Math.min(100, pct)));
+    }
+    return worst;
+}
+
+// Pick the enabled, non-muted provider with the highest quota pressure (breaking ties by
+// enabledKeys order). When all non-muted providers are at 0%, prefers one that has limits
+// or a bad status. Falls back to the first enabled provider if every enabled provider is muted.
+function highestPressureProviderKey(providers, enabledKeys, mutedKeys) {
+    const map = providers || {};
+    const keys = enabledKeys || [];
+    const muted = mutedKeys || [];
+    let bestKey = "";
+    let bestPct = -1;
+    let bestHasData = false;
+    for (let i = 0; i < keys.length; ++i) {
+        const key = keys[i];
+        if (!key || muted.indexOf(key) >= 0)
+            continue;
+        const p = map[key] || {};
+        const rows = usageLimits(p.limits);
+        const pct = providerWorstPercent(p);
+        const hasData = rows.length > 0 || statusIsBad(String(p.status || ""));
+        if (bestKey === "" || pct > bestPct || (pct === bestPct && hasData && !bestHasData)) {
+            bestKey = key;
+            bestPct = pct;
+            bestHasData = hasData;
+        }
+    }
+    if (bestKey !== "")
+        return bestKey;
+    return keys.length > 0 ? String(keys[0] || "") : "";
+}
+
+// True when a cross-provider monthly budget overrun is active or any enabled, non-muted
+// provider needs attention (>= 90% or actionable status).
+function anyNeedsAttention(providers, enabledKeys, mutedKeys, isBudgetOverrun, neverWorkedKeys) {
+    if (isBudgetOverrun)
+        return true;
+    const map = providers || {};
+    const keys = enabledKeys || [];
+    const muted = mutedKeys || [];
+    const never = neverWorkedKeys || [];
+    for (let i = 0; i < keys.length; ++i) {
+        const key = keys[i];
+        if (!key || muted.indexOf(key) >= 0)
+            continue;
+        if (needsAttention(map[key], false, false, never.indexOf(key) >= 0))
+            return true;
+    }
+    return false;
+}
+
+// True when any enabled, non-muted provider that has ever worked is in a bad status.
+function anyStatusBad(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
+    const map = providers || {};
+    const keys = enabledKeys || [];
+    const muted = mutedKeys || [];
+    const never = neverWorkedKeys || [];
+    for (let i = 0; i < keys.length; ++i) {
+        const key = keys[i];
+        if (!key || muted.indexOf(key) >= 0 || never.indexOf(key) >= 0)
+            continue;
+        const p = map[key];
+        if (p && statusIsBad(String(p.status || "")))
             return true;
     }
     return false;
@@ -379,6 +471,11 @@ if (typeof module !== 'undefined') {
         usageLimits: usageLimits,
         budgetOverrun: budgetOverrun,
         needsAttention: needsAttention,
+        providerPrimaryLimit: providerPrimaryLimit,
+        providerWorstPercent: providerWorstPercent,
+        highestPressureProviderKey: highestPressureProviderKey,
+        anyNeedsAttention: anyNeedsAttention,
+        anyStatusBad: anyStatusBad,
         escapeNotificationMarkup: escapeNotificationMarkup,
         normalizedCostLine: normalizedCostLine,
         costLineValue: costLineValue,

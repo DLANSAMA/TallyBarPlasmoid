@@ -101,6 +101,8 @@ PlasmaCore.PopupPlasmaWindow {
         property bool selected: false
         property bool highlightedBorder: chip.selected
         property int chipHeight: 30
+        property int labelPixelSize: 11
+        property bool elideLabel: false
         property color activeColor: settingsPopout.root.accentTintColor(0.22)
         property color activeBorderColor: settingsPopout.root.accentTintColor(0.4)
         property real inactiveTextAlpha: 0.7
@@ -122,11 +124,14 @@ PlasmaCore.PopupPlasmaWindow {
 
         Text {
             anchors.centerIn: parent
+            width: chip.elideLabel ? Math.max(0, parent.width - 4) : implicitWidth
+            horizontalAlignment: Text.AlignHCenter
+            elide: chip.elideLabel ? Text.ElideRight : Text.ElideNone
             color: chip.selected
                    ? settingsPopout.root.primaryTextColor()
                    : settingsPopout.root.primaryTextColor(chip.inactiveTextAlpha)
             font.family: settingsPopout.root.uiFont
-            font.pixelSize: 11
+            font.pixelSize: chip.labelPixelSize
             textFormat: Text.PlainText
             text: chip.label
         }
@@ -394,7 +399,7 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            // --- Provider visibility -------------------------------------------
+            // --- Provider visibility and order ---------------------------------
             SectionHeader {
                 text: i18n("SHOW PROVIDERS")
             }
@@ -404,7 +409,7 @@ PlasmaCore.PopupPlasmaWindow {
                 spacing: 6
 
                 Repeater {
-                    model: root.allProviderKeys
+                    model: root.orderedProviderKeys()
 
                     delegate: OptionChip {
                         id: provChip
@@ -428,6 +433,53 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
+            // Reorder enabled providers left/right; flat Row so ActivateArea Left/Right
+            // arrow keys step across every move button in the row.
+            Row {
+                Layout.fillWidth: true
+                Layout.topMargin: -5
+                visible: root.providersValue().length >= 2
+                spacing: 2
+
+                Repeater {
+                    model: root.providerReorderButtons()
+
+                    delegate: Rectangle {
+                        required property var modelData
+
+                        readonly property int slotCount: root.allProviderKeys.length * 2
+                        width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
+                        height: 20
+                        radius: 5
+                        opacity: modelData.enabled ? 1.0 : 0.28
+                        color: (modelData.enabled && moveMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.04)
+
+                        Text {
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.82)
+                            font.family: root.uiFont
+                            font.pixelSize: 12
+                            textFormat: Text.PlainText
+                            text: modelData.delta < 0 ? "‹" : "›"
+                        }
+
+                        ActivateArea {
+                            id: moveMouse
+                            anchors.fill: parent
+                            ringRadius: 5
+                            hoverEnabled: true
+                            enabled: modelData.enabled
+                            cursorShape: modelData.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: root.moveProvider(modelData.key, modelData.delta)
+                            Accessible.role: Accessible.Button
+                            Accessible.name: modelData.delta < 0
+                                ? i18n("Move %1 left", root.providerShortLabel(modelData.key))
+                                : i18n("Move %1 right", root.providerShortLabel(modelData.key))
+                        }
+                    }
+                }
+            }
+
             // --- Tab the widget opens on ---------------------------------------
             SectionHeader {
                 text: i18n("OPENS ON")
@@ -435,21 +487,27 @@ PlasmaCore.PopupPlasmaWindow {
 
             Row {
                 Layout.fillWidth: true
-                spacing: 6
+                spacing: 4
 
                 Repeater {
-                    model: root.allProviderKeys
+                    model: ["all"].concat(root.orderedProviderKeys())
 
                     delegate: OptionChip {
                         id: openChip
                         required property var modelData
 
-                        width: (root.settingsWidth - 28 - 6 * (root.allProviderKeys.length - 1)) / root.allProviderKeys.length
+                        readonly property int chipCount: root.allProviderKeys.length + 1
+
+                        width: (root.settingsWidth - 28 - 4 * (chipCount - 1)) / chipCount
                         chipHeight: 28
-                        label: root.providerShortLabel(modelData)
+                        labelPixelSize: 10
+                        elideLabel: true
+                        label: modelData === "all" ? i18n("All") : root.providerShortLabel(modelData)
                         selected: root.defaultProviderValue() === modelData
                         accessibleRole: Accessible.RadioButton
-                        accessibleName: i18n("Open on %1", root.providerShortLabel(modelData))
+                        accessibleName: modelData === "all"
+                            ? i18n("Open on All")
+                            : i18n("Open on %1", root.providerShortLabel(modelData))
                         // Clicking the chosen one again clears it.
                         onActivated: root.configChangeRequested({
                             "defaultProvider": openChip.selected ? "" : modelData

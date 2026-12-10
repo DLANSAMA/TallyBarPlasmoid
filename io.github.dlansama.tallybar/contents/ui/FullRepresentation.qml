@@ -83,6 +83,9 @@ Item {
     // (the documented foot-gun; the metric rows + cost section are already single-sourced
     // via rowMetricHeight()/costSectionHeight()).
     readonly property int extraUsageBodyHeight: 86
+    // Single-sourced height for each compact row in the "All" overview tab, shared by
+    // OverviewProviderRow's Layout.preferredHeight and metricsBodyHeight().
+    readonly property int overviewRowHeight: 62
 
     function drawerHeightFor() {
         const cost = root.costSummary() || ({});
@@ -134,7 +137,59 @@ Item {
         root.refreshIntervalRequested(Number(minutes));
     }
 
+    function isAllView() {
+        return root.selectedProvider === "all" && root.overviewProviders().length >= 2;
+    }
+
+    function overviewProviders() {
+        const source = root.tabs || [];
+        return source.length > 0 ? source : root.allProviderKeys;
+    }
+
+    function headerTitleText() {
+        return root.isAllView() ? i18n("All Providers") : root.providerData().label;
+    }
+
+    function overviewPrimaryLimit(providerKey) {
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        return UIHelpers.providerPrimaryLimit(providers[providerKey]);
+    }
+
+    function overviewStatusCue(providerKey) {
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        const p = providers[providerKey] || ({});
+        const s = String(p.status || "");
+        if (root.loading && (s === "" || s === "ok" || s === "loading"))
+            return i18n("Refreshing…");
+        switch (s) {
+        case "missing-cookies":
+        case "unauthorized":
+            return i18n("Sign-in needed");
+        case "wallet-locked":
+        case "wallet-state-unknown":
+            return i18n("KWallet locked");
+        case "missing-dependency":
+            return i18n("PyGObject missing");
+        case "not-running":
+            return i18n("Not running");
+        case "missing-cli":
+            return i18n("Not installed");
+        case "timeout":
+            return i18n("Timed out");
+        default:
+            return String(p.message || "") || i18n("No usage data");
+        }
+    }
+
     function providerData() {
+        if (root.isAllView()) {
+            return {
+                "label": i18n("All Providers"),
+                "limits": [],
+                "status": "ok",
+                "source": "all"
+            };
+        }
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({
         });
         return providers[root.selectedProvider] || {
@@ -170,6 +225,8 @@ Item {
     }
 
     function hasExtraUsage() {
+        if (root.isAllView())
+            return false;
         const provider = root.providerData();
         return provider.formattedExtraUsageDetail !== undefined && String(provider.formattedExtraUsageDetail).length > 0;
     }
@@ -182,6 +239,8 @@ Item {
 
 
     function tabLabel(provider) {
+        if (provider === "all")
+            return i18n("All");
         return UIHelpers.tabLabel(provider);
     }
 
@@ -212,7 +271,7 @@ Item {
     // a silent TypeError. Per-provider accents come from the backend; the pre-telemetry
     // fallback lives in lib/format.js (Fmt.providerAccent), shared with CompactRepresentation.
     function accentColor() {
-        return root.providerData().accentColor || Fmt.providerAccent(root.selectedProvider);
+        return root.tabAccentColor(root.selectedProvider);
     }
 
     function accentTextColor() {
@@ -221,6 +280,13 @@ Item {
 
     function tabAccentColor(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        if (providerKey === "all") {
+            const enabled = root.overviewProviders();
+            const best = UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProvidersValue())
+                || (enabled.length > 0 ? enabled[0] : "claude");
+            const bp = providers[best] || {};
+            return bp.accentColor || Fmt.providerAccent(best);
+        }
         const p = providers[providerKey] || {};
         return p.accentColor || Fmt.providerAccent(providerKey);
     }
@@ -243,7 +309,9 @@ Item {
 
     function switcherTabs() {
         const source = root.tabs || [];
-        return source.length === 0 ? [] : source;
+        if (source.length === 0)
+            return [];
+        return source.length >= 2 ? ["all"].concat(source) : source;
     }
 
     readonly property int switcherAddButtonWidth: 34
@@ -321,6 +389,11 @@ Item {
     // a limit labelled Session, else the first non-extra-usage limit.
     function providerSessionPercent(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        if (providerKey === "all") {
+            const enabled = root.overviewProviders();
+            const best = UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProvidersValue());
+            return best ? UIHelpers.providerWorstPercent(providers[best]) : 0;
+        }
         const provider = providers[providerKey] || ({});
         const limits = provider.limits || [];
         let firstUsage = -1;
@@ -335,6 +408,11 @@ Item {
 
     function providerHasUsageLimit(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        if (providerKey === "all") {
+            const enabled = root.overviewProviders();
+            const best = UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProvidersValue());
+            return best ? UIHelpers.usageLimits(providers[best] && providers[best].limits).length > 0 : false;
+        }
         const provider = providers[providerKey] || ({});
         const limits = provider.limits || [];
         for (let i = 0; i < limits.length; ++i) {
@@ -655,6 +733,8 @@ Item {
     // no limits and a status that is not ok, but cost or extra-usage data still shows below
     // it, so the message and its action take a short strip above them. "none" otherwise.
     function emptyStateMode() {
+        if (root.isAllView())
+            return "none";
         if (root.providerLimits().length > 0)
             return "none";
         if (!root.hasCostSection() && !root.hasExtraUsage())
@@ -755,6 +835,9 @@ Item {
     // message is otherwise invisible, so the tab gets a warning glyph + tooltip.
     function tabStatusBad(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        if (providerKey === "all")
+            return UIHelpers.anyStatusBad(providers, root.overviewProviders(), root.mutedProvidersValue(),
+                                          root.overviewProviders().filter(root.providerNeverWorked));
         const p = providers[providerKey];
         if (!p)
             return false;
@@ -766,6 +849,18 @@ Item {
 
     function tabStatusMessage(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        if (providerKey === "all") {
+            const enabled = root.overviewProviders();
+            const msgs = [];
+            for (let i = 0; i < enabled.length; ++i) {
+                const k = enabled[i];
+                if (root.tabStatusBad(k)) {
+                    const p = providers[k] || {};
+                    msgs.push((p.label || root.tabLabel(k)) + ": " + (String(p.message || "") || String(p.status || "")));
+                }
+            }
+            return msgs.join("\n");
+        }
         const p = providers[providerKey];
         return p ? (String(p.message || "") || String(p.status || "")) : "";
     }
@@ -827,6 +922,8 @@ Item {
     // Only show the cost section when we actually have data — empty
     // "Local estimate unavailable" placeholders look broken.
     function hasCostSection() {
+        if (root.isAllView())
+            return false;
         return root.hasCostSummary();
     }
 
@@ -1122,6 +1219,31 @@ Item {
         const p = root.configValue("providers", root.allProviderKeys);
         return Array.isArray(p) && p.length > 0 ? p : root.allProviderKeys;
     }
+    function orderedProviderKeys() {
+        const enabled = root.providersValue();
+        const out = [];
+        for (let i = 0; i < enabled.length; ++i) {
+            const k = enabled[i];
+            if (root.allProviderKeys.indexOf(k) >= 0 && out.indexOf(k) < 0)
+                out.push(k);
+        }
+        for (let i = 0; i < root.allProviderKeys.length; ++i) {
+            const k = root.allProviderKeys[i];
+            if (out.indexOf(k) < 0)
+                out.push(k);
+        }
+        return out;
+    }
+    function providerReorderButtons() {
+        const enabled = root.providersValue();
+        const out = [];
+        for (let i = 0; i < enabled.length; ++i) {
+            const k = enabled[i];
+            out.push({ "key": k, "delta": -1, "enabled": i > 0 });
+            out.push({ "key": k, "delta": 1, "enabled": i < enabled.length - 1 });
+        }
+        return out;
+    }
     function providerEnabled(key) {
         return root.providersValue().indexOf(key) >= 0;
     }
@@ -1135,9 +1257,21 @@ Item {
         } else {
             p.push(key);
         }
-        const ordered = root.allProviderKeys.filter((k) => p.indexOf(k) >= 0);
         root.configChangeRequested({
-            "providers": ordered
+            "providers": p
+        });
+    }
+    function moveProvider(key, delta) {
+        let p = root.providersValue().slice();
+        const i = p.indexOf(key);
+        const target = i + delta;
+        if (i < 0 || target < 0 || target >= p.length)
+            return ;
+        const tmp = p[target];
+        p[target] = p[i];
+        p[i] = tmp;
+        root.configChangeRequested({
+            "providers": p
         });
     }
     // Per-provider mute. A muted provider raises no notifications and is dropped
@@ -1181,17 +1315,7 @@ Item {
     function quickActionRows() {
         // The strip is a fixed-height (44px) centered Row, so dropping an entry doesn't touch
         // actionFooterHeight()'s mirror.
-        return [{
-            "label": i18n("Usage Dashboard"),
-            "shortLabel": i18n("Usage"),
-            "icon": root.actionIcon("usage-dashboard"),
-            "url": root.dashboardUrl()
-        }, {
-            "label": i18n("Status Page"),
-            "shortLabel": i18n("Status"),
-            "icon": root.actionIcon("status-page"),
-            "url": root.statusUrl()
-        }, {
+        const common = [{
             "label": i18n("Refresh Now"),
             "shortLabel": i18n("Refresh"),
             "icon": "view-refresh",
@@ -1202,6 +1326,19 @@ Item {
             "icon": "configure",
             "command": "settings"
         }];
+        if (root.isAllView())
+            return common;
+        return [{
+            "label": i18n("Usage Dashboard"),
+            "shortLabel": i18n("Usage"),
+            "icon": root.actionIcon("usage-dashboard"),
+            "url": root.dashboardUrl()
+        }, {
+            "label": i18n("Status Page"),
+            "shortLabel": i18n("Status"),
+            "icon": root.actionIcon("status-page"),
+            "url": root.statusUrl()
+        }].concat(common);
     }
 
     function systemActionRows() {
@@ -1272,8 +1409,10 @@ Item {
     }
 
     function providerSubtitleText() {
-        const tier = root.providerTierText();
         const updated = root.updatedText();
+        if (root.isAllView())
+            return updated + " · " + i18n("%1 active", root.overviewProviders().length);
+        const tier = root.providerTierText();
         return tier.length > 0 ? updated + " · " + tier : updated;
     }
 
@@ -1299,7 +1438,8 @@ Item {
     // snapshot's timestamp is fresh whenever the OTHER providers refreshed.
     function snapshotAgeSeconds() {
         const _ = root.nowTick;  // register the per-minute tick as a binding dependency
-        return UIHelpers.readingAgeSeconds(root.providerData(), root.telemetry ? root.telemetry.timestamp : "", Date.now());
+        const p = root.isAllView() ? null : root.providerData();
+        return UIHelpers.readingAgeSeconds(p, root.telemetry ? root.telemetry.timestamp : "", Date.now());
     }
 
     // 0 = fresh, 1 = stale (older than ~2× the refresh interval). Keyed off nowTick so it
@@ -1533,6 +1673,12 @@ Item {
     }
 
     function metricsBodyHeight() {
+        if (root.isAllView()) {
+            const count = root.overviewProviders().length;
+            if (count === 0)
+                return 130;
+            return count * root.overviewRowHeight + (count - 1) * 8;
+        }
         let parts = [];
         const rows = root.usageLimits();
         for (let i = 0; i < rows.length; ++i)
@@ -1782,6 +1928,14 @@ Item {
                 spacing: 8
 
                 Repeater {
+                    model: root.isAllView() ? root.overviewProviders().length : 0
+
+                    delegate: OverviewProviderRow {
+                        root: host
+                    }
+                }
+
+                Repeater {
                     // Model is the COUNT (a stable int), not the array — so a refresh that
                     // returns the same number of limits does NOT destroy/recreate the
                     // delegates. Each delegate looks its row up reactively below, so on
@@ -1789,7 +1943,7 @@ Item {
                     // to the new one instead of snapping to 0 and growing back up (which is
                     // what array-model delegate churn caused: a brand-new fill evaluates
                     // parent.width as 0 pre-layout, then the Behavior animates 0 -> value).
-                    model: root.usageLimits().length
+                    model: root.isAllView() ? 0 : root.usageLimits().length
 
                     delegate: UsageLimitCard {
                         root: host   // NOT `root: root` — see `host` above
