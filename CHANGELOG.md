@@ -24,6 +24,10 @@ Notable changes to TallyBar. Format follows
   Public status feeds (`status.claude.com`, `status.openai.com`, `status.x.ai`, and Google
   Apps Status for Gemini/Antigravity) are polled concurrently with zero credentials and cached
   for 5 minutes in `~/.tallybar/provider_status_cache.json`.
+- Per-provider refresh: a compact refresh button in the provider header refreshes only the
+  active provider (`backend.py --provider <key>`), skipping unrelated providers, unnecessary
+  browser cookie reads, and the local cost scan while preserving cached entries and per-tab
+  update ages. Full refreshes also skip providers hidden in Settings.
 - A new **Quota display** setting (**Used** / **Remaining**) switches usage cards, provider
   tab preview bars, panel bars/pace text, and tooltips between consumed usage (`% used`) and
   remaining capacity (`% left`), inverting bar fills and pace markers while keeping warning

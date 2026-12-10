@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 import datetime as dt
 import json
@@ -2387,6 +2388,246 @@ async def test_snapshot_reports_old_cache_after_the_cost_scan_loaded_it():
     pricing_data.invalidate_cache()
 
 
+# ---------------------------------------------------------------------------
+# Per-provider refresh (--provider) and hidden-provider skipping
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_build_snapshot_single_provider_skips_other_providers_and_cost_scan():
+    """--provider claude only runs Claude, skips cost scans, merges untouched providers
+    and Claude's cached costSummary, stamps fetchedAt on Claude, and keeps the cached
+    snapshot timestamp so untouched tabs keep their original age."""
+    cached_ts = "2026-03-15T10:00:00+00:00"
+    cached_cost = {"title": "Cost (if pay-per-use)", "today": "Today: $1.20 · 1M tok"}
+    cached_snapshot = {
+        "ok": True,
+        "timestamp": cached_ts,
+        "providers": {
+            "codex": {"label": "Codex", "status": "ok", "source": "json-rpc", "limits": [{"label": "Session", "percent": 40}], "fetchedAt": cached_ts},
+            "claude": {"label": "Claude", "status": "ok", "source": "browser-api", "limits": [{"label": "Session", "percent": 10}], "costSummary": cached_cost},
+            "gemini": {"label": "Gemini", "status": "ok", "source": "gemini-web", "limits": []},
+            "antigravity": {"label": "Antigravity", "status": "ok", "source": "local-antigravity", "limits": []},
+            "grok": {"label": "Grok", "status": "ok", "source": "local-grok-logs", "limits": []},
+        },
+    }
+    called: list[str] = []
+
+    async def fake_threaded(func, *a, **k):
+        called.append(func.__name__)
+        return {"status": "ok", "limits": []}
+
+    async def fake_codex(*a, **k):
+        called.append("run_codex_rpc")
+        return {"status": "ok", "limits": []}
+
+    async def fake_claude(*a, **k):
+        called.append("run_claude_api")
+        return {"label": "Claude", "status": "ok", "source": "browser-api", "limits": [{"label": "Session", "percent": 55}]}
+
+    cost_worker_called = []
+    cost_inproc_called = []
+
+    args = argparse.Namespace(no_network=False, timeout=2.0, background=True, provider="claude")
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value=cached_snapshot), \
+         patch("backend.collect_browser_sessions", return_value=([], {"status": "ok"})), \
+         patch("backend.run_threaded_provider", side_effect=fake_threaded), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex), \
+         patch("backend.run_claude_api", side_effect=fake_claude), \
+         patch("backend.cost_worker.start_scan", side_effect=lambda: cost_worker_called.append(1)), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: cost_inproc_called.append(1) or {}):
+        snap = await backend.build_snapshot(args)
+
+    assert called == ["run_claude_api"]
+    assert cost_worker_called == []
+    assert cost_inproc_called == []
+    assert snap["timestamp"] == cached_ts
+    assert set(snap["providers"].keys()) == set(backend.PROVIDER_ORDER)
+    # Refreshed provider has new limits, stamped fetchedAt, and preserved costSummary
+    claude = snap["providers"]["claude"]
+    assert claude["limits"][0]["percent"] == 55
+    assert claude["limits"][0]["formattedUsedText"] == "55% used"
+    assert isinstance(claude.get("fetchedAt"), str) and claude["fetchedAt"] != cached_ts
+    assert claude["costSummary"] == cached_cost
+    # Untouched provider preserved verbatim from cache
+    assert snap["providers"]["codex"]["limits"][0]["percent"] == 40
+    assert snap["providers"]["codex"]["fetchedAt"] == cached_ts
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_single_provider_grok_skips_browser_cookies():
+    """Refreshing grok alone never reads browser cookies or runs the cost scan."""
+    cookie_called = []
+    called: list[str] = []
+
+    async def fake_threaded(func, *a, **k):
+        called.append(func.__name__)
+        return {"label": "Grok", "status": "ok", "source": "local-grok-logs", "limits": []}
+
+    args = argparse.Namespace(no_network=False, timeout=2.0, background=True, provider="grok")
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", side_effect=lambda *a, **k: cookie_called.append(1) or ([], {})), \
+         patch("backend.run_threaded_provider", side_effect=fake_threaded), \
+         patch("backend.cost_worker.start_scan", side_effect=AssertionError("cost scan must not run")), \
+         patch("backend.compute_local_cost_summaries", side_effect=AssertionError("in-proc cost scan must not run")):
+        snap = await backend.build_snapshot(args)
+
+    assert cookie_called == []
+    assert set(called) == {"_run_grok", "_run_grok_bot"}
+    assert set(snap["providers"].keys()) == set(backend.PROVIDER_ORDER)
+    assert "grokbot" not in snap["providers"]
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_single_provider_without_cache_emits_idle_defaults():
+    """Single-provider refresh with no last_snapshot.json emits all PROVIDER_ORDER keys
+    with idle defaults for untouched providers."""
+    async def fake_claude(*a, **k):
+        return {"label": "Claude", "status": "ok", "source": "browser-api", "limits": []}
+
+    args = argparse.Namespace(no_network=False, timeout=2.0, background=True, provider="claude")
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", return_value=([], {"status": "ok"})), \
+         patch("backend.run_claude_api", side_effect=fake_claude):
+        snap = await backend.build_snapshot(args)
+
+    assert snap["ok"] is True
+    assert isinstance(snap["timestamp"], str) and snap["timestamp"]
+    assert set(snap["providers"].keys()) == set(backend.PROVIDER_ORDER)
+    assert snap["providers"]["claude"]["status"] == "ok"
+    for untouched in ("codex", "gemini", "antigravity", "grok"):
+        assert snap["providers"][untouched]["status"] == "idle"
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_full_refresh_skips_hidden_providers():
+    """Full refresh skips providers hidden in config.providers and preserves their cached entries."""
+    cached_snapshot = {
+        "ok": True,
+        "timestamp": "2026-03-15T10:00:00+00:00",
+        "providers": {
+            "gemini": {"label": "Gemini", "status": "ok", "source": "gemini-web", "limits": [{"label": "Daily", "percent": 22}]},
+        },
+    }
+    called: list[str] = []
+
+    async def fake_threaded(func, *a, **k):
+        called.append(func.__name__)
+        return {"status": "ok", "limits": []}
+
+    async def fake_codex(*a, **k):
+        called.append("run_codex_rpc")
+        return {"label": "Codex", "status": "ok", "source": "json-rpc", "limits": []}
+
+    async def fake_claude(*a, **k):
+        called.append("run_claude_api")
+        return {"label": "Claude", "status": "ok", "source": "browser-api", "limits": []}
+
+    args = argparse.Namespace(no_network=False, timeout=2.0, background=True, provider=None)
+    cfg = {"providers": ["claude", "codex"], "providerCatalog": list(backend.PROVIDER_ORDER)}
+    with patch("backend.load_config", return_value=cfg), \
+         patch("backend.load_snapshot", return_value=cached_snapshot), \
+         patch("backend.collect_browser_sessions", return_value=([], {"status": "ok"})), \
+         patch("backend.run_threaded_provider", side_effect=fake_threaded), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex), \
+         patch("backend.run_claude_api", side_effect=fake_claude), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}):
+        snap = await backend.build_snapshot(args)
+
+    assert set(called) == {"run_codex_rpc", "run_claude_api"}
+    assert snap["providers"]["gemini"]["limits"][0]["percent"] == 22
+    assert snap["providers"]["antigravity"]["status"] == "idle"
+    assert snap["providers"]["grok"]["status"] == "idle"
+
+
+def test_main_single_provider_saves_only_when_target_is_live_or_cache_lacked_live_data(monkeypatch, capsys):
+    """--once --provider <p> writes last_snapshot.json only when <p> returned a live status
+    or the prior cache had no live data at all."""
+    monkeypatch.setattr(backend, "_screen_locked", lambda: False)
+    prior_live = {
+        "ok": True,
+        "timestamp": "2026-03-15T10:00:00+00:00",
+        "providers": {
+            "codex": {"status": "ok", "limits": []},
+            "claude": {"status": "ok", "limits": []},
+        },
+    }
+    saved: list[dict] = []
+    monkeypatch.setattr(backend, "save_snapshot", lambda s: saved.append(s))
+
+    # Case 1: prior cache has live codex, targeted claude failed -> do NOT overwrite cache
+    async def _failed_claude(args):
+        return {
+            "ok": True,
+            "timestamp": prior_live["timestamp"],
+            "providers": {
+                "codex": {"status": "ok", "limits": []},
+                "claude": {"status": "api-error", "limits": []},
+            },
+            "config": {},
+        }
+
+    monkeypatch.setattr(backend, "load_snapshot", lambda: prior_live)
+    monkeypatch.setattr(backend, "build_snapshot", _failed_claude)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--once", "--provider", "claude"])
+    assert backend.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["providers"]["claude"]["status"] == "api-error"
+    assert saved == []
+
+    # Case 2: targeted claude returns ok -> save merged snapshot
+    async def _live_claude(args):
+        return {
+            "ok": True,
+            "timestamp": prior_live["timestamp"],
+            "providers": {
+                "codex": {"status": "ok", "limits": []},
+                "claude": {"status": "ok", "limits": []},
+            },
+            "config": {},
+        }
+
+    monkeypatch.setattr(backend, "build_snapshot", _live_claude)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--once", "--provider", "claude"])
+    assert backend.main() == 0
+    capsys.readouterr()
+    assert len(saved) == 1
+
+    # Case 3: prior cache lacks live data -> save even if targeted provider is degraded
+    saved.clear()
+    monkeypatch.setattr(backend, "load_snapshot", lambda: {})
+    monkeypatch.setattr(backend, "build_snapshot", _failed_claude)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--once", "--provider", "claude"])
+    assert backend.main() == 0
+    capsys.readouterr()
+    assert len(saved) == 1
+
+
+def test_main_single_provider_rejects_invalid_provider(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--once", "--provider", "not-a-provider"])
+    with pytest.raises(SystemExit) as exc:
+        backend.main()
+    assert exc.value.code == 2
+
+
+def test_main_single_provider_fatal_still_prints_cached_json(monkeypatch, capsys):
+    monkeypatch.setattr(backend, "_screen_locked", lambda: False)
+
+    async def _boom(args):
+        raise RuntimeError("single-provider boom")
+
+    monkeypatch.setattr(backend, "build_snapshot", _boom)
+    monkeypatch.setattr(backend, "load_snapshot",
+                        lambda: {"ok": True, "providers": {"codex": {"status": "ok"}}})
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--once", "--provider", "claude"])
+    assert backend.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "RuntimeError" in out["diagnostics"]["fatal"]
+    assert out["providers"]["codex"]["status"] == "ok"
+
+
 # --- Two-branch concurrent orchestration -------------------------------------------
 
 @pytest.mark.asyncio
@@ -2674,5 +2915,3 @@ async def test_branch_base_exception_propagates_while_exception_leaves_record():
     if isinstance(exc_info.value, BaseExceptionGroup):
         _, rest = exc_info.value.split(_StopSignal)
         assert rest is None
-
-

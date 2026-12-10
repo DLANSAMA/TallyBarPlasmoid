@@ -304,6 +304,15 @@ def test_activate_area_takes_focus_on_press():
     assert "area.forceActiveFocus(Qt.MouseFocusReason)" in area
 
 
+def test_provider_header_refresh_button_is_accessible_and_elides_text():
+    header = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
+    assert "anchors.right: refreshProviderButton.left" in header
+    assert "activeFocusOnTab: true" in header
+    assert "Qt.Key_Space" in header
+    assert "Accessible.role: Accessible.Button" in header
+    assert "PlainToolTip" in header
+
+
 def test_accessible_text_field_and_budget_field_semantics():
     field = (UI / "components" / "AccessibleTextField.qml").read_text(encoding="utf-8")
     assert "Accessible.role: Accessible.EditableText" in field

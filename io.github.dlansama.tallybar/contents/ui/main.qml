@@ -34,6 +34,9 @@ PlasmoidItem {
     property string selectedProvider: "claude"
     property bool defaultProviderApplied: false
     property bool loading: false
+    // Empty during a full refresh (or idle); set to a provider key during a single-provider
+    // refresh so only that tab shows the "Refreshing" subtitle/tooltip state.
+    property string refreshingProvider: ""
     // The panel menu's "Settings" asked for the Settings view; FullRepresentation clears it
     // (settingsRequestHandled) once it has opened.
     property bool settingsRequested: false
@@ -122,10 +125,15 @@ PlasmoidItem {
     // background defaults true (the widget's normal timer refresh). Pass false for the
     // "Unlock KWallet" path: dropping --background lets the backend's KWallet open()
     // pop the native unlock dialog (and runs the documented GUI-prompt credential action).
-    function backendCommand(background) {
+    // Passing a valid provider key narrows the run to that single provider (--provider).
+    function backendCommand(background, provider) {
         const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
-        const cmd = root.pythonExec + " " + root.shellQuote(backend) + " --once --timeout " + root.backendTimeoutSeconds;
-        return (background === false) ? cmd : cmd + " --background";
+        let cmd = root.pythonExec + " " + root.shellQuote(backend) + " --once --timeout " + root.backendTimeoutSeconds;
+        if (background !== false)
+            cmd += " --background";
+        if (typeof provider === "string" && root.providerOrder.indexOf(provider) >= 0)
+            cmd += " --provider " + provider;
+        return cmd;
     }
 
     function configCommand(minutes) {
@@ -292,7 +300,7 @@ PlasmoidItem {
         const _ = root.nowTick;  // re-evaluate with the shared tick
         const provider = root.providerData(root.selectedProvider);
         const limits = provider.limits || [];
-        if (root.loading)
+        if (root.loading && (root.refreshingProvider === "" || root.refreshingProvider === root.selectedProvider))
             return i18n("Refreshing %1 usage", provider.label);
 
         if (limits.length === 0)
@@ -340,11 +348,29 @@ PlasmoidItem {
             return ;
 
         root.loading = true;
+        root.refreshingProvider = "";
         root.lastError = "";
         root.configSeqAtRefreshStart = root.configWriteSeq;
         console.info("io.github.dlansama.tallybar backend refresh starting");
         refreshWatchdog.restart();
         executable.exec(root.backendCommand());
+    }
+
+    function refreshProvider(provider) {
+        if (root.loading)
+            return ;
+
+        const key = String(provider || "");
+        if (root.providerOrder.indexOf(key) < 0)
+            return ;
+
+        root.loading = true;
+        root.refreshingProvider = key;
+        root.lastError = "";
+        root.configSeqAtRefreshStart = root.configWriteSeq;
+        console.info("io.github.dlansama.tallybar provider refresh starting: " + key);
+        refreshWatchdog.restart();
+        executable.exec(root.backendCommand(true, key));
     }
 
     // A foreground refresh (no --background) so a locked KWallet pops its native
@@ -356,6 +382,7 @@ PlasmoidItem {
             return ;
 
         root.loading = true;
+        root.refreshingProvider = "";
         root.lastError = "";
         root.configSeqAtRefreshStart = root.configWriteSeq;
         console.info("io.github.dlansama.tallybar foreground (unlock) refresh starting");
@@ -378,6 +405,7 @@ PlasmoidItem {
             if (root.loading) {
                 console.warn("io.github.dlansama.tallybar backend refresh watchdog fired; forcing loading=false");
                 root.loading = false;
+                root.refreshingProvider = "";
                 if (root.lastError === "")
                     root.lastError = i18n("Backend did not respond in time");
                 // The watchdog fires precisely because onNewData never arrived, so its
@@ -492,8 +520,10 @@ PlasmoidItem {
             // The executable engine drops stderr; on a clean exit it carries the backend's warnings.
             if (exitCode === 0 && stderr.trim().length > 0)
                 console.warn("io.github.dlansama.tallybar backend: " + stderr.trim());
+            const wasSingleProvider = root.refreshingProvider !== "";
             refreshWatchdog.stop();
             root.loading = false;
+            root.refreshingProvider = "";
             executable.disconnectSource(sourceName);
             
             root.lastError = root.handleError("backend", exitCode, stdout, stderr);
@@ -519,8 +549,9 @@ PlasmoidItem {
                         root.lastError = degradedReason;
                     } else {
                         root.liveLoaded = true;
-                        // Record the moment of this live success for the popup-open debounce.
-                        root.lastRefreshMs = Date.now();
+                        // Record the moment of a full live success for the popup-open debounce.
+                        if (!wasSingleProvider)
+                            root.lastRefreshMs = Date.now();
                     }
                     root.syncActiveProviders();
                     // Threshold notifications: the backend already de-duped these (only
@@ -706,6 +737,7 @@ PlasmoidItem {
         tabs: root.activeProviders
         telemetry: root.telemetry
         loading: root.loading
+        refreshingProvider: root.refreshingProvider
         liveLoaded: root.liveLoaded
         lastError: root.lastError
         settingsRequested: root.settingsRequested
@@ -720,6 +752,9 @@ PlasmoidItem {
         }
         onRefreshRequested: () => {
             root.refresh();
+        }
+        onProviderRefreshRequested: (provider) => {
+            root.refreshProvider(provider);
         }
         onUnlockWalletRequested: () => {
             root.refreshForeground();
