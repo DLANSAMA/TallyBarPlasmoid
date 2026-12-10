@@ -436,9 +436,14 @@ def test_provider_header_refresh_button_is_accessible_and_elides_text():
 
 def test_accessible_text_field_and_budget_field_semantics():
     field = (UI / "components" / "AccessibleTextField.qml").read_text(encoding="utf-8")
+    assert 'property string errorText: ""' in field
     assert "Accessible.role: Accessible.EditableText" in field
     assert "Accessible.name: field.accessibleName" in field
-    assert "Accessible.description: field.accessibleDescription" in field
+    assert re.search(
+        r"Accessible\.description:\s*field\.errorText\.length\s*>\s*0.*?field\.accessibleDescription",
+        field,
+        re.S,
+    )
     assert "border.width: 2" in field
     assert "Qt.rgba(1, 1, 1, 0.9)" in field
 
@@ -448,6 +453,7 @@ def test_accessible_text_field_and_budget_field_semantics():
     body = budget.group(1)
     assert re.search(r"accessibleName:\s*i18n\(", body)
     assert re.search(r"accessibleDescription:\s*i18n\(", body)
+    assert "errorText: settingsPopout.budgetError" in body
 
 
 def test_accessible_tab_buttons_expose_page_tab_and_checked_state():
@@ -465,6 +471,54 @@ def test_accessible_tab_buttons_expose_page_tab_and_checked_state():
     cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
     gm_block = re.search(r"AccessibleTabButton\s*\{\s*id:\s*graphModeMouse\b(.*?)\n                                \}", cost, re.S)
     assert gm_block and "selected: parent.selected" in gm_block.group(1)
+
+
+def test_disclosure_toggles_expose_checkable_and_checked_state():
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    all_ai = _object_block_for_id(footer, "allAiMouse")
+    assert "Accessible.checkable: true" in all_ai
+    assert "Accessible.checked: root.allAiExpanded" in all_ai
+
+    quick_action = _object_block_for_id(footer, "quickActionMouse")
+    assert 'Accessible.checkable: quickAction.modelData.command === "settings"' in quick_action
+    assert 'Accessible.checked: quickAction.modelData.command === "settings" && root.settingsDrawerOpen' in quick_action
+
+    cost_section = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
+    cost_mouse = _object_block_for_id(cost_section, "costMouse")
+    assert "Accessible.checkable: true" in cost_mouse
+    assert "Accessible.checked: root.costDrawerOpen" in cost_mouse
+
+
+def test_accessible_alert_text_and_live_status_semantics():
+    alert = (UI / "components" / "AccessibleAlertText.qml").read_text(encoding="utf-8")
+    assert re.search(r"\bText\s*\{", alert)
+    assert "textFormat: Text.PlainText" in alert
+    assert "Accessible.role: Accessible.AlertMessage" in alert
+    assert "Accessible.name: alertText.accessibleName.length > 0 ? alertText.accessibleName : alertText.text" in alert
+    assert "Accessible.ignored: !alertText.alertActive" in alert
+    assert "alertText.visible && alertText.text.length > 0" in alert
+    assert 'typeof Accessible.announce === "function"' in alert
+    assert "Accessible.announce(msg, Accessible.Polite)" in alert
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    config_err = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*configErrorDetail\b")
+    assert "Accessible.StaticText" not in config_err
+    assert 'accessibleName: i18n("Save failed: %1", root.configError)' in config_err
+
+    notify_err = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*notifyErrorText\b")
+    assert "visible: root.notifyError.length > 0" in notify_err
+    assert "text: root.notifyError" in notify_err
+
+    budget_err = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*budgetErrorText\b")
+    assert "visible: settingsPopout.budgetEditing && settingsPopout.budgetError.length > 0" in budget_err
+    assert "text: settingsPopout.budgetError" in budget_err
+
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    badge = _object_block_for_id(cost, "copiedBadge")
+    assert "AccessibleAlertText {" in badge
+    copied_label = _qml_block(badge, r"AccessibleAlertText\s*\{\s*id:\s*copiedLabel\b")
+    assert 'text: i18n("Copied")' in copied_label
+    assert "active: tokenCard.copiedVisible" in copied_label
 
 
 def test_month_calendar_padding_cells_are_ignored_for_accessibility():
@@ -702,9 +756,17 @@ def _layout_int(block: str, prop: str) -> int:
 
 
 def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
-    """WCAG 2.2 SC 2.5.8: popout close buttons and toggles must be at least 24x24 px."""
+    """WCAG 2.2 SC 2.5.8: interactive pointer targets must be at least 24x24 px with synced height mirrors."""
     cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+
+    # Shared minimum pointer target constant in FullRepresentation.qml.
+    min_target_m = re.search(r"readonly\s+property\s+int\s+minPointerTargetSize\s*:\s*(\d+)", full)
+    assert min_target_m, "FullRepresentation.qml must define readonly property int minPointerTargetSize"
+    min_target = int(min_target_m.group(1))
+    assert min_target >= 24, f"minPointerTargetSize ({min_target}) < 24"
 
     # Close buttons: the Text parent of closeCostDrawerMouse / closeSettingsMouse owns the size.
     for name, src, mouse_id in [
@@ -723,14 +785,79 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
             depth += {"{": 1, "}": -1}.get(src[i], 0)
             i += 1
         block = src[start:i - 1]
-        assert _layout_int(block, "preferredWidth") >= 24, f"{name} width < 24"
-        assert _layout_int(block, "preferredHeight") >= 24, f"{name} height < 24"
+        assert _layout_int(block, "preferredWidth") >= min_target, f"{name} width < {min_target}"
+        assert _layout_int(block, "preferredHeight") >= min_target, f"{name} height < {min_target}"
 
-    # SettingsPopout toggles: notifToggle and signInToggle must be at least 24 px tall & wide.
-    for toggle_id in ("notifToggle", "signInToggle"):
+    # Shared ToggleSwitch component enforces 24 px defaults and Layout minimums.
+    toggle_comp = _qml_block(settings, r"component\s+ToggleSwitch\s*:\s*Rectangle")
+    impl_w = re.search(r"\bimplicitWidth\s*:\s*(\d+)\b", toggle_comp)
+    assert impl_w and int(impl_w.group(1)) >= min_target, "ToggleSwitch implicitWidth must be >= 24"
+    assert re.search(r"\bimplicitHeight\s*:\s*settingsPopout\.root\.minPointerTargetSize\b", toggle_comp)
+    assert re.search(r"\bLayout\.minimumWidth\s*:\s*settingsPopout\.root\.minPointerTargetSize\b", toggle_comp)
+    assert re.search(r"\bLayout\.minimumHeight\s*:\s*settingsPopout\.root\.minPointerTargetSize\b", toggle_comp)
+
+    # SettingsPopout toggles: notifToggle, pulseToggle, and signInToggle must all be at least 24 px tall & wide.
+    for toggle_id in ("notifToggle", "pulseToggle", "signInToggle"):
         block = _object_block_for_id(settings, toggle_id)
-        assert _layout_int(block, "preferredWidth") >= 24, f"{toggle_id} width < 24"
-        assert _layout_int(block, "preferredHeight") >= 24, f"{toggle_id} height < 24"
+        assert _layout_int(block, "preferredWidth") >= min_target, f"{toggle_id} width < {min_target}"
+        assert _layout_int(block, "preferredHeight") >= min_target, f"{toggle_id} height < {min_target}"
+
+    # Provider reorder buttons in SettingsPopout.qml: 24 px height and >= 24 px computed width.
+    reorder_m = re.search(r"model\s*:\s*root\.providerReorderButtons\(\)", settings)
+    assert reorder_m, "providerReorderButtons() Repeater not found in SettingsPopout.qml"
+    reorder_delegate = _qml_block(settings[reorder_m.start():], r"delegate\s*:\s*Rectangle")
+    assert re.search(r"\bheight\s*:\s*root\.minPointerTargetSize\b", reorder_delegate), (
+        "provider reorder button height must bind root.minPointerTargetSize"
+    )
+    settings_w_m = re.search(r"readonly\s+property\s+real\s+settingsWidth\s*:\s*(\d+)", full)
+    providers_m = re.search(r"readonly\s+property\s+var\s+allProviderKeys\s*:\s*\[([^\]]+)\]", full)
+    assert settings_w_m and providers_m
+    settings_w = int(settings_w_m.group(1))
+    provider_count = len(re.findall(r'"[^"]+"', providers_m.group(1)))
+    slot_count = provider_count * 2
+    reorder_w = (settings_w - 28 - 2 * (slot_count - 1)) / slot_count
+    assert reorder_w >= min_target, f"provider reorder button width ({reorder_w:.2f}) < {min_target}"
+
+    # Degraded banner strip + degradedActionButton target size and popupChromeHeight mirror.
+    strip_m = re.search(r"readonly\s+property\s+int\s+degradedBannerStripHeight\s*:\s*(\d+)", full)
+    assert strip_m and int(strip_m.group(1)) >= min_target + 8, (
+        "degradedBannerStripHeight must be >= 32 px to pad the 24 px action pill"
+    )
+    assert re.search(
+        r"readonly\s+property\s+int\s+degradedBannerHeight\s*:\s*root\.degradedBannerStripHeight\s*\+\s*8\b",
+        full,
+    ), "degradedBannerHeight must be root.degradedBannerStripHeight + 8"
+    assert re.search(
+        r"readonly\s+property\s+real\s+popupChromeHeight\s*:[^\n]*root\.actionFooterHeight\(\)[^\n]*root\.degradedText\(\)\.length\s*>\s*0\s*\?\s*root\.degradedBannerHeight\s*:\s*0",
+        full,
+    ), "popupChromeHeight must mirror actionFooterHeight() and degradedBannerHeight"
+    degraded_banner = _object_block_for_id(full, "degradedBanner")
+    assert re.search(
+        r"Layout\.preferredHeight\s*:\s*visible\s*\?\s*root\.degradedBannerStripHeight\s*:\s*0\b",
+        degraded_banner,
+    ), "degradedBanner Layout.preferredHeight must bind root.degradedBannerStripHeight"
+    degraded_btn = _object_block_for_id(full, "degradedActionButton")
+    assert re.search(r"Layout\.preferredHeight\s*:\s*root\.minPointerTargetSize\b", degraded_btn)
+    assert re.search(
+        r"Layout\.preferredWidth\s*:\s*Math\.max\(\s*root\.minPointerTargetSize\s*,\s*degradedActionText\.implicitWidth\s*\+\s*16\s*\)",
+        degraded_btn,
+    )
+    assert re.search(r"\bradius\s*:\s*12\b", degraded_btn)
+
+    # All-AI breakdown rows: >= 24 px height mirrored through allAiBreakdownHeight() and actionFooterHeight().
+    row_h_m = re.search(
+        r"readonly\s+property\s+int\s+allAiBreakdownRowHeight\s*:\s*(root\.minPointerTargetSize|\d+)\b",
+        full,
+    )
+    assert row_h_m, "allAiBreakdownRowHeight not found in FullRepresentation.qml"
+    row_h = min_target if row_h_m.group(1) == "root.minPointerTargetSize" else int(row_h_m.group(1))
+    assert row_h >= min_target, f"allAiBreakdownRowHeight ({row_h}) < {min_target}"
+    entry_row = _object_block_for_id(footer, "entryRow")
+    assert re.search(r"\bheight\s*:\s*actionFooter\.root\.allAiBreakdownRowHeight\b", entry_row)
+    breakdown_fn = re.search(r"function\s+allAiBreakdownHeight\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert breakdown_fn and "entries.length * root.allAiBreakdownRowHeight + root.allAiBreakdownPadding" in breakdown_fn.group(1)
+    footer_fn = re.search(r"function\s+actionFooterHeight\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert footer_fn and "root.allAiSectionHeight()" in footer_fn.group(1)
 
 
 def test_day_mode_hour_stepper_targets_and_height_mirror():

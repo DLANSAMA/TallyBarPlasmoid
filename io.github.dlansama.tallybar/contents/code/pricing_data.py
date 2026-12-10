@@ -33,6 +33,7 @@ LITELLM_PRICING_URL = (
     "model_prices_and_context_window.json"
 )
 
+from http_helpers import _HttpsOnlyRedirects, _require_https
 from io_helpers import atomic_write_text, to_daemon_thread
 
 PRICING_CACHE_PATH = Path.home() / ".tallybar" / "pricing_cache.json"
@@ -467,12 +468,17 @@ def _fetch_litellm_pricing(timeout: float = 10.0) -> dict[str, Any] | None:
         last_fetch_error = "TLS unavailable"
         return None
     try:
+        _require_https(LITELLM_PRICING_URL)
         request = urllib.request.Request(
             LITELLM_PRICING_URL,
             headers={"Accept": "application/json", "User-Agent": "tallybar-plasmoid/1.0"},
         )
         context = ssl.create_default_context()
-        with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
+        opener = urllib.request.build_opener(
+            _HttpsOnlyRedirects(),
+            urllib.request.HTTPSHandler(context=context),
+        )
+        with opener.open(request, timeout=timeout) as response:
             if response.status != 200:
                 last_fetch_error = f"HTTP {response.status}"
                 return None
