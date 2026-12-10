@@ -90,6 +90,7 @@ Notable changes to TallyBar. Format follows
   show.
 
 ### Changed
+- The Settings flyout is now organized into three keyboard-navigable tabs (**Display**, **Alerts & Budget**, and **Advanced**) so every setting fits without vertical scrolling at standard desktop scale, while keeping the overlay scrollbar visible at rest when high-DPI scaling overflows. **MUTE ALERTS** now lives in **Alerts & Budget**, follows your visible providers and custom order, and only silences per-provider notifications and panel badges while keeping muted visible providers' spend in All-AI totals and monthly budgets.
 - The cost scan runs in a background helper process. Refreshes no longer slow down while a
   large log history is read (reading browser sign-ins took up to five times longer while
   the scan ran), and a long first scan, or the first one after an update, keeps going
