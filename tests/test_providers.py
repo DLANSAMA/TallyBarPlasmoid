@@ -820,6 +820,205 @@ def test_google_one_credits_full_flow_caches_then_fast_path(tmp_path, monkeypatc
     assert warm["creditBalance"]["amount"] == 42
 
 
+def test_google_one_credits_zero_balance_accepted_on_fast_path_and_full_scrape(monkeypatch):
+    # 0 credits is a valid balance (`credits is not None`), so it must NOT trigger HTML fallback
+    # on the cached fast path and must NOT map to `api-empty` on the full scrape.
+    monkeypatch.setattr(providers.gemini, "_load_google_one_tokens", lambda: ("AT", "BL", "SID"))
+    with patch("providers.gemini.http_text",
+               side_effect=AssertionError("zero balance must not fall back to HTML GET")), \
+         patch("providers.gemini.post_google_one_batchexecute", return_value=(200, "payload")), \
+         patch("providers.gemini.parse_batchexecute_payload", return_value={"_": 1}), \
+         patch("providers.gemini.parse_google_one_credits", return_value={"credits": 0, "expiration": ""}):
+        fast = providers.gemini.run_google_one_credits([_cookie("one.google.com")], timeout=1.0)
+    assert fast["status"] == "ok"
+    assert fast["creditBalance"]["amount"] == 0
+
+    saved: dict[str, str] = {}
+    monkeypatch.setattr(providers.gemini, "_load_google_one_tokens", lambda: None)
+    monkeypatch.setattr(providers.gemini, "_save_google_one_tokens",
+                        lambda at, bl, sid: saved.update(at=at, bl=bl, sid=sid))
+    with patch("providers.gemini.http_text", return_value=(200, "<html></html>")), \
+         patch("providers.gemini.extract_embedded_config_value",
+               side_effect=lambda h, key: {"SNlM0e": "A", "cfb2h": "B", "FdrFJe": "S"}[key]), \
+         patch("providers.gemini.post_google_one_batchexecute", return_value=(200, "payload")), \
+         patch("providers.gemini.parse_batchexecute_payload", return_value={"_": 1}), \
+         patch("providers.gemini.parse_google_one_credits", return_value={"credits": 0, "expiration": ""}):
+        full = providers.gemini.run_google_one_credits([_cookie("one.google.com")], timeout=1.0)
+    assert full["status"] == "ok"
+    assert full["creditBalance"]["amount"] == 0
+    assert saved == {"at": "A", "bl": "B", "sid": "S"}
+
+
+@pytest.mark.parametrize("code", [401, 403])
+def test_batchexecute_auth_action_url_parity(code):
+    # Gemini attaches actionUrl on 401/403 (HTML and RPC) and signed-out shells;
+    # Google One never attaches actionUrl.
+    with patch("providers.gemini._load_gemini_tokens", return_value=None), \
+         patch("providers.gemini.http_text", return_value=(code, "")):
+        gem_html = providers.gemini.run_gemini_web([_cookie("gemini.google.com")], timeout=1.0)
+    assert gem_html["status"] == "unauthorized"
+    assert gem_html["actionUrl"] == providers.gemini.GEMINI_SIGNIN_FALLBACK
+
+    with patch("providers.gemini._load_google_one_tokens", return_value=None), \
+         patch("providers.gemini.http_text", return_value=(code, "")):
+        g1_html = providers.gemini.run_google_one_credits([_cookie("one.google.com")], timeout=1.0)
+    assert g1_html["status"] == "unauthorized"
+    assert "actionUrl" not in g1_html
+
+    tokens = lambda h, key: {"SNlM0e": "A", "cfb2h": "B", "FdrFJe": "S"}[key]
+    with patch("providers.gemini._load_gemini_tokens", return_value=None), \
+         patch("providers.gemini.http_text", return_value=(200, "<html></html>")), \
+         patch("providers.gemini.extract_embedded_config_value", side_effect=tokens), \
+         patch("providers.gemini.post_gemini_batchexecute", return_value=(code, "")):
+        gem_rpc = providers.gemini.run_gemini_web([_cookie("gemini.google.com")], timeout=1.0)
+    assert gem_rpc["status"] == "unauthorized"
+    assert gem_rpc["actionUrl"] == providers.gemini.GEMINI_SIGNIN_FALLBACK
+
+    with patch("providers.gemini._load_google_one_tokens", return_value=None), \
+         patch("providers.gemini.http_text", return_value=(200, "<html></html>")), \
+         patch("providers.gemini.extract_embedded_config_value", side_effect=tokens), \
+         patch("providers.gemini.post_google_one_batchexecute", return_value=(code, "")):
+        g1_rpc = providers.gemini.run_google_one_credits([_cookie("one.google.com")], timeout=1.0)
+    assert g1_rpc["status"] == "unauthorized"
+    assert "actionUrl" not in g1_rpc
+
+
+def test_batchexecute_signed_out_action_url_parity():
+    with patch("providers.gemini._load_gemini_tokens", return_value=None), \
+         patch("providers.gemini.http_text", return_value=(200, _SIGNED_OUT_HTML)):
+        gem = providers.gemini.run_gemini_web([_cookie("gemini.google.com")], timeout=1.0)
+    assert gem["status"] == "unauthorized"
+    assert gem["actionUrl"] == "https://accounts.google.com/ServiceLogin?continue=x"
+
+    with patch("providers.gemini._load_google_one_tokens", return_value=None), \
+         patch("providers.gemini.http_text", return_value=(200, _SIGNED_OUT_HTML)):
+        g1 = providers.gemini.run_google_one_credits([_cookie("one.google.com")], timeout=1.0)
+    assert g1["status"] == "unauthorized"
+    assert "actionUrl" not in g1
+
+
+@pytest.mark.parametrize(
+    "runner,cookie_domain,load_attr,post_attr,service_name,page_http_msg,rpc_http_msg,parse_msg",
+    [
+        (
+            providers.gemini.run_gemini_web,
+            "gemini.google.com",
+            "_load_gemini_tokens",
+            "post_gemini_batchexecute",
+            "Gemini",
+            "Gemini usage service is temporarily unavailable",
+            "Gemini usage service is temporarily unavailable",
+            "Couldn't read Gemini usage response",
+        ),
+        (
+            providers.gemini.run_google_one_credits,
+            "one.google.com",
+            "_load_google_one_tokens",
+            "post_google_one_batchexecute",
+            "Google One",
+            "Google One activity page returned HTTP 503",
+            "Google One credits RPC returned HTTP 502",
+            "Google One credits parse failed: malformed",
+        ),
+    ],
+    ids=["gemini", "google-one"],
+)
+def test_batchexecute_timeout_and_http_error_mapping(
+    runner, cookie_domain, load_attr, post_attr, service_name, page_http_msg, rpc_http_msg, parse_msg
+):
+    import socket
+    import urllib.error
+
+    cookies = [_cookie(cookie_domain)]
+    tokens = lambda h, key: {"SNlM0e": "A", "cfb2h": "B", "FdrFJe": "S"}[key]
+
+    # HTML GET timeout -> timeout
+    with patch(f"providers.gemini.{load_attr}", return_value=None), \
+         patch("providers.gemini.http_text", side_effect=TimeoutError("slow")):
+        res = runner(cookies, timeout=1.0)
+    assert res["status"] == "timeout"
+    assert res["message"] == f"{service_name} request timed out"
+
+    # HTML GET non-2xx -> api-error
+    with patch(f"providers.gemini.{load_attr}", return_value=None), \
+         patch("providers.gemini.http_text", return_value=(503, "")):
+        res = runner(cookies, timeout=1.0)
+    assert res["status"] == "api-error"
+    assert res["message"] == page_http_msg
+
+    # RPC POST wrapped socket.timeout -> timeout
+    with patch(f"providers.gemini.{load_attr}", return_value=None), \
+         patch("providers.gemini.http_text", return_value=(200, "<html></html>")), \
+         patch("providers.gemini.extract_embedded_config_value", side_effect=tokens), \
+         patch(f"providers.gemini.{post_attr}", side_effect=urllib.error.URLError(socket.timeout())):
+        res = runner(cookies, timeout=1.0)
+    assert res["status"] == "timeout"
+    assert res["message"] == f"{service_name} request timed out"
+
+    # RPC POST non-2xx -> api-error
+    with patch(f"providers.gemini.{load_attr}", return_value=None), \
+         patch("providers.gemini.http_text", return_value=(200, "<html></html>")), \
+         patch("providers.gemini.extract_embedded_config_value", side_effect=tokens), \
+         patch(f"providers.gemini.{post_attr}", return_value=(502, "")):
+        res = runner(cookies, timeout=1.0)
+    assert res["status"] == "api-error"
+    assert res["message"] == rpc_http_msg
+
+    # Parse failure -> api-error with service-specific prefix
+    with patch(f"providers.gemini.{load_attr}", return_value=None), \
+         patch("providers.gemini.http_text", return_value=(200, "<html></html>")), \
+         patch("providers.gemini.extract_embedded_config_value", side_effect=tokens), \
+         patch(f"providers.gemini.{post_attr}", return_value=(200, "bad")), \
+         patch("providers.gemini.parse_batchexecute_payload", side_effect=ValueError("malformed")):
+        res = runner(cookies, timeout=1.0)
+    assert res["status"] == "api-error"
+    assert res["message"] == parse_msg
+
+
+def test_post_batchexecute_wrappers_build_expected_requests():
+    import urllib.parse
+
+    captured: list[tuple[str, dict]] = []
+
+    def fake_http_text(url, jar, timeout, **kwargs):
+        captured.append((url, kwargs))
+        return (200, "ok")
+
+    with patch("providers.gemini.http_text", side_effect=fake_http_text):
+        providers.gemini.post_gemini_batchexecute(None, 5.0, "jSf9Qc", "AT1", "BL1", "SID1")
+        providers.gemini.post_google_one_batchexecute(None, 5.0, "DrWK4", "AT2", "BL2", "SID2")
+
+    gem_url, gem_kw = captured[0]
+    gem_parsed = urllib.parse.urlparse(gem_url)
+    gem_qs = urllib.parse.parse_qs(gem_parsed.query)
+    assert gem_url.startswith(providers.gemini.GEMINI_BATCH_URL + "?")
+    assert gem_qs["rpcids"] == ["jSf9Qc"]
+    assert gem_qs["source-path"] == ["/usage"]
+    assert "soc-app" not in gem_qs
+    assert urllib.parse.parse_qs(gem_kw["body"].decode("utf-8")) == {
+        "f.req": ['[[["jSf9Qc","[]",null,"generic"]]]'],
+        "at": ["AT1"],
+    }
+    assert gem_kw["headers"]["Origin"] == "https://gemini.google.com"
+    assert gem_kw["headers"]["Referer"] == providers.gemini.GEMINI_USAGE_URL
+
+    g1_url, g1_kw = captured[1]
+    g1_parsed = urllib.parse.urlparse(g1_url)
+    g1_qs = urllib.parse.parse_qs(g1_parsed.query)
+    assert g1_url.startswith(providers.gemini.GOOGLE_ONE_BATCH_URL + "?")
+    assert g1_qs["rpcids"] == ["DrWK4"]
+    assert g1_qs["source-path"] == ["/ai/activity"]
+    assert g1_qs["soc-app"] == ["727"]
+    assert g1_qs["soc-platform"] == ["1"]
+    assert g1_qs["soc-device"] == ["1"]
+    assert urllib.parse.parse_qs(g1_kw["body"].decode("utf-8")) == {
+        "f.req": ['[[["DrWK4","[null,[]]",null,"1"]]]'],
+        "at": ["AT2"],
+    }
+    assert g1_kw["headers"]["Origin"] == "https://one.google.com"
+    assert g1_kw["headers"]["Referer"] == providers.gemini.GOOGLE_ONE_ACTIVITY_URL
+
+
 
 def test_antigravity_local_not_running():
     # No language-server process found -> not-running fallback (no /proc touched).

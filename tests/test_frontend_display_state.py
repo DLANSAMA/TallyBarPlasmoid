@@ -192,7 +192,9 @@ def test_staleness_comes_from_the_providers_own_fetch_time():
     age = lambda p: _js("readingAgeSeconds", p, snap, NOW_MS)  # noqa: E731
     assert age({"stale": True, "fetchedAt": day3}) == 3 * 86400
     assert age({"stale": True, "staleAsOf": h2, "fetchedAt": day3}) == 7200  # carried reading wins
-    assert age({"fetchedAt": day3}) == 10  # a fresh reading ignores fetchedAt
+    assert age({"fetchedAt": day3}) == 3 * 86400  # fresh per-provider fetchedAt wins over snapshotTimestamp
+    assert _js("readingAgeSeconds", {"fetchedAt": snap}, h2, NOW_MS) == 10  # single-provider refresh beats older snapshot
+    assert _js("readingAgeSeconds", {}, h2, NOW_MS) == 7200  # untouched provider without fetchedAt uses snapshotTimestamp
     assert age({"stale": True}) == 10  # no stamp of its own: the snapshot's
     assert age({"stale": True, "staleAsOf": "junk", "fetchedAt": h2}) == 7200
     assert _js("readingAgeSeconds", {}, "", NOW_MS) == -1
@@ -336,49 +338,79 @@ def test_cold_start_placeholder_status_reads_as_fetching(tmp_path):
     assert msg == "Fetching usage data…"
 
 
-def test_first_run_hint_names_the_settings_control_for_never_worked_providers(tmp_path):
+def test_first_run_hide_button_replaces_passive_hint_for_never_worked_providers(tmp_path):
     snap = _snapshot(gemini={"status": "missing-cookies", "limits": []},
                      codex={"status": "ok"})
     snap["diagnostics"] = {"neverWorked": ["gemini", "codex"]}
-    label = re.search(r'text: i18n\("(SHOW PROVIDERS)"\)',
-                      (REPO / "io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml").read_text()).group(1)
-    hint = f"Hide its tab in Settings under {label}."
-    gemini = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="gemini")[0]
-    assert gemini.endswith(hint) and gemini.index(hint) > 0
-    # healthy tab, and a provider that has worked before: no hint
-    assert hint not in _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="codex")[0]
+    msg, show_hide, tab_bad = _probe(
+        tmp_path, snap,
+        ["item.emptyStateMessage()", "item.emptyStateShowsHide()", "item.tabStatusBad('gemini')"],
+        provider="gemini",
+    )
+    assert "SHOW PROVIDERS" not in msg
+    assert show_hide is True and tab_bad is False
+    # healthy tab, and a provider that has worked before: no hide button; worked-before bad tab keeps warning
+    assert _probe(tmp_path, snap, ["item.emptyStateShowsHide()"], provider="codex") == [False]
     snap["diagnostics"] = {"neverWorked": []}
-    assert hint not in _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="gemini")[0]
+    assert _probe(tmp_path, snap, ["item.emptyStateShowsHide()", "item.tabStatusBad('gemini')"],
+                  provider="gemini") == [False, True]
+    # single visible tab: never offer hiding the last remaining tab
+    snap["diagnostics"] = {"neverWorked": ["gemini"]}
+    # the probe does not wire `tabs` from config the way main.qml does, so set it directly
+    assert _probe(tmp_path, snap, ["(item.tabs = ['gemini'], item.emptyStateShowsHide())",
+                                   "item.switcherShowsAddButton()"],
+                  provider="gemini") == [False, True]
+    # four of five visible: the "All" tab is not a provider, so the + button still shows
+    assert _probe(tmp_path, snap, ["(item.tabs = ['codex', 'claude', 'gemini', 'grok'], item.switcherShowsAddButton())"],
+                  provider="gemini") == [True]
 
 
-def test_first_run_hint_also_shows_in_the_compact_strip_and_fits(tmp_path):
+def test_first_run_hide_button_also_shows_in_the_compact_strip_and_fits(tmp_path):
     snap = _snapshot(claude={"status": "missing-cookies", "limits": []})
     snap["diagnostics"] = {"neverWorked": ["claude"]}
-    msg, mode, mirror, scroller = _probe(
-        tmp_path, snap, ["item.emptyStateMessage()", "item.emptyStateMode()", "item.metricsBodyHeight()", _SCROLLER],
-        provider="claude")
-    assert mode == "compact" and msg.endswith("Hide its tab in Settings under SHOW PROVIDERS.")
+    msg, show_hide, mode, mirror, scroller = _probe(
+        tmp_path, snap,
+        ["item.emptyStateMessage()", "item.emptyStateShowsHide()", "item.emptyStateMode()",
+         "item.metricsBodyHeight()", _SCROLLER],
+        provider="claude",
+    )
+    assert mode == "compact" and show_hide is True and "SHOW PROVIDERS" not in msg
     assert scroller[0] is False, scroller
-    assert mirror == 50 + 32 + 40 + 8 + 127
+    assert mirror == 50 + 40 + 40 + 8 + 127
 
 
-def test_first_run_hint_fits_the_full_empty_state(tmp_path):
+def test_first_run_hide_button_fits_the_full_empty_state(tmp_path):
     snap = _snapshot(gemini={"status": "missing-cookies", "limits": []})
     snap["diagnostics"] = {"neverWorked": ["gemini"]}
-    mirror, scroller = _probe(tmp_path, snap, ["item.metricsBodyHeight()", _SCROLLER], provider="gemini")
-    assert mirror == 174 + 52
+    show_hide, mirror, scroller = _probe(
+        tmp_path, snap, ["item.emptyStateShowsHide()", "item.metricsBodyHeight()", _SCROLLER],
+        provider="gemini",
+    )
+    assert show_hide is True
+    assert mirror == 174 + 44
     assert scroller[0] is False and scroller[1] <= scroller[2], scroller
 
 
-def test_tabs_mark_every_bad_status_but_honour_mute(tmp_path):
+def test_tabs_mark_every_bad_status_but_honour_mute_and_never_worked(tmp_path):
     snap = _snapshot(gemini={"status": "api-empty"}, antigravity={"status": "missing-cookies"},
                      codex={"status": "partial"}, grok={"status": "not-running"})
     snap["config"]["mutedProviders"] = ["grok"]
+    snap["diagnostics"] = {"neverWorked": ["antigravity"]}
     flags = _probe(tmp_path, snap, [f"item.tabStatusBad('{k}')" for k in
                                     ("gemini", "antigravity", "codex", "grok", "claude")])
-    assert flags == [True, True, True, False, False]
+    assert flags == [True, False, True, False, False]
     snap = _snapshot(claude={"status": "missing-cli"})
     assert _probe(tmp_path, snap, ["item.tabStatusBad('claude')"]) == [True]
+
+
+def test_compact_panel_suppresses_bad_status_badge_for_never_worked(tmp_path):
+    snap = _snapshot(claude={"status": "missing-cookies", "limits": []})
+    snap["diagnostics"] = {"neverWorked": ["claude"]}
+    assert _probe(tmp_path, snap, ["item.statusBad"], component="CompactRepresentation",
+                  provider="claude") == [False]
+    snap["diagnostics"] = {"neverWorked": []}
+    assert _probe(tmp_path, snap, ["item.statusBad"], component="CompactRepresentation",
+                  provider="claude") == [True]
 
 
 def test_missing_dependency_names_the_package_and_offers_no_sign_in(tmp_path):
@@ -503,6 +535,100 @@ def test_settings_popout_displays_config_error_and_diagnostics_copy():
     assert "root.copyDiagnosticsJson()" in src
 
 
+def test_cost_section_height_definition_subtracts_missing_week_line():
+    src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "readonly property int costWeekLineHeight: 21" in src
+    body = re.search(r"function costSectionHeight\(\)\s*\{.*?\n    \}", src, re.S).group(0)
+    assert "root.weekCostText(" in body and "root.costWeekLineHeight" in body
+
+
+def test_cost_section_height_collapses_without_week_line(tmp_path):
+    with_week = _snapshot()
+    without_week = _snapshot()
+    without_week["providers"]["claude"]["costSummary"]["last7Days"] = ""
+    without_week["providers"]["claude"]["costSummary"]["weekLine"] = ""
+    h_with = _probe(tmp_path, with_week, ["item.costSectionHeight()"], provider="claude")[0]
+    h_without, scroller = _probe(tmp_path, without_week, ["item.costSectionHeight()", _SCROLLER], provider="claude")
+    assert h_without == h_with - 21
+    assert scroller is not None and scroller[0] is False, scroller
+
+
+def test_incident_strip_mirrors_height_and_marks_tabs(tmp_path):
+    incident = {
+        "level": "major",
+        "title": "Elevated API errors on Claude",
+        "updatedAt": "2026-12-09T12:00:00Z",
+        "url": "https://status.claude.com/",
+    }
+    plain = _snapshot()
+    plain_chrome, plain_fit = _probe(tmp_path, plain, ["item.popupChromeHeight", "item.popupFitHeight"],
+                                     provider="claude")
+
+    snap = _snapshot(
+        claude={"status": "ok", "stale": True, "incident": incident},
+        gemini={"status": "ok", "incident": {
+            "level": "minor",
+            "title": "Gemini API degraded",
+            "updatedAt": "2026-12-09T12:00:00Z",
+            "url": "https://www.google.com/appsstatus/dashboard/incidents/gem1",
+        }},
+    )
+    snap["config"]["mutedProviders"] = ["gemini"]
+
+    text, url, chrome, fit, claude_bad, claude_msg, gemini_bad = _probe(
+        tmp_path, snap,
+        [
+            "item.incidentBannerText()",
+            "item.incidentBannerUrl()",
+            "item.popupChromeHeight",
+            "item.popupFitHeight",
+            "item.tabStatusBad('claude')",
+            "item.tabStatusMessage('claude')",
+            "item.tabStatusBad('gemini')",
+        ],
+        provider="claude",
+    )
+    assert text == "Elevated API errors on Claude"
+    assert url == "https://status.claude.com/"
+    assert chrome == plain_chrome + 36
+    # The probe window has a fixed height, so the popup growing by the strip is the
+    # no-scrollbar guarantee: the real popup is sized to popupFitHeight.
+    assert fit == plain_fit + 36
+    # A body short enough for the probe window shows the real layout matches the mirror.
+    short = copy.deepcopy(snap)
+    short["providers"]["claude"]["limits"] = short["providers"]["claude"]["limits"][:1]
+    scroller = _probe(tmp_path, short, [_SCROLLER], provider="claude")[0]
+    assert scroller is not None and scroller[0] is False, scroller
+    assert claude_bad is True
+    assert claude_msg == "Elevated API errors on Claude"
+    assert gemini_bad is False
+
+
+def test_per_provider_refresh_wiring_in_qml():
+    main = (UI / "main.qml").read_text(encoding="utf-8")
+    assert 'property string refreshingProvider: ""' in main
+    assert "function refreshProvider(provider)" in main
+    assert '" --provider " + provider' in main
+    assert "root.providerOrder.indexOf(key) < 0" in main
+    assert "refreshingProvider: root.refreshingProvider" in main
+    assert "onProviderRefreshRequested:" in main
+    watchdog = re.search(r"id:\s*refreshWatchdog.*?\n    \}", main, re.S).group(0)
+    assert 'root.refreshingProvider = "";' in watchdog
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert 'property string refreshingProvider: ""' in full
+    assert "signal providerRefreshRequested(string provider)" in full
+    assert "function isSelectedProviderRefreshing()" in full
+    updated = re.search(r"function updatedText\(\).*?\n    \}", full, re.S).group(0)
+    assert "root.isSelectedProviderRefreshing()" in updated
+
+    header = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
+    assert 'source: "view-refresh"' in header
+    assert "PlainToolTip" in header
+    assert "Accessible.role: Accessible.Button" in header
+    assert "root.providerRefreshRequested(root.selectedProvider)" in header
+
+
 _WARNING_PULSE_STATE = (
     "(function f(o){"
     "if(o.warning!==undefined&&o.pulse!==undefined&&o.resources){"
@@ -543,7 +669,7 @@ def test_empty_state_has_keyboard_accessible_retry_button_and_lockstep_height():
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     assert "id: recoveryRow" in empty_qml
     assert "ActivateArea {" in empty_qml
-    assert "onActivated: root.triggerRecoveryAction(actionButton.modelData)" in empty_qml
+    assert "root.triggerRecoveryAction(actionButton.modelData)" in empty_qml
     assert "Accessible.role: Accessible.Button" in empty_qml
     assert "function emptyStateShowsRetry()" in full_qml
     assert "root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0" in full_qml
@@ -570,3 +696,247 @@ def test_degraded_banner_action_and_empty_state_retry_probe(tmp_path):
         provider="claude")
     assert (action2, retry2, sign_in2) == ("retry", True, False)
     assert "decrypt" in msg2.lower()
+
+
+# ---- scoped All-AI totals, budget emphasis & CostPopout budget pace --------------------
+
+def test_provider_in_budget_scope_excludes_hidden_and_muted():
+    assert _js("providerInBudgetScope", "claude", ["claude", "codex"], []) is True
+    assert _js("providerInBudgetScope", "gemini", ["claude", "codex"], []) is False
+    assert _js("providerInBudgetScope", "codex", ["claude", "codex"], ["codex"]) is False
+    assert _js("providerInBudgetScope", "claude", [], []) is True
+
+
+def test_all_ai_totals_scopes_sorts_and_computes_shares():
+    providers = {
+        "codex": {
+            "label": "Codex",
+            "accentColor": "#10a37f",
+            "costSummary": {
+                "cost30d": 120.0,
+                "monthlyTokenUsage": [{"inMonth": True, "cost": 88.0}],
+            },
+        },
+        "claude": {
+            "label": "Claude",
+            "accentColor": "#d97757",
+            "costSummary": {
+                "cost30d": 500.0,
+                "monthlyTokenUsage": [
+                    {"inMonth": True, "cost": 412.0},
+                    {"inMonth": False, "cost": 99.0},
+                ],
+            },
+        },
+        "gemini": {
+            "label": "Gemini",
+            "accentColor": "#4285f4",
+            "costSummary": {
+                "cost30d": 60.0,
+                "monthlyTokenUsage": [{"inMonth": True, "cost": 42.0}],
+            },
+        },
+        "antigravity": {
+            "label": "Antigravity",
+            "accentColor": "#00c2a8",
+            "costSummary": {
+                "cost30d": 300.0,
+                "monthlyTokenUsage": [{"inMonth": True, "cost": 250.0}],
+            },
+        },
+        "grok": {
+            "label": "Grok",
+            "accentColor": "#d4d4d8",
+            "costSummary": {
+                "cost30d": 200.0,
+                "monthlyTokenUsage": [{"inMonth": True, "cost": 180.0}],
+            },
+        },
+    }
+    # Antigravity is hidden and Grok is muted -> excluded from totals and entries.
+    enabled = ["codex", "claude", "gemini", "grok"]
+    muted = ["grok"]
+
+    with_budget = _js("allAiTotals", providers, enabled, muted, 500)
+    assert with_budget["has"] is True
+    assert with_budget["mtd"] == pytest.approx(542.0)
+    assert with_budget["m30"] == pytest.approx(680.0)
+    assert [e["key"] for e in with_budget["entries"]] == ["claude", "codex", "gemini"]
+    assert [e["sharePct"] for e in with_budget["entries"]] == [82, 18, 8]
+    assert with_budget["entries"][0]["accentColor"] == "#d97757"
+
+    no_budget = _js("allAiTotals", providers, enabled, muted, 0)
+    assert [e["key"] for e in no_budget["entries"]] == ["claude", "codex", "gemini"]
+    assert [e["sharePct"] for e in no_budget["entries"]] == [74, 18, 9]
+
+    # When all providers with cost are excluded, has is False.
+    none_in_scope = _js("allAiTotals", providers, ["claude"], ["claude"], 500)
+    assert none_in_scope["has"] is False
+    assert none_in_scope["entries"] == []
+
+
+@pytest.mark.parametrize("amount, budget, expected", [
+    (0, 0, "normal"),
+    (79.9, 100, "normal"),
+    (80.0, 100, "near"),
+    (99.9, 100, "near"),
+    (100.0, 100, "over"),
+    (108.0, 100, "over"),
+])
+def test_all_ai_budget_status_tiers(amount, budget, expected):
+    assert _js("allAiBudgetStatus", amount, budget) == expected
+
+
+def test_all_ai_projected_month_cost_matches_backend_calendar_pace():
+    # Day 9 of June (30 days): $45 mtd -> 45 / 9 * 30 = $150.
+    got_day9 = _node(
+        UI_HELPERS_JS,
+        "console.log(JSON.stringify(m.allAiProjectedMonthCost(45, new Date(2026, 5, 9))))",
+    )
+    assert got_day9 == pytest.approx(150.0)
+    # Before day 3: left at mtd.
+    got_day2 = _node(
+        UI_HELPERS_JS,
+        "console.log(JSON.stringify(m.allAiProjectedMonthCost(45, new Date(2026, 5, 2))))",
+    )
+    assert got_day2 == pytest.approx(45.0)
+
+
+def test_action_footer_and_cost_popout_budget_wiring_and_height_mirrors():
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    popout = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    # ActionFooter: interactive allAiRow, PlainToolTip, keyboard/a11y, budget track, breakdown tab switch.
+    assert "PlainToolTip" in footer
+    assert "root.allAiExpanded = !root.allAiExpanded" in footer
+    assert "root.allAiSectionHeight()" in footer
+    assert "root.allAiHeaderHeight()" in footer
+    assert "root.allAiBreakdownHeight()" in footer
+    assert "actionFooter.root.providerRequested(entryRow.modelData.key)" in footer
+    assert "id: budgetTrack" in footer
+    assert "triggerHovered: allAiMouse.containsMouse" in footer
+
+    # FullRepresentation: height mirrors single-sourced for both ActionFooter and CostPopout.
+    assert "root.allAiSectionHeight()" in full
+    assert "root.costBudgetPaceRowHeight" in full
+    assert "if (root.monthlyBudgetValue() > 0)" in full
+
+    # CostPopout: conditional Budget pace row mirrored by costBudgetPaceRowHeight.
+    assert 'i18n("Budget pace")' in popout
+    assert "root.costBudgetPaceRowHeight" in popout
+    assert "visible: root.monthlyBudgetValue() > 0" in popout
+    assert "root.budgetPaceText()" in popout
+
+
+# ---- busy actions & Settings recovery regressions --------------------------------------
+
+def test_action_footer_disables_only_refresh_while_loading():
+    src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    assert 'readonly property bool isBusy: root.loading && String(quickAction.modelData.command || "") === "refresh"' in src
+    assert "Layout.preferredHeight: 44" in src
+    assert 'text: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label' in src
+    assert "enabled: !quickAction.isBusy" in src
+    assert "activeFocusOnTab: !quickAction.isBusy" in src
+    assert "cursorShape: quickAction.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor" in src
+    assert 'Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label' in src
+    assert "if (quickAction.isBusy)" in src
+
+
+def test_empty_state_disables_unlock_button_while_loading():
+    src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    action_btn = re.search(r"Rectangle\s*\{\s*id:\s*actionButton\b.*?\n            \}", src, re.S)
+    assert action_btn, "actionButton block not found"
+    body = action_btn.group(0)
+    assert "height: 32" in body
+    assert 'actionButton.modelData === "unlock"' in body
+    assert "opacity: actionButton.isBusy ?" in body
+    assert "textFormat: Text.PlainText" in body
+    assert 'i18n("Refreshing…")' in body
+    assert "enabled: !actionButton.isBusy" in body
+    assert "activeFocusOnTab: !actionButton.isBusy" in body
+    assert "cursorShape: actionButton.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor" in body
+    assert "if (actionButton.isBusy)" in body
+
+
+def test_degraded_banner_action_chip_disabled_while_loading():
+    src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    chip = re.search(r"(?:MouseArea|ActivateArea)\s*\{\s*id:\s*degradedActionMouse\b(.*?)\n                    \}", src, re.S)
+    assert chip, "degradedActionMouse block not found"
+    assert "enabled: !root.loading" in chip.group(1)
+    assert "activeFocusOnTab: !root.loading" in chip.group(1)
+
+
+def test_pending_refresh_interval_resets_on_save_completion_or_error():
+    src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    on_saving = re.search(r"onConfigSavingChanged:\s*\{(.*?)\n    \}", src, re.S)
+    assert on_saving, "onConfigSavingChanged not found"
+    assert "if (!root.configSaving)" in on_saving.group(1)
+    assert "root.pendingRefreshInterval = 0;" in on_saving.group(1)
+
+    on_err = re.search(r"onConfigErrorChanged:\s*\{(.*?)\n    \}", src, re.S)
+    assert on_err, "onConfigErrorChanged not found"
+    assert "root.pendingRefreshInterval = 0;" in on_err.group(1)
+
+    on_tel = re.search(r"onTelemetryChanged:\s*\{(.*?)\n    \}", src, re.S)
+    assert on_tel, "onTelemetryChanged not found"
+    assert "if (!root.configSaving)" in on_tel.group(1)
+    assert "root.pendingRefreshInterval = 0;" in on_tel.group(1)
+
+
+def test_settings_error_reopen_is_guarded_and_surfaces_in_degraded_strip_and_popout():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    on_err = re.search(r"onConfigErrorChanged:\s*\{(.*?)\n    \}", full, re.S)
+    assert on_err, "onConfigErrorChanged not found"
+    assert "if (root.hostExpanded && root.visible)" in on_err.group(1)
+    assert "root.settingsDrawerOpen = true;" in on_err.group(1)
+
+    degraded = re.search(r"function degradedText\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert degraded and "root.configErrorBannerText()" in degraded.group(1)
+
+    popout = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", popout)
+    detail = re.search(r"Text\s*\{\s*id:\s*configErrorDetail\b(.*?)\n                    \}", popout, re.S)
+    assert detail, "configErrorDetail Text block not found"
+    assert "textFormat: Text.PlainText" in detail.group(1)
+    assert "root.configError" in detail.group(1)
+    assert "Accessible.role: Accessible.StaticText" in detail.group(1)
+    assert "PlainToolTip {" in popout and "HoverHandler {" in popout
+
+
+def test_probe_pending_refresh_interval_recovers_after_failed_save(tmp_path):
+    snap = _snapshot()
+    snap["config"]["refreshIntervalMinutes"] = 5
+    res = _probe(
+        tmp_path,
+        snap,
+        [
+            "(item.configSaving = true, item.selectRefreshInterval(15), "
+            "item.telemetry = JSON.parse(JSON.stringify(item.telemetry)), "
+            "[item.pendingRefreshInterval, item.effectiveRefreshInterval()])",
+            "(item.configSaving = false, item.configError = 'disk full', "
+            "[item.pendingRefreshInterval, item.effectiveRefreshInterval()])",
+            "(item.selectRefreshInterval(15), item.pendingRefreshInterval)",
+        ],
+    )
+    assert res == [[15, 15], [0, 5], 15]
+
+
+def test_probe_config_error_never_reopens_settings_when_popup_closed(tmp_path):
+    snap = _snapshot()
+    res = _probe(
+        tmp_path,
+        snap,
+        [
+            "(item.settingsDrawerOpen = false, item.hostExpanded = false, "
+            "item.configError = '<b>disk full</b>', "
+            "[item.settingsDrawerOpen, item.degradedText()])",
+            "(item.configError = '', item.settingsDrawerOpen = false, "
+            "item.hostExpanded = true, item.visible = false, "
+            "item.configError = 'timeout', item.settingsDrawerOpen)",
+        ],
+    )
+    assert res[0][0] is False
+    assert "Settings save failed" in res[0][1] and "<b>disk full</b>" in res[0][1]
+    assert res[1] is False
+

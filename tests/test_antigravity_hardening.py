@@ -157,6 +157,98 @@ def test_loopback_tls_skip_needs_an_exact_loopback_host():
     assert not agmod._is_loopback_https("http://127.0.0.1:4321/rpc")
 
 
+def test_local_ssl_context_caches_loopback_and_skips_default_ca_load(monkeypatch):
+    class _Resp:
+        status = 200
+
+        def read(self, n=-1):
+            return b'{"ok": true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    seen_contexts: list[ssl.SSLContext | None] = []
+
+    class _Opener:
+        def __init__(self, handlers):
+            https = [h for h in handlers if isinstance(h, agmod.urllib.request.HTTPSHandler)]
+            seen_contexts.append(https[0]._context if https else None)
+
+        def open(self, req, timeout=None):
+            return _Resp()
+
+    agmod._loopback_ssl_context.cache_clear()
+    monkeypatch.setattr(agmod.urllib.request, "build_opener", lambda *h: _Opener(h))
+    with patch.object(
+        agmod.ssl,
+        "create_default_context",
+        side_effect=AssertionError("create_default_context must not be called for loopback HTTPS or HTTP"),
+    ):
+        agmod.post_local_json("https://127.0.0.1:4321/rpc", "tok", 1.0)
+        agmod.post_local_json("https://localhost:4321/rpc", "tok", 1.0)
+        agmod._post_local_rpc("https://127.0.0.1:4321/rpc", "tok", {}, 1.0)
+        agmod._post_local_rpc("https://localhost:4321/rpc", "tok", {}, 1.0)
+
+        agmod.post_local_json("http://127.0.0.1:4321/rpc", "tok", 1.0)
+        agmod._post_local_rpc("http://127.0.0.1:4321/rpc", "tok", {}, 1.0)
+
+    loopback_contexts = seen_contexts[:4]
+    assert all(isinstance(ctx, ssl.SSLContext) for ctx in loopback_contexts)
+    assert all(ctx is loopback_contexts[0] for ctx in loopback_contexts)
+    assert loopback_contexts[0] is not None
+    assert loopback_contexts[0].check_hostname is False
+    assert loopback_contexts[0].verify_mode == ssl.CERT_NONE
+
+    http_contexts = seen_contexts[4:]
+    assert http_contexts == [None, None]
+
+
+def test_local_ssl_context_verifies_and_caches_non_loopback_https(monkeypatch):
+    class _Resp:
+        status = 200
+
+        def read(self, n=-1):
+            return b'{"ok": true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    seen_contexts: list[ssl.SSLContext | None] = []
+
+    class _Opener:
+        def __init__(self, handlers):
+            https = [h for h in handlers if isinstance(h, agmod.urllib.request.HTTPSHandler)]
+            seen_contexts.append(https[0]._context if https else None)
+
+        def open(self, req, timeout=None):
+            return _Resp()
+
+    agmod._verified_ssl_context.cache_clear()
+    monkeypatch.setattr(agmod.urllib.request, "build_opener", lambda *h: _Opener(h))
+    with patch.object(
+        agmod.ssl,
+        "create_default_context",
+        wraps=ssl.create_default_context,
+    ) as spy_create:
+        agmod.post_local_json("https://example.com/rpc", "tok", 1.0)
+        agmod._post_local_rpc("https://127.0.0.1.evil.com/rpc", "tok", {}, 1.0)
+        agmod.post_local_json("https://localhost.evil.com/rpc", "tok", 1.0)
+
+    assert spy_create.call_count == 1
+    assert len(seen_contexts) == 3
+    assert all(isinstance(ctx, ssl.SSLContext) for ctx in seen_contexts)
+    assert all(ctx is seen_contexts[0] for ctx in seen_contexts)
+    assert seen_contexts[0] is not None
+    assert seen_contexts[0].check_hostname is True
+    assert seen_contexts[0].verify_mode == ssl.CERT_REQUIRED
+
+
 def test_parse_language_server_reads_daemon_discovery_file():
     daemon_dir = Path.home() / ".gemini" / "antigravity" / "daemon"
     daemon_dir.mkdir(parents=True)

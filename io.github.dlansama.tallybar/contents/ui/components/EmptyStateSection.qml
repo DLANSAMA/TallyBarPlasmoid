@@ -29,30 +29,37 @@ ColumnLayout {
 
         Layout.fillWidth: true
         Layout.fillHeight: true
-        color: isLink ? root.accentColor() : root.mutedTextColor(0.68)
+        color: isLink ? root.accentTextColor() : root.mutedTextColor(0.68)
         elide: emptyStateSection.compact ? Text.ElideRight : Text.ElideNone
         font.family: root.uiFont
         font.pixelSize: emptyStateSection.compact ? 12 : 13
-        maximumLineCount: emptyStateSection.compact ? (root.emptyStateHint().length > 0 ? 5 : 3) : 100
-        font.underline: isLink && emptyStateLinkHover.hovered
+        maximumLineCount: emptyStateSection.compact ? 3 : 100
+        font.underline: isLink && (emptyStateLinkArea.containsMouse || emptyStateLinkArea.activeFocus)
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         wrapMode: Text.WordWrap
         textFormat: Text.PlainText
         text: root.emptyStateMessage()
 
-        Accessible.role: isLink ? Accessible.Button : Accessible.StaticText
-        Accessible.name: text
-        Accessible.description: isLink ? i18n("Open the sign-in page in your browser") : ""
+        Accessible.role: Accessible.StaticText
+        Accessible.name: isLink ? "" : text
+        Accessible.ignored: isLink
 
-        HoverHandler {
-            id: emptyStateLinkHover
+        ActivateArea {
+            id: emptyStateLinkArea
+            anchors.fill: parent
             enabled: emptyStateText.isLink
+            visible: emptyStateText.isLink
+            activeFocusOnTab: emptyStateText.isLink
+            hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-        }
-        TapHandler {
-            enabled: emptyStateText.isLink
-            onTapped: root.openExternalUrlSafe(emptyStateText.actionUrl)
+            stepWithArrows: false
+            ringRadius: 6
+            ringColor: root.accentColor()
+            onActivated: root.openExternalUrlSafe(emptyStateText.actionUrl)
+            Accessible.role: Accessible.Link
+            Accessible.name: emptyStateText.text
+            Accessible.description: i18n("Open the sign-in page in your browser")
         }
     }
 
@@ -76,11 +83,14 @@ ColumnLayout {
 
                 required property string modelData
                 required property int index
+                readonly property bool isBusy: root.loading
+                    && (actionButton.modelData === "unlock" || actionButton.modelData === "retry")
 
                 height: 32
                 width: actionLabel.implicitWidth + (emptyStateSection.compact ? 22 : 28)
                 radius: 16
-                color: actionMouse.containsMouse
+                opacity: actionButton.isBusy ? 0.5 : 1.0
+                color: (!actionButton.isBusy && actionMouse.containsMouse)
                     ? Qt.rgba(1, 1, 1, 0.18)
                     : (actionButton.index === 0 ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.07))
                 border.width: 1
@@ -94,7 +104,9 @@ ColumnLayout {
                     id: actionLabel
                     anchors.centerIn: parent
                     textFormat: Text.PlainText
-                    text: root.emptyStateActionLabel(actionButton.modelData, emptyStateSection.compact)
+                    text: actionButton.isBusy
+                        ? i18n("Refreshing…")
+                        : root.emptyStateActionLabel(actionButton.modelData, emptyStateSection.compact)
                     color: root.primaryTextColor(actionButton.index === 0 ? 0.94 : 0.84)
                     font.family: root.uiFont
                     font.pixelSize: emptyStateSection.compact ? 11 : 12
@@ -104,13 +116,22 @@ ColumnLayout {
                 ActivateArea {
                     id: actionMouse
                     anchors.fill: parent
+                    enabled: !actionButton.isBusy
+                    activeFocusOnTab: !actionButton.isBusy
+                    stepWithArrows: false
                     ringRadius: actionButton.radius
                     ringColor: root.accentColor()
-                    cursorShape: Qt.PointingHandCursor
+                    cursorShape: actionButton.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
                     hoverEnabled: true
-                    onActivated: root.triggerRecoveryAction(actionButton.modelData)
+                    onActivated: {
+                        if (actionButton.isBusy)
+                            return;
+                        root.triggerRecoveryAction(actionButton.modelData);
+                    }
                     Accessible.role: Accessible.Button
-                    Accessible.name: root.emptyStateActionAccessibleName(actionButton.modelData)
+                    Accessible.name: actionButton.isBusy
+                        ? i18n("Refreshing…")
+                        : root.emptyStateActionAccessibleName(actionButton.modelData)
                 }
             }
         }
@@ -129,6 +150,7 @@ ColumnLayout {
             Text {
                 id: compactHideTabLabel
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: i18n("Hide Tab")
                 color: root.mutedTextColor(0.75)
                 font.family: root.uiFont
@@ -139,6 +161,7 @@ ColumnLayout {
             ActivateArea {
                 id: compactHideTabMouse
                 anchors.fill: parent
+                stepWithArrows: false
                 ringRadius: compactHideTabButton.radius
                 ringColor: root.accentColor()
                 cursorShape: Qt.PointingHandCursor
@@ -162,6 +185,7 @@ ColumnLayout {
         Text {
             id: fullHideTabLabel
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: i18n("Hide Tab")
             color: fullHideTabMouse.containsMouse ? root.primaryTextColor(0.9) : root.mutedTextColor(0.68)
             font.family: root.uiFont
@@ -172,6 +196,7 @@ ColumnLayout {
         ActivateArea {
             id: fullHideTabMouse
             anchors.fill: parent
+            stepWithArrows: false
             ringRadius: 6
             ringColor: root.accentColor()
             cursorShape: Qt.PointingHandCursor

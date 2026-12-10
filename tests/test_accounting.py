@@ -2333,3 +2333,125 @@ def test_usage_counts_preserves_alias_precedence_in_single_pass():
     assert c2.input == 456
     assert c2.output == 89
 
+
+def test_claude_parser_prefilter_skips_json_loads_on_non_assistant_lines(tmp_path, monkeypatch):
+    ts = _NOW.isoformat()
+    skipped_lines = [
+        json.dumps({"type": "user", "timestamp": ts, "message": {"role": "user", "content": "hi"}}),
+        json.dumps({"type": "progress", "timestamp": ts, "data": {"status": "running"}}),
+        json.dumps({"type": "system", "timestamp": ts, "content": "init"}),
+        json.dumps({"type": "summary", "timestamp": ts, "summary": "done"}),
+        json.dumps({"type": "assistant", "timestamp": ts, "message": {"id": "msg_no_usage", "content": []}}),
+    ]
+    valid_assistant = json.dumps({
+        "type": "assistant",
+        "timestamp": ts,
+        "requestId": "req_kept",
+        "message": {
+            "id": "msg_kept",
+            "model": "claude-sonnet-4-5-20250929",
+            "usage": {"input_tokens": 100, "output_tokens": 25},
+        },
+    })
+    # False positives: fall through to json.loads and are discarded by record.get("type") != "assistant".
+    false_positives = [
+        json.dumps({"type": "user", "timestamp": ts, "role": "assistant", "usage": {"input_tokens": 1}}),
+        '{"type": "user", "timestamp": "' + ts + '", "text": "\\u001b[32mok\\u001b[0m"}',
+    ]
+    f = tmp_path / "session.jsonl"
+    f.write_text("\n".join(skipped_lines + [valid_assistant] + false_positives) + "\n", encoding="utf-8")
+
+    decoded = []
+    real_loads = _lp.json.loads
+
+    def spy_loads(raw, *args, **kwargs):
+        decoded.append(raw)
+        return real_loads(raw, *args, **kwargs)
+
+    monkeypatch.setattr(_lp.json, "loads", spy_loads)
+    records = _lp._parse_claude_file(f)
+    assert records is not None
+    assert len(records) == 1
+    assert records[0]["r"] == "msg_kept"
+    assert records[0]["u"] == {"input_tokens": 100, "output_tokens": 25}
+    assert len(decoded) == 1 + len(false_positives)
+
+
+def test_claude_parser_prefilter_preserves_whitespace_escapes_advisor_subagent_and_tail(tmp_path):
+    ts = _NOW.isoformat()
+    ws_line = (
+        '{"type" : "assistant" , "timestamp" : "' + ts + '" , "requestId" : "req_ws" , '
+        '"message" : { "id" : "msg_ws" , "model" : "claude-sonnet-4-5-20250929" , '
+        '"usage" : { "input_tokens" : 10 , "output_tokens" : 5 } } }'
+    )
+    esc_assistant = (
+        '{"type": "\\u0061ssistant", "timestamp": "' + ts + '", "requestId": "req_ea", '
+        '"message": {"id": "msg_ea", "model": "claude-sonnet-4-5-20250929", '
+        '"usage": {"input_tokens": 20, "output_tokens": 6}}}'
+    )
+    esc_usage = (
+        '{"type": "assistant", "timestamp": "' + ts + '", "requestId": "req_eu", '
+        '"message": {"id": "msg_eu", "model": "claude-sonnet-4-5-20250929", '
+        '"\\u0075sage": {"input_tokens": 30, "output_tokens": 7}}}'
+    )
+    advisor_line = json.dumps({
+        "type": "assistant",
+        "timestamp": ts,
+        "requestId": "req_adv",
+        "message": {
+            "id": "msg_adv",
+            "model": "claude-sonnet-4-5-20250929",
+            "usage": {
+                "input_tokens": 40,
+                "output_tokens": 8,
+                "iterations": [
+                    {"type": "message", "input_tokens": 40, "output_tokens": 8},
+                    {"type": "advisor_message", "model": "claude-opus-4-6",
+                     "input_tokens": 100, "output_tokens": 20},
+                ],
+            },
+        },
+    })
+    zero_usage = json.dumps({
+        "type": "assistant",
+        "timestamp": ts,
+        "requestId": "req_zero",
+        "message": {"id": "msg_zero", "usage": {"input_tokens": 0, "output_tokens": 0}},
+    })
+    noise = json.dumps({"type": "user", "timestamp": ts, "content": "noise"})
+
+    f = tmp_path / "edge.jsonl"
+    part1 = "\n".join([noise, ws_line, noise, esc_assistant]) + "\n"
+    part2 = "\n".join([noise, esc_usage, zero_usage, advisor_line, noise]) + "\n"
+    f.write_text(part1 + part2, encoding="utf-8")
+
+    full = _lp._parse_claude_file(f)
+    assert full is not None
+    assert [r["r"] for r in full] == ["msg_ws", "msg_ea", "msg_eu", "msg_adv"]
+    assert full[3]["u"]["advisor"] == [["claude-opus-4-6", {"input_tokens": 100, "output_tokens": 20}]]
+
+    # Incremental byte-range parsing with skipped lines before, inside, and after [start, end).
+    split_off = len(part1.encode("utf-8"))
+    total_off = len((part1 + part2).encode("utf-8"))
+    head = _lp._parse_claude_file(f, 0, split_off)
+    tail = _lp._parse_claude_file(f, split_off, total_off)
+    assert head is not None and tail is not None
+    assert head + tail == full
+
+    # Subagent transcript keeps non-final visible output chars and final marker.
+    sub_dir = tmp_path / "proj" / "sess" / "subagents"
+    sub_dir.mkdir(parents=True)
+    sub_file = sub_dir / "agent-1.jsonl"
+    sub_file.write_text(
+        noise + "\n"
+        + _cc_line("req_sub", "u-sub-1", 4, [{"type": "text", "text": "a" * 400}])
+        + noise + "\n"
+        + _cc_line("req_sub", "u-sub-2", 40, [], stop_reason="end_turn", details=True),
+        encoding="utf-8",
+    )
+    sub_recs = _lp._parse_claude_file(sub_file)
+    assert sub_recs is not None
+    assert len(sub_recs) == 2
+    assert sub_recs[0]["v"] == 400 and sub_recs[0]["i"] == "u-sub-1" and "f" not in sub_recs[0]
+    assert sub_recs[1]["f"] == 1 and "v" not in sub_recs[1]
+
