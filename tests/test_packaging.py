@@ -205,8 +205,28 @@ def test_release_changelog_check_gates_every_other_job():
     jobs = text.split("\njobs:\n", 1)[1]
     assert re.search(r"^  changelog:\n(?:(?!^  \w).*\n)*?.*non-empty CHANGELOG section", jobs, re.M)
     assert re.search(r"^  test:\n    needs: changelog$", jobs, re.M)
-    assert re.search(r"^  build-and-release:\n    needs: test$", jobs, re.M)
+    assert re.search(r"^  build:\n    needs: test$", jobs, re.M)
+    assert re.search(r"^  release:\n    needs: build$", jobs, re.M)
     assert "Require a CHANGELOG section" not in text
+
+
+def test_release_workflow_scopes_write_permission_to_release_job():
+    """Top-level token must be read-only; only the final release job gets contents: write."""
+    text = (WORKFLOWS / "release-plasmoid.yml").read_text()
+    header, jobs = text.split("\njobs:\n", 1)
+    assert re.search(r"^permissions:\n  contents: read$", header, re.M)
+    assert "contents: write" not in header
+
+    # Only the `release` job may request `contents: write`.
+    before_release, release_job = jobs.split("\n  release:\n", 1)
+    assert "contents: write" not in before_release
+    assert re.search(r"^    permissions:\n      contents: write$", release_job, re.M)
+
+    # Every `uses:` action reference in the release workflow must be pinned to a 40-char SHA.
+    uses_refs = re.findall(r"^\s*uses:\s*([^\s#]+)", text, re.M)
+    assert uses_refs, "expected at least one action reference"
+    for ref in uses_refs:
+        assert re.search(r"@[0-9a-f]{40}$", ref), f"unpinned action reference: {ref}"
 
 
 def test_release_workflow_checks_version_without_rewriting_metadata():
