@@ -1140,6 +1140,7 @@ def cost_export(
     granularity: str = "day",
     group_by: str = "provider",
     project: str | None = None,
+    live_summaries_authoritative: bool = False,
 ) -> dict[str, Any]:
     """Project a snapshot down to a clean per-provider cost/token summary for the
     `--cost` flag — a stable, script-friendly contract (ccusage-style) carrying only
@@ -1185,7 +1186,19 @@ def cost_export(
         "burnRatePerDay": round(total_burn, 6),
         "projectedMonthlyCost": round(total_burn * 30.0, 6),
     }
+    # Surface a degraded run: if the (slow) trajectory cost scan timed out, no provider
+    # carries a costSummary, so {providers:{}, totals: all-zero} would be byte-identical to
+    # a legitimate no-spend result. Flag it so a script reading --cost can tell a timed-out
+    # scan from genuine $0 spend (the --cost branch also exits non-zero when this is set).
+    diags = snapshot.get("diagnostics")
+    if isinstance(diags, dict):
+        for reason in ("cost_summary_timeout", "cost_summary_error"):
+            if diags.get(reason):
+                out["degraded"] = True
+                out["degradedReason"] = reason
+                break
     target_providers = [provider] if provider is not None else list(PROVIDER_ORDER)
+    authoritative = bool(live_summaries_authoritative and not out.get("degraded"))
     if group_by != "provider" or project_q is not None:
         rows = collect_cost_history_rows(
             target_providers,
@@ -1195,6 +1208,7 @@ def cost_export(
             live_summaries=live_summaries,
             group_by=group_by,
             project=project,
+            live_summaries_authoritative=authoritative,
         )
         out["groupBy"] = group_by
         if project_q is not None:
@@ -1210,18 +1224,8 @@ def cost_export(
             date_to=date_to,
             granularity=granularity,
             live_summaries=live_summaries,
+            live_summaries_authoritative=authoritative,
         )
-    # Surface a degraded run: if the (slow) trajectory cost scan timed out, no provider
-    # carries a costSummary, so {providers:{}, totals: all-zero} would be byte-identical to
-    # a legitimate no-spend result. Flag it so a script reading --cost can tell a timed-out
-    # scan from genuine $0 spend (the --cost branch also exits non-zero when this is set).
-    diags = snapshot.get("diagnostics")
-    if isinstance(diags, dict):
-        for reason in ("cost_summary_timeout", "cost_summary_error"):
-            if diags.get(reason):
-                out["degraded"] = True
-                out["degradedReason"] = reason
-                break
     return out
 
 
@@ -2540,6 +2544,7 @@ def main() -> int:
             granularity=args.granularity,
             group_by=args.group_by,
             project=args.project,
+            live_summaries_authoritative=not fatal,
         )
         print(_dump_json(export, args.pretty))
         # Non-zero when the scan was degraded or the fatal fallback fired.

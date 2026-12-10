@@ -81,6 +81,54 @@ def _project_matches(project_name: str, project_path: str, query: str | None) ->
     return q in (project_name or "").lower() or q in (project_path or "").lower()
 
 
+def _claude_window_bounds(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+) -> tuple[int | None, int | None]:
+    window_start: int | None = None
+    if start_date is not None:
+        start_dt = dt.datetime.combine(start_date, dt.time.min).astimezone()
+        window_start = int(start_dt.timestamp())
+    window_end_excl: int | None = None
+    if end_date is not None:
+        end_dt = dt.datetime.combine(end_date + dt.timedelta(days=1), dt.time.min).astimezone()
+        window_end_excl = int(end_dt.timestamp())
+    return window_start, window_end_excl
+
+
+def _claude_has_zero_live_overlap(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+) -> bool:
+    """True when Claude's index + hot metadata prove no live transcript overlaps
+    ``[start_date, end_date]`` without opening any monthly shard."""
+    cache_path = _lp._PARSE_CACHE_DIR / "claude_logs.json"
+    primary = Path.home() / ".claude" / "projects"
+    store = _lp._ClaudeLogStore(cache_path, primary)
+    store.load()
+    if store.legacy:
+        return False
+    window_start, window_end_excl = _claude_window_bounds(start_date, end_date)
+    seen_keys: set[str] = set()
+    for source_keys in (store.index.keys(), store.hot_raw.keys()):
+        for key in source_keys:
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            bounds = store.peek_bounds(key)
+            if bounds is None:
+                return False
+            lo, hi = bounds
+            if hi is None:
+                continue
+            if window_start is not None and hi < window_start:
+                continue
+            if window_end_excl is not None and lo is not None and lo >= window_end_excl:
+                continue
+            return False
+    return True
+
+
 def _iter_claude_attributed_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
@@ -93,10 +141,7 @@ def _iter_claude_attributed_records(
     store = _lp._ClaudeLogStore(cache_path, primary, extra_roots=extra_roots)
     store.load()
 
-    window_start: int | None = None
-    if start_date is not None:
-        start_dt = dt.datetime.combine(start_date, dt.time.min).astimezone()
-        window_start = int(start_dt.timestamp())
+    window_start, window_end_excl = _claude_window_bounds(start_date, end_date)
 
     all_keys: list[str] = []
     seen_keys: set[str] = set()
@@ -113,10 +158,16 @@ def _iter_claude_attributed_records(
     visible_chars: dict[str, dict[str, int]] = {}
 
     for key in all_keys:
-        if window_start is not None:
-            meta = store.peek(key)
-            if meta is not None and (meta[2] is None or meta[2] < window_start):
-                continue
+        if window_start is not None or window_end_excl is not None:
+            bounds = store.peek_bounds(key)
+            if bounds is not None:
+                lo, hi = bounds
+                if hi is None:
+                    continue
+                if window_start is not None and hi < window_start:
+                    continue
+                if window_end_excl is not None and lo is not None and lo >= window_end_excl:
+                    continue
         entry = store.resolve(key)
         if entry is None and key in store.legacy:
             entry = store.from_legacy(key)
@@ -125,11 +176,19 @@ def _iter_claude_attributed_records(
         state = entry.get("s")
         if not isinstance(state, dict):
             continue
-        if window_start is not None and (state.get("hi") is None or state["hi"] < window_start):
+        state_hi = state.get("hi")
+        state_lo = state.get("lo")
+        if state_hi is None:
+            continue
+        if window_start is not None and state_hi < window_start:
+            continue
+        if window_end_excl is not None and state_lo is not None and state_lo >= window_end_excl:
             continue
         project_name, project_path, session_id = _lp._claude_path_attribution(Path(key), all_roots)
-        for request_key, (t, model, usage, _lo, hi, final, visible) in state.get("g", {}).items():
+        for request_key, (t, model, usage, g_lo, hi, final, visible) in state.get("g", {}).items():
             if window_start is not None and hi < window_start:
+                continue
+            if window_end_excl is not None and g_lo >= window_end_excl:
                 continue
             if final:
                 final_requests.add(request_key)
@@ -140,8 +199,11 @@ def _iter_claude_attributed_records(
             if prev is None or out > prev[3]:
                 best[request_key] = [usage, model or default_model, t, out, project_name, project_path, session_id]
         for t, model, usage in state.get("k", []):
-            if window_start is None or t >= window_start:
-                keyless.append([usage, model or default_model, t, _lp._out_tokens(usage), project_name, project_path, session_id])
+            if window_start is not None and t < window_start:
+                continue
+            if window_end_excl is not None and t >= window_end_excl:
+                continue
+            keyless.append([usage, model or default_model, t, _lp._out_tokens(usage), project_name, project_path, session_id])
 
     for request_key, chars in visible_chars.items():
         if request_key in final_requests or request_key not in best:
@@ -177,6 +239,16 @@ def _iter_claude_attributed_records(
                     project_name, project_path, session_id,
                 ))
     return out_rows
+
+
+def _iter_claude_cached_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+) -> list[tuple[str, int, int, float, str]]:
+    return [
+        (d, h, tok, c, m)
+        for d, h, tok, c, m, _proj, _ppath, _sid in _iter_claude_attributed_records(start_date, end_date)
+    ]
 
 
 def _iter_codex_attributed_records(
@@ -541,21 +613,6 @@ def query_cost_history(
     daily = empty_weekly_token_buckets(target_date) if mode == "week" else None
     monthly = empty_monthly_token_buckets(target_date) if mode == "month" else None
 
-    rows = _iter_provider_cached_records(provider, period_start, period_end)
-    for day_key, hour, tokens, cost, model in rows:
-        _add_record_to_buckets(
-            day_key,
-            hour,
-            tokens,
-            cost,
-            model,
-            mode=mode,
-            target_iso=target_iso,
-            hourly=hourly,
-            daily=daily,
-            monthly=monthly,
-        )
-
     archive = _cost._load_cost_archive()
     months_map = archive.get("months") if isinstance(archive, dict) else {}
     if not isinstance(months_map, dict):
@@ -567,69 +624,115 @@ def query_cost_history(
     override_totals: tuple[int, float] | None = None
     default_model = DEFAULT_MODEL_FOR_PROVIDER.get(provider, provider.title())
 
+    skip_live_scan = False
     if mode == "month" and monthly is not None:
         month_key = target_date.strftime("%Y-%m")
+        is_past_month = month_key < current_month_key
         month_rec = months_map.get(month_key)
-        if isinstance(month_rec, dict):
-            partial = bool(month_rec.get("partial"))
+        if is_past_month and isinstance(month_rec, dict):
             prov_arc = month_rec.get(provider)
             if isinstance(prov_arc, dict):
-                live_tokens = sum(int(b["tokens"]) for b in monthly.values() if b.get("inMonth"))
+                arc_days = prov_arc.get("days")
                 arc_tokens = int(prov_arc.get("tokens") or 0)
                 arc_cost = float(prov_arc.get("cost") or 0.0)
-                is_past_month = month_key < current_month_key
-                if (live_tokens == 0 and (arc_tokens > 0 or arc_cost > 0.0)) or (
-                    is_past_month and arc_tokens > live_tokens
+                has_v2_days = isinstance(arc_days, dict) and bool(arc_days) and (arc_tokens > 0 or arc_cost > 0.0)
+                is_sealed = bool(month_rec.get("sealed")) and not bool(month_rec.get("partial"))
+                if has_v2_days and (
+                    is_sealed or (provider == "claude" and _claude_has_zero_live_overlap(period_start, period_end))
                 ):
+                    skip_live_scan = True
                     from_archive = True
-                    arc_days = prov_arc.get("days")
-                    if isinstance(arc_days, dict) and arc_days:
-                        monthly = empty_monthly_token_buckets(target_date)
-                        for day_iso, day_entry in arc_days.items():
-                            if (
-                                isinstance(day_entry, dict)
-                                and day_iso in monthly
-                                and monthly[day_iso].get("inMonth")
-                            ):
-                                _apply_archive_day(monthly[day_iso], day_entry, default_model)
-                    else:
-                        override_totals = (arc_tokens, arc_cost)
+                    partial = bool(month_rec.get("partial"))
+                    assert isinstance(arc_days, dict)
+                    for day_iso, day_entry in arc_days.items():
+                        if (
+                            isinstance(day_entry, dict)
+                            and day_iso in monthly
+                            and monthly[day_iso].get("inMonth")
+                        ):
+                            _apply_archive_day(monthly[day_iso], day_entry, default_model)
                     if isinstance(prov_arc.get("models"), list) and prov_arc["models"]:
                         archive_models = _cost._clean_model_rows(prov_arc["models"], limit=6)
-    elif mode == "week" and daily is not None:
-        for day_iso, bucket in daily.items():
-            if int(bucket.get("tokens") or 0) > 0:
-                continue
-            month_rec = months_map.get(day_iso[:7])
-            if not isinstance(month_rec, dict):
-                continue
-            prov_arc = month_rec.get(provider)
-            if not isinstance(prov_arc, dict):
-                continue
-            arc_days = prov_arc.get("days")
-            if isinstance(arc_days, dict) and isinstance(arc_days.get(day_iso), dict):
-                _apply_archive_day(bucket, arc_days[day_iso], default_model)
-                from_archive = True
-                if month_rec.get("partial"):
-                    partial = True
-    elif mode == "day" and hourly is not None:
-        live_tokens = sum(int(b["tokens"]) for b in hourly.values())
-        if live_tokens == 0:
-            month_rec = months_map.get(target_iso[:7])
+
+    if not skip_live_scan:
+        rows = _iter_provider_cached_records(provider, period_start, period_end)
+        for day_key, hour, tokens, cost, model in rows:
+            _add_record_to_buckets(
+                day_key,
+                hour,
+                tokens,
+                cost,
+                model,
+                mode=mode,
+                target_iso=target_iso,
+                hourly=hourly,
+                daily=daily,
+                monthly=monthly,
+            )
+
+        if mode == "month" and monthly is not None:
+            month_key = target_date.strftime("%Y-%m")
+            month_rec = months_map.get(month_key)
             if isinstance(month_rec, dict):
+                partial = bool(month_rec.get("partial"))
                 prov_arc = month_rec.get(provider)
                 if isinstance(prov_arc, dict):
-                    arc_days = prov_arc.get("days")
-                    if isinstance(arc_days, dict) and isinstance(arc_days.get(target_iso), dict):
-                        day_entry = arc_days[target_iso]
+                    live_tokens = sum(int(b["tokens"]) for b in monthly.values() if b.get("inMonth"))
+                    arc_tokens = int(prov_arc.get("tokens") or 0)
+                    arc_cost = float(prov_arc.get("cost") or 0.0)
+                    is_past_month = month_key < current_month_key
+                    if (live_tokens == 0 and (arc_tokens > 0 or arc_cost > 0.0)) or (
+                        is_past_month and arc_tokens > live_tokens
+                    ):
                         from_archive = True
-                        partial = bool(month_rec.get("partial"))
-                        override_totals = (
-                            int(day_entry.get("tokens") or 0),
-                            float(day_entry.get("cost") or 0.0),
-                        )
-                        if isinstance(day_entry.get("models"), list) and day_entry["models"]:
-                            archive_models = _cost._clean_model_rows(day_entry["models"], limit=6)
+                        arc_days = prov_arc.get("days")
+                        if isinstance(arc_days, dict) and arc_days:
+                            monthly = empty_monthly_token_buckets(target_date)
+                            for day_iso, day_entry in arc_days.items():
+                                if (
+                                    isinstance(day_entry, dict)
+                                    and day_iso in monthly
+                                    and monthly[day_iso].get("inMonth")
+                                ):
+                                    _apply_archive_day(monthly[day_iso], day_entry, default_model)
+                        else:
+                            override_totals = (arc_tokens, arc_cost)
+                        if isinstance(prov_arc.get("models"), list) and prov_arc["models"]:
+                            archive_models = _cost._clean_model_rows(prov_arc["models"], limit=6)
+        elif mode == "week" and daily is not None:
+            for day_iso, bucket in daily.items():
+                if int(bucket.get("tokens") or 0) > 0:
+                    continue
+                month_rec = months_map.get(day_iso[:7])
+                if not isinstance(month_rec, dict):
+                    continue
+                prov_arc = month_rec.get(provider)
+                if not isinstance(prov_arc, dict):
+                    continue
+                arc_days = prov_arc.get("days")
+                if isinstance(arc_days, dict) and isinstance(arc_days.get(day_iso), dict):
+                    _apply_archive_day(bucket, arc_days[day_iso], default_model)
+                    from_archive = True
+                    if month_rec.get("partial"):
+                        partial = True
+        elif mode == "day" and hourly is not None:
+            live_tokens = sum(int(b["tokens"]) for b in hourly.values())
+            if live_tokens == 0:
+                month_rec = months_map.get(target_iso[:7])
+                if isinstance(month_rec, dict):
+                    prov_arc = month_rec.get(provider)
+                    if isinstance(prov_arc, dict):
+                        arc_days = prov_arc.get("days")
+                        if isinstance(arc_days, dict) and isinstance(arc_days.get(target_iso), dict):
+                            day_entry = arc_days[target_iso]
+                            from_archive = True
+                            partial = bool(month_rec.get("partial"))
+                            override_totals = (
+                                int(day_entry.get("tokens") or 0),
+                                float(day_entry.get("cost") or 0.0),
+                            )
+                            if isinstance(day_entry.get("models"), list) and day_entry["models"]:
+                                archive_models = _cost._clean_model_rows(day_entry["models"], limit=6)
 
     if mode == "day" and hourly is not None:
         serialized = hourly_token_usage(hourly)
@@ -670,6 +773,120 @@ def query_cost_history(
     }
 
 
+def _merge_date_intervals(intervals: list[tuple[dt.date, dt.date]]) -> list[tuple[dt.date, dt.date]]:
+    if not intervals:
+        return []
+    ordered = sorted(intervals)
+    merged: list[tuple[dt.date, dt.date]] = [ordered[0]]
+    for start, end in ordered[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end + dt.timedelta(days=1):
+            if end > prev_end:
+                merged[-1] = (prev_start, end)
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _subtract_date_intervals(
+    date_from: dt.date | None,
+    date_to: dt.date | None,
+    covered: list[tuple[dt.date, dt.date]],
+) -> list[tuple[dt.date | None, dt.date | None]]:
+    """Return contiguous uncovered date ranges within ``[date_from, date_to]``."""
+    merged = _merge_date_intervals(covered)
+    if date_from is None and date_to is None:
+        return [(None, None)]
+    if date_from is not None and date_to is None:
+        cursor = date_from
+        for c_start, c_end in merged:
+            if c_end < cursor:
+                continue
+            if c_start > cursor:
+                break
+            cursor = c_end + dt.timedelta(days=1)
+        return [(cursor, None)]
+    if date_from is None and date_to is not None:
+        end_cursor = date_to
+        for c_start, c_end in reversed(merged):
+            if c_start > end_cursor:
+                continue
+            if c_end < end_cursor:
+                break
+            end_cursor = c_start - dt.timedelta(days=1)
+        return [(None, end_cursor)]
+    assert date_from is not None and date_to is not None
+    if date_from > date_to:
+        return []
+    gaps: list[tuple[dt.date | None, dt.date | None]] = []
+    cursor = date_from
+    for c_start, c_end in merged:
+        if c_end < cursor:
+            continue
+        if c_start > date_to:
+            break
+        if c_start > cursor:
+            gaps.append((cursor, min(c_start - dt.timedelta(days=1), date_to)))
+        cursor = max(cursor, c_end + dt.timedelta(days=1))
+        if cursor > date_to:
+            break
+    if cursor <= date_to:
+        gaps.append((cursor, date_to))
+    return gaps
+
+
+def _covered_intervals_for_provider(
+    prov: str,
+    months_map: dict[str, Any],
+    current_month_key: str,
+    live_summaries: dict[str, Any] | None,
+    live_summaries_authoritative: bool,
+) -> list[tuple[dt.date, dt.date]]:
+    intervals: list[tuple[dt.date, dt.date]] = []
+    for month_key, month_rec in months_map.items():
+        if (
+            not isinstance(month_key, str)
+            or len(month_key) != 7
+            or month_key >= current_month_key
+            or not isinstance(month_rec, dict)
+            or not month_rec.get("sealed")
+            or month_rec.get("partial")
+        ):
+            continue
+        prov_arc = month_rec.get(prov)
+        if not isinstance(prov_arc, dict):
+            continue
+        arc_days = prov_arc.get("days")
+        if not isinstance(arc_days, dict) or not arc_days:
+            continue
+        try:
+            anchor = dt.date.fromisoformat(f"{month_key}-01")
+        except ValueError:
+            continue
+        intervals.append(_month_bounds(anchor))
+
+    if live_summaries_authoritative and isinstance(live_summaries, dict):
+        summary = live_summaries.get(prov)
+        if isinstance(summary, dict) and not summary.get("stale"):
+            live_dates: set[dt.date] = set()
+            for key_name, require_in_month in (("monthlyTokenUsage", True), ("weeklyTokenUsage", False)):
+                for b in summary.get(key_name) or []:
+                    if not isinstance(b, dict):
+                        continue
+                    if require_in_month and not b.get("inMonth"):
+                        continue
+                    raw_day_key = b.get("date")
+                    if not isinstance(raw_day_key, str) or len(raw_day_key) != 10:
+                        continue
+                    try:
+                        live_dates.add(dt.date.fromisoformat(raw_day_key))
+                    except ValueError:
+                        continue
+            for d in live_dates:
+                intervals.append((d, d))
+    return _merge_date_intervals(intervals)
+
+
 def collect_cost_history_rows(
     providers: Iterable[str],
     *,
@@ -679,6 +896,8 @@ def collect_cost_history_rows(
     live_summaries: dict[str, Any] | None = None,
     group_by: str = "provider",
     project: str | None = None,
+    live_summaries_authoritative: bool = False,
+    now: dt.datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Collect filtered daily/monthly ``{date, provider, tokens, cost_usd}`` rows, or
     project/session-grouped rows (``group_by='project'|'session'``) with optional
@@ -813,23 +1032,30 @@ def collect_cost_history_rows(
     start_month = start_iso[:7] if start_iso is not None else None
     end_month = end_iso[:7] if end_iso is not None else None
 
+    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
+    current_month_key = current.strftime("%Y-%m")
+
+    archive = _cost._load_cost_archive()
+    months_map = archive.get("months") if isinstance(archive, dict) else {}
+    if not isinstance(months_map, dict):
+        months_map = {}
+
     # Per-(day_iso, provider) accumulator: [tokens, cost]
     daily_totals: dict[tuple[str, str], list[Any]] = {}
 
-    for prov in provider_list:
-        for day_key, _hour, tokens, cost, _model, proj_name, proj_path, _sid in (
-            _iter_provider_attributed_records(prov, date_from, date_to)
-        ):
-            if project is not None and not _project_matches(proj_name, proj_path, project):
-                continue
-            slot = daily_totals.get((day_key, prov))
-            if slot is None:
-                daily_totals[(day_key, prov)] = [int(tokens), float(cost)]
-            else:
-                slot[0] += int(tokens)
-                slot[1] += float(cost)
-
     if project is not None:
+        for prov in provider_list:
+            for day_key, _hour, tokens, cost, _model, proj_name, proj_path, _sid in (
+                _iter_provider_attributed_records(prov, date_from, date_to)
+            ):
+                if not _project_matches(proj_name, proj_path, project):
+                    continue
+                slot = daily_totals.get((day_key, prov))
+                if slot is None:
+                    daily_totals[(day_key, prov)] = [int(tokens), float(cost)]
+                else:
+                    slot[0] += int(tokens)
+                    slot[1] += float(cost)
         if granularity == "day":
             rows = [
                 {
@@ -869,7 +1095,37 @@ def collect_cost_history_rows(
         rows.sort(key=lambda r: (r["date"], r["provider"]))
         return rows
 
-    # Merge any live summaries (e.g. from cached snapshot when parse caches are absent).
+    for prov in provider_list:
+        covered = _covered_intervals_for_provider(
+            prov, months_map, current_month_key, live_summaries, live_summaries_authoritative
+        )
+        gaps = _subtract_date_intervals(date_from, date_to, covered)
+        if not gaps:
+            continue
+        if len(gaps) == 1 or prov == "claude":
+            for gap_start, gap_end in gaps:
+                for day_key, _hour, tokens, cost, _model in _iter_provider_cached_records(prov, gap_start, gap_end):
+                    slot = daily_totals.get((day_key, prov))
+                    if slot is None:
+                        daily_totals[(day_key, prov)] = [int(tokens), float(cost)]
+                    else:
+                        slot[0] += int(tokens)
+                        slot[1] += float(cost)
+        else:
+            # Non-Claude providers read a single flat cache file; scan the bounding span once
+            # and skip days already covered by authoritative live summaries or sealed archives.
+            covered_iso = [(s.isoformat(), e.isoformat()) for s, e in covered]
+            for day_key, _hour, tokens, cost, _model in _iter_provider_cached_records(prov, gaps[0][0], gaps[-1][1]):
+                if any(s <= day_key <= e for s, e in covered_iso):
+                    continue
+                slot = daily_totals.get((day_key, prov))
+                if slot is None:
+                    daily_totals[(day_key, prov)] = [int(tokens), float(cost)]
+                else:
+                    slot[0] += int(tokens)
+                    slot[1] += float(cost)
+
+    # Merge any live summaries (e.g. from fresh build_snapshot or cached snapshot).
     if isinstance(live_summaries, dict):
         for prov in provider_list:
             summary = live_summaries.get(prov)
@@ -896,11 +1152,6 @@ def collect_cost_history_rows(
                     slot = daily_totals.get((day_key, prov))
                     if slot is None or tok > slot[0]:
                         daily_totals[(day_key, prov)] = [tok, cost]
-
-    archive = _cost._load_cost_archive()
-    months_map = archive.get("months") if isinstance(archive, dict) else {}
-    if not isinstance(months_map, dict):
-        months_map = {}
 
     # Merge v2 per-day archive entries when missing or larger than pruned live data.
     for month_key, month_rec in months_map.items():
