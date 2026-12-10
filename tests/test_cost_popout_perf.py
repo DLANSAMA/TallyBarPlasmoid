@@ -111,25 +111,28 @@ def test_cost_popout_splits_tip_updates_and_caches_base_tip():
     assert code.count("root.hourTooltipText(") == 1
     assert code.count("root.monthCellTooltipText(") == 1
 
-    # Split updateTipPosition() and updateTipContent() across all three chart MouseAreas.
+    # Split updateTipPosition() and updateTipContent() on shared ChartBucketMouse + chartArea helpers.
     pos_bodies = _function_bodies(code, "updateTipPosition")
     content_bodies = _function_bodies(code, "updateTipContent")
-    assert len(pos_bodies) == 3
-    assert len(content_bodies) == 3
+    host_pos_bodies = _function_bodies(code, "updateBucketTipPosition")
+    host_content_bodies = _function_bodies(code, "updateBucketTipContent")
+    assert len(pos_bodies) == 1 and len(host_pos_bodies) == 1
+    assert len(content_bodies) == 1 and len(host_content_bodies) == 1
     assert not _function_bodies(code, "updateTip")
+    assert not _function_bodies(code, "updateBucketTip")
 
-    for body in pos_bodies:
-        assert "chartArea.tipX" in body and "chartArea.tipY" in body
+    assert "chartArea.tipX" in host_pos_bodies[0] and "chartArea.tipY" in host_pos_bodies[0]
+    for body in pos_bodies + host_pos_bodies:
         for forbidden in ("weekDayTooltipText", "hourTooltipText", "monthCellTooltipText", "withModelLines", "pendingTip"):
             assert forbidden not in body, f"updateTipPosition() must not touch `{forbidden}`"
 
     # Every onPositionChanged calls only updateTipPosition().
     pos_handlers = re.findall(r"onPositionChanged\s*:\s*([^\n]+)", code)
-    assert len(pos_handlers) == 3
-    assert all(h.strip() == "updateTipPosition()" for h in pos_handlers)
+    assert len(pos_handlers) == 1
+    assert all(h.strip() == "bucketMouse.updateTipPosition()" for h in pos_handlers)
 
-    # Tooltip jump state machine preserved.
-    assert code.count("if (chartArea.hoverKey !== tipKey()) return;") == 3
+    # Tooltip jump state machine preserved in shared exitBucket().
+    assert re.search(r"if\s*\(\s*chartArea\.hoverKey\s*!==\s*key\s*\)\s*return\s*;", code)
 
 
 def test_cost_popout_runtime_probe_hidden_repeaters_delegate_reuse_and_tip_updates(tmp_path):
