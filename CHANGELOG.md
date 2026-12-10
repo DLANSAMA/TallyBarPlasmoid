@@ -8,6 +8,14 @@ Notable changes to TallyBar. Format follows
 
 ### Added
 - Quota-reset desktop alerts: when a live, non-extra-usage limit reaches 100% and later resets to 20% or below, TallyBar sends one localized desktop notification so you know when to resume work. Rolling-window dips, stale cached readings, transient provider errors, and muted/hidden providers hold the depleted state without false alerts. A new **Quota reset alerts** toggle in Settings lets you enable or disable reset notifications independently while still tracking depleted state in the background.
+- Historical cost navigation and CSV export in the Cost popout and CLI: step backward and
+  forward across past days, weeks, and months (or jump back to Current) with keyboard-accessible
+  controls, preserve the selected graph mode across popout reopens, copy the visible period as
+  RFC 4180 CSV via **Copy CSV**, and query or export local cost history directly from the CLI
+  (`backend.py --cost-history --provider <key> --mode <day|week|month> --date <YYYY-MM-DD>`
+  and `backend.py --cost --format csv --from <YYYY-MM-DD> --to <YYYY-MM-DD> --granularity <day|month>`).
+  `cost_archive.json` now uses backward-compatible schema v2 storing frozen per-day totals and
+  top models for closed months.
 - First-run provider auto-detection: when no provider list is saved in `config.json`,
   TallyBar shows only providers with live readings or local cost data (falling back to all
   five when none are active) and opens directly on the first active tab. Newly adopted

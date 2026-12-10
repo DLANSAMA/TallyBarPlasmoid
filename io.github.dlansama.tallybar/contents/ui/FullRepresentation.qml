@@ -59,6 +59,10 @@ Item {
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
     property string costGraphMode: "week"
+    property string costHistoryDate: ""
+    property bool costHistoryLoading: false
+    property string costHistoryError: ""
+    property var costHistoryData: null
     readonly property real settingsWidth: 300
     // QML font.family takes a single family name (not a CSS fallback stack), so
     // resolve to the first installed family from an Apple-first preference list via Fmt.pickFont.
@@ -85,6 +89,8 @@ Item {
     readonly property int costTypeRowHeight: 16
     // Header + tabs + chart + the three Today/7d/30d rows.
     readonly property int costDrawerBaseHeight: 360
+    // Period navigation + Copy CSV control row below the Day/Week/Month tabs, mirrored in drawerHeightFor().
+    readonly property int costPeriodControlHeight: 26
     // Weekday header row above the Month calendar grid, mirrored in drawerHeightFor().
     readonly property int costMonthHeaderHeight: 18
     // Day-mode hour-stepper bar below chartArea (mirrored in drawerHeightFor()).
@@ -108,7 +114,7 @@ Item {
 
     function drawerHeightFor() {
         const cost = root.costSummary() || ({});
-        let h = root.costDrawerBaseHeight + root.costEstimateNoteHeight + 10;
+        let h = root.costDrawerBaseHeight + root.costPeriodControlHeight + 10 + root.costEstimateNoteHeight + 10;
         if (root.costGraphMode === "month")
             h += root.costMonthHeaderHeight;
         if (root.costGraphMode === "day")
@@ -139,6 +145,8 @@ Item {
     // Request a FOREGROUND refresh (backend run without --background) so a locked
     // KWallet pops its native unlock dialog. main.qml builds the flag conditionally.
     signal unlockWalletRequested()
+    signal costHistoryRequested(string provider, string mode, string dateIso)
+    signal costHistoryCleared()
 
     readonly property var refreshIntervalOptions: [1, 2, 5, 15, 30]
     // Optimistic selection so the segmented control updates the instant it is
@@ -1132,7 +1140,64 @@ Item {
         return root.hasCostSummary();
     }
 
+    function isViewingHistory() {
+        return root.costHistoryDate.length > 0;
+    }
+
+    function activeHistoryMatch() {
+        if (!root.isViewingHistory())
+            return null;
+        const d = root.costHistoryData;
+        if (!d || !d.ok)
+            return null;
+        if (String(d.provider || "") !== root.selectedProvider)
+            return null;
+        if (String(d.mode || "") !== root.costGraphMode)
+            return null;
+        if (String(d.date || "") !== root.costHistoryDate)
+            return null;
+        return d;
+    }
+
+    function isHistoryPartial() {
+        const match = root.activeHistoryMatch();
+        return Boolean(match && match.partial === true);
+    }
+
+    function stepCostPeriod(delta) {
+        const today = root.todayIsoDate();
+        const base = root.costHistoryDate.length > 0 ? root.costHistoryDate : today;
+        const nextDate = UIHelpers.stepPeriodDate(base, root.costGraphMode, delta);
+        if (nextDate.length === 0)
+            return;
+        if (UIHelpers.isPeriodCurrent(nextDate, today, root.costGraphMode)) {
+            root.resetCostPeriod();
+            return;
+        }
+        root.costHistoryDate = nextDate;
+        root.costHistoryRequested(root.selectedProvider, root.costGraphMode, nextDate);
+    }
+
+    function resetCostPeriod() {
+        if (root.costHistoryDate.length > 0)
+            root.costHistoryDate = "";
+        root.costHistoryCleared();
+    }
+
+    function costCsvForCurrentPeriod() {
+        const mode = root.costGraphMode;
+        const buckets = mode === "day"
+            ? root.costHourHistory()
+            : (mode === "month" ? root.costMonthHistory() : root.costWeekHistory());
+        const dateIso = root.isViewingHistory() ? root.costHistoryDate : root.todayIsoDate();
+        return UIHelpers.formatPeriodCsv(root.selectedProvider, mode, buckets, dateIso);
+    }
+
     function costWeekHistory() {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            return (match && match.buckets) ? match.buckets : [];
+        }
         const cost = root.costSummary() || ({
         });
         const history = cost.weeklyTokenUsage || cost.daily || [];
@@ -1140,12 +1205,20 @@ Item {
     }
 
     function costMonthHistory() {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            return (match && match.buckets) ? match.buckets : [];
+        }
         const cost = root.costSummary() || ({
         });
         return cost.monthlyTokenUsage || [];
     }
 
     function costHourHistory() {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            return (match && match.buckets) ? match.buckets : [];
+        }
         const cost = root.costSummary() || ({
         });
         return cost.hourlyTokenUsage || [];
@@ -1223,7 +1296,38 @@ Item {
         return "";
     }
 
+    function monthGraphNameWithYear(iso) {
+        const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (!m)
+            return "";
+        const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+        return date.toLocaleDateString(Qt.locale(), "MMMM yyyy");
+    }
+
     function costGraphSubtitle() {
+        if (root.isViewingHistory()) {
+            if (root.costHistoryLoading)
+                return i18n("Loading…");
+            if (root.costHistoryError.length > 0)
+                return root.costHistoryError;
+            const match = root.activeHistoryMatch();
+            const totalTokens = match ? Number(match.totalTokens || 0) : root.costGraphTotal();
+            const total = Fmt.compactCount(totalTokens);
+            if (root.costGraphMode === "day") {
+                const label = root.longMonthDate(root.costHistoryDate) || root.costHistoryDate;
+                return i18n("%1 · %2 tokens", label, total);
+            }
+            if (root.costGraphMode === "month") {
+                const label = root.monthGraphNameWithYear(root.costHistoryDate) || root.monthGraphName();
+                if (root.isHistoryPartial())
+                    return i18n("%1 · %2 tokens · partial", label, total);
+                return i18n("%1 · %2 tokens", label, total);
+            }
+            const startLabel = root.shortMonthDate(match ? match.periodStart : UIHelpers.stepPeriodDate(root.costHistoryDate, "day", -6));
+            const endLabel = root.shortMonthDate(match ? match.periodEnd : root.costHistoryDate);
+            return i18n("%1 – %2 · %3 tokens", startLabel, endLabel, total);
+        }
+
         const total = Fmt.compactCount(root.costGraphTotal());
         if (root.costGraphMode === "day")
             return i18n("%1 today", total);
@@ -1410,11 +1514,10 @@ Item {
             return ;
         }
         root.settingsDrawerOpen = false;  // the two flyouts are mutually exclusive
-        // Always (re)open on the Week tab — Day/Month are opt-in each time.
+        // Preserve the user's last selected costGraphMode across popout reopens.
         if (!root.costDrawerOpen) {
             const win = root.Window.window;
             root.costOpener = win ? win.activeFocusItem : null;
-            root.costGraphMode = "week";
         }
         root.costDrawerOpen = !root.costDrawerOpen;
     }
@@ -1856,7 +1959,18 @@ Item {
         return i18n("Waiting for update");
     }
 
-    onSelectedProviderChanged: root.costDrawerOpen = false
+    onSelectedProviderChanged: {
+        root.costDrawerOpen = false;
+        root.resetCostPeriod();
+    }
+    onCostGraphModeChanged: {
+        if (root.isViewingHistory()) {
+            if (UIHelpers.isPeriodCurrent(root.costHistoryDate, root.todayIsoDate(), root.costGraphMode))
+                root.resetCostPeriod();
+            else
+                root.costHistoryRequested(root.selectedProvider, root.costGraphMode, root.costHistoryDate);
+        }
+    }
     onVisibleChanged: {
         if (!root.visible) {
             root.costDrawerOpen = false;
@@ -2023,6 +2137,11 @@ Item {
     // modelBreakdown1d / modelBreakdown7d / modelBreakdown, already top-6 by $), capped to
     // a handful for the popout.
     function costModelBreakdown(limit) {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            const rows = (match && match.models) ? match.models : [];
+            return rows.slice(0, limit || 4);
+        }
         const cost = root.costSummary() || ({});
         const period = root.costModelBreakdownPeriod();
         const rows = period === "day" ? cost.modelBreakdown1d
