@@ -276,6 +276,64 @@ def apply_claude_statusline_fallback(provider: dict[str, Any], capture: Any,
     return result
 
 
+def read_claude_statusline_provider(
+    capture: Any,
+    accent_color: str = "#c07f63",
+    now: dt.datetime | None = None,
+) -> dict[str, Any]:
+    """Build a Claude provider reading directly from the statusLine capture (primary source mode)."""
+    base: dict[str, Any] = {
+        "label": "Claude",
+        "status": "not-running",
+        "source": "claude-statusline",
+        "message": "No Claude Code statusLine capture found — configure the hook in Settings and run Claude Code.",
+        "limits": [],
+        "accentColor": accent_color,
+    }
+    disk_tier = claude_tier_from_credentials()
+    if disk_tier:
+        base["tier"] = disk_tier
+    if not isinstance(capture, dict):
+        return base
+    current = now or dt.datetime.now(dt.UTC)
+    captured = _parse_iso_utc(capture.get("capturedAt"))
+    if captured is None:
+        base.update(
+            status="api-empty",
+            message="Claude Code statusLine capture has no valid timestamp — run Claude Code to refresh it.",
+        )
+        return base
+    age = (current - captured).total_seconds()
+    if age < -60 or age > STATUSLINE_MAX_AGE_SECONDS:
+        base.update(
+            status="api-empty",
+            message="Claude Code statusLine capture has expired — run Claude Code to refresh it.",
+        )
+        return base
+    rows = claude_statusline_limits(capture, current)
+    if not rows:
+        base.update(
+            status="api-empty",
+            message="Claude Code statusLine windows have reset — run Claude Code to refresh them.",
+        )
+        return base
+    result: dict[str, Any] = {
+        "label": "Claude",
+        "status": "ok",
+        "source": "claude-statusline",
+        "message": "Read Claude Code statusline quota",
+        "limits": rows,
+        "fetchedAt": captured.astimezone().isoformat(timespec="seconds"),
+        "accentColor": accent_color,
+    }
+    if disk_tier:
+        result["tier"] = disk_tier
+    if age > STATUSLINE_STALE_AFTER_SECONDS:
+        result["stale"] = True
+        result["staleAsOf"] = result["fetchedAt"]
+    return result
+
+
 # Claude Code sign-in (OAuth) fallback
 
 # Claude Code keeps an access token for the subscriber's account in ~/.claude/.credentials.json
