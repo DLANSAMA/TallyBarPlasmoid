@@ -153,8 +153,8 @@ _BUDGET_THRESHOLDS = (80, 100)
 _BUDGET_REARM_GAP = 5
 
 MISSING_PYGOBJECT_MESSAGE = (
-    "PyGObject is not installed, so TallyBar can't decrypt your browser's cookies. Install "
-    "python-gobject (Arch), python3-gi (Debian/Ubuntu) or python3-gobject (Fedora), then refresh."
+    "PyGObject and libsecret tools are not installed, so TallyBar can't decrypt your browser's cookies. "
+    "Install python-gobject (Arch), python3-gi (Debian/Ubuntu), python3-gobject (Fedora), or libsecret-tools, then refresh."
 )
 COOKIE_DECRYPT_FAILED_MESSAGE = (
     "Browser cookies could not be decrypted. Check your desktop keyring and browser profile, then retry."
@@ -1623,11 +1623,14 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             if "grok" in target_providers:
                 providers["grokbot"].update(status="idle", message="Network skipped (--no-network)")
 
-        browser_status = (diagnostics.get("browser") or {}).get("kwallet", {}).get("status")
-        # wallet-locked (isOpen said "closed") and wallet-state-unknown (isOpen couldn't be
-        # checked during a background refresh — crypto.py) both mean the browser cookies were
+        browser_diag_raw = diagnostics.get("browser") or {}
+        keyring_diag = browser_diag_raw.get("keyring") or browser_diag_raw.get("kwallet") or {}
+        browser_status = keyring_diag.get("status")
+        keyring_backend = str(keyring_diag.get("backend") or "")
+        # wallet-locked and wallet-state-unknown (KWallet or Secret Service lock state couldn't
+        # be checked during a background refresh — crypto.py) both mean the browser cookies were
         # unreadable this run, NOT that the user is signed out. Relabel the resulting
-        # missing-cookies so the UI offers the KWallet remediation (unlock button / degraded
+        # missing-cookies so the UI offers the keyring remediation (unlock button / degraded
         # banner) instead of a misleading "sign in again". Keep the distinct status so the
         # message stays honest about which case it is.
         cookie_provider_domains = (
@@ -1637,11 +1640,19 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         )
 
         if browser_status in ("wallet-locked", "wallet-state-unknown"):
-            relabel_message = (
-                "KWallet is locked; background refresh skipped credential access"
-                if browser_status == "wallet-locked"
-                else "KWallet lock state could not be checked during background refresh"
-            )
+            is_secret_service = keyring_backend in ("secret-service", "secret-service-cli")
+            if browser_status == "wallet-locked":
+                relabel_message = (
+                    "Desktop keyring is locked; background refresh skipped credential access"
+                    if is_secret_service
+                    else "KWallet is locked; background refresh skipped credential access"
+                )
+            else:
+                relabel_message = (
+                    "Desktop keyring lock state could not be checked during background refresh"
+                    if is_secret_service
+                    else "KWallet lock state could not be checked during background refresh"
+                )
             for provider, _domains in cookie_provider_domains:
                 if provider in target_providers and providers[provider]["status"] == "missing-cookies":
                     providers[provider].update(

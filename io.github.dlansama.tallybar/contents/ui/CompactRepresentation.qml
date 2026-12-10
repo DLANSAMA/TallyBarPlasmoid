@@ -173,6 +173,13 @@ Item {
     // Bumped every 30 s by main.qml so the panel's reset countdown advances.
     property int nowTick: 0
 
+    function isSecretServiceKeyring() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const k = d && d.browser && (d.browser.keyring || d.browser.kwallet) ? (d.browser.keyring || d.browser.kwallet) : null;
+        const b = k ? String(k.backend || "") : "";
+        return b === "secret-service" || b === "secret-service-cli";
+    }
+
     // Short human phrase for the bad status, for the screen-reader description.
     function statusText() {
         switch (root.providerStatus()) {
@@ -182,10 +189,10 @@ Item {
         case "cookie-decrypt-failed":
             return i18n("cookie error");
         case "missing-dependency":
-            return i18n("PyGObject missing");
+            return i18n("keyring tools missing");
         case "wallet-locked":
         case "wallet-state-unknown":
-            return i18n("KWallet locked");
+            return root.isSecretServiceKeyring() ? i18n("keyring locked") : i18n("KWallet locked");
         case "not-running":
             return i18n("not running");
         case "missing-cli":

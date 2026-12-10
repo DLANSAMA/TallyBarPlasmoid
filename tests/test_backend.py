@@ -702,6 +702,45 @@ def test_pygobject_blocks_cookies_is_per_domain():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("backend_name", ["secret-service", "secret-service-cli"])
+@pytest.mark.parametrize("wallet_status,expected_phrase", [
+    ("wallet-locked", "Desktop keyring is locked"),
+    ("wallet-state-unknown", "Desktop keyring lock state could not be checked"),
+])
+async def test_secret_service_locked_and_unknown_relabel_missing_cookies(backend_name, wallet_status, expected_phrase):
+    browser = {
+        "kwallet": {"status": wallet_status, "backend": backend_name},
+        "keyring": {"status": wallet_status, "backend": backend_name},
+    }
+    res = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", browser_stats=browser)
+    assert res["providers"]["gemini"]["status"] == wallet_status
+    assert res["providers"]["claude"]["status"] == wallet_status
+    assert expected_phrase in res["providers"]["gemini"]["message"]
+    assert expected_phrase in res["providers"]["claude"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_secret_service_missing_dependency_and_decrypt_failed_relabeling():
+    browser_missing = {
+        "kwallet": {"status": "unavailable", "missingDependency": "PyGObject", "backend": ""},
+        "keyring": {"status": "unavailable", "missingDependency": "PyGObject", "backend": ""},
+        "stores": [{"undecryptedHosts": [".claude.ai"]}],
+    }
+    res_missing = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", browser_stats=browser_missing)
+    assert res_missing["providers"]["claude"]["status"] == "missing-dependency"
+    assert res_missing["providers"]["gemini"]["status"] == "missing-cookies"
+
+    browser_decrypt_err = {
+        "kwallet": {"status": "ok", "missingDependency": "", "backend": "secret-service"},
+        "keyring": {"status": "ok", "missingDependency": "", "backend": "secret-service"},
+        "stores": [{"undecryptedHosts": [".claude.ai"]}],
+    }
+    res_err = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", browser_stats=browser_decrypt_err)
+    assert res_err["providers"]["claude"]["status"] == "cookie-decrypt-failed"
+    assert res_err["providers"]["gemini"]["status"] == "missing-cookies"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cookie_status", ["missing-cookies", "unauthorized"])
 async def test_codex_missing_cli_surfaces_browser_sign_in_from_cookie_fallback(cookie_status):
     """When codex CLI is absent and the browser cookie check finds no valid session, surface

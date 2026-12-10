@@ -84,7 +84,9 @@ ColumnLayout {
             id: unlockLabel
             anchors.centerIn: parent
             textFormat: Text.PlainText
-            text: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")
+            text: root.loading
+                ? i18n("Refreshing…")
+                : (root.isSecretServiceKeyring() ? i18n("Unlock Keyring") : i18n("Unlock KWallet"))
             color: root.primaryTextColor(0.92)
             font.family: root.uiFont
             font.pixelSize: 12
@@ -94,10 +96,16 @@ ColumnLayout {
         ActivateArea {
             id: unlockMouse
             Accessible.role: Accessible.Button
-            Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")
+            Accessible.name: root.loading
+                ? i18n("Refreshing…")
+                : (root.isSecretServiceKeyring() ? i18n("Unlock Keyring") : i18n("Unlock KWallet"))
             Accessible.description: root.loading
-                ? i18n("Wait for the current refresh to finish before unlocking KWallet")
-                : i18n("Run a foreground refresh that prompts for the KWallet password")
+                ? (root.isSecretServiceKeyring()
+                    ? i18n("Wait for the current refresh to finish before unlocking the keyring")
+                    : i18n("Wait for the current refresh to finish before unlocking KWallet"))
+                : (root.isSecretServiceKeyring()
+                    ? i18n("Run a foreground refresh that prompts to unlock the desktop keyring")
+                    : i18n("Run a foreground refresh that prompts for the KWallet password"))
             anchors.fill: parent
             enabled: !root.loading
             cursorShape: root.loading ? Qt.ArrowCursor : Qt.PointingHandCursor

@@ -890,12 +890,27 @@ def test_empty_state_disables_unlock_button_while_loading():
     assert "Layout.preferredHeight: 32" in body
     assert "opacity: root.loading ?" in body
     assert "textFormat: Text.PlainText" in body
-    assert 'text: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")' in body
+    assert 'i18n("Refreshing…")' in body
+    assert 'i18n("Unlock KWallet")' in body
+    assert 'i18n("Unlock Keyring")' in body
     assert "enabled: !root.loading" in body
     assert "activeFocusOnTab: !root.loading" in body
     assert "cursorShape: root.loading ? Qt.ArrowCursor : Qt.PointingHandCursor" in body
-    assert 'Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")' in body
+    assert "Accessible.name: root.loading" in body
     assert "if (root.loading)" in body
+
+
+def test_qml_reflects_secret_service_and_kwallet_backends():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    compact_qml = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+    assert "function isSecretServiceKeyring()" in full_qml
+    assert 'i18n("Keyring is locked — unlock it for full usage data")' in full_qml
+    assert 'i18n("KWallet is locked — unlock it for full usage data")' in full_qml
+    assert 'i18n("keyring locked")' in compact_qml
+    assert 'i18n("KWallet locked")' in compact_qml
+    assert 'i18n("Unlock Keyring")' in main_qml
+    assert 'i18n("%1: keyring locked", plabel)' in main_qml
 
 
 def test_degraded_banner_action_chip_disabled_while_loading():

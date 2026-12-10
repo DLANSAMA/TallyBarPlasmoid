@@ -447,7 +447,9 @@ def _roll_ended_period(result: dict[str, Any], period: dict[str, Any], now: dt.d
 
 # Statuses of a Grok Bot reading that still say something the Grok tab's own "no CLI" state can't
 # (a locked wallet to unlock, a sign-in to renew) when it is the only Grok source there is.
-_GROK_BOT_REMEDIES = frozenset(("wallet-locked", "wallet-state-unknown", "unauthorized", "api-error", "timeout"))
+_GROK_BOT_REMEDIES = frozenset((
+    "wallet-locked", "wallet-state-unknown", "missing-dependency", "unauthorized", "api-error", "timeout",
+))
 
 
 def _is_newer(candidate: Any, than: Any) -> bool:

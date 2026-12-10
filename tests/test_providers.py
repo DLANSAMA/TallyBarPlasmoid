@@ -2820,6 +2820,65 @@ def test_fold_grok_bot_shows_a_failure_with_a_remedy_only_when_it_is_the_sole_so
     # A CLI that reports "api-empty" (installed, no usage yet) is not "not-running": left alone.
     quiet = {"label": "Grok", "status": "api-empty", "message": "No Grok Build usage data yet", "limits": []}
     assert fold_grok_bot(quiet, locked) == quiet
+    # missing-dependency also surfaces on the Grok tab when Grok Bot is the sole source.
+    missing_dep = {"status": "missing-dependency", "message": "Install python-gobject or libsecret-tools", "limits": []}
+    out_dep = fold_grok_bot(cli_less, missing_dep)
+    assert out_dep["status"] == "missing-dependency"
+
+
+@pytest.mark.skipif(_GB_OPENSSL is None, reason="openssl CLI not available")
+def test_grok_bot_decrypts_v11_token_from_secret_service(tmp_path):
+    from crypto import LINUX_IV, SALT, OpenSslEvp
+    if not OpenSslEvp().available:
+        pytest.skip("libcrypto unavailable")
+    password = b"secret-service-chromium-pw"
+    key = hashlib.pbkdf2_hmac("sha1", password, SALT, 1, 16)
+
+    def wrap_v11(text: str) -> str:
+        ct = subprocess.run(
+            [_GB_OPENSSL, "enc", "-aes-128-cbc", "-K", key.hex(), "-iv", LINUX_IV.hex()],
+            input=text.encode(),
+            capture_output=True,
+            check=True,
+        ).stdout
+        return base64.b64encode(b"v11" + ct).decode()
+
+    store = _gb_store(tmp_path, token=wrap_v11(_GB_TOKEN))
+    http = _gb_usage_http()
+
+    class _SecretServiceWallet(_GbWallet):
+        backend = "secret-service"
+
+    res, wallets = _gb_run(
+        tmp_path,
+        http,
+        store=store,
+        wallet=_SecretServiceWallet(passwords={"chromium": [password]}),
+    )
+    assert res["status"] == "ok"
+    assert http.calls[0]["headers"]["Authorization"] == f"Bearer {_GB_TOKEN}"
+    assert wallets and wallets[0][0].closed
+    _gb_assert_no_secrets(res)
+
+
+def test_grok_bot_reports_missing_dependency_when_no_keyring_transport_available(tmp_path):
+    wrapped = base64.b64encode(b"v11" + b"\x02" * 32).decode()
+    store = _gb_store(tmp_path, token=wrapped)
+    http = _gb_Http = _GbHttp()
+
+    with patch.dict("sys.modules", {"gi": None}), \
+         patch("crypto.shutil.which", return_value=None):
+        res = grok_bot.run_grok_bot(
+            timeout=5.0,
+            background=True,
+            secrets_path=store,
+            http_text=_gb_Http,
+        )
+
+    assert res["status"] == "missing-dependency"
+    assert "python-gobject" in res["message"]
+    assert http.calls == []
+
 
 
 def test_codex_rpc_launch_flags_are_accepted_by_the_installed_codex():

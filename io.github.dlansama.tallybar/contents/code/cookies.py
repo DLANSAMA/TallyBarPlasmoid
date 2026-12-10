@@ -21,7 +21,9 @@ from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
 from typing import Any, Callable
 
-from crypto import GCM_TAG_LEN, LINUX_IV, SALT, KWalletClient, OpenSslEvp
+from crypto import GCM_TAG_LEN, LINUX_IV, SALT, KeyringClient, KWalletClient, OpenSslEvp
+
+_DEFAULT_KWALLET_CLIENT = KWalletClient
 
 
 @dataclasses.dataclass(frozen=True)
@@ -664,9 +666,10 @@ def has_undecrypted_cookies(browser: dict[str, Any] | None, domains: tuple[str, 
 
 def pygobject_blocks_cookies(browser: dict[str, Any] | None, domains: tuple[str, ...]) -> bool:
     """True when a Chromium store holds cookies for ``domains`` that stayed encrypted because
-    PyGObject is missing, so the user is signed in but the key can't be fetched from KWallet."""
+    no keyring transport (PyGObject or Secret Service CLI) is available."""
     browser = browser or {}
-    if (browser.get("kwallet") or {}).get("missingDependency") != "PyGObject":
+    keyring = browser.get("keyring") or browser.get("kwallet") or {}
+    if not keyring.get("missingDependency"):
         return False
     return has_undecrypted_cookies(browser, domains)
 
@@ -705,11 +708,12 @@ def cookiejar_for_domains(cookies: list[BrowserCookie], domains: tuple[str, ...]
 
 
 def _open_kwallet_and_collect_passwords(background: bool) -> tuple[dict[str, list[bytes]], dict[str, Any]]:
-    # diagnostics() is built before the `with` closes the wallet: its `available` field
-    # reads the live handle, so after close() it would report false on a successful run.
-    with KWalletClient(background=background) as kwallet:
-        passwords = kwallet.safe_storage_passwords()
-        return passwords, kwallet.diagnostics(passwords)
+    # diagnostics() is built before the `with` closes the keyring: its `available` field
+    # reads the live handle/session, so after close() it would report false on a successful run.
+    client_cls = KWalletClient if KWalletClient is not _DEFAULT_KWALLET_CLIENT else KeyringClient
+    with client_cls(background=background) as keyring:
+        passwords = keyring.safe_storage_passwords()
+        return passwords, keyring.diagnostics(passwords)
 
 
 async def collect_browser_sessions(timeout: float, background: bool = False) -> tuple[list[BrowserCookie], dict[str, Any]]:
@@ -727,10 +731,11 @@ async def collect_browser_sessions(timeout: float, background: bool = False) -> 
         "accounts.google.com",
         "generativelanguage.googleapis.com",
     )
-    # KWalletClient's calls are synchronous Gio D-Bus round-trips: run them on a daemon
-    # thread, or a wedged kwalletd parks the event loop and asyncio.wait_for can't fire.
-    # The wallet is closed inside the thread; `diagnostics()` only reads cached attributes.
-    passwords, kwallet_diagnostics = await to_daemon_thread(_open_kwallet_and_collect_passwords, background)
+    # KeyringClient's calls are synchronous Gio D-Bus round-trips or bounded CLI subprocesses:
+    # run them on a daemon thread, or a wedged keyring daemon parks the event loop and
+    # asyncio.wait_for can't fire. The keyring is closed inside the thread; `diagnostics()`
+    # only reads cached attributes.
+    passwords, keyring_diagnostics = await to_daemon_thread(_open_kwallet_and_collect_passwords, background)
     crypto_evp = OpenSslEvp()
     cookies: list[BrowserCookie] = []
     stats: list[dict[str, Any]] = []
@@ -755,7 +760,8 @@ async def collect_browser_sessions(timeout: float, background: bool = False) -> 
             stats.append(store_stats)
 
     return cookies, {
-        "kwallet": kwallet_diagnostics,
+        "kwallet": keyring_diagnostics,
+        "keyring": keyring_diagnostics,
         "stores": stats,
         "matchedCookies": len(cookies),
     }
