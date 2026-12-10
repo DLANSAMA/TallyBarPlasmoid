@@ -898,7 +898,7 @@ def test_batchexecute_signed_out_action_url_parity():
 
 
 @pytest.mark.parametrize(
-    "runner,cookie_domain,load_attr,post_attr,service_name,page_label,rpc_label,parse_prefix",
+    "runner,cookie_domain,load_attr,post_attr,service_name,page_http_msg,rpc_http_msg,parse_msg",
     [
         (
             providers.gemini.run_gemini_web,
@@ -906,9 +906,9 @@ def test_batchexecute_signed_out_action_url_parity():
             "_load_gemini_tokens",
             "post_gemini_batchexecute",
             "Gemini",
-            "Gemini usage page",
-            "Gemini quota RPC",
-            "Gemini usage parse failed",
+            "Gemini usage service is temporarily unavailable",
+            "Gemini usage service is temporarily unavailable",
+            "Couldn't read Gemini usage response",
         ),
         (
             providers.gemini.run_google_one_credits,
@@ -916,15 +916,15 @@ def test_batchexecute_signed_out_action_url_parity():
             "_load_google_one_tokens",
             "post_google_one_batchexecute",
             "Google One",
-            "Google One activity page",
-            "Google One credits RPC",
-            "Google One credits parse failed",
+            "Google One activity page returned HTTP 503",
+            "Google One credits RPC returned HTTP 502",
+            "Google One credits parse failed: malformed",
         ),
     ],
     ids=["gemini", "google-one"],
 )
 def test_batchexecute_timeout_and_http_error_mapping(
-    runner, cookie_domain, load_attr, post_attr, service_name, page_label, rpc_label, parse_prefix
+    runner, cookie_domain, load_attr, post_attr, service_name, page_http_msg, rpc_http_msg, parse_msg
 ):
     import socket
     import urllib.error
@@ -944,7 +944,7 @@ def test_batchexecute_timeout_and_http_error_mapping(
          patch("providers.gemini.http_text", return_value=(503, "")):
         res = runner(cookies, timeout=1.0)
     assert res["status"] == "api-error"
-    assert res["message"] == f"{page_label} returned HTTP 503"
+    assert res["message"] == page_http_msg
 
     # RPC POST wrapped socket.timeout -> timeout
     with patch(f"providers.gemini.{load_attr}", return_value=None), \
@@ -962,7 +962,7 @@ def test_batchexecute_timeout_and_http_error_mapping(
          patch(f"providers.gemini.{post_attr}", return_value=(502, "")):
         res = runner(cookies, timeout=1.0)
     assert res["status"] == "api-error"
-    assert res["message"] == f"{rpc_label} returned HTTP 502"
+    assert res["message"] == rpc_http_msg
 
     # Parse failure -> api-error with service-specific prefix
     with patch(f"providers.gemini.{load_attr}", return_value=None), \
@@ -972,7 +972,7 @@ def test_batchexecute_timeout_and_http_error_mapping(
          patch("providers.gemini.parse_batchexecute_payload", side_effect=ValueError("malformed")):
         res = runner(cookies, timeout=1.0)
     assert res["status"] == "api-error"
-    assert res["message"] == f"{parse_prefix}: malformed"
+    assert res["message"] == parse_msg
 
 
 def test_post_batchexecute_wrappers_build_expected_requests():
