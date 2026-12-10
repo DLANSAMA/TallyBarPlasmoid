@@ -15,13 +15,8 @@ import pytest
 
 import accounting
 from accounting import log_parsers as lp
-from accounting.buckets import (
-    bucket_add, buckets_model_costs, empty_hourly_token_buckets, empty_monthly_token_buckets,
-    empty_type_split, empty_weekly_token_buckets, hourly_token_usage, monthly_token_usage,
-    token_summary, type_split_add, weekly_token_usage,
-)
 from accounting.formatting import parse_timestamp
-from accounting.pricing import DEFAULT_MODEL_FOR_PROVIDER, usage_split
+from accounting.pricing import DEFAULT_MODEL_FOR_PROVIDER
 
 _NOW = dt.datetime(2026, 5, 28, 12, 0, 0, tzinfo=dt.timezone.utc)
 _PRICES = {"input": 3.0, "output": 15.0, "cache_write": 3.75, "cache_write_1h": 6.0,
@@ -34,17 +29,9 @@ def _reference_summary(root: Path, now: dt.datetime):
     """local_claude_token_summary as a fold over every record of every file, in walk
     order: the definition the cached states must reproduce."""
     current = now.astimezone()
-    today = current.date()
     thirty_days_ago = dt.datetime.combine(current.date() - dt.timedelta(days=29), dt.time.min).astimezone()
     month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     history_start = min(thirty_days_ago, month_start)
-    today_tokens = month_tokens = 0
-    today_cost = month_cost = 0.0
-    split_today, split_week, split_month = empty_type_split(), empty_type_split(), empty_type_split()
-    model_costs: dict = {}
-    daily = empty_weekly_token_buckets(current)
-    monthly_buckets = empty_monthly_token_buckets(current)
-    hourly = empty_hourly_token_buckets(current)
     best: dict = {}
     keyless: list = []
     final_requests: set = set()
@@ -85,36 +72,13 @@ def _reference_summary(root: Path, now: dt.datetime):
             estimated_output += estimate - entry["out"]
         entry["usage"] = {**entry["usage"], "output_tokens": estimate}
         entry["out"] = estimate
-    for entry in (*best.values(), *keyless):
-        model, timestamp = entry["model"], entry["timestamp"]
-        split = usage_split(entry["usage"], model)
-        tokens, cost = split.tokens, split.cost
-        day_key = timestamp.date().isoformat()
-        if timestamp >= thirty_days_ago:
-            month_tokens += tokens
-            month_cost += cost
-            type_split_add(split_month, split)
-            slot = model_costs.setdefault(str(model), {"cost": 0.0, "tokens": 0})
-            slot["cost"] += cost
-            slot["tokens"] += tokens
-        if day_key in daily:
-            bucket_add(daily[day_key], tokens, cost, model)
-            type_split_add(split_week, split)
-        if day_key in monthly_buckets and monthly_buckets[day_key].get("inMonth"):
-            bucket_add(monthly_buckets[day_key], tokens, cost, model)
-        if timestamp.date() == today:
-            today_tokens += tokens
-            today_cost += cost
-            type_split_add(split_today, split)
-            bucket_add(hourly[timestamp.hour], tokens, cost, model)
-    return token_summary(today_tokens, month_tokens, "local-claude-logs", today_cost, month_cost,
-                         now=current,
-                         type_split={"today": split_today, "7d": split_week, "30d": split_month},
-                         daily=weekly_token_usage(daily), monthly=monthly_token_usage(monthly_buckets),
-                         hourly=hourly_token_usage(hourly), model_costs=model_costs,
-                         model_costs_7d=buckets_model_costs(daily),
-                         model_costs_1d=daily.get(today.isoformat(), {}).get("models"),
-                         estimated_output_tokens=estimated_output)
+    acc = lp._SummaryAccumulator(now)
+    lp._accumulate_claude_records(
+        acc,
+        ((e["usage"], e["model"], int(e["timestamp"].timestamp()), e["out"])
+         for e in (*best.values(), *keyless)),
+    )
+    return acc.build("local-claude-logs", estimated_output_tokens=estimated_output)
 
 
 def _line(rng, ts, key=None, out=None, final=None, model=None, keyless=False):
