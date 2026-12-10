@@ -193,3 +193,37 @@ def test_deadline_bounds_lock_budget(monkeypatch, tmp_path):
     costmod.update_cost_archive({"codex": _summary({"inMonth": True, "cost": 1.0, "tokens": 10})},
                                 now=_now(2026, 6, 9), deadline=_time.time() + 0.05)
     assert 0.0 <= seen["budget"] <= 0.1  # bounded by the (near-expired) deadline, not the 2s default
+
+
+def test_completed_non_partial_past_months_are_sealed_on_rollover(monkeypatch, tmp_path):
+    arc = _point_at(monkeypatch, tmp_path)
+    # Month 1 (June): first month ever written -> partial=True.
+    costmod.update_cost_archive(
+        {"claude": _summary({"date": "2026-06-15", "inMonth": True, "cost": 2.0, "tokens": 200})},
+        now=_now(2026, 6, 20),
+    )
+    # Month 2 (July): full month -> not partial.
+    costmod.update_cost_archive(
+        {"claude": _summary({"date": "2026-07-10", "inMonth": True, "cost": 3.0, "tokens": 300})},
+        now=_now(2026, 7, 25),
+    )
+    months_july = json.loads(arc.read_text())["months"]
+    assert months_july["2026-06"].get("partial") is True
+    assert not months_july["2026-06"].get("sealed")
+    assert not months_july["2026-07"].get("partial")
+    assert not months_july["2026-07"].get("sealed")
+
+    # Month 3 (August): rollover seals July, leaves partial June and current August unsealed.
+    aug_summary = {"claude": _summary({"date": "2026-08-01", "inMonth": True, "cost": 1.0, "tokens": 100})}
+    costmod.update_cost_archive(aug_summary, now=_now(2026, 8, 2))
+    months_aug = json.loads(arc.read_text())["months"]
+    assert not months_aug["2026-06"].get("sealed")
+    assert months_aug["2026-07"].get("sealed") is True
+    assert not months_aug["2026-08"].get("sealed")
+
+    # Subsequent unchanged August run hits the change gate (no rewrite).
+    saves = []
+    monkeypatch.setattr(costmod, "_save_cost_archive", lambda a: saves.append(a))
+    costmod.update_cost_archive(aug_summary, now=_now(2026, 8, 2))
+    assert saves == []
+

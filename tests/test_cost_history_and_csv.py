@@ -385,3 +385,282 @@ def test_qml_history_datasource_controls_and_mode_persistence():
     assert 'i18n("Next period")' in cost_qml
     assert 'i18n("Copy CSV")' in cost_qml
     assert "tokenCard.copyBucketText(root.costCsvForCurrentPeriod())" in cost_qml
+
+
+# ---------------------------------------------------------------------------
+# Bounded Claude shard pruning, sealed archive fast path, and live summary reuse
+# ---------------------------------------------------------------------------
+
+
+def _build_claude_compacted_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                  sessions: list[tuple[str, list[tuple[dt.datetime, str, int, int]]]]) -> Path:
+    """Write synthetic Claude JSONL transcripts and compact them into monthly shards + 5-element idx."""
+    root = tmp_path / "projects"
+    cache = tmp_path / "cache"
+    for rel_name, records in sessions:
+        path = root / rel_name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = []
+        for idx, (ts, req_key, inp, out) in enumerate(records):
+            lines.append(json.dumps({
+                "type": "assistant",
+                "timestamp": ts.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+                "uuid": f"{req_key}-{idx}",
+                "requestId": req_key,
+                "message": {
+                    "id": req_key,
+                    "model": "claude-sonnet-4-5-20250929",
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": inp, "output_tokens": out},
+                },
+            }))
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache)
+    monkeypatch.setattr(lpmod, "_CLAUDE_HOT_LIMIT", 1)
+    lpmod._cached_claude_states(root, cache / "claude_logs.json")
+    assert (cache / "claude_logs.idx.json").exists()
+    return cache
+
+
+def test_claude_shard_pruning_opens_only_overlapping_shards_and_keeps_resumed_session(monkeypatch, tmp_path):
+    # 6 monthly sessions (2025-10 .. 2026-03) plus a resumed session starting in 2025-11 and ending in 2026-02.
+    sessions: list[tuple[str, list[tuple[dt.datetime, str, int, int]]]] = []
+    for month_idx, (yr, mo) in enumerate([(2025, 10), (2025, 11), (2025, 12), (2026, 1), (2026, 2), (2026, 3)]):
+        ts = dt.datetime(yr, mo, 15, 12, 0, tzinfo=dt.timezone.utc)
+        sessions.append((f"proj/m{month_idx}.jsonl", [(ts, f"req-m{month_idx}", 1000, 500)]))
+    sessions.append((
+        "proj/resumed.jsonl",
+        [
+            (dt.datetime(2025, 11, 20, 12, 0, tzinfo=dt.timezone.utc), "req-resumed-nov", 2000, 1000),
+            (dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.timezone.utc), "req-resumed-feb", 4000, 1000),
+        ],
+    ))
+    _build_claude_compacted_store(tmp_path, monkeypatch, sessions)
+
+    opened: list[str] = []
+    real_read = lpmod._ClaudeLogStore._read
+    monkeypatch.setattr(
+        lpmod._ClaudeLogStore,
+        "_read",
+        staticmethod(lambda path: (opened.append(Path(path).name), real_read(path))[1]),
+    )
+
+    # Query 2025-10 (no straddling session): only m2025-10 shard is opened.
+    rows_oct = chmod._iter_claude_cached_records(dt.date(2025, 10, 1), dt.date(2025, 10, 31))
+    assert sum(r[2] for r in rows_oct) == 1500
+    shard_reads_oct = {n for n in opened if n.startswith("claude_logs.m")}
+    assert shard_reads_oct == {"claude_logs.m2025-10.json"}
+
+    # Query single day 2025-10-15: still only 1 shard opened.
+    opened.clear()
+    rows_day = chmod._iter_claude_cached_records(dt.date(2025, 10, 15), dt.date(2025, 10, 15))
+    assert sum(r[2] for r in rows_day) == 1500
+    assert {n for n in opened if n.startswith("claude_logs.m")} == {"claude_logs.m2025-10.json"}
+
+    # Query 2025-11: opens m2025-11 AND m2026-02 (resumed session has lo in Nov, hi in Feb), skipping all others.
+    opened.clear()
+    rows_nov = chmod._iter_claude_cached_records(dt.date(2025, 11, 1), dt.date(2025, 11, 30))
+    assert sum(r[2] for r in rows_nov) == 1500 + 3000
+    shard_reads_nov = {n for n in opened if n.startswith("claude_logs.m")}
+    assert shard_reads_nov == {"claude_logs.m2025-11.json", "claude_logs.m2026-02.json"}
+
+
+def test_query_cost_history_sealed_archive_skips_live_scan_and_unsealed_falls_back(monkeypatch, tmp_path):
+    arc_path = tmp_path / "cost_archive.json"
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", arc_path)
+    now = dt.datetime(2026, 6, 15, 12, 0, tzinfo=dt.timezone.utc)
+
+    # Create a Claude store with live data in 2026-01 (1500 tokens) and 2026-02 (1500 tokens).
+    _build_claude_compacted_store(
+        tmp_path,
+        monkeypatch,
+        [
+            ("proj/jan.jsonl", [(dt.datetime(2026, 1, 10, 12, 0, tzinfo=dt.timezone.utc), "r-jan", 1000, 500)]),
+            ("proj/feb.jsonl", [(dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.timezone.utc), "r-feb", 1000, 500)]),
+        ],
+    )
+
+    arc_path.write_text(json.dumps({
+        "version": 2,
+        "months": {
+            # Sealed completed past month -> must skip _iter_provider_cached_records entirely.
+            "2026-01": {
+                "sealed": True,
+                "claude": {
+                    "cost": 1.25,
+                    "tokens": 9000,
+                    "days": {
+                        "2026-01-10": {
+                            "cost": 1.25,
+                            "tokens": 9000,
+                            "models": [{"model": "claude-sonnet-4-5-20250929", "cost": 1.25, "tokens": 9000}],
+                        }
+                    },
+                    "models": [{"model": "claude-sonnet-4-5-20250929", "cost": 1.25, "tokens": 9000}],
+                },
+            },
+            # Unsealed past month where live (1500) > archive (500) -> live must win.
+            "2026-02": {
+                "partial": True,
+                "claude": {
+                    "cost": 0.10,
+                    "tokens": 500,
+                    "days": {"2026-02-10": {"cost": 0.10, "tokens": 500}},
+                },
+            },
+            # Unsealed past month with ZERO live overlap in Claude index -> fast path skips live scan.
+            "2025-11": {
+                "claude": {
+                    "cost": 2.0,
+                    "tokens": 7000,
+                    "days": {"2025-11-05": {"cost": 2.0, "tokens": 7000}},
+                },
+            },
+        },
+    }))
+
+    calls: list[tuple[str, dt.date | None, dt.date | None]] = []
+    real_iter = chmod._iter_provider_cached_records
+    monkeypatch.setattr(
+        chmod,
+        "_iter_provider_cached_records",
+        lambda prov, s, e: (calls.append((prov, s, e)), real_iter(prov, s, e))[1],
+    )
+
+    # 1) Sealed completed past month: 0 live scan calls.
+    res_sealed = chmod.query_cost_history("claude", "month", dt.date(2026, 1, 15), now=now)
+    assert calls == []
+    assert res_sealed["fromArchive"] is True
+    assert res_sealed["partial"] is False
+    assert res_sealed["totalTokens"] == 9000
+    assert res_sealed["totalCost"] == 1.25
+    assert res_sealed["models"][0]["model"] == "claude-sonnet-4-5-20250929"
+
+    # 2) Unsealed past month with zero live overlap: 0 live scan calls.
+    res_zero_overlap = chmod.query_cost_history("claude", "month", dt.date(2025, 11, 15), now=now)
+    assert calls == []
+    assert res_zero_overlap["fromArchive"] is True
+    assert res_zero_overlap["totalTokens"] == 7000
+
+    # 3) Partial past month with overlapping live data: runs live scan, live (1500) beats archive (500).
+    res_partial = chmod.query_cost_history("claude", "month", dt.date(2026, 2, 15), now=now)
+    assert len(calls) == 1
+    assert res_partial["fromArchive"] is False
+    assert res_partial["partial"] is True
+    assert res_partial["totalTokens"] == 1500
+
+    # 4) Day mode still performs hourly live scan (even when the month is sealed).
+    calls.clear()
+    res_day = chmod.query_cost_history("claude", "day", dt.date(2026, 1, 10), now=now)
+    assert len(calls) == 1
+    assert res_day["fromArchive"] is False
+    assert res_day["totalTokens"] == 1500
+
+
+def test_cli_cost_json_reuses_authoritative_live_summaries_and_sealed_archives(monkeypatch, tmp_path, capsys):
+    arc_path = tmp_path / "cost_archive.json"
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", arc_path)
+    monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", tmp_path / "cache")
+
+    # Sealed April 2026 + unsealed March 2026 in archive.
+    arc_path.write_text(json.dumps({
+        "version": 2,
+        "months": {
+            "2026-04": {
+                "sealed": True,
+                "claude": {
+                    "cost": 4.0,
+                    "tokens": 40000,
+                    "days": {"2026-04-12": {"cost": 4.0, "tokens": 40000}},
+                },
+            },
+        },
+    }))
+
+    # Fresh non-degraded build_snapshot covering all of May 2026 (2026-05-01..2026-05-31).
+    may_buckets = [
+        {"date": f"2026-05-{d:02d}", "inMonth": True, "tokens": 5000 if d == 5 else 0, "cost": 0.5 if d == 5 else 0.0}
+        for d in range(1, 32)
+    ]
+    fresh_snapshot = {
+        "timestamp": "2026-05-20T12:00:00Z",
+        "providers": {
+            "claude": {
+                "costSummary": {
+                    "cost30d": 0.5,
+                    "burnRatePerDay": 0.02,
+                    "monthlyTokenUsage": may_buckets,
+                }
+            }
+        },
+        "diagnostics": {},
+    }
+
+    async def fake_build_snapshot(_args):
+        return fresh_snapshot
+
+    monkeypatch.setattr(backend, "build_snapshot", fake_build_snapshot)
+
+    scan_calls: list[tuple[str, dt.date | None, dt.date | None]] = []
+
+    def fake_iter(prov, s, e):
+        scan_calls.append((prov, s, e))
+        if prov == "claude" and s is not None and e is not None and s <= dt.date(2026, 3, 20) <= e:
+            return [("2026-03-20", 10, 2000, 0.25, "claude-sonnet-4-5-20250929")]
+        return []
+
+    monkeypatch.setattr(chmod, "_iter_provider_cached_records", fake_iter)
+
+    # Query fully covered by sealed April + authoritative May -> 0 parse-cache scans!
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["backend.py", "--cost", "--provider", "claude", "--from", "2026-04-01", "--to", "2026-05-20"],
+    )
+    assert backend.main() == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert scan_calls == []
+    assert payload["history"] == [
+        {"date": "2026-04-12", "provider": "claude", "tokens": 40000, "cost_usd": 4.0},
+        {"date": "2026-05-05", "provider": "claude", "tokens": 5000, "cost_usd": 0.5},
+    ]
+
+    # Query starting in uncovered March -> scans ONLY the uncovered March gap (2026-03-15..2026-03-31) once!
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["backend.py", "--cost", "--provider", "claude", "--from", "2026-03-15", "--to", "2026-05-20"],
+    )
+    assert backend.main() == 0
+    payload2 = json.loads(capsys.readouterr().out)
+    assert scan_calls == [("claude", dt.date(2026, 3, 15), dt.date(2026, 3, 31))]
+    assert [r["date"] for r in payload2["history"]] == ["2026-03-20", "2026-04-12", "2026-05-05"]
+
+    # Degraded snapshot must NOT treat live_summaries as authoritative (re-scans May).
+    scan_calls.clear()
+    degraded = {**fresh_snapshot, "diagnostics": {"cost_summary_timeout": True}}
+    out_deg = backend.cost_export(
+        degraded,
+        provider="claude",
+        date_from=dt.date(2026, 5, 1),
+        date_to=dt.date(2026, 5, 20),
+        live_summaries_authoritative=True,
+    )
+    assert out_deg.get("degraded") is True
+    assert scan_calls == [("claude", dt.date(2026, 5, 1), dt.date(2026, 5, 20))]
+
+    # CSV mode reads potentially stale last_snapshot.json and must keep live_summaries_authoritative=False.
+    scan_calls.clear()
+    snap_path = tmp_path / "last_snapshot.json"
+    snap_path.write_text(json.dumps(fresh_snapshot))
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", snap_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["backend.py", "--cost", "--format", "csv", "--provider", "claude", "--from", "2026-05-01", "--to", "2026-05-20"],
+    )
+    assert backend.main() == 0
+    capsys.readouterr()
+    assert scan_calls == [("claude", dt.date(2026, 5, 1), dt.date(2026, 5, 20))]
+
