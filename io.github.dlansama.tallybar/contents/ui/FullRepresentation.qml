@@ -59,6 +59,10 @@ Item {
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
     property string costGraphMode: "week"
+    property string costHistoryDate: ""
+    property bool costHistoryLoading: false
+    property string costHistoryError: ""
+    property var costHistoryData: null
     readonly property real settingsWidth: 300
     // QML font.family takes a single family name (not a CSS fallback stack), so
     // resolve to the first installed family from an Apple-first preference list via Fmt.pickFont.
@@ -69,6 +73,8 @@ Item {
     readonly property real contentWidth: 380
     readonly property real availableScreenHeight: screenGeometry && Number(screenGeometry.height) > 0 ? Number(screenGeometry.height) : Number(Screen.height || 760)
     readonly property real drawerWidth: 312
+    // WCAG 2.2 SC 2.5.8 minimum interactive pointer target size (24x24 px). → tests/test_qml_render.py::test_popout_close_buttons_and_toggles_meet_minimum_target_size
+    readonly property int minPointerTargetSize: 24
     // The cost popout sizes to its footer content (chartArea is fixed at 150) so a sparse
     // provider (no burn rate, no per-model data — e.g. Gemini web) doesn't leave dead glass.
     // Per-section pixel heights of the cost-popout footer, shared by the footer rows
@@ -83,6 +89,8 @@ Item {
     readonly property int costTypeRowHeight: 16
     // Header + tabs + chart + the three Today/7d/30d rows.
     readonly property int costDrawerBaseHeight: 360
+    // Period navigation + Copy CSV control row below the Day/Week/Month tabs, mirrored in drawerHeightFor().
+    readonly property int costPeriodControlHeight: 26
     // Weekday header row above the Month calendar grid, mirrored in drawerHeightFor().
     readonly property int costMonthHeaderHeight: 18
     // Day-mode hour-stepper bar below chartArea (mirrored in drawerHeightFor()).
@@ -106,7 +114,7 @@ Item {
 
     function drawerHeightFor() {
         const cost = root.costSummary() || ({});
-        let h = root.costDrawerBaseHeight + root.costEstimateNoteHeight + 10;
+        let h = root.costDrawerBaseHeight + root.costPeriodControlHeight + 10 + root.costEstimateNoteHeight + 10;
         if (root.costGraphMode === "month")
             h += root.costMonthHeaderHeight;
         if (root.costGraphMode === "day")
@@ -137,6 +145,8 @@ Item {
     // Request a FOREGROUND refresh (backend run without --background) so a locked
     // KWallet pops its native unlock dialog. main.qml builds the flag conditionally.
     signal unlockWalletRequested()
+    signal costHistoryRequested(string provider, string mode, string dateIso)
+    signal costHistoryCleared()
 
     readonly property var refreshIntervalOptions: [1, 2, 5, 15, 30]
     // Optimistic selection so the segmented control updates the instant it is
@@ -1130,7 +1140,64 @@ Item {
         return root.hasCostSummary();
     }
 
+    function isViewingHistory() {
+        return root.costHistoryDate.length > 0;
+    }
+
+    function activeHistoryMatch() {
+        if (!root.isViewingHistory())
+            return null;
+        const d = root.costHistoryData;
+        if (!d || !d.ok)
+            return null;
+        if (String(d.provider || "") !== root.selectedProvider)
+            return null;
+        if (String(d.mode || "") !== root.costGraphMode)
+            return null;
+        if (String(d.date || "") !== root.costHistoryDate)
+            return null;
+        return d;
+    }
+
+    function isHistoryPartial() {
+        const match = root.activeHistoryMatch();
+        return Boolean(match && match.partial === true);
+    }
+
+    function stepCostPeriod(delta) {
+        const today = root.todayIsoDate();
+        const base = root.costHistoryDate.length > 0 ? root.costHistoryDate : today;
+        const nextDate = UIHelpers.stepPeriodDate(base, root.costGraphMode, delta);
+        if (nextDate.length === 0)
+            return;
+        if (UIHelpers.isPeriodCurrent(nextDate, today, root.costGraphMode)) {
+            root.resetCostPeriod();
+            return;
+        }
+        root.costHistoryDate = nextDate;
+        root.costHistoryRequested(root.selectedProvider, root.costGraphMode, nextDate);
+    }
+
+    function resetCostPeriod() {
+        if (root.costHistoryDate.length > 0)
+            root.costHistoryDate = "";
+        root.costHistoryCleared();
+    }
+
+    function costCsvForCurrentPeriod() {
+        const mode = root.costGraphMode;
+        const buckets = mode === "day"
+            ? root.costHourHistory()
+            : (mode === "month" ? root.costMonthHistory() : root.costWeekHistory());
+        const dateIso = root.isViewingHistory() ? root.costHistoryDate : root.todayIsoDate();
+        return UIHelpers.formatPeriodCsv(root.selectedProvider, mode, buckets, dateIso);
+    }
+
     function costWeekHistory() {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            return (match && match.buckets) ? match.buckets : [];
+        }
         const cost = root.costSummary() || ({
         });
         const history = cost.weeklyTokenUsage || cost.daily || [];
@@ -1138,12 +1205,20 @@ Item {
     }
 
     function costMonthHistory() {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            return (match && match.buckets) ? match.buckets : [];
+        }
         const cost = root.costSummary() || ({
         });
         return cost.monthlyTokenUsage || [];
     }
 
     function costHourHistory() {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            return (match && match.buckets) ? match.buckets : [];
+        }
         const cost = root.costSummary() || ({
         });
         return cost.hourlyTokenUsage || [];
@@ -1221,7 +1296,38 @@ Item {
         return "";
     }
 
+    function monthGraphNameWithYear(iso) {
+        const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (!m)
+            return "";
+        const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+        return date.toLocaleDateString(Qt.locale(), "MMMM yyyy");
+    }
+
     function costGraphSubtitle() {
+        if (root.isViewingHistory()) {
+            if (root.costHistoryLoading)
+                return i18n("Loading…");
+            if (root.costHistoryError.length > 0)
+                return root.costHistoryError;
+            const match = root.activeHistoryMatch();
+            const totalTokens = match ? Number(match.totalTokens || 0) : root.costGraphTotal();
+            const total = Fmt.compactCount(totalTokens);
+            if (root.costGraphMode === "day") {
+                const label = root.longMonthDate(root.costHistoryDate) || root.costHistoryDate;
+                return i18n("%1 · %2 tokens", label, total);
+            }
+            if (root.costGraphMode === "month") {
+                const label = root.monthGraphNameWithYear(root.costHistoryDate) || root.monthGraphName();
+                if (root.isHistoryPartial())
+                    return i18n("%1 · %2 tokens · partial", label, total);
+                return i18n("%1 · %2 tokens", label, total);
+            }
+            const startLabel = root.shortMonthDate(match ? match.periodStart : UIHelpers.stepPeriodDate(root.costHistoryDate, "day", -6));
+            const endLabel = root.shortMonthDate(match ? match.periodEnd : root.costHistoryDate);
+            return i18n("%1 – %2 · %3 tokens", startLabel, endLabel, total);
+        }
+
         const total = Fmt.compactCount(root.costGraphTotal());
         if (root.costGraphMode === "day")
             return i18n("%1 today", total);
@@ -1249,15 +1355,17 @@ Item {
         return UIHelpers.isoDayNumber(cell.date);
     }
 
-    function monthCellTextColor(cell) {
+    function monthCellTextColor(cell, fillOpacity) {
         const state = root.monthCellTemporalState(cell);
         if (state === "out")
             return "transparent";
+        const tokens = Number(cell.tokens || 0);
+        if (tokens > 0) {
+            const effectiveOpacity = fillOpacity !== undefined ? fillOpacity : root.monthCellOpacity(cell);
+            return Fmt.contrastTextColor(root.accentColor(), effectiveOpacity);
+        }
         if (state === "today")
             return root.primaryTextColor(0.96);
-        const tokens = Number(cell.tokens || 0);
-        if (tokens > 0)
-            return root.primaryTextColor(0.95);
         if (state === "future")
             return root.mutedTextColor(0.55);
         return root.mutedTextColor(0.72);
@@ -1406,11 +1514,10 @@ Item {
             return ;
         }
         root.settingsDrawerOpen = false;  // the two flyouts are mutually exclusive
-        // Always (re)open on the Week tab — Day/Month are opt-in each time.
+        // Preserve the user's last selected costGraphMode across popout reopens.
         if (!root.costDrawerOpen) {
             const win = root.Window.window;
             root.costOpener = win ? win.activeFocusItem : null;
-            root.costGraphMode = "week";
         }
         root.costDrawerOpen = !root.costDrawerOpen;
     }
@@ -1663,7 +1770,7 @@ Item {
     // per-provider breakdown.
     readonly property int allAiRowBaseHeight: 27
     readonly property int allAiBudgetTrackHeight: 10
-    readonly property int allAiBreakdownRowHeight: 22
+    readonly property int allAiBreakdownRowHeight: root.minPointerTargetSize
     readonly property int allAiBreakdownPadding: 6
 
     function allAiHeaderHeight() {
@@ -1852,7 +1959,18 @@ Item {
         return i18n("Waiting for update");
     }
 
-    onSelectedProviderChanged: root.costDrawerOpen = false
+    onSelectedProviderChanged: {
+        root.costDrawerOpen = false;
+        root.resetCostPeriod();
+    }
+    onCostGraphModeChanged: {
+        if (root.isViewingHistory()) {
+            if (UIHelpers.isPeriodCurrent(root.costHistoryDate, root.todayIsoDate(), root.costGraphMode))
+                root.resetCostPeriod();
+            else
+                root.costHistoryRequested(root.selectedProvider, root.costGraphMode, root.costHistoryDate);
+        }
+    }
     onVisibleChanged: {
         if (!root.visible) {
             root.costDrawerOpen = false;
@@ -2019,6 +2137,11 @@ Item {
     // modelBreakdown1d / modelBreakdown7d / modelBreakdown, already top-6 by $), capped to
     // a handful for the popout.
     function costModelBreakdown(limit) {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            const rows = (match && match.models) ? match.models : [];
+            return rows.slice(0, limit || 4);
+        }
         const cost = root.costSummary() || ({});
         const period = root.costModelBreakdownPeriod();
         const rows = period === "day" ? cost.modelBreakdown1d
@@ -2077,7 +2200,8 @@ Item {
     // Inline service incident strip, when shown: its own strip plus one ColumnLayout gap.
     readonly property int incidentBannerHeight: 28 + 8
     // The degraded banner, when shown: its own strip plus one ColumnLayout gap above the body.
-    readonly property int degradedBannerHeight: 28 + 8
+    readonly property int degradedBannerStripHeight: 32
+    readonly property int degradedBannerHeight: root.degradedBannerStripHeight + 8
     readonly property real popupChromeHeight: root.popupChromeFixedHeight + root.actionFooterHeight() + (root.incidentBannerText().length > 0 ? root.incidentBannerHeight : 0) + (root.degradedText().length > 0 ? root.degradedBannerHeight : 0)
     readonly property real popupScreenCap: Math.max(440, root.availableScreenHeight - 96)
     readonly property real popupFitHeight: Math.max(360, Math.min(root.popupScreenCap, root.popupChromeHeight + root.metricsBodyHeight() + 6))
@@ -2239,11 +2363,11 @@ Item {
         // Degraded-state banner: first UI consumer of telemetry.diagnostics (cost-scan
         // timeout / KWallet locked / cost error). Lives in the fixed chrome above the
         // scrollable body — never inside it — so it doesn't touch metricsBodyHeight().
-        // Its height (28) + one ColumnLayout gap (8) is mirrored in popupChromeHeight.
+        // Its strip height (degradedBannerStripHeight) + one ColumnLayout gap (8) is mirrored in popupChromeHeight.
         Rectangle {
             id: degradedBanner
             Layout.fillWidth: true
-            Layout.preferredHeight: visible ? 28 : 0
+            Layout.preferredHeight: visible ? root.degradedBannerStripHeight : 0
             visible: root.degradedText().length > 0
             radius: 7
             color: Qt.rgba(0.92, 0.6, 0.2, 0.16)
@@ -2285,11 +2409,11 @@ Item {
                     readonly property string actionLabel: actionKind === "unlock" ? i18n("Unlock") : i18n("Retry")
 
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.preferredHeight: 20
-                    Layout.preferredWidth: degradedActionText.implicitWidth + 16
+                    Layout.preferredHeight: root.minPointerTargetSize
+                    Layout.preferredWidth: Math.max(root.minPointerTargetSize, degradedActionText.implicitWidth + 16)
                     visible: actionKind.length > 0
                     opacity: root.loading ? 0.5 : 1.0
-                    radius: 10
+                    radius: 12
                     color: (!root.loading && degradedActionMouse.containsMouse) ? Qt.rgba(0.98, 0.78, 0.36, 0.30) : Qt.rgba(0.98, 0.78, 0.36, 0.20)
                     border.width: 1
                     border.color: Qt.rgba(0.99, 0.84, 0.48, 0.32)

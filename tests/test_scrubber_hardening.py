@@ -1,5 +1,6 @@
 """Hardening coverage for scrub_credentials: Google session cookies (incl. __Secure- variants)
 and JWTs, without regressing the existing bearer/API-key/OAuth/batchexecute patterns."""
+import json
 import os
 import sys
 
@@ -136,3 +137,92 @@ def test_scrub_no_secret_string_unchanged():
 def test_scrub_non_string_passthrough():
     assert scrub_credentials(None) is None
     assert scrub_credentials(42) == 42
+
+
+# --- multi-dot Google OAuth tokens (ya29.) ---
+
+def test_scrub_redacts_multidot_ya29_and_preserves_trailing_punctuation():
+    out = scrub_credentials("OAuth error for token ya29.c.INERT_TEST_GOOGLE_PAYLOAD_001.")
+    assert out == "OAuth error for token ya29.[REDACTED]."
+
+    multi = scrub_credentials('{"token": "ya29.a0.seg1_val-2.seg3"}')
+    assert multi == '{"token": "ya29.[REDACTED]"}'
+    assert json.loads(multi) == {"token": "ya29.[REDACTED]"}
+
+
+# --- JSON and colon-delimited OAuth token fields ---
+
+def test_scrub_redacts_json_oauth_tokens_and_preserves_structure():
+    payload = json.dumps({
+        "body": {
+            "access_token": "INERT_TEST_JSON_ACCESS_002",
+            "refresh_token": "INERT_TEST_JSON_REFRESH_003",
+            "token_type": "Bearer",
+        }
+    })
+    out = scrub_credentials(payload)
+    assert "INERT_TEST_JSON_ACCESS_002" not in out
+    assert "INERT_TEST_JSON_REFRESH_003" not in out
+    parsed = json.loads(out)
+    assert parsed == {
+        "body": {
+            "access_token": "[REDACTED]",
+            "refresh_token": "[REDACTED]",
+            "token_type": "Bearer",
+        }
+    }
+
+
+def test_scrub_redacts_single_quoted_and_unquoted_colon_oauth_tokens():
+    out = scrub_credentials("{'access_token': 'secret_a', 'refresh_token': 'secret_b'}")
+    assert out == "{'access_token': '[REDACTED]', 'refresh_token': '[REDACTED]'}"
+
+    unquoted = scrub_credentials("access_token: secret_a, refresh_token: secret_b, ok: true")
+    assert unquoted == "access_token: [REDACTED], refresh_token: [REDACTED], ok: true"
+
+    empty_val = '{"access_token": "", "ok": true}'
+    assert scrub_credentials(empty_val) == empty_val
+
+
+# --- GitHub tokens ---
+
+def test_scrub_redacts_github_token_prefixes():
+    tokens = {
+        "ghu": "ghu_INERT_TEST_COPILOT_TOKEN_004",
+        "gho": "gho_INERT_TEST_COPILOT_TOKEN_005",
+        "ghp": "ghp_INERT_TEST_COPILOT_TOKEN_006",
+        "ghs": "ghs_INERT_TEST_SERVER_TOKEN_007",
+        "ghr": "ghr_INERT_TEST_REFRESH_TOKEN_008",
+        "pat": "github_pat_INERT_TEST_PAT_009",
+    }
+    raw_json = json.dumps({"body": tokens})
+    scrubbed = scrub_credentials(raw_json)
+    for tok in tokens.values():
+        assert tok not in scrubbed
+    parsed = json.loads(scrubbed)
+    assert parsed == {
+        "body": {
+            "ghu": "ghu_[REDACTED]",
+            "gho": "gho_[REDACTED]",
+            "ghp": "ghp_[REDACTED]",
+            "ghs": "ghs_[REDACTED]",
+            "ghr": "ghr_[REDACTED]",
+            "pat": "github_pat_[REDACTED]",
+        }
+    }
+
+    err = scrub_credentials("GitHub API rejected token gho_INERT_TEST_COPILOT_TOKEN_005.")
+    assert err == "GitHub API rejected token gho_[REDACTED]."
+
+
+# --- benign strings with periods, colons, or bare token field names ---
+
+def test_scrub_leaves_benign_dots_colons_and_bare_token_names_unchanged():
+    benign_cases = (
+        "HTTP 403: https://api.github.com/user. Retry later.",
+        "missing access_token and refresh_token in response.",
+        '{"error": "access_token expired", "version": "1.2.3: stable"}',
+        "prefix_ghp_not_a_token",
+    )
+    for text in benign_cases:
+        assert scrub_credentials(text) == text
