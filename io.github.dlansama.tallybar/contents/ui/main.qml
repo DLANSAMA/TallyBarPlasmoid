@@ -1142,6 +1142,8 @@ PlasmoidItem {
                 try {
                     const parsed = result.parsed;
                     if (parsed && parsed.config) {
+                        const prevSources = JSON.stringify((root.telemetry && root.telemetry.config && root.telemetry.config.providerSources) || ({}));
+                        const nextSources = JSON.stringify(parsed.config.providerSources || ({}));
                         root.telemetry = root.telemetryWithConfig(parsed.config);
                         root.configWriteSeq++;
                         // Re-sync after a config write too (the fetch paths already do):
@@ -1149,7 +1151,9 @@ PlasmoidItem {
                         // selectedProvider to a visible tab so the body/tab/popout/icon
                         // follow immediately instead of orphaning until the next refresh.
                         root.syncActiveProviders();
-                        if (hadCookieSources) {
+                        if (prevSources !== nextSources) {
+                            Qt.callLater(root.refresh);
+                        } else if (hadCookieSources) {
                             const changed = UIHelpers.changedCookieSourceProviders(prevConfig, parsed.config);
                             root.scheduleCookieSourceRefresh(changed);
                         }
