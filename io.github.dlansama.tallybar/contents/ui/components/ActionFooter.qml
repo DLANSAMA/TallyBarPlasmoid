@@ -145,7 +145,7 @@ ColumnLayout {
                         parent: quickAction
                         delay: 450
                         text: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label
-                        triggerHovered: quickActionHover.hovered || quickActionMouse.containsMouse
+                        triggerHovered: quickActionMouse.containsMouse || quickActionHover.hovered
                         triggerFocused: quickActionMouse.activeFocus
                     }
 
