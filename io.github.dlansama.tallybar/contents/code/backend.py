@@ -252,15 +252,32 @@ def load_config() -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _enabled_providers(config: dict[str, Any]) -> list[str]:
+def _has_cost_summary(provider: Any) -> bool:
+    if not isinstance(provider, dict):
+        return False
+    cost = provider.get("costSummary")
+    return isinstance(cost, dict) and bool(cost)
+
+
+def _is_active_provider(provider: Any) -> bool:
+    return _has_live_reading(provider) or _has_cost_summary(provider)
+
+
+def _enabled_providers(config: dict[str, Any], providers: dict[str, Any] | None = None) -> list[str]:
     """The enabled provider tabs, in canonical order.
 
     A saved ``providers`` list is the enabled set as of the catalog it was saved under
     (``providerCatalog``; absent = the five pre-catalog keys). A provider that catalog did
     not know is NEW, not switched off, so it is enabled; one the catalog knew and the list
-    omits stays off. No saved list (or nothing left) means every provider."""
+    omits stays off. Without a saved list, auto-detect active providers (live reading or
+    local costSummary) when ``providers`` is supplied, falling back to every provider
+    when none are active."""
     saved = config.get("providers")
     if not isinstance(saved, list):
+        if isinstance(providers, dict):
+            active = [p for p in PROVIDER_ORDER if _is_active_provider(providers.get(p))]
+            if active:
+                return active
         return list(PROVIDER_ORDER)
     catalog = config.get("providerCatalog")
     if not isinstance(catalog, list):
@@ -281,8 +298,8 @@ def _effective_default_provider(config: dict[str, Any], enabled: list[str]) -> s
     return saved if saved in enabled else enabled[0]
 
 
-def public_config(config: dict[str, Any]) -> dict[str, Any]:
-    enabled = _enabled_providers(config)
+def public_config(config: dict[str, Any], providers: dict[str, Any] | None = None) -> dict[str, Any]:
+    enabled = _enabled_providers(config, providers)
     return {
         "path": str(CONFIG_PATH),
         "providers": enabled,
@@ -1618,7 +1635,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         "timestamp": now_iso(),
         "providers": providers,
         "diagnostics": diagnostics,
-        "config": public_config(config),
+        "config": public_config(config, providers),
     }
 
 
@@ -1677,7 +1694,8 @@ def _refresh_config(snap: dict[str, Any]) -> None:
     """Re-stamp the live settings over a replayed snapshot, so the UI never re-adopts the
     ones the cache was saved under."""
     try:
-        snap["config"] = public_config(load_config())
+        providers = snap.get("providers")
+        snap["config"] = public_config(load_config(), providers if isinstance(providers, dict) else None)
     except Exception:
         snap.pop("config", None)
 
@@ -1765,7 +1783,11 @@ def main() -> int:
             # map it to the same clean non-zero exit instead of an uncaught traceback.
             print(str(exc), file=sys.stderr)
             return 2
-        print(json.dumps({"ok": True, "config": public_config(config)}, indent=2 if args.pretty else None))
+        cached_providers = load_snapshot().get("providers")
+        print(json.dumps(
+            {"ok": True, "config": public_config(config, cached_providers if isinstance(cached_providers, dict) else None)},
+            indent=2 if args.pretty else None,
+        ))
         return 0
 
     if args.last_snapshot:
@@ -1798,7 +1820,11 @@ def main() -> int:
             # map it to the same clean non-zero exit instead of an uncaught traceback.
             print(str(exc), file=sys.stderr)
             return 2
-        print(json.dumps({"ok": True, "config": public_config(config)}, indent=2 if args.pretty else None))
+        cached_providers = load_snapshot().get("providers")
+        print(json.dumps(
+            {"ok": True, "config": public_config(config, cached_providers if isinstance(cached_providers, dict) else None)},
+            indent=2 if args.pretty else None,
+        ))
         return 0
 
     if not args.once:

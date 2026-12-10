@@ -1693,6 +1693,56 @@ def test_public_config_without_a_saved_list_enables_every_provider():
     assert "grokbot" not in backend.PROVIDER_ORDER
 
 
+def test_public_config_auto_detects_active_providers_in_canonical_order():
+    providers = {
+        "codex": {"status": "ok", "limits": [{"label": "Session", "percent": 12}]},
+        "claude": {"status": "missing-cookies", "limits": []},
+        "gemini": {"status": "not-running", "limits": [], "costSummary": {"cost30d": 4.2}},
+        "antigravity": {"status": "ok", "stale": True, "limits": [{"label": "Session", "percent": 5}]},
+        "grok": {"status": "not-running", "limits": []},
+    }
+    assert backend.public_config({}, providers)["providers"] == ["codex", "gemini"]
+
+
+def test_public_config_auto_detect_falls_back_to_all_when_zero_active():
+    providers = {
+        "codex": {"status": "missing-cli", "limits": []},
+        "claude": {"status": "missing-cookies", "limits": []},
+        "gemini": {"status": "missing-cookies", "limits": []},
+        "antigravity": {"status": "not-running", "limits": []},
+        "grok": {"status": "not-running", "limits": []},
+    }
+    assert backend.public_config({}, providers)["providers"] == list(backend.PROVIDER_ORDER)
+
+
+def test_public_config_auto_detect_respects_saved_list_and_keeps_config_untouched(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "CONFIG_PATH", tmp_path / ".tallybar" / "config.json")
+    providers_day1 = {
+        "codex": {"status": "ok", "limits": [{"label": "Session", "percent": 10}]},
+        "claude": {"status": "missing-cookies", "limits": []},
+        "gemini": {"status": "missing-cookies", "limits": []},
+    }
+    # Auto-detection never writes config.json.
+    assert backend.public_config(backend.load_config(), providers_day1)["providers"] == ["codex"]
+    assert not backend.CONFIG_PATH.exists()
+
+    # An unrelated settings write does not freeze providers into config.json.
+    out = backend.update_config_values({"notificationsEnabled": False})
+    assert "providers" not in out
+    assert "providers" not in backend.load_config()
+
+    # Adopting Gemini later surfaces it automatically on the next refresh.
+    providers_day2 = {
+        **providers_day1,
+        "gemini": {"status": "ok", "limits": [{"label": "Daily", "percent": 5}]},
+    }
+    assert backend.public_config(backend.load_config(), providers_day2)["providers"] == ["codex", "gemini"]
+
+    # Once the user explicitly saves a providers list, auto-detection yields to it.
+    saved = backend.update_config_values({"providers": ["codex", "claude"]})
+    assert backend.public_config(saved, providers_day2)["providers"] == ["codex", "claude"]
+
+
 def test_public_config_pre_catalog_list_gains_a_provider_added_since_but_keeps_removals(monkeypatch):
     monkeypatch.setattr(backend, "PROVIDER_ORDER", (*backend.PROVIDER_ORDER, "newprov"))
     # Saved before the catalog existed, with Grok switched off by the user.
