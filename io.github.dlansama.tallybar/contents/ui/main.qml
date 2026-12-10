@@ -422,20 +422,12 @@ PlasmoidItem {
         return muted.indexOf(provider) >= 0;
     }
 
+    // Same scope as the footer total and the backend budget alert: hidden and muted
+    // providers' spend doesn't count toward the budget.
     function allAiMonthToDateSpend() {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
-        let mtd = 0;
-        for (const key in providers) {
-            const c = providers[key] ? providers[key].costSummary : null;
-            if (!c)
-                continue;
-            const buckets = c.monthlyTokenUsage || [];
-            for (let i = 0; i < buckets.length; ++i) {
-                if (buckets[i] && buckets[i].inMonth)
-                    mtd += Number(buckets[i].cost || 0);
-            }
-        }
-        return mtd;
+        const cfg = (root.telemetry && root.telemetry.config) || ({});
+        return UIHelpers.allAiTotals(providers, cfg.providers, cfg.mutedProviders, 0).mtd;
     }
 
     function monthlyBudgetOverrun() {

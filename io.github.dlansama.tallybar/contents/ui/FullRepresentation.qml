@@ -39,6 +39,7 @@ Item {
     property bool hostExpanded: true
     property bool costDrawerOpen: false
     property bool settingsDrawerOpen: false
+    property bool allAiExpanded: false
     // The item that had keyboard focus when Settings opened; SettingsPopout refocuses it on close.
     property Item settingsOpener: null
     // The item that had keyboard focus when CostPopout opened; CostPopout refocuses it on close.
@@ -66,6 +67,7 @@ Item {
     // spacing (5). Change a row's height in ONE place and both the row and the mirror follow.
     readonly property int costFooterSpacing: 5
     readonly property int costBurnRowHeight: 18
+    readonly property int costBudgetPaceRowHeight: 18
     readonly property int costModelRowHeight: 16
     readonly property int costTypeRowHeight: 16
     // Header + tabs + chart + the three Today/7d/30d rows.
@@ -97,6 +99,8 @@ Item {
             h += root.costHourControlHeight + 10;
         if (Number(cost.burnRatePerDay || 0) > 0)
             h += root.costBurnRowHeight + root.costFooterSpacing;
+        if (root.monthlyBudgetValue() > 0)
+            h += root.costBudgetPaceRowHeight + root.costFooterSpacing;
         const types = root.costTypeRows(root.costTypePeriod()).length;
         if (types > 0)
             h += root.costTypeSeparatorHeight + root.costTypeHeaderHeight + types * (root.costTypeRowHeight + root.costFooterSpacing);
@@ -418,28 +422,47 @@ Item {
         return provider.costSummary || provider.cost || null;
     }
 
-    // Cross-provider "All AI" cost totals — summed from every provider's costSummary, the
-    // data the --once snapshot already carries (only the --cost export surfaced it before).
-    // Guarded like cost_export: a provider with no costSummary is skipped, never a throw.
+    // Whether a provider is in scope for All-AI totals and budget tracking: enabled in
+    // config.providers and not muted in config.mutedProviders.
+    function providerInBudgetScope(key) {
+        return UIHelpers.providerInBudgetScope(key, root.providersValue(), root.mutedProvidersValue());
+    }
+
+    // Cross-provider "All AI" cost totals — summed from in-scope providers' costSummary,
+    // excluding hidden and muted providers, with per-provider breakdown entries sorted by
+    // spend descending. Guarded so a provider with no costSummary is skipped, never a throw.
     // mtd = true month-to-date (sum of inMonth calendar buckets), matching the budget.
     function allAiTotals() {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
-        let m30 = 0, mtd = 0, any = false;
-        for (const key in providers) {
-            const c = providers[key] ? providers[key].costSummary : null;
-            if (!c)
-                continue;
-            any = true;
-            // 30-day total = the sum of each provider's "Last 30 days" line, so the All-AI
-            // figure ADDS UP to what every tab shows. mtd (calendar month-to-date) is kept
-            // only for the monthly-budget comparison, where it is the correct window.
-            m30 += Number(c.cost30d || 0);
-            const buckets = c.monthlyTokenUsage || [];
-            for (let i = 0; i < buckets.length; ++i)
-                if (buckets[i] && buckets[i].inMonth)
-                    mtd += Number(buckets[i].cost || 0);
+        return UIHelpers.allAiTotals(
+            providers,
+            root.providersValue(),
+            root.mutedProvidersValue(),
+            root.monthlyBudgetValue(),
+            root.tabAccentColor
+        );
+    }
+
+    function allAiProjectedMonthCost() {
+        return UIHelpers.allAiProjectedMonthCost(root.allAiTotals().mtd, new Date());
+    }
+
+    function budgetPaceStatus() {
+        return UIHelpers.allAiBudgetStatus(root.allAiProjectedMonthCost(), root.monthlyBudgetValue());
+    }
+
+    function budgetPaceText() {
+        const budget = root.monthlyBudgetValue();
+        if (!(budget > 0))
+            return "";
+        const cost = root.costSummary() || ({});
+        const providerProj = Number(cost.projectedMonthlyCost || 0);
+        const allProj = root.allAiProjectedMonthCost();
+        if (providerProj > 0) {
+            const sharePct = UIHelpers.displayPercent((providerProj / budget) * 100);
+            return i18n("%1% · All AI ~%2 / %3", sharePct, root.compactUsd(allProj), root.compactUsd(budget));
         }
-        return { "has": any, "m30": m30, "mtd": mtd };
+        return i18n("All AI ~%1 / %2", root.compactUsd(allProj), root.compactUsd(budget));
     }
 
     function monthlyBudgetValue() {
@@ -1292,10 +1315,31 @@ Item {
         return 30;
     }
 
-    function allAiRowHeight() {
+    // Single-sourced All-AI footer heights shared by ActionFooter.qml and actionFooterHeight():
+    // the header row (27, or 37 with the 4 px budget progress track) plus the expanded
+    // per-provider breakdown.
+    readonly property int allAiRowBaseHeight: 27
+    readonly property int allAiBudgetTrackHeight: 10
+    readonly property int allAiBreakdownRowHeight: 22
+    readonly property int allAiBreakdownPadding: 6
+
+    function allAiHeaderHeight() {
+        return root.allAiRowBaseHeight + (root.monthlyBudgetValue() > 0 ? root.allAiBudgetTrackHeight : 0);
+    }
+
+    function allAiBreakdownHeight() {
+        if (!root.allAiExpanded)
+            return 0;
+        const entries = root.allAiTotals().entries || [];
+        if (entries.length === 0)
+            return 0;
+        return entries.length * root.allAiBreakdownRowHeight + root.allAiBreakdownPadding;
+    }
+
+    function allAiSectionHeight() {
         if (!root.allAiTotals().has)
             return 0;
-        return root.monthlyBudgetValue() > 0 ? 37 : 27;
+        return root.allAiHeaderHeight() + root.allAiBreakdownHeight();
     }
 
     function actionFooterHeight() {
@@ -1304,10 +1348,10 @@ Item {
         for (let i = 0; i < rows.length; ++i) {
             height += root.actionRowHeight(rows[i], i);
         }
-        // All-AI cross-provider total row (27 without a budget, 37 with the 4 px budget
-        // progress bar), shown only when some provider has cost data; then 1px rule +
-        // quick-action strip (44) + 1px rule + system action rows (Quit).
-        const allAi = root.allAiRowHeight();
+        // All-AI cross-provider section (header + optional budget track + optional expanded
+        // per-provider breakdown), shown only when some in-scope provider has cost data;
+        // then 1px rule + quick-action strip (44) + 1px rule + system action rows (Quit).
+        const allAi = root.allAiSectionHeight();
         return allAi + 1 + 44 + 1 + height;
     }
 
