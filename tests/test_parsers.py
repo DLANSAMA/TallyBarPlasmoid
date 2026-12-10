@@ -164,18 +164,6 @@ def test_parse_claude_usage():
     assert res2[0]["percent"] == 40.0
 
 
-def test_parse_agy_usage():
-    text = (
-        "Claude Sonnet 4.6 (Thinking)\n"
-        "███████████ ░░░░░░░░░░░ 20%\n"
-        "20% remaining · Refreshes in 3h 0m\n"
-    )
-    res = parsers.parse_agy_usage(text)
-    assert "Claude Sonnet 4.6 (Thinking)" in res
-    assert res["Claude Sonnet 4.6 (Thinking)"]["remaining"] == 20.0
-    assert res["Claude Sonnet 4.6 (Thinking)"]["reset"] == "Resets in 3h 0m"
-
-
 def test_parse_google_one_credits():
     # Setup data where inner[3][0] is [credits, [sec, nanos]]
     import time
@@ -195,22 +183,6 @@ def test_parse_gemini_usage_info():
     assert len(res) == 1
     assert res[0]["label"] == "Session"
     assert res[0]["percent"] == 45.0
-
-
-def test_group_agy_model_quota():
-    models = {
-        "Gemini 1.5 Pro": {"remaining": 60.0, "reset": "Resets in 2h"},
-        "Claude 3.5 Sonnet": {"remaining": 80.0, "reset": "Resets in 1h"},
-    }
-    res = parsers.group_agy_model_quota(models)
-    assert "Gemini" in res
-    assert "Others" in res
-    assert res["Gemini"]["percent"] == 40.0
-    assert res["Gemini"]["reset"] == "Resets in 2h"
-    assert res["Others"]["percent"] == 20.0
-    assert res["Others"]["reset"] == "Resets in 1h"
-
-
 
 
 def test_extract_limits_from_json_used_limit_and_remaining_total():
@@ -476,6 +448,74 @@ def test_parse_claude_usage_extra_usage_dollars_no_double_divide():
 def test_parse_claude_usage_not_dict():
     assert parsers.parse_claude_usage([]) == []
     assert parsers.parse_claude_usage(None) == []
+
+
+def test_parse_claude_usage_clamps_percentages_and_reset_fallbacks():
+    import datetime as dt
+
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    session_reset = (now + dt.timedelta(hours=2)).isoformat()
+    session_override = (now + dt.timedelta(hours=3)).isoformat()
+    weekly_reset = (now + dt.timedelta(days=3)).isoformat()
+    sonnet_reset = (now + dt.timedelta(days=4)).isoformat()
+    fable_reset = (now + dt.timedelta(days=5)).isoformat()
+
+    data = {
+        "five_hour": {"remaining_fraction": -0.25},
+        "sessionResetsAt": session_reset,
+        "seven_day": {"utilization": 135.0, "resetAt": weekly_reset},
+        "seven_day_sonnet": {"consumed": 15, "limit": 10, "reset_at": sonnet_reset},
+        "limits": [
+            {
+                "kind": "weekly_scoped",
+                "group": "weekly",
+                "percent": -12.0,
+                "resetAt": fable_reset,
+                "scope": {"model": {"display_name": "Fable"}},
+            },
+        ],
+    }
+    by_label = {row["label"]: row for row in parsers.parse_claude_usage(data)}
+    assert by_label["Session"]["percent"] == 100.0
+    assert by_label["Session"]["resetAt"] == session_reset
+    assert by_label["Session"]["windowMinutes"] == 300
+    assert by_label["Weekly"]["percent"] == 100.0
+    assert by_label["Weekly"]["resetAt"] == weekly_reset
+    assert by_label["Weekly"]["windowMinutes"] == 10080
+    assert by_label["Sonnet"]["percent"] == 100.0
+    assert by_label["Sonnet"]["resetAt"] == sonnet_reset
+    assert by_label["Fable"]["percent"] == 0.0
+    assert by_label["Fable"]["resetAt"] == fable_reset
+
+    # Lower-bound clamping on remainingFraction > 1.0 and negative utilization.
+    lower = {
+        "fiveHour": {"remainingFraction": 1.5, "resetAt": session_override},
+        "sessionResetsAt": session_reset,
+        "sevenDay": {"utilization": -5.0},
+    }
+    by_lower = {row["label"]: row for row in parsers.parse_claude_usage(lower)}
+    assert by_lower["Session"]["percent"] == 0.0
+    # Window-local resetAt takes precedence over sessionResetsAt.
+    assert by_lower["Session"]["resetAt"] == session_override
+    assert by_lower["Weekly"]["percent"] == 0.0
+    # sessionResetsAt must not leak onto seven_day.
+    assert by_lower["Weekly"]["reset"] == ""
+    assert "resetAt" not in by_lower["Weekly"]
+
+
+def test_parse_claude_usage_window_edge_cases():
+    # Only five_hour reads remaining_fraction; seven_day and per-model windows ignore it.
+    # consumed=0 with positive limit emits 0%; non-positive limit and non-dict windows are ignored.
+    data = {
+        "five_hour": "not-a-dict",
+        "seven_day": {"remaining_fraction": 0.4},
+        "seven_day_sonnet": {"consumed": 0, "limit": 10},
+        "seven_day_opus": {"consumed": 5, "limit": 0},
+        "seven_day_haiku": {"remaining_fraction": 0.2},
+    }
+    res = parsers.parse_claude_usage(data)
+    assert [row["label"] for row in res] == ["Sonnet"]
+    assert res[0]["percent"] == 0.0
 
 
 def test_parse_claude_usage_extra_usage_dpless_credits_pair_consistent():
@@ -918,4 +958,32 @@ def test_session_forecast_waits_for_enough_data():
 
 
 def test_session_forecast_says_when_the_window_will_last():
-    assert _session_pace(10, 120)["forecastText"] == "Lasts to reset"
+    detail = _session_pace(10, 120)
+    assert detail["forecastText"] == "Lasts to reset"
+    assert detail["forecastReady"] is True
+    assert detail["runoutKind"] == "lasts"
+    assert "runoutSeconds" not in detail
+
+
+def test_usage_pace_detail_emits_structured_fields_alongside_fallbacks():
+    on_pace = _session_pace(40, 120)  # 40% elapsed, 40% actual
+    assert on_pace["paceState"] == "on-pace"
+    assert on_pace["paceDeltaPercent"] == 0
+    assert on_pace["detailLeftText"] == "On pace"
+    assert on_pace["runoutKind"] == "lasts"
+
+    deficit = _session_pace(60, 120)  # 40% elapsed, 60% actual -> 20% in deficit, runs out before reset
+    assert deficit["paceState"] == "deficit"
+    assert deficit["paceDeltaPercent"] == 20
+    assert deficit["detailLeftText"] == "20% in deficit"
+    assert deficit["runoutKind"] == "runs-out"
+    assert isinstance(deficit["runoutSeconds"], int) and deficit["runoutSeconds"] > 0
+    assert deficit["detailRightText"].startswith("Runs out in ")
+    assert deficit["forecastReady"] is True
+
+    reserve = _session_pace(10, 120)  # 40% elapsed, 10% actual -> 30% in reserve
+    assert reserve["paceState"] == "reserve"
+    assert reserve["paceDeltaPercent"] == 30
+    assert reserve["detailLeftText"] == "30% in reserve"
+    assert reserve["runoutKind"] == "lasts"
+    assert reserve["detailRightText"] == "Lasts to reset"

@@ -30,9 +30,9 @@ async def test_run_threaded_provider_success():
     assert res == {"status": "ok", "value": 42}
 
 @pytest.mark.asyncio
-async def test_run_threaded_provider_exception():
+async def test_run_threaded_provider_exception(capsys):
     def dummy_func():
-        raise ValueError("Oops")
+        raise ValueError("Oops Bearer ya29.SECRET999")
 
     res = await http_helpers.run_threaded_provider(
         dummy_func,
@@ -40,7 +40,12 @@ async def test_run_threaded_provider_exception():
         fallback={"label": "Test", "status": "fallback"}
     )
     assert res["status"] == "api-error"
-    assert "Oops" in res["message"]
+    assert "Oops" not in res["message"]
+    assert "ya29." not in res["message"]
+    assert "Test" in res["message"]
+    err = capsys.readouterr().err
+    assert "ya29.SECRET999" not in err
+    assert "[REDACTED]" in err
 
 
 @pytest.mark.asyncio
@@ -294,7 +299,8 @@ def test_choose_antigravity_result_merges_when_both_not_ok():
     assert out["status"] == "api-error"          # remote preferred (not missing-oauth)
     assert out["limits"] == []                   # merged result clears limits
     assert out["source"] == "antigravity-only"
-    assert "LS down" in out["message"] and "cloud err" in out["message"]
+    assert out["message"] == "cloud err"
+    assert "; " not in out["message"]
 
 
 def test_choose_antigravity_result_missing_oauth_prefers_local():
@@ -1201,6 +1207,8 @@ async def test_build_snapshot_cost_only_skips_non_cost_fetches(monkeypatch):
         "run_gemini_web",
         "run_grok_local",
         "run_grok_bot",
+        "run_copilot_api",
+        "run_cursor_api",
         "run_google_one_credits",
         "load_claude_statusline",
         "enrich_ui_formatting",
@@ -1228,7 +1236,7 @@ async def test_build_snapshot_cost_only_skips_non_cost_fetches(monkeypatch):
     args = argparse.Namespace(cost=True, timeout=2.0, no_network=False, background=False)
     snap = await backend.build_snapshot(args)
 
-    assert set(snap["providers"]) == {"antigravity", "gemini", "codex", "claude", "grok"}
+    assert set(snap["providers"]) == set(backend.PROVIDER_ORDER)
     assert "grokbot" not in snap["providers"]
     for name, expected in summaries.items():
         assert snap["providers"][name]["costSummary"] == expected
@@ -1452,21 +1460,38 @@ def _cached_with_lanes(lanes):
 
 def test_partial_carry_forward_grafts_last_known_lanes():
     """A "partial" Antigravity result (authenticated, no lanes) gets the last-known lanes from the
-    cached snapshot grafted in and tagged stale."""
+    cached snapshot grafted in and tagged stale, and updates message to mention cached limits."""
     lanes = [{"label": "Session (Gemini)", "percent": 42}, {"label": "Session (Claude)", "percent": 10}]
-    prov = {"status": "partial", "limits": []}
+    neutral = providers.antigravity.ANTIGRAVITY_PARTIAL_UNAVAILABLE_MESSAGE
+    prov = {"status": "partial", "limits": [], "message": neutral}
     out = backend.carry_forward_partial_antigravity_lanes(prov, _cached_with_lanes(lanes))
     assert out["limits"] == lanes
     assert out["stale"] is True
     assert out["status"] == "partial"  # status is NOT upgraded to ok
+    assert "cached" in out["message"].lower()
 
 
 def test_partial_carry_forward_noop_without_cached_lanes():
-    """No cached lanes (cold start / cache absent) => nothing grafted, no stale tag, no crash."""
+    """No cached lanes (cold start / cache absent / expired) => nothing grafted, no stale tag,
+    neutral non-cached message preserved."""
     prov = {"status": "partial", "limits": []}
     assert backend.carry_forward_partial_antigravity_lanes(prov, None) == {"status": "partial", "limits": []}
     assert backend.carry_forward_partial_antigravity_lanes(dict(prov), {"providers": {}}) == prov
     assert backend.carry_forward_partial_antigravity_lanes(dict(prov), _cached_with_lanes([])) == prov
+
+    neutral = providers.antigravity.ANTIGRAVITY_PARTIAL_UNAVAILABLE_MESSAGE
+    expired_cache = {"timestamp": _iso(901.0), "providers": {"antigravity": {"status": "ok", "limits": [{"percent": 42}]}}}
+    out_missing = backend.carry_forward_partial_antigravity_lanes(
+        {"status": "partial", "limits": [], "message": neutral}, None)
+    assert out_missing["message"] == neutral
+    assert "cached" not in out_missing["message"].lower()
+
+    out_expired = backend.carry_forward_partial_antigravity_lanes(
+        {"status": "partial", "limits": [], "message": neutral}, expired_cache)
+    assert out_expired["limits"] == []
+    assert "stale" not in out_expired
+    assert out_expired["message"] == neutral
+    assert "cached" not in out_expired["message"].lower()
 
 
 def test_partial_carry_forward_leaves_other_statuses_untouched():
@@ -1953,7 +1978,9 @@ def test_public_config_pre_catalog_list_gains_a_provider_added_since_but_keeps_r
     monkeypatch.setattr(backend, "PROVIDER_ORDER", (*backend.PROVIDER_ORDER, "newprov"))
     # Saved before the catalog existed, with Grok switched off by the user.
     old = {"providers": ["codex", "claude", "gemini", "antigravity"]}
-    assert backend.public_config(old)["providers"] == ["codex", "claude", "gemini", "antigravity", "newprov"]
+    assert backend.public_config(old)["providers"] == [
+        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "newprov",
+    ]
 
 
 def test_public_config_respects_a_provider_turned_off_after_the_catalog_knew_it():
@@ -1979,7 +2006,9 @@ def test_update_config_values_settles_the_old_list_before_stamping_the_catalog(t
     # An unrelated save must not turn a provider added since (absent from the old list) into "off".
     out = backend.update_config_values({"notificationsEnabled": False})
     assert out["providerCatalog"] == list(backend.PROVIDER_ORDER)
-    assert out["providers"] == ["codex", "claude", "gemini", "antigravity", "newprov"]
+    assert out["providers"] == [
+        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "newprov",
+    ]
     # Now the user turns it off: it stays off.
     out = backend.update_config_values({"providers": ["codex", "claude", "gemini", "antigravity"]})
     assert backend.public_config(out)["providers"] == ["codex", "claude", "gemini", "antigravity"]
@@ -2267,10 +2296,11 @@ def test_fetch_failure_leaves_its_reason(monkeypatch):
     import urllib.request
     import pricing_data
 
-    def boom(*a, **k):
-        raise OSError("network is unreachable")
+    class _FailingOpener:
+        def open(self, *a, **k):
+            raise OSError("network is unreachable")
 
-    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: _FailingOpener())
     monkeypatch.setattr(pricing_data, "last_fetch_error", None)
     assert pricing_data._fetch_litellm_pricing(0.1) is None
     assert "network is unreachable" in pricing_data.last_fetch_error
@@ -2429,6 +2459,117 @@ async def test_snapshot_reports_old_cache_after_the_cost_scan_loaded_it():
     diag = snap["diagnostics"]
     assert diag["pricing_catalog_old"] is True and diag["pricing_catalog_age_days"] > 9000
     pricing_data.invalidate_cache()
+
+
+def test_cookie_sources_round_trip_and_ignores_invalid_keys(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "CONFIG_PATH", tmp_path / "config.json")
+    assert backend.public_config({})["cookieSources"] == {
+        "claude": "auto",
+        "gemini": "auto",
+        "codex": "auto",
+    }
+
+    saved = backend.update_config_values({
+        "cookieSources": {
+            "claude": {"browser": "Chrome", "profile": "Profile 1"},
+            "gemini": {"browser": "Zen", "profile": "abc.default"},
+            "antigravity": {"browser": "Chrome", "profile": "Default"},  # invalid provider key
+            "codex": {"browser": "", "profile": "Default"},              # empty browser ignored
+        }
+    })
+    pub = backend.public_config(saved)
+    assert pub["cookieSources"] == {
+        "claude": {"browser": "Chrome", "profile": "Profile 1"},
+        "gemini": {"browser": "Zen", "profile": "abc.default"},
+        "codex": "auto",
+    }
+
+    # Partial update preserves other providers and can reset one back to "auto".
+    saved2 = backend.update_config_values({
+        "cookieSources": {
+            "claude": "auto",
+            "codex": {"browser": "Vivaldi", "profile": "Default"},
+        }
+    })
+    pub2 = backend.public_config(saved2)
+    assert pub2["cookieSources"] == {
+        "claude": "auto",
+        "gemini": {"browser": "Zen", "profile": "abc.default"},
+        "codex": {"browser": "Vivaldi", "profile": "Default"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_routes_google_one_via_gemini_pin_and_skips_unpinned():
+    args = MagicMock()
+    args.no_network = False
+    args.background = True
+    args.timeout = 1.0
+    args.cost = False
+    args.provider = None
+
+    cfg = {
+        "providers": ["claude", "gemini", "codex", "antigravity"],
+        "cookieSources": {
+            "claude": {"browser": "Chrome", "profile": "Profile 1"},
+            "gemini": {"browser": "Zen", "profile": "zen.default"},
+            "codex": {"browser": "Vivaldi", "profile": "Default"},
+        },
+    }
+
+    seen_only_stores = []
+    seen_pins = {}
+
+    async def fake_collect(timeout, background=False, only_stores=None):
+        seen_only_stores.append(only_stores)
+        return [], {"kwallet": {"status": "ok"}, "stores": [], "availableStores": []}
+
+    async def fake_claude(cookies, timeout, prev=None, pinned_store=None):
+        seen_pins["claude"] = pinned_store
+        return {"label": "Claude", "status": "ok", "source": "browser-api", "limits": []}
+
+    def fake_gemini(cookies, timeout, pinned_store=None):
+        seen_pins["gemini"] = pinned_store
+        return {"label": "Gemini", "status": "ok", "source": "gemini-web", "limits": []}
+
+    def fake_google_one(cookies, timeout, pinned_store=None):
+        seen_pins["google_one"] = pinned_store
+        return {"status": "ok", "creditBalance": None}
+
+    async def fake_codex_rpc(timeout):
+        return {"label": "Codex", "status": "not-running", "source": "json-rpc", "limits": []}
+
+    async def fake_codex_cookie(cookies, timeout, pinned_store=None):
+        seen_pins["codex"] = pinned_store
+        return {"label": "Codex", "status": "ok", "source": "browser-api", "limits": []}
+
+    with patch("backend.load_config", return_value=cfg), \
+         patch("backend.load_snapshot", return_value=None), \
+         patch("backend.collect_browser_sessions", side_effect=fake_collect), \
+         patch("backend.run_claude_api", side_effect=fake_claude), \
+         patch("backend.run_gemini_web", side_effect=fake_gemini), \
+         patch("backend.run_google_one_credits", side_effect=fake_google_one), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex_rpc), \
+         patch("backend.run_openai_cookie_api", side_effect=fake_codex_cookie), \
+         patch("backend.run_antigravity_local", return_value={"label": "Antigravity", "status": "ok", "limits": []}), \
+         patch("backend.run_antigravity_remote", return_value={"label": "Antigravity", "status": "ok", "limits": []}), \
+         patch("backend.run_grok_local", return_value={"label": "Grok", "status": "ok", "limits": []}), \
+         patch("backend.run_grok_bot", return_value={"label": "Grok Bot", "status": "ok", "limits": []}), \
+         patch("backend.compute_local_cost_summaries", return_value={}):
+        snap = await backend.build_snapshot(args)
+
+    assert seen_only_stores == [{
+        ("Chrome", "Profile 1"),
+        ("Zen", "zen.default"),
+        ("Vivaldi", "Default"),
+    }]
+    assert seen_pins == {
+        "claude": ("Chrome", "Profile 1"),
+        "gemini": ("Zen", "zen.default"),
+        "google_one": ("Zen", "zen.default"),
+        "codex": ("Vivaldi", "Default"),
+    }
+    assert snap["config"]["cookieSources"] == cfg["cookieSources"]
 
 
 # ---------------------------------------------------------------------------
@@ -2673,6 +2814,62 @@ def test_main_single_provider_fatal_still_prints_cached_json(monkeypatch, capsys
     assert out["providers"]["codex"]["status"] == "ok"
 
 
+def test_structured_notification_payloads_preserve_fallbacks(tmp_path, monkeypatch):
+    import time as _time
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "notify_state.json")
+    cfg = {"notificationsEnabled": True, "notificationThresholds": [80, 100], "monthlyBudget": 100}
+
+    # Seed ever_ok for claude so status alerts fire on outage.
+    seed_ok = {"claude": {"label": "Claude", "status": "ok", "limits": []}}
+    assert backend.compute_notifications(seed_ok, cfg) == []
+
+    # 1. Status notification
+    status_notif = backend._status_notification(
+        "claude", "Claude", "unauthorized", {"message": "Session expired"}
+    )
+    assert status_notif["kind"] == "status"
+    assert status_notif["status"] == "unauthorized"
+    assert status_notif["message"] == "Session expired"
+    assert status_notif["title"] == "Claude: sign-in needed"
+    assert status_notif["body"] == "Session expired"
+
+    # 2. Usage threshold (session + weekly) + budget + budget projected notifications
+    day15 = _time.strptime("2026-06-15", "%Y-%m-%d")
+    providers = {
+        "claude": {
+            "label": "Claude",
+            "status": "ok",
+            "limits": [
+                {"label": "Session", "window": "session", "percent": 100.0},
+                {"label": "Weekly", "window": "weekly", "percent": 85.0},
+            ],
+            "costSummary": {
+                "monthlyTokenUsage": [{"inMonth": True, "cost": 85.0}],
+            },
+        },
+    }
+    notifs = backend.compute_notifications(providers, cfg, now=day15)
+    by_kind = {n["kind"]: n for n in notifs}
+    assert set(by_kind) == {"usage-threshold", "budget-threshold", "budget-projected"}
+
+    usage_by_label = {n["label"]: n for n in notifs if n["kind"] == "usage-threshold"}
+    assert usage_by_label["Session"]["threshold"] == 100
+    assert usage_by_label["Session"]["urgency"] == "critical"
+    assert "limit reached" in usage_by_label["Session"]["title"]
+    assert usage_by_label["Weekly"]["threshold"] == 80
+    assert usage_by_label["Weekly"]["urgency"] == "normal"
+    assert "80% used" in usage_by_label["Weekly"]["title"]
+
+    budget = by_kind["budget-threshold"]
+    assert budget["mtd"] == 85.0 and budget["budget"] == 100.0 and budget["threshold"] == 80
+    assert "$85.00 of $100" in budget["body"]
+
+    projected = by_kind["budget-projected"]
+    assert projected["budget"] == 100.0 and projected["projected"] >= 100.0
+    assert projected["elapsedPct"] == 50.0
+    assert "on pace" in projected["title"]
+
+
 # --- Two-branch concurrent orchestration -------------------------------------------
 
 @pytest.mark.asyncio
@@ -2693,6 +2890,8 @@ async def test_non_cookie_providers_start_before_cookies_resolve():
         "_run_grok",
         "run_antigravity_remote",
         "_run_grok_bot",
+        "run_copilot_api",
+        "run_cursor_api",
         "refresh_pricing",
     }
 
@@ -2798,13 +2997,21 @@ async def test_cookie_timeout_isolates_non_cookie_providers():
 
     assert snap["diagnostics"]["browser"]["status"] == "timeout"
     assert set(non_cookie_done_at) == {
-        "run_antigravity_local", "run_antigravity_remote", "_run_grok", "_run_grok_bot", "run_codex_rpc",
+        "run_antigravity_local",
+        "run_antigravity_remote",
+        "_run_grok",
+        "_run_grok_bot",
+        "run_copilot_api",
+        "run_cursor_api",
+        "run_codex_rpc",
     }
     for name, elapsed in non_cookie_done_at.items():
         assert elapsed < args.timeout, f"{name} waited {elapsed:.3f}s (expected < {args.timeout}s)"
     assert snap["providers"]["antigravity"]["status"] == "ok"
     assert snap["providers"]["codex"]["status"] == "ok"
     assert snap["providers"]["grok"]["status"] == "ok"
+    assert snap["providers"]["copilot"]["status"] == "ok"
+    assert snap["providers"]["cursor"]["status"] == "ok"
     assert received_cookies == {"gemini": [], "claude": [], "google_one": []}
     assert snap["providers"]["gemini"]["status"] == "timeout"
     assert snap["providers"]["claude"]["status"] == "timeout"
@@ -2960,7 +3167,6 @@ async def test_branch_base_exception_propagates_while_exception_leaves_record():
     if isinstance(exc_info.value, BaseExceptionGroup):
         _, rest = exc_info.value.split(_StopSignal)
         assert rest is None
-
 
 # --- Ageing from the entry's own fetchedAt, and the save gate over fetched providers ---
 

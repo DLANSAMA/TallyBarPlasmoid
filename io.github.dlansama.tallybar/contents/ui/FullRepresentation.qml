@@ -45,7 +45,7 @@ Item {
                 root.settingsDrawerOpen = true;
         }
     }
-    property var tabs: ["codex", "claude", "gemini", "antigravity", "grok"]
+    property var tabs: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
     property var screenGeometry: null
     property bool hostExpanded: true
     property bool costDrawerOpen: false
@@ -105,6 +105,10 @@ Item {
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
     property string costGraphMode: "week"
+    property string costHistoryDate: ""
+    property bool costHistoryLoading: false
+    property string costHistoryError: ""
+    property var costHistoryData: null
     readonly property real settingsWidth: 300
     // QML font.family takes a single family name (not a CSS fallback stack), so
     // resolve to the first installed family from an Apple-first preference list via Fmt.pickFont.
@@ -115,6 +119,8 @@ Item {
     readonly property real contentWidth: 380
     readonly property real availableScreenHeight: screenGeometry && Number(screenGeometry.height) > 0 ? Number(screenGeometry.height) : Number(Screen.height || 760)
     readonly property real drawerWidth: 312
+    // WCAG 2.2 SC 2.5.8 minimum interactive pointer target size (24x24 px). → tests/test_qml_render.py::test_popout_close_buttons_and_toggles_meet_minimum_target_size
+    readonly property int minPointerTargetSize: 24
     // The cost popout sizes to its footer content (chartArea is fixed at 150) so a sparse
     // provider (no burn rate, no per-model data — e.g. Gemini web) doesn't leave dead glass.
     // Per-section pixel heights of the cost-popout footer, shared by the footer rows
@@ -129,6 +135,8 @@ Item {
     readonly property int costTypeRowHeight: 16
     // Header + tabs + chart + the three Today/7d/30d rows.
     readonly property int costDrawerBaseHeight: 360
+    // Period navigation + Copy CSV control row below the Day/Week/Month tabs, mirrored in drawerHeightFor().
+    readonly property int costPeriodControlHeight: 26
     // Weekday header row above the Month calendar grid, mirrored in drawerHeightFor().
     readonly property int costMonthHeaderHeight: 18
     // Day-mode hour-stepper bar below chartArea (mirrored in drawerHeightFor()).
@@ -152,7 +160,7 @@ Item {
 
     function drawerHeightFor() {
         const cost = root.costSummary() || ({});
-        let h = root.costDrawerBaseHeight + root.costEstimateNoteHeight + 10;
+        let h = root.costDrawerBaseHeight + root.costPeriodControlHeight + 10 + root.costEstimateNoteHeight + 10;
         if (root.costGraphMode === "month")
             h += root.costMonthHeaderHeight;
         if (root.costGraphMode === "day")
@@ -183,6 +191,8 @@ Item {
     // Request a FOREGROUND refresh (backend run without --background) so a locked
     // KWallet pops its native unlock dialog. main.qml builds the flag conditionally.
     signal unlockWalletRequested()
+    signal costHistoryRequested(string provider, string mode, string dateIso)
+    signal costHistoryCleared()
 
     readonly property var refreshIntervalOptions: [1, 2, 5, 15, 30]
     // Optimistic selection so the segmented control updates the instant it is
@@ -369,10 +379,9 @@ Item {
         return root.tabAccentTintColor(root.selectedProvider, alpha);
     }
 
-    // Six tabs (54+56+56+66+54+54 = 340) must fit the popup's padded dock width (~347);
-    // wider, the row runs past the 16px side padding toward the card edge.
+    // Tab widths sized for legible labels inside the adaptive scrollable dock.
     function switcherTabWidth(provider) {
-        if (provider === "claude" || provider === "gemini") return 56;
+        if (provider === "claude" || provider === "gemini" || provider === "copilot") return 56;
         if (provider === "antigravity") return 66;
         return 54;
     }
@@ -409,13 +418,12 @@ Item {
         const count = root.switcherTabs().length + (root.switcherShowsAddButton() ? 1 : 0);
         if (count <= 1) return 0;
         const available = Math.max(0, containerWidth - root.switcherOuterPadding() * 2);
-        // Cap the inter-tab gap. The dock Row is horizontalCenter-anchored, so with providers
-        // hidden via the visibility feature the raw fill gap balloons (~190px at 2 tabs) and
-        // pins the tabs to opposite dock edges; clamping it clusters few-tab layouts centered.
-        // The 4- and 5-tab defaults sit below the cap (~23px / ~4px), so the row still
-        // spans the full padded width there.
+        // When all tabs fit, distribute space up to a 24px cap so few-tab layouts stay
+        // centered. When tabs exceed the dock width, use a fixed 4px gap inside the
+        // horizontally scrollable Flickable strip instead of cramping tabs together.
         const raw = (available - root.switcherContentWidth()) / (count - 1);
-        return Math.max(1, Math.min(24, raw));
+        if (raw < 1) return 4;
+        return Math.min(24, raw);
     }
 
     function providerTabFontSize(provider) {
@@ -502,32 +510,114 @@ Item {
     // fetch time). nowTick re-evaluates it every 30 s while the popup is open.
     function limitResetText(limit) {
         const _ = root.nowTick;
-        return UIHelpers.resetText(limit, Date.now());
+        const p = UIHelpers.resetParts(limit, Date.now());
+        if (p.kind === "due")
+            return i18n("Reset due");
+        if (p.kind === "dh")
+            return i18n("Resets in %1d %2h", p.days, p.hours);
+        if (p.kind === "hm")
+            return i18n("Resets in %1h %2m", p.hours, p.minutes);
+        if (p.kind === "m")
+            return i18n("Resets in %1m", p.minutes);
+        return p.text;
+    }
+
+    function shortDurationText(seconds) {
+        const p = UIHelpers.durationParts(seconds);
+        if (p.kind === "now")
+            return i18nc("short duration", "now");
+        if (p.kind === "dh")
+            return i18nc("days and hours", "%1d %2h", p.days, p.hours);
+        if (p.kind === "hm")
+            return i18nc("hours and minutes", "%1h %2m", p.hours, p.minutes);
+        return i18nc("short minutes", "%1m", p.minutes);
     }
 
     function metricUsedText(limit) {
         if (!limit)
             return "";
+        const formattedRemaining = String(limit.formattedRemainingText || "").trim();
+        const formattedUsed = String(limit.formattedUsedText || "").trim();
+        const hasPercent = (typeof limit.percent === "number"
+            || (typeof limit.percent === "string" && limit.percent.trim().length > 0))
+            && isFinite(Number(limit.percent));
+        if (!limit.idle && formattedRemaining.length === 0 && formattedUsed.length === 0 && !hasPercent)
+            return "";
         if (root.showRemainingUsage()) {
             if (limit.idle)
                 return i18n("Not started");
-            const formatted = String(limit.formattedRemainingText || "").trim();
-            if (formatted.length > 0)
-                return formatted;
-            return i18n("%1% left", UIHelpers.displayQuotaPercent(limit.percent || 0, true));
+            if (formattedRemaining.length > 0)
+                return formattedRemaining;
+            if (!hasPercent)
+                return "";
+            return i18n("%1% left", UIHelpers.displayQuotaPercent(limit.percent, true));
         }
-        return String(limit.formattedUsedText || "").trim();
+        return formattedUsed;
     }
 
     function metricDetailLeftText(limit) {
+        if (!limit)
+            return "";
+        // Session/weekly windows render pace in metricDetailText and explicitly clear formattedDetailLeft.
+        if (limit.formattedDetailLeft === "")
+            return "";
+        const state = String(limit.paceState || "");
+        if (state === "on-pace")
+            return i18n("On pace");
+        if (state === "deficit")
+            return i18n("%1% in deficit", Math.round(Number(limit.paceDeltaPercent || 0)));
+        if (state === "reserve")
+            return i18n("%1% in reserve", Math.round(Number(limit.paceDeltaPercent || 0)));
         return String(limit.formattedDetailLeft || "").trim();
     }
 
     function metricDetailRightText(limit) {
+        if (!limit)
+            return "";
+        if (limit.formattedDetailRight === "")
+            return "";
+        const kind = String(limit.runoutKind || "");
+        if (kind === "lasts")
+            return i18n("Lasts to reset");
+        if (kind === "runs-out")
+            return i18n("Runs out in %1", root.shortDurationText(limit.runoutSeconds));
         return String(limit.formattedDetailRight || "").trim();
     }
 
     function metricDetailText(limit) {
+        if (!limit)
+            return "";
+        const custom = String(limit.detailText || limit.detail || "").trim();
+        if (custom.length > 0)
+            return String(limit.formattedDetailText || custom).trim();
+
+        const mins = Number(limit.windowMinutes || 0);
+        const win = String(limit.window || "").toLowerCase();
+        const lbl = String(limit.label || "").toLowerCase();
+        const isWeekly = win === "weekly" || (mins > 1440 && mins <= 20160) || lbl.indexOf("week") >= 0;
+        const isSession = win === "session" || (mins > 0 && mins <= 360) || lbl.indexOf("session") >= 0;
+
+        const state = String(limit.paceState || "");
+        const runoutKind = String(limit.runoutKind || "");
+        if (isWeekly && state.length > 0) {
+            const delta = Math.round(Number(limit.paceDeltaPercent || 0));
+            let paceLabel = i18n("On pace");
+            if (state === "reserve")
+                paceLabel = i18n("Behind (-%1%)", delta);
+            else if (state === "deficit")
+                paceLabel = i18n("Ahead (+%1%)", delta);
+            if (runoutKind === "lasts")
+                return i18n("Pace: %1 · Lasts to reset", paceLabel);
+            if (runoutKind === "runs-out")
+                return i18n("Pace: %1 · Runs out in %2", paceLabel, root.shortDurationText(limit.runoutSeconds));
+            return i18n("Pace: %1", paceLabel);
+        }
+        if (isSession && !limit.idle && (limit.forecastReady === true || String(limit.forecastText || "").trim().length > 0)) {
+            if (runoutKind === "lasts")
+                return i18n("At this pace: lasts to reset");
+            if (runoutKind === "runs-out")
+                return i18n("At this pace: runs out in %1", root.shortDurationText(limit.runoutSeconds));
+        }
         return String(limit.formattedDetailText || "").trim();
     }
 
@@ -747,6 +837,8 @@ Item {
         case "codex": return i18n("Codex isn't running — start the Codex app to read usage.");
         case "antigravity": return i18n("Antigravity isn't running — open it to read live session usage.");
         case "grok": return i18n("No Grok usage found — use the grok CLI or sign in to the Grok Bot app to see the shared weekly limit.");
+        case "copilot": return i18n("No GitHub Copilot credentials found — sign in to Copilot in VS Code or your editor, then refresh.");
+        case "cursor": return i18n("No Cursor credentials found — open Cursor and sign in, then refresh.");
         default: return i18n("%1 isn't running.", root.tabLabel(providerKey));
         }
     }
@@ -786,28 +878,21 @@ Item {
             && root.providerLoginUrl(root.selectedProvider).length > 0;
     }
 
-    // Actionable hint for a missing-cookies state: name the browser/profile to log into,
-    // or say no profiles were found. Reads the per-store stats the backend already ships in
-    // diagnostics.browser.stores ({browser, profile, rows, decrypted, matched}).
+    // True when the empty state should offer a "Change profile" button next to Sign in.
+    function emptyStateShowsChangeProfile() {
+        return root.emptyStateShowsSignIn();
+    }
+
+    // Actionable hint for a missing-cookies state: name the pinned browser profile when set,
+    // or the most recently active Chromium/Gecko profile in Auto mode.
     function cookieHint() {
-        const d = root.telemetry && root.telemetry.diagnostics;
-        const browser = d && d.browser ? d.browser : null;
-        const stores = browser && browser.stores ? browser.stores : [];
         const site = root.providerLoginSite(root.selectedProvider);
+        const target = UIHelpers.resolveCookieHintTarget(root.telemetry, root.selectedProvider);
         let hint = "";
-        if (!stores || stores.length === 0) {
+        if (!target)
             hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser.", site);
-        } else {
-            // Pick the store with the most decrypted rows — the one most likely to be the user's
-            // active profile — and tell them to sign in there.
-            let best = stores[0];
-            for (let i = 1; i < stores.length; ++i) {
-                if (Number(stores[i].decrypted || 0) > Number(best.decrypted || 0))
-                    best = stores[i];
-            }
-            const where = best.profile ? best.browser + " (" + best.profile + ")" : best.browser;
-            hint = i18n("Sign in to %1 in %2, then refresh.", site, where);
-        }
+        else
+            hint = i18n("Sign in to %1 in %2, then refresh.", site, target.label);
         if (root.selectedProvider === "codex")
             return hint + " " + i18n("Or install the Codex CLI and run codex login.");
         return hint;
@@ -1161,7 +1246,41 @@ Item {
         if (!cost)
             return false;
 
+        if (Number(cost.tokensToday || 0) > 0 || Number(cost.tokens30d || 0) > 0
+                || Number(cost.costToday || 0) > 0 || Number(cost.cost30d || 0) > 0)
+            return true;
         return String(cost.today || cost.sessionLine || cost.last30Days || cost.monthLine || "").trim().length > 0;
+    }
+
+    function formatExactUsd(value) {
+        const amount = Math.max(0, Number(value || 0));
+        return "$" + amount.toLocaleString(Qt.locale(), 'f', 2);
+    }
+
+    function costWindowValue(cost, costKey, tokensKey, fallbackLine, fallbackLabel) {
+        // An empty baked line hides the window. → tests/test_frontend_display_state.py::test_cost_section_height_collapses_without_week_line
+        if (!cost || String(fallbackLine || "").length === 0)
+            return "";
+        if (cost[costKey] !== undefined || cost[tokensKey] !== undefined) {
+            const hasCost = Number(cost.costToday || 0) > 0 || Number(cost.cost30d || 0) > 0 || Number(cost[costKey] || 0) > 0;
+            const tokens = Fmt.compactCount(Number(cost[tokensKey] || 0));
+            if (hasCost)
+                return i18n("%1 · %2 tok", root.formatExactUsd(cost[costKey]), tokens);
+            return i18n("%1 tokens", tokens);
+        }
+        return UIHelpers.costLineValue(UIHelpers.normalizedCostLine(fallbackLine || "", fallbackLabel), fallbackLabel);
+    }
+
+    function todayCostValue(cost) {
+        return root.costWindowValue(cost, "costToday", "tokensToday", cost ? (cost.today || cost.sessionLine || "") : "", "Today");
+    }
+
+    function weekCostValue(cost) {
+        return root.costWindowValue(cost, "cost7d", "tokens7d", cost ? (cost.last7Days || cost.weekLine || "") : "", "Last 7 days");
+    }
+
+    function monthCostValue(cost) {
+        return root.costWindowValue(cost, "cost30d", "tokens30d", cost ? (cost.last30Days || cost.monthLine || "") : "", "Last 30 days");
     }
 
     function normalizedCostLine(value, label) {
@@ -1169,15 +1288,18 @@ Item {
     }
 
     function todayCostText(cost) {
-        return root.normalizedCostLine(cost.today || cost.sessionLine || "", "Today");
+        const val = root.todayCostValue(cost);
+        return val.length > 0 ? i18n("Today: %1", val) : "";
     }
 
     function weekCostText(cost) {
-        return root.normalizedCostLine(cost.last7Days || cost.weekLine || "", "Last 7 days");
+        const val = root.weekCostValue(cost);
+        return val.length > 0 ? i18n("Last 7 days: %1", val) : "";
     }
 
     function monthCostText(cost) {
-        return root.normalizedCostLine(cost.last30Days || cost.monthLine || "", "Last 30 days");
+        const val = root.monthCostValue(cost);
+        return val.length > 0 ? i18n("Last 30 days: %1", val) : "";
     }
 
     function costLineValue(text, label) {
@@ -1192,7 +1314,64 @@ Item {
         return root.hasCostSummary();
     }
 
+    function isViewingHistory() {
+        return root.costHistoryDate.length > 0;
+    }
+
+    function activeHistoryMatch() {
+        if (!root.isViewingHistory())
+            return null;
+        const d = root.costHistoryData;
+        if (!d || !d.ok)
+            return null;
+        if (String(d.provider || "") !== root.selectedProvider)
+            return null;
+        if (String(d.mode || "") !== root.costGraphMode)
+            return null;
+        if (String(d.date || "") !== root.costHistoryDate)
+            return null;
+        return d;
+    }
+
+    function isHistoryPartial() {
+        const match = root.activeHistoryMatch();
+        return Boolean(match && match.partial === true);
+    }
+
+    function stepCostPeriod(delta) {
+        const today = root.todayIsoDate();
+        const base = root.costHistoryDate.length > 0 ? root.costHistoryDate : today;
+        const nextDate = UIHelpers.stepPeriodDate(base, root.costGraphMode, delta);
+        if (nextDate.length === 0)
+            return;
+        if (UIHelpers.isPeriodCurrent(nextDate, today, root.costGraphMode)) {
+            root.resetCostPeriod();
+            return;
+        }
+        root.costHistoryDate = nextDate;
+        root.costHistoryRequested(root.selectedProvider, root.costGraphMode, nextDate);
+    }
+
+    function resetCostPeriod() {
+        if (root.costHistoryDate.length > 0)
+            root.costHistoryDate = "";
+        root.costHistoryCleared();
+    }
+
+    function costCsvForCurrentPeriod() {
+        const mode = root.costGraphMode;
+        const buckets = mode === "day"
+            ? root.costHourHistory()
+            : (mode === "month" ? root.costMonthHistory() : root.costWeekHistory());
+        const dateIso = root.isViewingHistory() ? root.costHistoryDate : root.todayIsoDate();
+        return UIHelpers.formatPeriodCsv(root.selectedProvider, mode, buckets, dateIso);
+    }
+
     function costWeekHistory() {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            return (match && match.buckets) ? match.buckets : [];
+        }
         const cost = root.costSummary() || ({
         });
         const history = cost.weeklyTokenUsage || cost.daily || [];
@@ -1200,12 +1379,20 @@ Item {
     }
 
     function costMonthHistory() {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            return (match && match.buckets) ? match.buckets : [];
+        }
         const cost = root.costSummary() || ({
         });
         return cost.monthlyTokenUsage || [];
     }
 
     function costHourHistory() {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            return (match && match.buckets) ? match.buckets : [];
+        }
         const cost = root.costSummary() || ({
         });
         return cost.hourlyTokenUsage || [];
@@ -1233,16 +1420,8 @@ Item {
         return total;
     }
 
-    function maxWeekTokens() {
-        return root.maxCostTokens(root.costWeekHistory(), false);
-    }
-
     function maxMonthTokens() {
         return root.maxCostTokens(root.costMonthHistory(), true);
-    }
-
-    function maxHourTokens() {
-        return root.maxCostTokens(root.costHourHistory(), false);
     }
 
     // Locale-aware date formatting (QML's Date.prototype.toLocaleDateString extension) so
@@ -1291,7 +1470,38 @@ Item {
         return "";
     }
 
+    function monthGraphNameWithYear(iso) {
+        const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (!m)
+            return "";
+        const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+        return date.toLocaleDateString(Qt.locale(), "MMMM yyyy");
+    }
+
     function costGraphSubtitle() {
+        if (root.isViewingHistory()) {
+            if (root.costHistoryLoading)
+                return i18n("Loading…");
+            if (root.costHistoryError.length > 0)
+                return root.costHistoryError;
+            const match = root.activeHistoryMatch();
+            const totalTokens = match ? Number(match.totalTokens || 0) : root.costGraphTotal();
+            const total = Fmt.compactCount(totalTokens);
+            if (root.costGraphMode === "day") {
+                const label = root.longMonthDate(root.costHistoryDate) || root.costHistoryDate;
+                return i18n("%1 · %2 tokens", label, total);
+            }
+            if (root.costGraphMode === "month") {
+                const label = root.monthGraphNameWithYear(root.costHistoryDate) || root.monthGraphName();
+                if (root.isHistoryPartial())
+                    return i18n("%1 · %2 tokens · partial", label, total);
+                return i18n("%1 · %2 tokens", label, total);
+            }
+            const startLabel = root.shortMonthDate(match ? match.periodStart : UIHelpers.stepPeriodDate(root.costHistoryDate, "day", -6));
+            const endLabel = root.shortMonthDate(match ? match.periodEnd : root.costHistoryDate);
+            return i18n("%1 – %2 · %3 tokens", startLabel, endLabel, total);
+        }
+
         const total = Fmt.compactCount(root.costGraphTotal());
         if (root.costGraphMode === "day")
             return i18n("%1 today", total);
@@ -1319,15 +1529,17 @@ Item {
         return UIHelpers.isoDayNumber(cell.date);
     }
 
-    function monthCellTextColor(cell) {
+    function monthCellTextColor(cell, fillOpacity) {
         const state = root.monthCellTemporalState(cell);
         if (state === "out")
             return "transparent";
+        const tokens = Number(cell.tokens || 0);
+        if (tokens > 0) {
+            const effectiveOpacity = fillOpacity !== undefined ? fillOpacity : root.monthCellOpacity(cell);
+            return Fmt.contrastTextColor(root.accentColor(), effectiveOpacity);
+        }
         if (state === "today")
             return root.primaryTextColor(0.96);
-        const tokens = Number(cell.tokens || 0);
-        if (tokens > 0)
-            return root.primaryTextColor(0.95);
         if (state === "future")
             return root.mutedTextColor(0.55);
         return root.mutedTextColor(0.72);
@@ -1363,12 +1575,20 @@ Item {
     function formatTooltipUsd(value) {
         const amount = Number(value || 0);
         if (!isFinite(amount) || amount <= 0)
-            return "$0.00";
+            return "$" + (0).toLocaleString(Qt.locale(), 'f', 2);
         if (amount < 0.01)
-            return "<$0.01";
+            return "<$" + (0.01).toLocaleString(Qt.locale(), 'f', 2);
         if (amount < 1)
-            return "$" + amount.toFixed(3);
-        return "$" + amount.toLocaleString(Qt.locale("en_US"), 'f', 2);
+            return "$" + amount.toLocaleString(Qt.locale(), 'f', 3);
+        return "$" + amount.toLocaleString(Qt.locale(), 'f', 2);
+    }
+
+    function shortWeekday(iso, fallback) {
+        const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (!m)
+            return String(fallback || "");
+        const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+        return date.toLocaleDateString(Qt.locale(), "ddd");
     }
 
     function longMonthDate(iso) {
@@ -1421,7 +1641,7 @@ Item {
     function weekDayTooltipText(item) {
         if (!item)
             return "";
-        const dayName = String(item.day || "").slice(0, 3);
+        const dayName = root.shortWeekday(item.date, item.day);
         const dateLabel = root.shortMonthDate(item.date);
         const head = (dayName ? dayName + ", " : "") + dateLabel;
         const tokens = Number(item.tokens || 0);
@@ -1468,11 +1688,10 @@ Item {
             return ;
         }
         root.settingsDrawerOpen = false;  // the two flyouts are mutually exclusive
-        // Always (re)open on the Week tab — Day/Month are opt-in each time.
+        // Preserve the user's last selected costGraphMode across popout reopens.
         if (!root.costDrawerOpen) {
             const win = root.Window.window;
             root.costOpener = win ? win.activeFocusItem : null;
-            root.costGraphMode = "week";
         }
         root.costDrawerOpen = !root.costDrawerOpen;
     }
@@ -1484,6 +1703,13 @@ Item {
             root.settingsOpener = win ? win.activeFocusItem : null;
         }
         root.settingsDrawerOpen = !root.settingsDrawerOpen;
+    }
+
+    function openProfileSettings(opener) {
+        root.costDrawerOpen = false;
+        const win = root.Window.window;
+        root.settingsOpener = opener || (win ? win.activeFocusItem : null);
+        root.settingsDrawerOpen = true;
     }
 
     function openRequestedSettings() {
@@ -1527,6 +1753,27 @@ Item {
     function claudeSignInFallbackValue() {
         return root.configValue("claudeSignInFallback", false) === true;
     }
+    readonly property var cookieSourceProviderKeys: ["claude", "gemini", "codex"]
+    function cookieSourcesValue() {
+        return {
+            "claude": UIHelpers.cookieSourceForProvider(root.telemetry, "claude"),
+            "gemini": UIHelpers.cookieSourceForProvider(root.telemetry, "gemini"),
+            "codex": UIHelpers.cookieSourceForProvider(root.telemetry, "codex")
+        };
+    }
+    function cookieSourceFor(providerKey) {
+        return UIHelpers.cookieSourceForProvider(root.telemetry, providerKey);
+    }
+    function setCookieSource(providerKey, source) {
+        const next = root.cookieSourcesValue();
+        next[providerKey] = source;
+        root.configChangeRequested({
+            "cookieSources": next
+        });
+    }
+    function availableBrowserStores() {
+        return UIHelpers.availableBrowserStores(root.telemetry);
+    }
     function thresholdsValue() {
         const t = root.configValue("notificationThresholds", [90, 100]);
         return Array.isArray(t) ? t : [90, 100];
@@ -1550,7 +1797,7 @@ Item {
         });
     }
 
-    readonly property var allProviderKeys: ["codex", "claude", "gemini", "antigravity", "grok"]
+    readonly property var allProviderKeys: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
     function providersValue() {
         const p = root.configValue("providers", root.allProviderKeys);
         return Array.isArray(p) && p.length > 0 ? p : root.allProviderKeys;
@@ -1694,7 +1941,7 @@ Item {
     // per-provider breakdown.
     readonly property int allAiRowBaseHeight: 27
     readonly property int allAiBudgetTrackHeight: 10
-    readonly property int allAiBreakdownRowHeight: 22
+    readonly property int allAiBreakdownRowHeight: root.minPointerTargetSize
     readonly property int allAiBreakdownPadding: 6
 
     function allAiHeaderHeight() {
@@ -1830,30 +2077,71 @@ Item {
 
         if (root.telemetry && root.telemetry.timestamp) {
             const secs = root.snapshotAgeSeconds();
-            // Distinguish a cold-cache paint from live data: the cache keeps its original
-            // (older) timestamp, so this prefix plus the relative age tells the honest story.
-            const prefix = root.liveLoaded ? "" : i18n("Cached · ");
-            // A screen-lock-paused refresh keeps the old snapshot on purpose — say so.
-            // Per-provider carry-forward (this provider's live fetch failed, its last-known-good
-            // is being shown) gets a subtle honest "(cached)" tag — but not when the whole paint
-            // is already a cold-cache one (the "Cached · " prefix would say it twice).
-            let suffix = root.refreshPaused() ? i18n(" (paused: screen locked)") : "";
-            if (!suffix && root.liveLoaded && root.providerStale())
-                suffix = i18n(" (cached)");
             const age = UIHelpers.ageParts(Math.max(0, secs));
+            const cold = !root.liveLoaded;
+            const paused = root.refreshPaused();
+            const stale = root.liveLoaded && root.providerStale();
+
+            if (cold && paused) {
+                if (age.unit === "now")
+                    return i18n("Cached · Updated just now (paused: screen locked)");
+                if (age.unit === "m")
+                    return i18np("Cached · Updated %1m ago (paused: screen locked)", "Cached · Updated %1m ago (paused: screen locked)", age.n);
+                if (age.unit === "h")
+                    return i18np("Cached · Updated %1h ago (paused: screen locked)", "Cached · Updated %1h ago (paused: screen locked)", age.n);
+                return i18np("Cached · Updated %1d ago (paused: screen locked)", "Cached · Updated %1d ago (paused: screen locked)", age.n);
+            }
+            if (cold) {
+                if (age.unit === "now")
+                    return i18n("Cached · Updated just now");
+                if (age.unit === "m")
+                    return i18np("Cached · Updated %1m ago", "Cached · Updated %1m ago", age.n);
+                if (age.unit === "h")
+                    return i18np("Cached · Updated %1h ago", "Cached · Updated %1h ago", age.n);
+                return i18np("Cached · Updated %1d ago", "Cached · Updated %1d ago", age.n);
+            }
+            if (paused) {
+                if (age.unit === "now")
+                    return i18n("Updated just now (paused: screen locked)");
+                if (age.unit === "m")
+                    return i18np("Updated %1m ago (paused: screen locked)", "Updated %1m ago (paused: screen locked)", age.n);
+                if (age.unit === "h")
+                    return i18np("Updated %1h ago (paused: screen locked)", "Updated %1h ago (paused: screen locked)", age.n);
+                return i18np("Updated %1d ago (paused: screen locked)", "Updated %1d ago (paused: screen locked)", age.n);
+            }
+            if (stale) {
+                if (age.unit === "now")
+                    return i18n("Updated just now (cached)");
+                if (age.unit === "m")
+                    return i18np("Updated %1m ago (cached)", "Updated %1m ago (cached)", age.n);
+                if (age.unit === "h")
+                    return i18np("Updated %1h ago (cached)", "Updated %1h ago (cached)", age.n);
+                return i18np("Updated %1d ago (cached)", "Updated %1d ago (cached)", age.n);
+            }
             if (age.unit === "now")
-                return prefix + i18n("Updated just now") + suffix;
+                return i18n("Updated just now");
             if (age.unit === "m")
-                return prefix + i18n("Updated %1m ago", age.n) + suffix;
+                return i18np("Updated %1m ago", "Updated %1m ago", age.n);
             if (age.unit === "h")
-                return prefix + i18n("Updated %1h ago", age.n) + suffix;
-            return prefix + i18n("Updated %1d ago", age.n) + suffix;
+                return i18np("Updated %1h ago", "Updated %1h ago", age.n);
+            return i18np("Updated %1d ago", "Updated %1d ago", age.n);
         }
 
         return i18n("Waiting for update");
     }
 
-    onSelectedProviderChanged: root.costDrawerOpen = false
+    onSelectedProviderChanged: {
+        root.costDrawerOpen = false;
+        root.resetCostPeriod();
+    }
+    onCostGraphModeChanged: {
+        if (root.isViewingHistory()) {
+            if (UIHelpers.isPeriodCurrent(root.costHistoryDate, root.todayIsoDate(), root.costGraphMode))
+                root.resetCostPeriod();
+            else
+                root.costHistoryRequested(root.selectedProvider, root.costGraphMode, root.costHistoryDate);
+        }
+    }
     onVisibleChanged: {
         if (!root.visible) {
             root.costDrawerOpen = false;
@@ -2024,6 +2312,11 @@ Item {
     // modelBreakdown1d / modelBreakdown7d / modelBreakdown, already top-6 by $), capped to
     // a handful for the popout.
     function costModelBreakdown(limit) {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            const rows = (match && match.models) ? match.models : [];
+            return rows.slice(0, limit || 4);
+        }
         const cost = root.costSummary() || ({});
         const period = root.costModelBreakdownPeriod();
         const rows = period === "day" ? cost.modelBreakdown1d
@@ -2067,7 +2360,7 @@ Item {
             // secondary Hide Tab action in full mode adds another row — keep this mirror in
             // lockstep with the empty-state ColumnLayout.
             return (root.emptyStateShowsAction() ? 174 : 130)
-                + (root.emptyStateShowsHideTab() ? 44 : 0);
+                + ((root.emptyStateShowsHideTab() || root.emptyStateShowsChangeProfile()) ? 44 : 0);
         }
 
         let total = 0;
@@ -2081,10 +2374,11 @@ Item {
     readonly property int popupChromeFixedHeight: 6 + 58 + 8 + 50 + 8 + 10 + 8 + 10
     // Inline service incident strip, when shown: its own strip plus one ColumnLayout gap.
     readonly property int incidentBannerHeight: 28 + 8
-    // The degraded banner, when shown: its own strip (collapsed 28px or expanded content)
-    // plus one ColumnLayout gap above the body.
+    // The degraded banner, when shown: its own strip (collapsed degradedBannerStripHeight
+    // or expanded content) plus one ColumnLayout gap above the body.
+    readonly property int degradedBannerStripHeight: 32
     readonly property int degradedBannerExpandedHeight: Math.max(68, Math.ceil(degradedBannerContent.implicitHeight) + 16)
-    readonly property int degradedBannerHeight: (root.degradedBannerExpanded ? root.degradedBannerExpandedHeight : 28) + 8
+    readonly property int degradedBannerHeight: (root.degradedBannerExpanded ? root.degradedBannerExpandedHeight : root.degradedBannerStripHeight) + 8
     readonly property real popupChromeHeight: root.popupChromeFixedHeight + root.actionFooterHeight() + (root.incidentBannerText().length > 0 ? root.incidentBannerHeight : 0) + (root.degradedText().length > 0 ? root.degradedBannerHeight : 0)
     readonly property real popupScreenCap: Math.max(440, root.availableScreenHeight - 96)
     readonly property real popupFitHeight: Math.max(360, Math.min(root.popupScreenCap, root.popupChromeHeight + root.metricsBodyHeight() + 6))
@@ -2247,12 +2541,12 @@ Item {
         // timeout / KWallet locked / cost error). Lives in the fixed chrome above the
         // scrollable body — never inside it — so it doesn't touch metricsBodyHeight().
         // Activating it expands inline to show the full untruncated message with Retry/Unlock and
-        // Copy error actions; its collapsed/expanded height + one ColumnLayout gap (8) is
-        // mirrored in popupChromeHeight.
+        // Copy error actions; its collapsed (degradedBannerStripHeight) or expanded height + one
+        // ColumnLayout gap (8) is mirrored in popupChromeHeight.
         Rectangle {
             id: degradedBanner
             Layout.fillWidth: true
-            Layout.preferredHeight: visible ? (root.degradedBannerExpanded ? root.degradedBannerExpandedHeight : 28) : 0
+            Layout.preferredHeight: visible ? (root.degradedBannerExpanded ? root.degradedBannerExpandedHeight : root.degradedBannerStripHeight) : 0
             visible: root.degradedText().length > 0
             radius: root.degradedBannerExpanded ? 8 : 7
             color: degradedBannerToggle.containsMouse && !root.degradedBannerExpanded
@@ -2316,11 +2610,11 @@ Item {
                     readonly property string actionLabel: actionKind === "unlock" ? i18n("Unlock") : i18n("Retry")
 
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.preferredHeight: 20
-                    Layout.preferredWidth: degradedActionText.implicitWidth + 16
+                    Layout.preferredHeight: root.minPointerTargetSize
+                    Layout.preferredWidth: Math.max(root.minPointerTargetSize, degradedActionText.implicitWidth + 16)
                     visible: actionKind.length > 0
                     opacity: root.loading ? 0.5 : 1.0
-                    radius: 10
+                    radius: 12
                     color: (!root.loading && degradedActionMouse.containsMouse) ? Qt.rgba(0.98, 0.78, 0.36, 0.30) : Qt.rgba(0.98, 0.78, 0.36, 0.20)
                     border.width: 1
                     border.color: Qt.rgba(0.99, 0.84, 0.48, 0.32)

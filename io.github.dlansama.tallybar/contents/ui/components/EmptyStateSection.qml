@@ -173,37 +173,76 @@ ColumnLayout {
         }
     }
 
-    // In full mode, show Hide Tab as a subtle centered link-style button beneath the primary actions.
-    Item {
-        id: fullHideTabButton
+    // In full mode, show Change profile and/or Hide Tab as subtle centered secondary actions beneath the primary row.
+    Row {
+        id: secondaryActionsRow
         Layout.alignment: Qt.AlignHCenter
-        Layout.preferredWidth: fullHideTabLabel.implicitWidth + 16
-        Layout.preferredHeight: visible ? 22 : 0
+        Layout.preferredHeight: visible ? root.minPointerTargetSize : 0
         Layout.bottomMargin: 4
-        visible: !emptyStateSection.compact && emptyStateSection.showHideTab
+        visible: !emptyStateSection.compact && (root.emptyStateShowsChangeProfile() || emptyStateSection.showHideTab)
+        spacing: 12
 
-        Text {
-            id: fullHideTabLabel
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: i18n("Hide Tab")
-            color: fullHideTabMouse.containsMouse ? root.primaryTextColor(0.9) : root.mutedTextColor(0.68)
-            font.family: root.uiFont
-            font.pixelSize: 12
-            font.weight: Font.Medium
+        Item {
+            id: changeProfileButton
+            width: changeProfileLabel.implicitWidth + 16
+            height: root.minPointerTargetSize
+            visible: root.emptyStateShowsChangeProfile()
+
+            Text {
+                id: changeProfileLabel
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: i18n("Change profile")
+                color: changeProfileMouse.containsMouse ? root.primaryTextColor(0.9) : root.mutedTextColor(0.75)
+                font.family: root.uiFont
+                font.pixelSize: 12
+                font.weight: Font.Medium
+            }
+
+            ActivateArea {
+                id: changeProfileMouse
+                anchors.fill: parent
+                stepWithArrows: false
+                ringRadius: 6
+                ringColor: root.accentColor()
+                cursorShape: Qt.PointingHandCursor
+                hoverEnabled: true
+                onActivated: root.openProfileSettings(changeProfileMouse)
+                Accessible.role: Accessible.Button
+                Accessible.name: i18n("Change profile")
+                Accessible.description: i18n("Open Settings to choose a browser profile for this provider")
+            }
         }
 
-        ActivateArea {
-            id: fullHideTabMouse
-            anchors.fill: parent
-            stepWithArrows: false
-            ringRadius: 6
-            ringColor: root.accentColor()
-            cursorShape: Qt.PointingHandCursor
-            hoverEnabled: true
-            onActivated: root.triggerRecoveryAction("hide-tab")
-            Accessible.role: Accessible.Button
-            Accessible.name: i18n("Hide Tab")
+        Item {
+            id: fullHideTabButton
+            width: fullHideTabLabel.implicitWidth + 16
+            height: root.minPointerTargetSize
+            visible: emptyStateSection.showHideTab
+
+            Text {
+                id: fullHideTabLabel
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: i18n("Hide Tab")
+                color: fullHideTabMouse.containsMouse ? root.primaryTextColor(0.9) : root.mutedTextColor(0.68)
+                font.family: root.uiFont
+                font.pixelSize: 12
+                font.weight: Font.Medium
+            }
+
+            ActivateArea {
+                id: fullHideTabMouse
+                anchors.fill: parent
+                stepWithArrows: false
+                ringRadius: 6
+                ringColor: root.accentColor()
+                cursorShape: Qt.PointingHandCursor
+                hoverEnabled: true
+                onActivated: root.triggerRecoveryAction("hide-tab")
+                Accessible.role: Accessible.Button
+                Accessible.name: i18n("Hide Tab")
+            }
         }
     }
 }

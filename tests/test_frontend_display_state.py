@@ -176,11 +176,78 @@ def test_reset_text_counts_down_from_reset_at():
     assert _js("resetText", None, now) == ""
 
 
+def test_reset_parts_structured_output():
+    now = NOW_MS
+    dh = {"reset": "Resets in 9h 0m", "resetAt": (NOW + dt.timedelta(days=2, hours=5, minutes=30)).isoformat()}
+    hm = {"reset": "Resets in 9h 0m", "resetAt": (NOW + dt.timedelta(hours=2, minutes=5)).isoformat()}
+    m = {"reset": "", "resetAt": (NOW + dt.timedelta(minutes=12, seconds=40)).isoformat()}
+    due = {"reset": "Resets in 1m", "resetAt": (NOW - dt.timedelta(seconds=5)).isoformat()}
+    assert _js("resetParts", dh, now) == {"kind": "dh", "days": 2, "hours": 5, "minutes": 30, "text": ""}
+    assert _js("resetParts", hm, now) == {"kind": "hm", "days": 0, "hours": 2, "minutes": 5, "text": ""}
+    assert _js("resetParts", m, now) == {"kind": "m", "days": 0, "hours": 0, "minutes": 12, "text": ""}
+    assert _js("resetParts", due, now) == {"kind": "due", "days": 0, "hours": 0, "minutes": 0, "text": ""}
+    # Backward compatibility: cached snapshots lacking resetAt or with non-countdown text fall back to raw.
+    assert _js("resetParts", {"reset": "Resets in 9h 0m"}, now) == {
+        "kind": "raw", "days": 0, "hours": 0, "minutes": 0, "text": "Resets in 9h 0m",
+    }
+    assert _js("resetParts", {"reset": "Resets in 9h 0m", "resetAt": "garbage"}, now) == {
+        "kind": "raw", "days": 0, "hours": 0, "minutes": 0, "text": "Resets in 9h 0m",
+    }
+    assert _js("resetParts", {"reset": "Monthly credit pool", "resetAt": hm["resetAt"]}, now) == {
+        "kind": "raw", "days": 0, "hours": 0, "minutes": 0, "text": "Monthly credit pool",
+    }
+    assert _js("resetParts", None, now) == {"kind": "empty", "days": 0, "hours": 0, "minutes": 0, "text": ""}
+    assert _js("resetParts", {}, now) == {"kind": "empty", "days": 0, "hours": 0, "minutes": 0, "text": ""}
+
+
+def test_duration_parts_structured_output():
+    assert _js("durationParts", 0) == {"kind": "now", "days": 0, "hours": 0, "minutes": 0}
+    assert _js("durationParts", 59) == {"kind": "now", "days": 0, "hours": 0, "minutes": 0}
+    assert _js("durationParts", 900) == {"kind": "m", "days": 0, "hours": 0, "minutes": 15}
+    assert _js("durationParts", 3 * 3600 + 25 * 60) == {"kind": "hm", "days": 0, "hours": 3, "minutes": 25}
+    assert _js("durationParts", 2 * 86400 + 4 * 3600 + 10 * 60) == {"kind": "dh", "days": 2, "hours": 4, "minutes": 10}
+
+
 def test_limit_card_and_panel_read_the_live_countdown():
     assert "limitResetText(modelData)" in (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
-    assert "UIHelpers.resetText(" in (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert "UIHelpers.resetParts(" in (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert "UIHelpers.resetParts(" in (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     main = (UI / "main.qml").read_text(encoding="utf-8")
-    assert "UIHelpers.resetText(" in main and 'limit.reset || ""' not in main
+    assert "UIHelpers.resetParts(" in main and 'limit.reset || ""' not in main
+
+
+def test_qml_localization_invariants_and_pot_coverage():
+    for name in ("FullRepresentation.qml", "SettingsPopout.qml", "CostPopout.qml",
+                 "CompactRepresentation.qml", "main.qml"):
+        src = (UI / name).read_text(encoding="utf-8")
+        assert 'Qt.locale("en_US")' not in src, f"{name} must use Qt.locale(), not en_US"
+        assert ".slice(0, 3)" not in src, f"{name} must format weekdays with Qt.locale(), not slice English strings"
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert 'i18n("Cached · ")' not in full and 'i18n(" (cached)")' not in full
+    assert 'i18n(" (paused: screen locked)")' not in full
+    compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert 'i18n(" (cached)")' not in compact
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert 'i18np("Refresh every %1 minute", "Refresh every %1 minutes", modelData)' in settings
+    assert 'i18nc("short minutes", "%1m", modelData)' in settings
+
+    # make pot extracts the .pot from these sources.
+    ui_src = "\n".join(f.read_text(encoding="utf-8") for f in UI.rglob("*.qml"))
+    for expected in (
+        'msgid "Reset due"',
+        'msgid "Resets in %1h %2m"',
+        'msgid "On pace"',
+        'msgid "Pace: %1 · Lasts to reset"',
+        'msgid "At this pace: runs out in %1"',
+        'msgid "%1: KWallet locked"',
+        'msgid "All AI: on pace to exceed monthly budget"',
+        'msgid "Cached · Updated %1m ago"',
+        'msgid_plural "Cached · Updated %1m ago"',
+        'msgid "Refresh every %1 minute"',
+        'msgid_plural "Refresh every %1 minutes"',
+    ):
+        msgid = expected.split(" ", 1)[1]
+        assert msgid in ui_src, f"No i18n() source for: {expected}"
 
 
 # ---- stale readings --------------------------------------------------------------------
@@ -535,6 +602,72 @@ def test_settings_popout_displays_config_error_and_diagnostics_copy():
     assert "root.copyDiagnosticsJson()" in src
 
 
+# ---- browser profile pinning & cookieHint ----------------------------------------------
+
+def test_cookie_hint_target_prefers_pinned_profile_with_display_name():
+    telemetry = {
+        "config": {
+            "cookieSources": {
+                "claude": {"browser": "Chrome", "profile": "Profile 1"},
+                "gemini": "auto",
+            }
+        },
+        "diagnostics": {
+            "browser": {
+                "availableStores": [
+                    {"browser": "Chrome", "profile": "Profile 1", "displayName": "Work", "family": "chrome"},
+                    {"browser": "Zen", "profile": "abc.default", "displayName": "Default", "family": "gecko"},
+                ],
+                "stores": [
+                    {"browser": "Chrome", "profile": "Default", "displayName": "Personal", "decrypted": 50, "lastUsedUnix": 1700000000},
+                    {"browser": "Zen", "profile": "abc.default", "displayName": "Default", "decrypted": 0, "lastUsedUnix": 1750000000},
+                ],
+            }
+        },
+    }
+    pinned = _js("resolveCookieHintTarget", telemetry, "claude")
+    assert pinned["pinned"] is True
+    assert pinned["label"] == "Chrome (Work)"
+
+    # In Auto mode, the most recently active store wins — including Gecko stores with decrypted == 0.
+    auto = _js("resolveCookieHintTarget", telemetry, "gemini")
+    assert auto["pinned"] is False
+    assert auto["label"] == "Zen (Default)"
+
+    # No stores discovered -> null target (triggers generic hint).
+    empty = {"config": {"cookieSources": {"claude": "auto"}}, "diagnostics": {"browser": {"stores": [], "availableStores": []}}}
+    assert _js("resolveCookieHintTarget", empty, "claude") is None
+
+
+def test_available_browser_stores_dedupes_and_formats_chip_labels():
+    telemetry = {
+        "diagnostics": {
+            "browser": {
+                "availableStores": [
+                    {"browser": "Chrome", "profile": "Profile 1", "displayName": "Work", "family": "chrome"},
+                    {"browser": "Chrome", "profile": "Profile 1", "displayName": "Work", "family": "chrome"},
+                    {"browser": "Vivaldi", "profile": "Default", "displayName": "Default", "family": "vivaldi"},
+                ]
+            }
+        }
+    }
+    stores = _js("availableBrowserStores", telemetry)
+    assert len(stores) == 2
+    assert _js("formatBrowserChipLabel", "Chrome", "Profile 1", "Work") == "Chrome · Work"
+    assert _js("formatBrowserProfile", "Chrome", "Profile 1", "Work") == "Chrome (Work)"
+
+
+def test_empty_state_has_change_profile_button_that_opens_settings():
+    empty_qml = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert 'i18n("Change profile")' in empty_qml
+    assert "root.openProfileSettings(" in empty_qml
+    assert "root.triggerRecoveryAction(" in empty_qml
+    assert "root.providerLoginUrl(root.selectedProvider)" in full_qml
+    assert "function openProfileSettings(" in full_qml and "root.settingsDrawerOpen = true;" in full_qml
+    assert "emptyStateShowsChangeProfile()" in full_qml
+
+
 def test_cost_section_height_definition_subtracts_missing_week_line():
     src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     assert "readonly property int costWeekLineHeight: 21" in src
@@ -612,6 +745,10 @@ def test_per_provider_refresh_wiring_in_qml():
     assert "root.providerOrder.indexOf(key) < 0" in main
     assert "refreshingProvider: root.refreshingProvider" in main
     assert "onProviderRefreshRequested:" in main
+    refresh_provider = re.search(r"function refreshProvider\(provider\).*?\n    \}", main, re.S).group(0)
+    assert 'key === "all"' in refresh_provider
+    assert "root.refresh();" in refresh_provider
+    assert refresh_provider.index('key === "all"') < refresh_provider.index("root.providerOrder.indexOf(key) < 0")
     watchdog = re.search(r"id:\s*refreshWatchdog.*?\n    \}", main, re.S).group(0)
     assert 'root.refreshingProvider = "";' in watchdog
 
@@ -626,7 +763,52 @@ def test_per_provider_refresh_wiring_in_qml():
     assert 'source: "view-refresh"' in header
     assert "PlainToolTip" in header
     assert "Accessible.role: Accessible.Button" in header
+    assert "function requestRefresh()" in header
+    assert "root.isAllView()" in header
+    assert "root.refreshRequested()" in header
     assert "root.providerRefreshRequested(root.selectedProvider)" in header
+    on_clicked = re.search(r"onClicked:\s*\{.*?\}", header, re.S).group(0)
+    assert "refreshProviderButton.requestRefresh();" in on_clicked
+    keys_pressed = re.search(r"Keys\.onPressed:\s*\(event\)\s*=>\s*\{.*?\n            \}", header, re.S).group(0)
+    assert "Qt.Key_Return" in keys_pressed and "Qt.Key_Enter" in keys_pressed and "Qt.Key_Space" in keys_pressed
+    assert "refreshProviderButton.requestRefresh();" in keys_pressed
+
+
+_HEADER_REFRESH_PROBE = (
+    "(function(){"
+    "function findBtn(o){"
+    "if(o&&typeof o.requestRefresh==='function')return o;"
+    "for(let i=0;i<(o&&o.children?o.children.length:0);++i){"
+    "const hit=findBtn(o.children[i]);if(hit)return hit;"
+    "}return null;}"
+    "const btn=findBtn(item);"
+    "if(!btn)return null;"
+    "let mouse=null;"
+    "for(let i=0;i<btn.children.length;++i){"
+    "if(typeof btn.children[i].clicked==='function'){mouse=btn.children[i];break;}"
+    "}"
+    "let fullCount=0;const provs=[];"
+    "item.refreshRequested.connect(function(){fullCount+=1;});"
+    "item.providerRefreshRequested.connect(function(p){provs.push(p);});"
+    "if(mouse)mouse.clicked(null);"
+    "btn.requestRefresh();"
+    "item.loading=true;"
+    "item.refreshingProvider=item.isAllView()?'':item.selectedProvider;"
+    "const refreshing=item.isSelectedProviderRefreshing();"
+    "const subtitle=item.updatedText();"
+    "btn.requestRefresh();"
+    "return [Boolean(mouse),item.isAllView(),fullCount,provs,refreshing,subtitle];"
+    "})()"
+)
+
+
+def test_probe_header_refresh_routes_all_tab_to_full_refresh(tmp_path):
+    snap = _snapshot()
+    all_res = _probe(tmp_path, snap, [_HEADER_REFRESH_PROBE], provider="all")[0]
+    assert all_res == [True, True, 2, [], True, "Refreshing"], all_res
+
+    claude_res = _probe(tmp_path, snap, [_HEADER_REFRESH_PROBE], provider="claude")[0]
+    assert claude_res == [True, False, 0, ["claude", "claude"], True, "Refreshing"], claude_res
 
 
 _WARNING_PULSE_STATE = (
@@ -896,11 +1078,11 @@ def test_settings_error_reopen_is_guarded_and_surfaces_in_degraded_strip_and_pop
 
     popout = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", popout)
-    detail = re.search(r"Text\s*\{\s*id:\s*configErrorDetail\b(.*?)\n                    \}", popout, re.S)
-    assert detail, "configErrorDetail Text block not found"
+    detail = re.search(r"AccessibleAlertText\s*\{\s*id:\s*configErrorDetail\b(.*?)\n                    \}", popout, re.S)
+    assert detail, "configErrorDetail AccessibleAlertText block not found"
     assert "textFormat: Text.PlainText" in detail.group(1)
     assert "root.configError" in detail.group(1)
-    assert "Accessible.role: Accessible.StaticText" in detail.group(1)
+    assert 'accessibleName: i18n("Save failed: %1", root.configError)' in detail.group(1)
     assert "PlainToolTip {" in popout and "HoverHandler {" in popout
 
 
@@ -939,4 +1121,179 @@ def test_probe_config_error_never_reopens_settings_when_popup_closed(tmp_path):
     assert res[0][0] is False
     assert "Settings save failed" in res[0][1] and "<b>disk full</b>" in res[0][1]
     assert res[1] is False
+
+
+# ---- ExtraUsageSection remaining mode & credit-only label guard ------------------------
+
+_EXTRA_USAGE_STATE = (
+    "(function f(o){"
+    "if(o.hasBar!==undefined&&o.barPct!==undefined){"
+    "const track=o.children&&o.children[2];"
+    "const fill=track&&track.children&&track.children[0];"
+    "const pctText=o.children&&o.children[4];"
+    "return {"
+    "visible:Boolean(o.visible),"
+    "hasBar:Boolean(o.hasBar),"
+    "barPct:Number(o.barPct),"
+    "fillWidth:fill?Number(fill.width):-1,"
+    "percentVisible:pctText?Boolean(pctText.visible):null,"
+    "percentText:pctText?String(pctText.text):null"
+    "};}"
+    "for(let i=0;i<(o.children?o.children.length:0);++i){"
+    "const hit=f(o.children[i]);if(hit)return hit;"
+    "}return null;})(item)"
+)
+
+
+def test_extra_usage_section_inverts_bar_and_guards_percent_label():
+    extra = (UI / "components" / "ExtraUsageSection.qml").read_text(encoding="utf-8")
+    assert "readonly property real barPct:" in extra
+    assert "!hasBar" in extra and "extraLimit.idle" in extra
+    assert "root.showRemainingUsage()" in extra
+    assert "Math.max(0, 100 - pct)" in extra
+
+    track = re.search(r"Rectangle\s*\{\s*id:\s*extraTrack\b(.*?)\n    \}", extra, re.S)
+    assert track, "extraTrack block not found"
+    track_body = track.group(1)
+    assert "height: 5" in track_body
+    assert "visible: extraUsageSection.hasBar" in track_body
+    assert "extraUsageSection.barPct > 0" in track_body
+    assert "parent.width * extraUsageSection.barPct / 100" in track_body
+    assert "color: root.accentColor()" in track_body
+    assert "root.usageOpacityFromPercent(extraUsageSection.barPct, 0.72, 0.96)" in track_body
+    assert "extraUsageSection.pct" not in track_body
+
+    pct_label = re.search(r"Text\s*\{\s*id:\s*extraPercent\b(.*?)\n    \}", extra, re.S)
+    assert pct_label, "extraPercent block not found"
+    pct_body = pct_label.group(1)
+    assert "visible: extraUsageSection.hasBar" in pct_body
+    assert "textFormat: Text.PlainText" in pct_body
+    assert 'text: extraUsageSection.hasBar ? root.metricUsedText(extraUsageSection.extraLimit) : ""' in pct_body
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    metric_fn = re.search(r"function metricUsedText\(limit\)\s*\{.*?\n    \}", full, re.S)
+    assert metric_fn, "metricUsedText function not found"
+    fn_body = metric_fn.group(0)
+    assert "UIHelpers.displayQuotaPercent" in fn_body
+    assert "isFinite(Number(limit.percent))" in fn_body
+
+
+def test_metric_used_text_rejects_empty_limits_and_preserves_zero_percent_and_idle():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    metric_fn = re.search(r"function metricUsedText\(limit\)\s*\{.*?\n    \}", full, re.S)
+    assert metric_fn, "metricUsedText function not found"
+    cases = [
+        (True, None, ""),
+        (True, {}, ""),
+        (True, {"percent": ""}, ""),
+        (True, {"percent": None}, ""),
+        (True, {"percent": "invalid"}, ""),
+        (True, {"percent": 0}, "100% left"),
+        (True, {"percent": 25}, "75% left"),
+        (True, {"idle": True}, "Not started"),
+        (True, {"formattedRemainingText": "42% left", "percent": 58}, "42% left"),
+        (True, {"formattedUsedText": "40% used"}, ""),
+        (False, {}, ""),
+        (False, {"formattedUsedText": "25% used", "percent": 25}, "25% used"),
+        (False, {"idle": True, "formattedUsedText": "Not started"}, "Not started"),
+    ]
+    script = (
+        "const UIHelpers = m;"
+        "const i18n = (fmt, ...vals) => vals.reduce((s, v, idx) => s.replace('%' + (idx + 1), String(v)), fmt);"
+        "let remainingMode = false;"
+        "const root = { showRemainingUsage: () => remainingMode };"
+        + metric_fn.group(0)
+        + "const cases = JSON.parse(process.argv[2]);"
+        "const out = cases.map(([rem, lim]) => { remainingMode = rem; return metricUsedText(lim); });"
+        "console.log(JSON.stringify(out));"
+    )
+    got = _node(UI_HELPERS_JS, script, [[rem, lim] for rem, lim, _ in cases])
+    assert got == [expected for _, _, expected in cases]
+
+
+def test_probe_extra_usage_section_remaining_mode_idle_and_credit_only(tmp_path):
+    extra_limit = {
+        "label": "Extra usage",
+        "percent": 25.0,
+        "unit": "usd",
+        "isExtraUsage": True,
+        "formattedUsedText": "25% used",
+        "formattedRemainingText": "75% left",
+    }
+    snap_rem = _snapshot(claude={
+        "limits": [
+            {"label": "Session", "percent": 40.0, "isExtraUsage": False,
+             "formattedUsedText": "40% used", "formattedRemainingText": "60% left"},
+            extra_limit,
+        ],
+        "formattedExtraUsageDetail": "$5.00 / $20.00 spent",
+    })
+    snap_rem["config"]["usageDisplayMode"] = "remaining"
+    rem_state, empty_txt, zero_txt, idle_txt = _probe(
+        tmp_path,
+        snap_rem,
+        [
+            _EXTRA_USAGE_STATE,
+            "item.metricUsedText({})",
+            "item.metricUsedText({percent: 0})",
+            "item.metricUsedText({idle: true})",
+        ],
+        provider="claude",
+    )
+    assert rem_state is not None
+    assert rem_state["visible"] is True
+    assert rem_state["hasBar"] is True
+    assert rem_state["barPct"] == pytest.approx(75.0)
+    assert rem_state["fillWidth"] > 0
+    assert rem_state["percentVisible"] is True
+    assert rem_state["percentText"] == "75% left"
+    assert empty_txt == ""
+    assert zero_txt == "100% left"
+    assert idle_txt == "Not started"
+
+    snap_used = copy.deepcopy(snap_rem)
+    snap_used["config"]["usageDisplayMode"] = "used"
+    used_state = _probe(tmp_path, snap_used, [_EXTRA_USAGE_STATE], provider="claude")[0]
+    assert used_state is not None
+    assert used_state["barPct"] == pytest.approx(25.0)
+    assert 0 < used_state["fillWidth"] < rem_state["fillWidth"]
+    assert used_state["percentVisible"] is True
+    assert used_state["percentText"] == "25% used"
+
+    snap_idle = _snapshot(claude={
+        "limits": [
+            {"label": "Extra usage", "percent": 0.0, "idle": True, "unit": "usd",
+             "isExtraUsage": True, "formattedUsedText": "Not started",
+             "formattedRemainingText": "Not started"},
+        ],
+        "formattedExtraUsageDetail": "$0.00 / $20.00 spent",
+    })
+    snap_idle["config"]["usageDisplayMode"] = "remaining"
+    idle_state = _probe(tmp_path, snap_idle, [_EXTRA_USAGE_STATE], provider="claude")[0]
+    assert idle_state is not None
+    assert idle_state["hasBar"] is True
+    assert idle_state["barPct"] == 0
+    assert idle_state["fillWidth"] == 0
+    assert idle_state["percentVisible"] is True
+    assert idle_state["percentText"] == "Not started"
+
+    snap_credit = _snapshot(claude={
+        "limits": [
+            {"label": "Session", "percent": 30.0, "isExtraUsage": False,
+             "formattedUsedText": "30% used", "formattedRemainingText": "70% left"},
+        ],
+        "formattedExtraUsageDetail": "$12.50 credits remaining",
+    })
+    snap_credit["config"]["usageDisplayMode"] = "remaining"
+    credit_state, scroller = _probe(
+        tmp_path, snap_credit, [_EXTRA_USAGE_STATE, _SCROLLER], provider="claude"
+    )
+    assert credit_state is not None
+    assert credit_state["visible"] is True
+    assert credit_state["hasBar"] is False
+    assert credit_state["barPct"] == 0
+    assert credit_state["percentVisible"] is False
+    assert credit_state["percentText"] == ""
+    assert scroller is not None and scroller[0] is False, scroller
+
 

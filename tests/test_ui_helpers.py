@@ -46,6 +46,8 @@ def test_tab_label():
     assert _run_js_fn("tabLabel", "codex") == "Codex"
     assert _run_js_fn("tabLabel", "claude") == "Claude"
     assert _run_js_fn("tabLabel", "grok") == "Grok"
+    assert _run_js_fn("tabLabel", "copilot") == "Copilot"
+    assert _run_js_fn("tabLabel", "cursor") == "Cursor"
     assert _run_js_fn("tabLabel", "unknown") == "Codex"
 
 
@@ -53,15 +55,21 @@ def test_provider_short_label():
     assert _run_js_fn("providerShortLabel", "all") == "All"
     assert _run_js_fn("providerShortLabel", "antigravity") == "Antigr."
     assert _run_js_fn("providerShortLabel", "codex") == "Codex"
+    assert _run_js_fn("providerShortLabel", "copilot") == "Copilot"
+    assert _run_js_fn("providerShortLabel", "cursor") == "Cursor"
     assert _run_js_fn("providerShortLabel", "custom") == "custom"
 
 
 def test_provider_login_site_and_url():
     assert _run_js_fn("providerLoginSite", "claude") == "claude.ai"
+    assert _run_js_fn("providerLoginSite", "copilot") == "github.com"
+    assert _run_js_fn("providerLoginSite", "cursor") == "cursor.com"
     assert _run_js_fn("providerLoginUrl", "claude") == "https://claude.ai/login"
     assert _run_js_fn("providerLoginUrl", "antigravity") == ""
-    # Grok signs in through its CLI or the Grok Bot desktop app, not a browser: no sign-in button.
+    # Grok, Copilot, and Cursor sign in locally (CLI/editor/app), not via browser cookies.
     assert _run_js_fn("providerLoginUrl", "grok") == ""
+    assert _run_js_fn("providerLoginUrl", "copilot") == ""
+    assert _run_js_fn("providerLoginUrl", "cursor") == ""
 
 
 def test_dashboard_and_status_urls():
@@ -69,6 +77,14 @@ def test_dashboard_and_status_urls():
     assert _run_js_fn("statusUrl", "claude") == "https://status.claude.com/"
     assert _run_js_fn("statusUrl", "grok") == "https://status.x.ai/"
     assert _run_js_fn("dashboardUrl", "grok") == "https://grok.com/?_s=usage"
+    assert _run_js_fn("dashboardUrl", "copilot") == "https://github.com/settings/copilot"
+    assert _run_js_fn("statusUrl", "copilot") == "https://www.githubstatus.com/"
+    assert _run_js_fn("dashboardUrl", "cursor") == "https://www.cursor.com/settings"
+    assert _run_js_fn("statusUrl", "cursor") == "https://status.cursor.com/"
+
+
+def test_not_running_never_raises_tray_attention():
+    assert _run_js_fn("needsAttention", {"status": "not-running", "limits": []}, False) is False
 
 
 def test_status_is_bad():
@@ -199,8 +215,9 @@ def test_escape_notification_markup(text, expected):
 def test_notifications_escape_body_markup():
     """main.qml must route every notification body through the markup escape."""
     qml = (UI_HELPERS_JS.parent.parent / "main.qml").read_text(encoding="utf-8")
-    assert "shellQuote(UIHelpers.escapeNotificationMarkup(n.body" in qml
+    assert "shellQuote(UIHelpers.escapeNotificationMarkup(formatted.body" in qml
     assert "shellQuote(n.body" not in qml
+    assert "shellQuote(formatted.body" not in qml
 
 
 def test_status_is_bad_is_not_re_inlined_in_qml():
