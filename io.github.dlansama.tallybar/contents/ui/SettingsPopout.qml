@@ -445,7 +445,7 @@ PlasmaCore.PopupPlasmaWindow {
                         id: panelProviderChip
                         required property var modelData
 
-                        // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
+                        // 4 chips per row across the settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
                         labelPixelSize: 10
@@ -539,7 +539,7 @@ PlasmaCore.PopupPlasmaWindow {
                         id: provChip
                         required property var modelData
 
-                        // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
+                        // 4 chips per row across the settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
                         label: root.providerShortLabel(modelData)
@@ -619,7 +619,7 @@ PlasmaCore.PopupPlasmaWindow {
                         id: openChip
                         required property var modelData
 
-                        // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
+                        // 4 chips per row across the settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
                         labelPixelSize: 10
@@ -653,7 +653,7 @@ PlasmaCore.PopupPlasmaWindow {
                     delegate: OptionChip {
                         required property var modelData
 
-                        // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
+                        // 4 chips per row across the settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
                         label: root.providerShortLabel(modelData)
