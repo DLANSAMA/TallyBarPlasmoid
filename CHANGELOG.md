@@ -7,6 +7,8 @@ Notable changes to TallyBar. Format follows
 ## [Unreleased]
 
 ### Added
+- Per-provider data source selector in Settings (**DATA SOURCES**): choose `Auto`, `Browser`, `OAuth`, or `StatusLine` for Claude, `Auto`, `CLI`, or `Browser` for Codex, and `Auto`, `Billing`, `Local log`, or `Grok Bot` for Grok (`providerSources` in `~/.tallybar/config.json`). Selecting non-cookie sources skips browser cookie collection when no other enabled provider needs cookies, and Claude's `OAuth` choice displays Anthropic's terms notice as an explicit opt-in while preserving `claudeSignInFallback` in `Auto` mode.
+- Read-only **INTEGRATIONS** status section in Settings (`diagnostics.integrations`) inspecting `claude_code/statusline_capture.py` and `antigravity_cli/cli_statusline_capture.py` (`Active`, `Stale`, `Waiting`, or `Not configured`) with a one-click **Copy snippet** button for each hook's JSON configuration — without modifying external CLI settings files.
 - Historical cost navigation and CSV export in the Cost popout and CLI: step backward and
   forward across past days, weeks, and months (or jump back to Current) with keyboard-accessible
   controls, preserve the selected graph mode across popout reopens, copy the visible period as
@@ -145,6 +147,10 @@ Notable changes to TallyBar. Format follows
   and kept aside as `.corrupt`.
 
 ### Fixed
+- Unchecked settings toggles, the unfocused custom monthly budget field, placeholder text, and
+  keyboard focus rings on amber incident and degraded banners now meet WCAG 2.2 AA contrast
+  requirements across dark surfaces by reusing `ActivateArea` and a shared `controlBorderColor`
+  helper.
 - A provider you have never set up no longer sends a desktop notification on the first
   refresh. Its tab says what is missing and that it can be hidden in Settings.
 - Codex and Antigravity say what to do when the tool is missing or signed out: install the
