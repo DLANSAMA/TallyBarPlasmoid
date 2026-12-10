@@ -307,6 +307,81 @@ def test_activate_area_takes_focus_on_press():
     assert "area.forceActiveFocus(Qt.MouseFocusReason)" in area
 
 
+def test_activate_area_exposes_extended_keyboard_controls():
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    assert "property bool stepRow: true" in area
+    assert "property int gridColumns: 0" in area
+    assert "readonly property bool keyboardFocused:" in area
+    assert "signal copyRequested()" in area
+    assert "StandardKey.Copy" in area
+    assert "Qt.Key_Up" in area and "Qt.Key_Down" in area
+
+
+@pytest.mark.parametrize("rel_path,min_controls", [
+    ("CostPopout.qml", 5),
+    ("components/EmptyStateSection.qml", 5),
+    ("components/ProviderTabBar.qml", 1),
+    ("components/ActionFooter.qml", 4),
+    ("components/CostSection.qml", 1),
+])
+def test_every_audited_control_uses_activate_area_with_accessibility(rel_path, min_controls):
+    # Static, so it runs in CI without QtQuick.
+    src = (UI / rel_path).read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", src), f"bare MouseArea remains in {rel_path}"
+    controls = list(re.finditer(r"\b(ActivateArea|AccessibleTabButton)\s*\{", src))
+    assert len(controls) >= min_controls, f"expected >= {min_controls} ActivateArea/AccessibleTabButton in {rel_path}"
+    # Every ActivateArea declares Accessible.role/name; AccessibleTabButton inherits role and requires accessibleName.
+    for m in controls:
+        depth, i = 1, m.end()
+        while i < len(src) and depth:
+            depth += {"{": 1, "}": -1}.get(src[i], 0)
+            i += 1
+        body = src[m.end():i - 1]
+        if m.group(1) == "AccessibleTabButton":
+            assert "accessibleName:" in body, f"AccessibleTabButton missing accessibleName in {rel_path}"
+        else:
+            assert "Accessible.role:" in body and "Accessible.name:" in body, (
+                f"ActivateArea missing Accessible.role/name in {rel_path}"
+            )
+
+
+def test_cost_popout_focus_lifecycle_and_checked_tabs():
+    popout = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "property Item costOpener: null" in full
+    assert "root.costOpener = win ? win.activeFocusItem : null" in full
+    assert "property bool keyNavigating: false" in full
+    assert "property bool keyNavigating: false" in popout
+    assert "Qt.callLater(costPopout.focusSelectedTab)" in popout
+    assert "const opener = root.costOpener;" in popout
+    assert "selected: parent.selected" in popout
+    assert "gridColumns: 7" in popout
+    assert "readonly property bool inMonthCell: Boolean(monthCell.bucket && monthCell.bucket.inMonth === true)" in popout
+    assert "interactive: inMonthCell" in popout
+    assert "activeFocusOnTab: inMonthCell" in popout
+    assert "onCopyRequested:" in popout
+
+
+def test_empty_state_and_popup_components_keyboard_contracts():
+    empty = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    assert "HoverHandler" not in empty and "TapHandler" not in empty
+    assert "activeFocusOnTab: emptyStateText.isLink" in empty
+    assert "enabled: emptyStateText.isLink" in empty
+    assert "emptyStateLinkArea.keyboardFocused" in empty
+
+    tabs = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    assert "selected: providerTab.selected" in tabs
+    assert "triggerFocused: tabMouse.keyboardFocused" in tabs
+
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    assert "triggerFocused: quickActionMouse.keyboardFocused" in footer
+
+    cost = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
+    assert 'property string keyboardWindow: "30d"' in cost
+    assert "triggerFocused: costMouse.keyboardFocused" in cost
+    assert "Qt.Key_Up" in cost and "Qt.Key_Down" in cost
+
+
 def test_cost_popout_chart_views_share_bucket_mouse_and_hover_key_guard():
     # Static, so it runs in CI without QtQuick: all three chart views (Week, Day, Month)
     # must route hover/exit/focus/activate/copy through ChartBucketMouse (inheriting
@@ -1013,7 +1088,7 @@ def test_empty_state_section_uses_activate_area_for_link_and_buttons():
     assert "enabled: emptyStateText.isLink" in src
     assert "visible: emptyStateText.isLink" in src
     assert "activeFocusOnTab: emptyStateText.isLink" in src
-    assert "emptyStateLinkArea.containsMouse || emptyStateLinkArea.activeFocus" in src
+    assert "emptyStateLinkArea.containsMouse || emptyStateLinkArea.keyboardFocused" in src
     assert "onActivated: root.openExternalUrlSafe(emptyStateText.actionUrl)" in src
     assert "Accessible.role: Accessible.Link" in src
     assert "Accessible.role: Accessible.StaticText" in src
@@ -1223,8 +1298,7 @@ def test_popout_keyboard_modality_propagation_and_pointer_open_ring_suppression(
     assert "root.costOpenedByKeyboard = false;" in cost
 
     cost_sec = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
-    assert "root.toggleCostPopout(false);" in cost_sec
-    assert "root.toggleCostPopout(true);" in cost_sec
+    assert "root.toggleCostPopout(costMouse.lastActivatedByKeyboard)" in cost_sec
 
     tab_bar = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
     assert "root.toggleSettingsPopout(addMouse.lastActivatedByKeyboard)" in tab_bar

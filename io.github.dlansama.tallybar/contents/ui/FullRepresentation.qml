@@ -68,6 +68,9 @@ Item {
     // The item that had keyboard focus when CostPopout opened; CostPopout refocuses it on close.
     property Item costOpener: null
     property bool costOpenedByKeyboard: false
+    // False until a key is used in the main popup: ActivateArea hides its focus ring and
+    // focus tooltips after mouse clicks so they don't linger on clicked controls.
+    property bool keyNavigating: false
     // Set by the host (the panel's right-click "Settings" action) to ask for the Settings view;
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
@@ -2307,6 +2310,7 @@ Item {
     }
     onVisibleChanged: {
         if (!root.visible) {
+            root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
         }
@@ -2315,6 +2319,7 @@ Item {
     onHostExpandedChanged: {
         root.openRequestedSettings();
         if (!root.hostExpanded) {
+            root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
         }
@@ -2543,6 +2548,11 @@ Item {
     // The token-usage graph is a SEPARATE floating window beside the widget (see
     // costPopout below), so the widget keeps its normal size when it opens.
     readonly property bool drawerExpanded: root.costDrawerOpen && root.hasCostSection()
+
+    focus: true
+    Keys.onPressed: (event) => {
+        root.keyNavigating = true;
+    }
 
     implicitWidth: root.contentWidth
     implicitHeight: root.popupFitHeight

@@ -34,7 +34,7 @@ ColumnLayout {
         font.family: root.uiFont
         font.pixelSize: emptyStateSection.compact ? 12 : 13
         maximumLineCount: emptyStateSection.compact ? 3 : 100
-        font.underline: isLink && (emptyStateLinkArea.containsMouse || emptyStateLinkArea.activeFocus)
+        font.underline: isLink && (emptyStateLinkArea.containsMouse || emptyStateLinkArea.keyboardFocused)
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         wrapMode: Text.WordWrap
@@ -48,6 +48,7 @@ ColumnLayout {
         ActivateArea {
             id: emptyStateLinkArea
             anchors.fill: parent
+            keyNavHost: root
             enabled: emptyStateText.isLink
             visible: emptyStateText.isLink
             activeFocusOnTab: emptyStateText.isLink
@@ -93,6 +94,7 @@ ColumnLayout {
 
         ActivateArea {
             id: unlockMouse
+            keyNavHost: root
             Accessible.role: Accessible.Button
             Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")
             Accessible.description: root.loading
@@ -144,6 +146,7 @@ ColumnLayout {
 
             ActivateArea {
                 id: signInMouse
+                keyNavHost: root
                 Accessible.role: Accessible.Button
                 Accessible.name: i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider))
                 Accessible.description: i18n("Open the sign-in page in your browser, then refresh")
@@ -183,6 +186,7 @@ ColumnLayout {
 
             ActivateArea {
                 id: changeProfileMouse
+                keyNavHost: root
                 Accessible.role: Accessible.Button
                 Accessible.name: i18n("Change profile")
                 Accessible.description: i18n("Open Settings to choose a browser profile for this provider")
@@ -228,6 +232,10 @@ ColumnLayout {
 
         ActivateArea {
             id: retryMouse
+            keyNavHost: root
+            stepRow: false
+            ringRadius: retryButton.radius
+            ringColor: root.accentColor()
             Accessible.role: Accessible.Button
             Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Retry")
             Accessible.description: root.loading
@@ -237,8 +245,6 @@ ColumnLayout {
             busy: root.loading
             hoverEnabled: true
             stepWithArrows: false
-            ringRadius: retryButton.radius
-            ringColor: root.accentColor()
             onActivated: root.refreshRequested()
         }
     }
@@ -273,15 +279,16 @@ ColumnLayout {
 
         ActivateArea {
             id: hideMouse
+            keyNavHost: root
+            stepWithArrows: false
+            ringRadius: hideButton.radius
+            ringColor: root.accentColor()
             Accessible.role: Accessible.Button
             Accessible.name: i18n("Hide %1", root.tabLabel(root.selectedProvider))
             Accessible.description: i18n("Hide the %1 tab from the widget", root.tabLabel(root.selectedProvider))
             anchors.fill: parent
             busy: root.configSaving
             hoverEnabled: true
-            stepWithArrows: false
-            ringRadius: hideButton.radius
-            ringColor: root.accentColor()
             onActivated: {
                 root.toggleProvider(root.selectedProvider);
                 if (root.focusAfterProviderSwitch)
