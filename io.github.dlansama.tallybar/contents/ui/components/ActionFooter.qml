@@ -26,6 +26,22 @@ ColumnLayout {
         property real budgetPercent: allAiRow.hasBudget ? (allAiRow.totals.mtd / allAiRow.budget * 100) : 0
         property bool isOverrun: UIHelpers.budgetOverrun(allAiRow.totals.mtd, allAiRow.budget)
         property bool isWarning: allAiRow.hasBudget && !allAiRow.isOverrun && allAiRow.budgetPercent >= 80
+        property string spendText: {
+            const t = allAiRow.totals;
+            // Default: the 30-day total (sums each provider's "Last 30 days", so
+            // it adds up to the tabs). With a monthly budget set, switch to
+            // month-to-date vs that budget — the window the budget alert tracks.
+            if (allAiRow.hasBudget) {
+                const pct = UIHelpers.displayPercent(t.mtd / allAiRow.budget * 100);
+                const base = i18n("%1 of %2 this month · %3%", root.compactUsd(t.mtd), root.compactUsd(allAiRow.budget), pct);
+                if (allAiRow.isOverrun)
+                    return i18n("%1 · Over budget", base);
+                if (allAiRow.isWarning)
+                    return i18n("%1 · Near budget", base);
+                return base;
+            }
+            return i18n("%1 · last 30 days", root.compactUsd(t.m30));
+        }
         property string tooltipText: {
             const entries = allAiRow.totals.entries || [];
             const lines = [];
@@ -109,17 +125,7 @@ ColumnLayout {
                     font.pixelSize: 11
                     horizontalAlignment: Text.AlignRight
                     textFormat: Text.PlainText
-                    text: {
-                        const t = allAiRow.totals;
-                        // Default: the 30-day total (sums each provider's "Last 30 days", so
-                        // it adds up to the tabs). With a monthly budget set, switch to
-                        // month-to-date vs that budget — the window the budget alert tracks.
-                        if (allAiRow.hasBudget) {
-                            const pct = UIHelpers.displayPercent(t.mtd / allAiRow.budget * 100);
-                            return i18n("%1 of %2 this month · %3%", root.compactUsd(t.mtd), root.compactUsd(allAiRow.budget), pct);
-                        }
-                        return i18n("%1 · last 30 days", root.compactUsd(t.m30));
-                    }
+                    text: allAiRow.spendText
                 }
             }
 
@@ -160,9 +166,12 @@ ColumnLayout {
                 id: allAiMouse
                 Accessible.role: Accessible.Button
                 Accessible.name: i18n("All AI spend breakdown")
-                Accessible.description: root.allAiExpanded
-                    ? i18n("Collapse per-provider spend breakdown")
-                    : i18n("Expand per-provider spend breakdown")
+                Accessible.description: {
+                    const action = root.allAiExpanded
+                        ? i18n("Collapse per-provider spend breakdown")
+                        : i18n("Expand per-provider spend breakdown");
+                    return i18n("%1. %2", allAiRow.spendText, action);
+                }
                 Accessible.checkable: true
                 Accessible.checked: root.allAiExpanded
 
@@ -273,6 +282,8 @@ ColumnLayout {
                         onActivated: {
                             actionFooter.root.costDrawerOpen = false;
                             actionFooter.root.providerRequested(entryRow.modelData.key);
+                            if (actionFooter.root.focusAfterProviderSwitch)
+                                Qt.callLater(actionFooter.root.focusAfterProviderSwitch);
                         }
                     }
                 }
@@ -311,17 +322,12 @@ ColumnLayout {
                     width: 38
                     height: parent.height
 
-                    HoverHandler {
-                        id: quickActionHover
-                        cursorShape: quickAction.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
-                    }
-
                     PlainToolTip {
                         id: quickActionTip
                         parent: quickAction
                         delay: 450
                         text: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label
-                        triggerHovered: quickActionMouse.containsMouse || quickActionHover.hovered
+                        triggerHovered: quickActionMouse.containsMouse
                         triggerFocused: quickActionMouse.activeFocus
                     }
 
@@ -359,20 +365,14 @@ ColumnLayout {
                         Accessible.checked: quickAction.modelData.command === "settings" && root.settingsDrawerOpen
 
                         anchors.fill: parent
-                        enabled: !quickAction.isBusy
-                        cursorShape: quickAction.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
+                        busy: quickAction.isBusy
                         hoverEnabled: true
-                        activeFocusOnTab: !quickAction.isBusy
                         ringRadius: 8
                         ringColor: root.accentColor()
                         stepWithArrows: false
                         focusOnPress: false
                         keyboardOnlyRing: true
-                        onActivated: {
-                            if (quickAction.isBusy)
-                                return;
-                            root.triggerAction(quickAction.modelData);
-                        }
+                        onActivated: root.triggerAction(quickAction.modelData, quickActionMouse.lastActivatedByKeyboard)
                         Keys.onPressed: (event) => {
                             if (event.key === Qt.Key_Escape && (quickActionTip.visible || quickActionTip.shouldShow)) {
                                 event.accepted = true;

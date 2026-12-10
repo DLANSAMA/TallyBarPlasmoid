@@ -52,10 +52,13 @@ from providers import (
     apply_google_tier_to_gemini,
     choose_antigravity_result,
     claude_needs_oauth,
+    collect_cost_history_rows,
     compute_local_cost_summaries,
     fold_grok_bot,
+    format_cost_csv,
     google_one_credit_fresh,
     load_claude_statusline,
+    query_cost_history,
     run_antigravity_local,
     run_antigravity_remote,
     run_claude_api,
@@ -91,6 +94,7 @@ __all__ = [
     "carry_forward_provider_last_good",
     "choose_antigravity_result",
     "collect_browser_sessions",
+    "collect_cost_history_rows",
     "compute_local_cost_summaries",
     "compute_notifications",
     "never_worked_providers",
@@ -98,6 +102,7 @@ __all__ = [
     "default_provider",
     "enrich_ui_formatting",
     "flock_with_timeout",
+    "format_cost_csv",
     "google_one_credit_fresh",
     "host_matches_any",
     "load_claude_statusline",
@@ -107,6 +112,7 @@ __all__ = [
     "now_iso",
     "poll_provider_statuses",
     "public_config",
+    "query_cost_history",
     "refresh_worst_case_seconds",
     "run_antigravity_local",
     "run_antigravity_remote",
@@ -244,6 +250,10 @@ def all_ai_month_to_date_cost(providers: dict[str, Any], config: dict[str, Any] 
             continue
         cost = provider.get("costSummary")
         if not isinstance(cost, dict):
+            continue
+        mtd = cost.get("costMonthToDate")
+        if isinstance(mtd, (int, float)) and not isinstance(mtd, bool) and math.isfinite(mtd):
+            total += float(mtd)
             continue
         for bucket in cost.get("monthlyTokenUsage") or []:
             if isinstance(bucket, dict) and bucket.get("inMonth"):
@@ -527,7 +537,7 @@ def _status_notification(pkey: str, plabel: str, status: str, provider: dict[str
     else:  # api-error
         title = f"{plabel}: usage error"
         body = msg or f"Couldn't load {plabel} usage."
-    return {
+    notif: dict[str, Any] = {
         "kind": "status",
         "provider": pkey,
         "providerLabel": plabel,
@@ -538,6 +548,10 @@ def _status_notification(pkey: str, plabel: str, status: str, provider: dict[str
         "title": title,
         "body": body,
     }
+    message_key = str(provider.get("messageKey") or "").strip()
+    if message_key:
+        notif["messageKey"] = message_key
+    return notif
 
 
 def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
@@ -676,7 +690,7 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                     if not enabled:
                         continue  # state still tracks the crossing
                     at_limit = top >= 100
-                    notifications.append({
+                    notif_item: dict[str, Any] = {
                         "kind": "usage-threshold",
                         "provider": pkey,
                         "providerLabel": plabel,
@@ -687,7 +701,11 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                         "title": f"{plabel}: {label} {'limit reached' if at_limit else f'{top}% used'}",
                         "body": (f"{label} is at {pct:.0f}% — limit reached." if at_limit
                                  else f"{label} usage has passed {top}% ({pct:.0f}%)."),
-                    })
+                    }
+                    label_key = str(limit.get("labelKey") or "").strip()
+                    if label_key:
+                        notif_item["labelKey"] = label_key
+                    notifications.append(notif_item)
             # Monthly-budget crossings: total month-to-date spend vs the user's optional budget.
             # Shares the same armed-set + de-dup as the usage crossings above — its keys are
             # namespaced "budget|all|<pct>", disjoint from the "<provider>|<label>|<pct>" usage
@@ -970,6 +988,9 @@ def carry_forward_partial_antigravity_lanes(provider: dict[str, Any],
             provider["limits"] = prev_limits
             provider["stale"] = True
             provider["staleAsOf"] = origin[0]
+            provider["message"] = (
+                "Full Antigravity session limits are temporarily unavailable — showing cached session limits."
+            )
     return provider
 
 
@@ -1084,16 +1105,27 @@ _COST_EXPORT_KEYS = (
 )
 
 
-def cost_export(snapshot: dict[str, Any]) -> dict[str, Any]:
+def cost_export(
+    snapshot: dict[str, Any],
+    *,
+    provider: str | None = None,
+    date_from: dt.date | None = None,
+    date_to: dt.date | None = None,
+    granularity: str = "day",
+) -> dict[str, Any]:
     """Project a snapshot down to a clean per-provider cost/token summary for the
     `--cost` flag — a stable, script-friendly contract (ccusage-style) carrying only
     the raw numeric cost fields, not the formatted display strings or the full snapshot."""
     out: dict[str, Any] = {"generatedAt": snapshot.get("timestamp"), "providers": {}}
     total_cost30 = total_burn = 0.0
-    for name, provider in (snapshot.get("providers") or {}).items():
-        cost = provider.get("costSummary")
+    live_summaries: dict[str, Any] = {}
+    for name, prov_data in (snapshot.get("providers") or {}).items():
+        if provider is not None and name != provider:
+            continue
+        cost = prov_data.get("costSummary") if isinstance(prov_data, dict) else None
         if not isinstance(cost, dict):
             continue
+        live_summaries[name] = cost
         entry = {k: cost.get(k) for k in _COST_EXPORT_KEYS if k in cost}
         if not entry:
             continue
@@ -1105,6 +1137,15 @@ def cost_export(snapshot: dict[str, Any]) -> dict[str, Any]:
         "burnRatePerDay": round(total_burn, 6),
         "projectedMonthlyCost": round(total_burn * 30.0, 6),
     }
+    if date_from is not None or date_to is not None:
+        target_providers = [provider] if provider is not None else list(PROVIDER_ORDER)
+        out["history"] = collect_cost_history_rows(
+            target_providers,
+            date_from=date_from,
+            date_to=date_to,
+            granularity=granularity,
+            live_summaries=live_summaries,
+        )
     # Surface a degraded run: if the (slow) trajectory cost scan timed out, no provider
     # carries a costSummary, so {providers:{}, totals: all-zero} would be byte-identical to
     # a legitimate no-spend result. Flag it so a script reading --cost can tell a timed-out
@@ -2140,10 +2181,66 @@ def version_line(metadata_path: Path | None = None, build_path: Path | None = No
     return f"TallyBar {version} (commit {build['commit']}{'+dirty' if build['dirty'] else ''})"
 
 
+_CHART_HISTORY_KEYS = ("weeklyTokenUsage", "monthlyTokenUsage", "hourlyTokenUsage")
+
+
+def _omit_chart_arrays(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow copy of ``snapshot`` without per-provider chart arrays."""
+    if not isinstance(snapshot, dict):
+        return snapshot
+    providers = snapshot.get("providers")
+    if not isinstance(providers, dict):
+        return snapshot
+    slim_providers: dict[str, Any] = {}
+    changed = False
+    for name, pdata in providers.items():
+        if isinstance(pdata, dict) and isinstance(pdata.get("costSummary"), dict):
+            cost = pdata["costSummary"]
+            if any(k in cost for k in _CHART_HISTORY_KEYS):
+                slim_cost = {k: v for k, v in cost.items() if k not in _CHART_HISTORY_KEYS}
+                slim_providers[name] = {**pdata, "costSummary": slim_cost}
+                changed = True
+                continue
+        slim_providers[name] = pdata
+    if not changed:
+        return snapshot
+    return {**snapshot, "providers": slim_providers}
+
+
+def _extract_chart_history(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Extract only per-provider chart arrays from a cached snapshot."""
+    charts: dict[str, dict[str, Any]] = {}
+    providers = snapshot.get("providers") if isinstance(snapshot, dict) else None
+    if isinstance(providers, dict):
+        for name, pdata in providers.items():
+            if not isinstance(pdata, dict):
+                continue
+            cost = pdata.get("costSummary")
+            if not isinstance(cost, dict):
+                continue
+            entry: dict[str, Any] = {}
+            for key in _CHART_HISTORY_KEYS:
+                val = cost.get(key)
+                if isinstance(val, list):
+                    entry[key] = val
+            if entry:
+                charts[str(name)] = entry
+    ts = snapshot.get("timestamp", "") if isinstance(snapshot, dict) else ""
+    return {
+        "ok": True,
+        "timestamp": ts if isinstance(ts, str) else "",
+        "charts": charts,
+    }
+
+
 def _dump_json(obj: Any, pretty: bool) -> str:
     """Strict JSON: the widget's JSON.parse rejects the NaN/Infinity tokens Python emits."""
-    return json.dumps(_finite(obj), indent=2 if pretty else None,
-                      separators=None if pretty else (",", ":"), allow_nan=False)
+    indent = 2 if pretty else None
+    separators = None if pretty else (",", ":")
+    try:
+        return json.dumps(obj, indent=indent, separators=separators, allow_nan=False)
+    except ValueError:
+        return json.dumps(_finite(obj), indent=indent, separators=separators, allow_nan=False)
 
 
 def main() -> int:
@@ -2155,14 +2252,27 @@ def main() -> int:
     parser.add_argument("--no-network", action="store_true", help="skip remote dashboard API calls")
     parser.add_argument("--background", action="store_true", help="skip credential actions that can trigger GUI prompts")
     parser.add_argument("--pretty", action="store_true", help="pretty-print JSON")
+    parser.add_argument("--omit-charts", action="store_true", help="omit per-provider chart arrays from stdout JSON (disk snapshot keeps them)")
+    parser.add_argument("--chart-history", action="store_true", help="print per-provider chart arrays from the cached snapshot (no network or log scan) and exit")
     parser.add_argument("--set-refresh-interval", type=float, help="write the refresh interval to the TallyBar config")
     parser.add_argument("--last-snapshot", action="store_true", help="print the cached last snapshot (no network) and exit")
-    parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON) and exit")
+    parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON or CSV) and exit")
+    parser.add_argument("--cost-history", action="store_true", help="query local historical cost/token buckets for a provider and period (no network) and exit")
+    parser.add_argument("--mode", choices=("day", "week", "month"), default="week", help="period mode for --cost-history (day, week, or month)")
+    parser.add_argument("--date", type=str, default=None, help="anchor date (YYYY-MM-DD) for --cost-history")
+    parser.add_argument("--format", choices=("json", "csv"), default="json", help="output format for --cost (json or csv)")
+    parser.add_argument("--from", dest="date_from", type=str, default=None, help="start date (YYYY-MM-DD, inclusive) for --cost history filtering")
+    parser.add_argument("--to", dest="date_to", type=str, default=None, help="end date (YYYY-MM-DD, inclusive) for --cost history filtering")
+    parser.add_argument("--granularity", choices=("day", "month"), default="day", help="row granularity for --cost CSV/date-filtered export (day or month)")
     parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, refreshIntervalMinutes) and exit")
     args = parser.parse_args()
 
     if args.version:
         print(version_line())
+        return 0
+
+    if args.chart_history:
+        print(_dump_json(_extract_chart_history(load_snapshot()), args.pretty))
         return 0
 
     if args.set_config is not None:
@@ -2188,11 +2298,58 @@ def main() -> int:
         cached = load_snapshot()
         if cached:
             _refresh_config(cached)
-        print(_dump_json(cached, False))
+            if args.omit_charts:
+                cached = _omit_chart_arrays(cached)
+        print(_dump_json(cached, args.pretty))
+        return 0
+
+    if args.cost_history:
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        if not args.provider:
+            print(_dump_json({"ok": False, "error": "--cost-history requires --provider"}, args.pretty))
+            return 2
+        try:
+            target_date = dt.date.fromisoformat(args.date) if args.date else dt.datetime.now(dt.UTC).astimezone().date()
+        except ValueError:
+            print(_dump_json({"ok": False, "error": f"invalid --date {args.date!r} (expected YYYY-MM-DD)"}, args.pretty))
+            return 2
+        try:
+            result = query_cost_history(args.provider, args.mode, target_date)
+        except Exception as exc:
+            print(_dump_json({"ok": False, "error": _exc_detail(exc)}, args.pretty))
+            return 3
+        print(_dump_json(result, args.pretty))
         return 0
 
     if args.cost:
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        try:
+            date_from = dt.date.fromisoformat(args.date_from) if args.date_from else None
+            date_to = dt.date.fromisoformat(args.date_to) if args.date_to else None
+        except ValueError as exc:
+            print(f"invalid date: {exc}", file=sys.stderr)
+            return 2
+        if date_from is not None and date_to is not None and date_from > date_to:
+            print("--from must be on or before --to", file=sys.stderr)
+            return 2
+
+        if args.format == "csv":
+            target_providers = [args.provider] if args.provider else list(PROVIDER_ORDER)
+            cached = load_snapshot()
+            live_summaries: dict[str, Any] = {}
+            for name, prov_data in (cached.get("providers") or {}).items():
+                if isinstance(prov_data, dict) and isinstance(prov_data.get("costSummary"), dict):
+                    live_summaries[name] = prov_data["costSummary"]
+            rows = collect_cost_history_rows(
+                target_providers,
+                date_from=date_from,
+                date_to=date_to,
+                granularity=args.granularity,
+                live_summaries=live_summaries,
+            )
+            sys.stdout.write(format_cost_csv(rows))
+            return 0
+
         fatal = False
         try:
             snapshot = asyncio.run(build_snapshot(args))
@@ -2201,7 +2358,13 @@ def main() -> int:
         except BaseException as exc:
             snapshot = _degraded_snapshot(_exc_detail(exc), notifications=False)
             fatal = True
-        export = cost_export(snapshot)
+        export = cost_export(
+            snapshot,
+            provider=args.provider,
+            date_from=date_from,
+            date_to=date_to,
+            granularity=args.granularity,
+        )
         print(_dump_json(export, args.pretty))
         # Non-zero when the scan was degraded or the fatal fallback fired.
         return 3 if (fatal or export.get("degraded")) else 0
@@ -2233,6 +2396,8 @@ def main() -> int:
         cached["notifications"] = []
         _refresh_config(cached)
         cached.setdefault("diagnostics", {})["refresh_skipped"] = "screen-locked"
+        if args.omit_charts:
+            cached = _omit_chart_arrays(cached)
         print(_dump_json(cached, args.pretty))
         return 0
 
@@ -2267,7 +2432,10 @@ def main() -> int:
     except BaseException as exc:
         # Parseable JSON on stdout, last-known-good cache untouched.
         # → tests/test_backend.py::test_fatal_build_snapshot_still_prints_cached_json
-        print(_dump_json(_degraded_snapshot(_exc_detail(exc)), args.pretty))
+        degraded = _degraded_snapshot(_exc_detail(exc))
+        if args.omit_charts:
+            degraded = _omit_chart_arrays(degraded)
+        print(_dump_json(degraded, args.pretty))
         return 0
     # Always print the fresh snapshot, but only overwrite the cold-start cache when it has
     # live data OR the existing cache is itself degraded/absent. The cache write and
@@ -2298,11 +2466,15 @@ def main() -> int:
     except BaseException as exc:
         snapshot["notifications"] = []
         snapshot.setdefault("diagnostics", {})["post_snapshot_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
+    stdout_snapshot = _omit_chart_arrays(snapshot) if args.omit_charts else snapshot
     try:
-        out = _dump_json(snapshot, args.pretty)
+        out = _dump_json(stdout_snapshot, args.pretty)
     except (TypeError, ValueError) as exc:
         # A non-serializable value must not leave stdout empty; the disk cache is JSON by construction.
-        out = _dump_json(_degraded_snapshot(f"snapshot-serialize: {str(exc)}"), args.pretty)
+        degraded = _degraded_snapshot(f"snapshot-serialize: {str(exc)}")
+        if args.omit_charts:
+            degraded = _omit_chart_arrays(degraded)
+        out = _dump_json(degraded, args.pretty)
     print(out)
     return 0
 

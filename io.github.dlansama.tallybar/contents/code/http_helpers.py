@@ -6,6 +6,7 @@ import email.utils
 import json
 import re
 import socket
+import sys
 import urllib.error
 import urllib.request
 from http.cookiejar import CookieJar
@@ -233,12 +234,16 @@ async def run_threaded_provider(
             result = dict(fallback)
             result.update(status="timeout", message=f"{fallback['label']} telemetry timed out")
             return result
+        label = str(fallback.get("label") or "Provider")
+        print(f"tallybar: {label} error: {scrub_credentials(str(exc))[:160]}", file=sys.stderr)
         result = dict(fallback)
-        result.update(status="api-error", message=scrub_credentials(str(exc))[:160])
+        result.update(status="api-error", message=f"Couldn't reach {label} — try again soon.")
         return result
     except Exception as exc:
+        label = str(fallback.get("label") or "Provider")
+        print(f"tallybar: {label} error: {scrub_credentials(str(exc))[:160]}", file=sys.stderr)
         result = dict(fallback)
-        result.update(status="api-error", message=scrub_credentials(str(exc))[:160])
+        result.update(status="api-error", message=f"Couldn't load {label} usage — try again soon.")
         return result
 
 
@@ -250,6 +255,8 @@ async def bounded_provider(coro: Any, timeout: float, fallback: dict[str, Any]) 
         result.update(status="timeout", message=f"{fallback['label']} telemetry timed out")
         return result
     except Exception as exc:
+        label = str(fallback.get("label") or "Provider")
+        print(f"tallybar: {label} error: {scrub_credentials(str(exc))[:160]}", file=sys.stderr)
         result = dict(fallback)
-        result.update(status="api-error", message=scrub_credentials(str(exc))[:160])
+        result.update(status="api-error", message=f"Couldn't load {label} usage — try again soon.")
         return result
