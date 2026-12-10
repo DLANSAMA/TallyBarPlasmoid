@@ -852,7 +852,7 @@ def test_action_footer_and_cost_popout_budget_wiring_and_height_mirrors():
     assert "root.allAiSectionHeight()" in footer
     assert "root.allAiHeaderHeight()" in footer
     assert "root.allAiBreakdownHeight()" in footer
-    assert "actionFooter.root.providerRequested(entryRow.modelData.key)" in footer
+    assert "actionFooter.root.providerRequested(entryRow.entry.key)" in footer
     assert "id: budgetTrack" in footer
     assert "triggerHovered: allAiMouse.containsMouse" in footer
 
@@ -872,13 +872,13 @@ def test_action_footer_and_cost_popout_budget_wiring_and_height_mirrors():
 
 def test_action_footer_disables_only_refresh_while_loading():
     src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
-    assert 'readonly property bool isBusy: root.loading && String(quickAction.modelData.command || "") === "refresh"' in src
+    assert 'readonly property bool isBusy: root.loading && String(quickAction.action.command || "") === "refresh"' in src
     assert "Layout.preferredHeight: 44" in src
-    assert 'text: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label' in src
+    assert 'text: quickAction.isBusy ? i18n("Refreshing…") : (quickAction.action.label || "")' in src
     assert "enabled: !quickAction.isBusy" in src
     assert "activeFocusOnTab: !quickAction.isBusy" in src
     assert "cursorShape: quickAction.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor" in src
-    assert 'Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label' in src
+    assert 'Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : (quickAction.action.label || "")' in src
     assert "if (quickAction.isBusy)" in src
 
 

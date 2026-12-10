@@ -219,6 +219,12 @@ PlasmaCore.PopupPlasmaWindow {
     mainItem: Item {
         id: settingsCard
 
+        // Empty while the popout is hidden so background refreshes and config writes
+        // instantiate no provider or reorder delegates.
+        readonly property var orderedKeys: settingsPopout.visible ? root.orderedProviderKeys() : []
+        readonly property var reorderButtons: settingsPopout.visible ? root.providerReorderButtons() : []
+        readonly property var openOnKeys: settingsPopout.visible ? ["all"].concat(root.orderedProviderKeys()) : []
+
         implicitWidth: root.settingsWidth
         // Content-sized (+ 14px top/bottom margins), CAPPED to the screen: a popout taller
         // than the screen makes PopupPlasmaWindow collapse to just the header (observed live
@@ -469,26 +475,27 @@ PlasmaCore.PopupPlasmaWindow {
                 spacing: 6
 
                 Repeater {
-                    model: root.orderedProviderKeys()
+                    model: settingsCard.orderedKeys.length
 
                     delegate: OptionChip {
                         id: provChip
-                        required property var modelData
+                        required property int index
+                        readonly property string providerKey: String(settingsCard.orderedKeys[index] || "")
 
                         // Share the row with the Row's real gaps (spacing 6 × n-1), so an
                         // added provider doesn't push the last chip past the card edge.
                         width: (root.settingsWidth - 28 - 6 * (root.allProviderKeys.length - 1)) / root.allProviderKeys.length
                         chipHeight: 28
-                        label: root.providerShortLabel(modelData)
-                        selected: root.providerEnabled(modelData)
-                        activeColor: root.tabAccentTintColor(modelData, 0.24)
-                        activeBorderColor: root.tabAccentTintColor(modelData, 0.45)
+                        label: root.providerShortLabel(provChip.providerKey)
+                        selected: root.providerEnabled(provChip.providerKey)
+                        activeColor: root.tabAccentTintColor(provChip.providerKey, 0.24)
+                        activeBorderColor: root.tabAccentTintColor(provChip.providerKey, 0.45)
                         inactiveTextAlpha: 0.55
                         // The protected last-on provider reads as non-deselectable.
                         controlCursorShape: (provChip.selected && root.providersValue().length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
                         accessibleRole: Accessible.CheckBox
-                        accessibleName: i18n("Show %1", root.providerShortLabel(modelData))
-                        onActivated: root.toggleProvider(modelData)
+                        accessibleName: i18n("Show %1", root.providerShortLabel(provChip.providerKey))
+                        onActivated: root.toggleProvider(provChip.providerKey)
                     }
                 }
             }
@@ -502,17 +509,19 @@ PlasmaCore.PopupPlasmaWindow {
                 spacing: 2
 
                 Repeater {
-                    model: root.providerReorderButtons()
+                    model: settingsCard.reorderButtons.length
 
                     delegate: Rectangle {
-                        required property var modelData
+                        id: reorderBtn
+                        required property int index
+                        readonly property var btn: settingsCard.reorderButtons[index] || ({})
 
                         readonly property int slotCount: root.allProviderKeys.length * 2
                         width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
                         height: 20
                         radius: 5
-                        opacity: modelData.enabled ? 1.0 : 0.28
-                        color: (modelData.enabled && moveMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.04)
+                        opacity: reorderBtn.btn.enabled ? 1.0 : 0.28
+                        color: (reorderBtn.btn.enabled && moveMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.04)
 
                         Text {
                             anchors.centerIn: parent
@@ -520,7 +529,7 @@ PlasmaCore.PopupPlasmaWindow {
                             font.family: root.uiFont
                             font.pixelSize: 12
                             textFormat: Text.PlainText
-                            text: modelData.delta < 0 ? "‹" : "›"
+                            text: reorderBtn.btn.delta < 0 ? "‹" : "›"
                         }
 
                         ActivateArea {
@@ -528,13 +537,13 @@ PlasmaCore.PopupPlasmaWindow {
                             anchors.fill: parent
                             ringRadius: 5
                             hoverEnabled: true
-                            enabled: modelData.enabled
-                            cursorShape: modelData.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onActivated: root.moveProvider(modelData.key, modelData.delta)
+                            enabled: Boolean(reorderBtn.btn.enabled)
+                            cursorShape: reorderBtn.btn.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: root.moveProvider(reorderBtn.btn.key, reorderBtn.btn.delta)
                             Accessible.role: Accessible.Button
-                            Accessible.name: modelData.delta < 0
-                                ? i18n("Move %1 left", root.providerShortLabel(modelData.key))
-                                : i18n("Move %1 right", root.providerShortLabel(modelData.key))
+                            Accessible.name: reorderBtn.btn.delta < 0
+                                ? i18n("Move %1 left", root.providerShortLabel(reorderBtn.btn.key))
+                                : i18n("Move %1 right", root.providerShortLabel(reorderBtn.btn.key))
                         }
                     }
                 }
@@ -550,11 +559,12 @@ PlasmaCore.PopupPlasmaWindow {
                 spacing: 4
 
                 Repeater {
-                    model: ["all"].concat(root.orderedProviderKeys())
+                    model: settingsCard.openOnKeys.length
 
                     delegate: OptionChip {
                         id: openChip
-                        required property var modelData
+                        required property int index
+                        readonly property string tabKey: String(settingsCard.openOnKeys[index] || "")
 
                         readonly property int chipCount: root.allProviderKeys.length + 1
 
@@ -562,15 +572,15 @@ PlasmaCore.PopupPlasmaWindow {
                         chipHeight: 28
                         labelPixelSize: 10
                         elideLabel: true
-                        label: modelData === "all" ? i18n("All") : root.providerShortLabel(modelData)
-                        selected: root.defaultProviderValue() === modelData
+                        label: openChip.tabKey === "all" ? i18n("All") : root.providerShortLabel(openChip.tabKey)
+                        selected: root.defaultProviderValue() === openChip.tabKey
                         accessibleRole: Accessible.RadioButton
-                        accessibleName: modelData === "all"
+                        accessibleName: openChip.tabKey === "all"
                             ? i18n("Open on All")
-                            : i18n("Open on %1", root.providerShortLabel(modelData))
+                            : i18n("Open on %1", root.providerShortLabel(openChip.tabKey))
                         // Clicking the chosen one again clears it.
                         onActivated: root.configChangeRequested({
-                            "defaultProvider": openChip.selected ? "" : modelData
+                            "defaultProvider": openChip.selected ? "" : openChip.tabKey
                         })
                     }
                 }

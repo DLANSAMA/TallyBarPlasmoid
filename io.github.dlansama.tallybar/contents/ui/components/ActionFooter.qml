@@ -204,14 +204,16 @@ ColumnLayout {
             height: root.allAiBreakdownHeight()
             spacing: 0
             visible: root.allAiExpanded && (allAiRow.totals.entries || []).length > 0
+            readonly property var entries: allAiBreakdown.visible ? (allAiRow.totals.entries || []) : []
 
             Repeater {
-                model: allAiRow.totals.entries || []
+                model: allAiBreakdown.entries.length
 
                 delegate: Item {
                     id: entryRow
 
-                    required property var modelData
+                    required property int index
+                    readonly property var entry: allAiBreakdown.entries[index] || ({})
 
                     width: allAiBreakdown.width
                     height: actionFooter.root.allAiBreakdownRowHeight
@@ -233,7 +235,7 @@ ColumnLayout {
                             Layout.preferredHeight: 7
                             Layout.alignment: Qt.AlignVCenter
                             radius: 3.5
-                            color: entryRow.modelData.accentColor || actionFooter.root.primaryTextColor(0.72)
+                            color: entryRow.entry.accentColor || actionFooter.root.primaryTextColor(0.72)
                         }
 
                         Text {
@@ -244,7 +246,7 @@ ColumnLayout {
                             font.family: actionFooter.root.uiFont
                             font.pixelSize: 11
                             textFormat: Text.PlainText
-                            text: entryRow.modelData.label
+                            text: entryRow.entry.label || ""
                         }
 
                         Text {
@@ -255,16 +257,16 @@ ColumnLayout {
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
                             text: i18n("%1 · %2%",
-                                actionFooter.root.compactUsd(allAiRow.hasBudget ? entryRow.modelData.mtd : entryRow.modelData.m30),
-                                entryRow.modelData.sharePct)
+                                actionFooter.root.compactUsd(allAiRow.hasBudget ? entryRow.entry.mtd : entryRow.entry.m30),
+                                entryRow.entry.sharePct || 0)
                         }
                     }
 
                     MouseArea {
                         id: entryMouse
                         Accessible.role: Accessible.Button
-                        Accessible.name: i18n("Switch to %1", entryRow.modelData.label)
-                        Accessible.description: i18n("Switch to the %1 provider tab", entryRow.modelData.label)
+                        Accessible.name: i18n("Switch to %1", entryRow.entry.label || "")
+                        Accessible.description: i18n("Switch to the %1 provider tab", entryRow.entry.label || "")
 
                         anchors.fill: parent
                         hoverEnabled: true
@@ -272,13 +274,13 @@ ColumnLayout {
                         activeFocusOnTab: true
                         onClicked: {
                             actionFooter.root.costDrawerOpen = false;
-                            actionFooter.root.providerRequested(entryRow.modelData.key);
+                            actionFooter.root.providerRequested(entryRow.entry.key);
                         }
                         Keys.onPressed: (event) => {
                             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                                 event.accepted = true;
                                 actionFooter.root.costDrawerOpen = false;
-                                actionFooter.root.providerRequested(entryRow.modelData.key);
+                                actionFooter.root.providerRequested(entryRow.entry.key);
                             }
                         }
                     }
@@ -307,6 +309,8 @@ ColumnLayout {
     Item {
         id: quickActionStrip
 
+        readonly property var actionRows: root.quickActionRows()
+
         Layout.fillWidth: true
         Layout.preferredHeight: 44
 
@@ -317,14 +321,14 @@ ColumnLayout {
             spacing: 16
 
             Repeater {
-                model: root.quickActionRows()
+                model: quickActionStrip.actionRows.length
 
                 delegate: Item {
                     id: quickAction
 
                     required property int index
-                    required property var modelData
-                    readonly property bool isBusy: root.loading && String(quickAction.modelData.command || "") === "refresh"
+                    readonly property var action: quickActionStrip.actionRows[index] || ({})
+                    readonly property bool isBusy: root.loading && String(quickAction.action.command || "") === "refresh"
 
                     width: 38
                     height: parent.height
@@ -338,7 +342,7 @@ ColumnLayout {
                         id: quickActionTip
                         parent: quickAction
                         delay: 450
-                        text: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label
+                        text: quickAction.isBusy ? i18n("Refreshing…") : (quickAction.action.label || "")
                         triggerHovered: quickActionMouse.containsMouse || quickActionHover.hovered
                         triggerFocused: quickActionMouse.activeFocus
                     }
@@ -362,17 +366,17 @@ ColumnLayout {
                         width: 16
                         height: 16
                         opacity: quickAction.isBusy ? 0.4 : 1.0
-                        source: quickAction.modelData.icon
+                        source: quickAction.action.icon || ""
                         color: (!quickAction.isBusy && quickActionMouse.containsMouse) ? root.accentColor() : root.primaryTextColor(0.78)
                     }
 
                     MouseArea {
                         id: quickActionMouse
                         Accessible.role: Accessible.Button
-                        Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label
+                        Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : (quickAction.action.label || "")
                         Accessible.description: quickAction.isBusy
                             ? i18n("A refresh is already in progress")
-                            : i18n("Execute quick action: %1", quickAction.modelData.label)
+                            : i18n("Execute quick action: %1", quickAction.action.label || "")
 
                         anchors.fill: parent
                         enabled: !quickAction.isBusy
@@ -382,7 +386,7 @@ ColumnLayout {
                         onClicked: {
                             if (quickAction.isBusy)
                                 return;
-                            root.triggerAction(quickAction.modelData);
+                            root.triggerAction(quickAction.action);
                         }
                         Keys.onPressed: (event) => {
                             if (event.key === Qt.Key_Escape && (quickActionTip.visible || quickActionTip.shouldShow)) {
@@ -392,7 +396,7 @@ ColumnLayout {
                                 return;
                             } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                                 event.accepted = true;
-                                root.triggerAction(quickAction.modelData);
+                                root.triggerAction(quickAction.action);
                             }
                         }
                     }
