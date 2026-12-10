@@ -48,7 +48,9 @@ def _seed_home(tmp_path: Path) -> Path:
     "argv",
     [
         ["--version"],
+        ["--chart-history"],
         ["--last-snapshot"],
+        ["--last-snapshot", "--omit-charts"],
         ["--set-config", '{"panelDisplayMode":"icon"}'],
         ["--set-refresh-interval", "15"],
     ],
@@ -81,6 +83,7 @@ def test_fast_commands_skip_heavy_imports(tmp_path: Path, argv: list[str]) -> No
     "argv",
     [
         ["--once", "--background"],
+        ["--once", "--timeout", "12", "--omit-charts", "--background"],
         ["--once", "--timeout", "12", "--background", "--provider", "codex"],
     ],
 )

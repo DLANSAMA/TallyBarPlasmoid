@@ -340,12 +340,17 @@ def all_ai_month_to_date_cost(providers: dict[str, Any], config: dict[str, Any] 
     ``cost30d``, which is a trailing-30-day window and would mislabel a "monthly" budget
     near month boundaries. Guarded so a provider with no costSummary (or a degraded scan)
     contributes 0 rather than raising."""
+    _load_lazy_symbol("math")
     total = 0.0
     for provider in scoped_providers(providers, config).values():
         if not isinstance(provider, dict):
             continue
         cost = provider.get("costSummary")
         if not isinstance(cost, dict):
+            continue
+        mtd = cost.get("costMonthToDate")
+        if isinstance(mtd, (int, float)) and not isinstance(mtd, bool) and math.isfinite(mtd):
+            total += float(mtd)
             continue
         for bucket in cost.get("monthlyTokenUsage") or []:
             if isinstance(bucket, dict) and bucket.get("inMonth"):
@@ -638,7 +643,7 @@ def _status_notification(pkey: str, plabel: str, status: str, provider: dict[str
     else:  # api-error
         title = f"{plabel}: usage error"
         body = msg or f"Couldn't load {plabel} usage."
-    return {
+    notif: dict[str, Any] = {
         "kind": "status",
         "provider": pkey,
         "providerLabel": plabel,
@@ -649,6 +654,10 @@ def _status_notification(pkey: str, plabel: str, status: str, provider: dict[str
         "title": title,
         "body": body,
     }
+    message_key = str(provider.get("messageKey") or "").strip()
+    if message_key:
+        notif["messageKey"] = message_key
+    return notif
 
 
 def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
@@ -787,7 +796,7 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                     if not enabled:
                         continue  # state still tracks the crossing
                     at_limit = top >= 100
-                    notifications.append({
+                    notif_item: dict[str, Any] = {
                         "kind": "usage-threshold",
                         "provider": pkey,
                         "providerLabel": plabel,
@@ -798,7 +807,11 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                         "title": f"{plabel}: {label} {'limit reached' if at_limit else f'{top}% used'}",
                         "body": (f"{label} is at {pct:.0f}% — limit reached." if at_limit
                                  else f"{label} usage has passed {top}% ({pct:.0f}%)."),
-                    })
+                    }
+                    label_key = str(limit.get("labelKey") or "").strip()
+                    if label_key:
+                        notif_item["labelKey"] = label_key
+                    notifications.append(notif_item)
             # Monthly-budget crossings: total month-to-date spend vs the user's optional budget.
             # Shares the same armed-set + de-dup as the usage crossings above — its keys are
             # namespaced "budget|all|<pct>", disjoint from the "<provider>|<label>|<pct>" usage
@@ -2290,6 +2303,58 @@ def version_line(metadata_path: Path | None = None, build_path: Path | None = No
     return f"TallyBar {version} (commit {build['commit']}{'+dirty' if build['dirty'] else ''})"
 
 
+_CHART_HISTORY_KEYS = ("weeklyTokenUsage", "monthlyTokenUsage", "hourlyTokenUsage")
+
+
+def _omit_chart_arrays(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow copy of ``snapshot`` without per-provider chart arrays."""
+    if not isinstance(snapshot, dict):
+        return snapshot
+    providers = snapshot.get("providers")
+    if not isinstance(providers, dict):
+        return snapshot
+    slim_providers: dict[str, Any] = {}
+    changed = False
+    for name, pdata in providers.items():
+        if isinstance(pdata, dict) and isinstance(pdata.get("costSummary"), dict):
+            cost = pdata["costSummary"]
+            if any(k in cost for k in _CHART_HISTORY_KEYS):
+                slim_cost = {k: v for k, v in cost.items() if k not in _CHART_HISTORY_KEYS}
+                slim_providers[name] = {**pdata, "costSummary": slim_cost}
+                changed = True
+                continue
+        slim_providers[name] = pdata
+    if not changed:
+        return snapshot
+    return {**snapshot, "providers": slim_providers}
+
+
+def _extract_chart_history(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Extract only per-provider chart arrays from a cached snapshot."""
+    charts: dict[str, dict[str, Any]] = {}
+    providers = snapshot.get("providers") if isinstance(snapshot, dict) else None
+    if isinstance(providers, dict):
+        for name, pdata in providers.items():
+            if not isinstance(pdata, dict):
+                continue
+            cost = pdata.get("costSummary")
+            if not isinstance(cost, dict):
+                continue
+            entry: dict[str, Any] = {}
+            for key in _CHART_HISTORY_KEYS:
+                val = cost.get(key)
+                if isinstance(val, list):
+                    entry[key] = val
+            if entry:
+                charts[str(name)] = entry
+    ts = snapshot.get("timestamp", "") if isinstance(snapshot, dict) else ""
+    return {
+        "ok": True,
+        "timestamp": ts if isinstance(ts, str) else "",
+        "charts": charts,
+    }
+
+
 def _dump_json(obj: Any, pretty: bool) -> str:
     """Strict JSON: the widget's JSON.parse rejects the NaN/Infinity tokens Python emits."""
     indent = 2 if pretty else None
@@ -2342,27 +2407,31 @@ def _run_set_refresh_interval(minutes: float, pretty: bool) -> int:
     return 0
 
 
-def _run_last_snapshot() -> int:
+def _run_last_snapshot(pretty: bool = False, omit_charts: bool = False) -> int:
     cached = load_snapshot()
     if cached:
         _refresh_config(cached)
-    print(_dump_json(cached, False))
+        if omit_charts:
+            cached = _omit_chart_arrays(cached)
+    print(_dump_json(cached, pretty))
     return 0
 
 
-def _run_screen_locked_skip(pretty: bool) -> int:
+def _run_screen_locked_skip(pretty: bool, omit_charts: bool = False) -> int:
     cached = _cached_or_minimal_snapshot()
     cached["notifications"] = []
     _refresh_config(cached)
     cached.setdefault("diagnostics", {})["refresh_skipped"] = "screen-locked"
+    if omit_charts:
+        cached = _omit_chart_arrays(cached)
     print(_dump_json(cached, pretty))
     return 0
 
 
 def _is_fast_background_once(argv: list[str]) -> bool:
     """True when ``argv`` is a plain ``--once --background`` refresh (with optional
-    ``--timeout``, ``--provider``, ``--no-network``) that can check ``_screen_locked()``
-    before importing argparse or the provider stack."""
+    ``--timeout``, ``--provider``, ``--no-network``, ``--omit-charts``) that can check
+    ``_screen_locked()`` before importing argparse or the provider stack."""
     has_once = False
     has_bg = False
     i = 0
@@ -2375,7 +2444,7 @@ def _is_fast_background_once(argv: list[str]) -> bool:
         elif arg == "--background":
             has_bg = True
             i += 1
-        elif arg == "--no-network":
+        elif arg in ("--no-network", "--omit-charts"):
             i += 1
         elif arg == "--timeout":
             if i + 1 >= n:
@@ -2409,8 +2478,13 @@ def main() -> int:
     if argv == ["--version"]:
         print(version_line())
         return 0
+    if argv == ["--chart-history"]:
+        print(_dump_json(_extract_chart_history(load_snapshot()), False))
+        return 0
     if argv == ["--last-snapshot"]:
         return _run_last_snapshot()
+    if argv in (["--last-snapshot", "--omit-charts"], ["--omit-charts", "--last-snapshot"]):
+        return _run_last_snapshot(omit_charts=True)
     if len(argv) == 2 and argv[0] == "--set-config" and not argv[1].startswith("-"):
         return _run_set_config(argv[1], pretty=False)
     if len(argv) == 2 and argv[0] == "--set-refresh-interval":
@@ -2421,7 +2495,7 @@ def main() -> int:
         if minutes is not None:
             return _run_set_refresh_interval(minutes, pretty=False)
     if _is_fast_background_once(argv) and _screen_locked():
-        return _run_screen_locked_skip(pretty=False)
+        return _run_screen_locked_skip(pretty=False, omit_charts="--omit-charts" in argv)
 
     _load_lazy_symbol("argparse")
     parser = argparse.ArgumentParser(description="TallyBar Plasma telemetry backend")
@@ -2432,6 +2506,8 @@ def main() -> int:
     parser.add_argument("--no-network", action="store_true", help="skip remote dashboard API calls")
     parser.add_argument("--background", action="store_true", help="skip credential actions that can trigger GUI prompts")
     parser.add_argument("--pretty", action="store_true", help="pretty-print JSON")
+    parser.add_argument("--omit-charts", action="store_true", help="omit per-provider chart arrays from stdout JSON (disk snapshot keeps them)")
+    parser.add_argument("--chart-history", action="store_true", help="print per-provider chart arrays from the cached snapshot (no network or log scan) and exit")
     parser.add_argument("--set-refresh-interval", type=float, help="write the refresh interval to the TallyBar config")
     parser.add_argument("--last-snapshot", action="store_true", help="print the cached last snapshot (no network) and exit")
     parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON or CSV) and exit")
@@ -2449,11 +2525,15 @@ def main() -> int:
         print(version_line())
         return 0
 
+    if args.chart_history:
+        print(_dump_json(_extract_chart_history(load_snapshot()), args.pretty))
+        return 0
+
     if args.set_config is not None:
         return _run_set_config(args.set_config, pretty=args.pretty)
 
     if args.last_snapshot:
-        return _run_last_snapshot()
+        return _run_last_snapshot(pretty=args.pretty, omit_charts=args.omit_charts)
 
     if args.cost_history:
         _load_lazy_symbol("signal")
@@ -2539,7 +2619,7 @@ def main() -> int:
     # → tests/test_backend.py::test_screenlock_skips_background_refresh,
     #   ::test_screenlock_ignored_for_foreground_refresh
     if args.background and _screen_locked():
-        return _run_screen_locked_skip(pretty=args.pretty)
+        return _run_screen_locked_skip(pretty=args.pretty, omit_charts=args.omit_charts)
 
     # Best-effort sweep of orphaned atomic-write temps so ~/.tallybar can't slowly fill with
     # them. Never fatal — a sweep failure can't touch stdout.
@@ -2574,7 +2654,10 @@ def main() -> int:
     except BaseException as exc:
         # Parseable JSON on stdout, last-known-good cache untouched.
         # → tests/test_backend.py::test_fatal_build_snapshot_still_prints_cached_json
-        print(_dump_json(_degraded_snapshot(_exc_detail(exc)), args.pretty))
+        degraded = _degraded_snapshot(_exc_detail(exc))
+        if args.omit_charts:
+            degraded = _omit_chart_arrays(degraded)
+        print(_dump_json(degraded, args.pretty))
         return 0
     # Always print the fresh snapshot, but only overwrite the cold-start cache when it has
     # live data OR the existing cache is itself degraded/absent. The cache write and
@@ -2606,11 +2689,15 @@ def main() -> int:
         _load_lazy_symbol("scrub_credentials")
         snapshot["notifications"] = []
         snapshot.setdefault("diagnostics", {})["post_snapshot_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
+    stdout_snapshot = _omit_chart_arrays(snapshot) if args.omit_charts else snapshot
     try:
-        out = _dump_json(snapshot, args.pretty)
+        out = _dump_json(stdout_snapshot, args.pretty)
     except (TypeError, ValueError) as exc:
         # A non-serializable value must not leave stdout empty; the disk cache is JSON by construction.
-        out = _dump_json(_degraded_snapshot(f"snapshot-serialize: {str(exc)}"), args.pretty)
+        degraded = _degraded_snapshot(f"snapshot-serialize: {str(exc)}")
+        if args.omit_charts:
+            degraded = _omit_chart_arrays(degraded)
+        out = _dump_json(degraded, args.pretty)
     print(out)
     return 0
 
