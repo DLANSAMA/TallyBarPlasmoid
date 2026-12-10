@@ -816,8 +816,12 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
     providers_m = re.search(r"readonly\s+property\s+var\s+allProviderKeys\s*:\s*\[([^\]]+)\]", full)
     assert settings_w_m and providers_m
     settings_w = int(settings_w_m.group(1))
-    provider_count = len(re.findall(r'"[^"]+"', providers_m.group(1)))
-    slot_count = provider_count * 2
+    slots_per_row_m = re.search(r"readonly\s+property\s+int\s+slotsPerRow\s*:\s*(\d+)", reorder_delegate)
+    if slots_per_row_m:
+        slot_count = int(slots_per_row_m.group(1))
+    else:
+        provider_count = len(re.findall(r'"[^"]+"', providers_m.group(1)))
+        slot_count = provider_count * 2
     reorder_w = (settings_w - 28 - 2 * (slot_count - 1)) / slot_count
     assert reorder_w >= min_target, f"provider reorder button width ({reorder_w:.2f}) < {min_target}"
 

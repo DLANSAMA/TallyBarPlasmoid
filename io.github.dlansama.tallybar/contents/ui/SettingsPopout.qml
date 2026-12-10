@@ -577,9 +577,10 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            // Reorder enabled providers left/right; flat Row so ActivateArea Left/Right
-            // arrow keys step across every move button in the row.
-            Row {
+            // Reorder enabled providers left/right; flat Flow (4 providers / 8 buttons per row)
+            // so ActivateArea Left/Right arrow keys step across every move button while keeping
+            // each target >= 24 px wide.
+            Flow {
                 Layout.fillWidth: true
                 Layout.topMargin: -5
                 visible: root.providersValue().length >= 2
@@ -602,8 +603,9 @@ PlasmaCore.PopupPlasmaWindow {
                             moveMouse.forceActiveFocus(Qt.OtherFocusReason);
                         }
 
-                        readonly property int slotCount: root.allProviderKeys.length * 2
-                        width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
+                        // Match the 4-chip-per-row SHOW PROVIDERS Flow above (8 reorder buttons per row).
+                        readonly property int slotsPerRow: 8
+                        width: (root.settingsWidth - 28 - 2 * (slotsPerRow - 1)) / slotsPerRow
                         height: root.minPointerTargetSize
                         radius: 5
                         opacity: reorderBtn.moveEnabled ? 1.0 : 0.28
