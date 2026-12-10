@@ -49,6 +49,7 @@ from providers import (
     apply_claude_statusline_fallback,
     apply_cost_summaries,
     apply_google_one_credits,
+    apply_google_tier_to_gemini,
     choose_antigravity_result,
     claude_needs_oauth,
     compute_local_cost_summaries,
@@ -80,6 +81,7 @@ __all__ = [
     "apply_claude_oauth_fallback",
     "apply_claude_statusline_fallback",
     "apply_cost_summaries",
+    "apply_google_tier_to_gemini",
     "apply_google_one_credits",
     "bounded_provider",
     "build_snapshot",
@@ -722,18 +724,19 @@ def load_snapshot() -> dict[str, Any]:
 _LIVE_PROVIDER_STATUSES = frozenset(("ok", "cookies-ready"))
 
 
-def _snapshot_has_live_data(snapshot: Any) -> bool:
+def _snapshot_has_live_data(snapshot: Any, names: Any = None) -> bool:
     """True if any provider in the snapshot reached a healthy status. Used to avoid
     overwriting the last-known-GOOD cache with a fully-degraded snapshot (every
     provider timed out/errored during a transient network/KWallet outage), which
-    would make cold start paint a wall of 'timed out' until the next live refresh."""
+    would make cold start paint a wall of 'timed out' until the next live refresh. ``names``
+    limits it to those providers (the ones a refresh actually fetched)."""
     if not isinstance(snapshot, dict):
         return False
     providers = snapshot.get("providers")
     if not isinstance(providers, dict):
         return False
     return any(isinstance(p, dict) and p.get("status") in _LIVE_PROVIDER_STATUSES
-               for p in providers.values())
+               for k, p in providers.items() if names is None or k in names)
 
 
 def _provider_has_live_data(snapshot: Any, provider: str) -> bool:
@@ -758,17 +761,27 @@ def _parse_iso_utc(value: Any) -> dt.datetime | None:
 def _stale_origin(cached: dict[str, Any], entry: dict[str, Any]) -> tuple[str, float] | None:
     """``(staleAsOf, age_seconds)`` of a cached reading: an ``entry`` that was itself carried
     keeps its original ``staleAsOf`` (so repeated carries cannot ratchet the age), else the
-    cached snapshot's timestamp. None when neither parses."""
+    entry's own ``fetchedAt`` (else the cached snapshot's timestamp). None when neither parses."""
     prior = entry.get("staleAsOf")
     if isinstance(prior, str) and prior:
         origin = _parse_iso_utc(prior)
         if origin is not None:
             return prior, (dt.datetime.now(dt.UTC) - origin).total_seconds()
-    cached_ts = cached.get("timestamp")
-    ts = _parse_iso_utc(cached_ts)
+    origin_ts = _reading_time(cached, entry)
+    ts = _parse_iso_utc(origin_ts)
     if ts is None:
         return None
-    return str(cached_ts), (dt.datetime.now(dt.UTC) - ts).total_seconds()
+    return str(origin_ts), (dt.datetime.now(dt.UTC) - ts).total_seconds()
+
+
+def _reading_time(cached: dict[str, Any], entry: dict[str, Any]) -> Any:
+    """When ``entry`` was fetched: its own ``fetchedAt``, else the cached snapshot's timestamp.
+    A provider the refresh did not target is copied forward under a newer snapshot timestamp,
+    so only ``fetchedAt`` dates it. → tests/test_backend.py::test_carry_forward_ages_from_entry_fetched_at"""
+    fetched = entry.get("fetchedAt")
+    if isinstance(fetched, str) and _parse_iso_utc(fetched) is not None:
+        return fetched
+    return cached.get("timestamp")
 
 
 _COST_CARRY_MAX_SECONDS = 6 * 3600
@@ -914,8 +927,8 @@ def carry_forward_provider_last_good(provider: dict[str, Any], cached: Any, key:
     ``status`` forced to ``"ok"`` (so the card renders normally) plus ``stale: True`` /
     ``staleAsOf: <original good fetch time>``.
 
-    The staleness clock is the CACHED snapshot's top-level ``timestamp`` — the moment that reading
-    was fetched. Crucially, once carried forward the cached entry itself already carries
+    The staleness clock is the cached entry's ``fetchedAt`` (else the CACHED snapshot's top-level
+    ``timestamp``) — the moment that reading was fetched. Crucially, once carried forward the cached entry itself already carries
     ``staleAsOf`` (set on the PRIOR run), so we PRESERVE any pre-existing ``staleAsOf`` rather than
     resetting it to the current cache timestamp. That stops the window from ratcheting: repeated
     carry-forwards keep pointing at the ORIGINAL good fetch, so age keeps growing and the 15-min
@@ -945,7 +958,7 @@ def carry_forward_provider_last_good(provider: dict[str, Any], cached: Any, key:
     if not (isinstance(cached_limits, list) and cached_limits):
         return provider
 
-    cached_ts = cached.get("timestamp")
+    cached_ts = _reading_time(cached, cached_entry)
     try:
         ts = dt.datetime.fromisoformat(str(cached_ts))
     except Exception:
@@ -1706,6 +1719,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # Providers this run did not refresh keep their cached entry (before the incident
         # attach, so every tab still gets the current status-page incident).
         run_ts = now_iso()
+        # Carried entries stay "ok", so the save gate judges only what this run fetched.
+        diagnostics["refreshedProviders"] = sorted(target_providers)
         for _name in PROVIDER_ORDER:
             if _name in target_providers:
                 entry = providers[_name]
@@ -1733,6 +1748,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     # running contributes the providers it has finished; the rest carry forward.
     if skip_cost_scan:
         assert selected_provider is not None
+        apply_google_tier_to_gemini(providers)
         prev_target = prev_providers.get(selected_provider) if isinstance(prev_providers, dict) else None
         if (isinstance(prev_target, dict) and isinstance(prev_target.get("costSummary"), dict)
                 and not isinstance(providers[selected_provider].get("costSummary"), dict)):
@@ -2068,10 +2084,11 @@ def main() -> int:
     try:
         prior_snapshot = load_snapshot()
         prior_providers = prior_snapshot.get("providers")
+        refreshed = (snapshot.get("diagnostics") or {}).get("refreshedProviders")
         has_live = (
             _provider_has_live_data(snapshot, args.provider)
             if args.provider is not None
-            else _snapshot_has_live_data(snapshot)
+            else _snapshot_has_live_data(snapshot, refreshed if isinstance(refreshed, list) else None)
         )
         if has_live or not _snapshot_has_live_data(prior_snapshot):
             save_snapshot(snapshot)

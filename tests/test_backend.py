@@ -2960,3 +2960,93 @@ async def test_branch_base_exception_propagates_while_exception_leaves_record():
     if isinstance(exc_info.value, BaseExceptionGroup):
         _, rest = exc_info.value.split(_StopSignal)
         assert rest is None
+
+
+# --- Ageing from the entry's own fetchedAt, and the save gate over fetched providers ---
+
+def test_carry_forward_ages_from_entry_fetched_at():
+    now = dt.datetime.now(dt.UTC)
+    week_old = (now - dt.timedelta(days=7)).isoformat()
+    cached = {
+        "timestamp": now.isoformat(),
+        "providers": {
+            "claude": {"status": "ok", "limits": [{"label": "Session", "percent": 10}],
+                       "fetchedAt": week_old},
+            "antigravity": {"status": "ok", "limits": [{"label": "Pro", "percent": 5}],
+                            "fetchedAt": week_old},
+        },
+    }
+    failing = {"status": "api-error", "limits": []}
+    assert backend.carry_forward_provider_last_good(dict(failing), cached, "claude") == failing
+    partial = backend.carry_forward_partial_antigravity_lanes({"status": "partial", "limits": []}, cached)
+    assert partial["limits"] == [] and "stale" not in partial
+
+    # A recent fetchedAt under an old snapshot timestamp (a --provider save) still carries.
+    recent = (now - dt.timedelta(minutes=2)).isoformat()
+    cached["timestamp"] = week_old
+    cached["providers"]["claude"]["fetchedAt"] = recent
+    out = backend.carry_forward_provider_last_good(dict(failing), cached, "claude")
+    assert out["status"] == "ok" and out["stale"] is True and out["staleAsOf"] == recent
+
+
+def test_save_gate_ignores_providers_not_fetched_this_run(monkeypatch, capsys):
+    monkeypatch.setattr(backend, "_screen_locked", lambda: False)
+    prior = {"ok": True, "timestamp": "2026-03-15T10:00:00+00:00",
+             "providers": {"claude": {"status": "ok", "limits": []}}}
+    saved: list[dict] = []
+    monkeypatch.setattr(backend, "save_snapshot", lambda s: saved.append(s))
+    monkeypatch.setattr(backend, "load_snapshot", lambda: prior)
+
+    async def _degraded(args):
+        return {"ok": True, "timestamp": "2026-03-16T10:00:00+00:00",
+                "providers": {"claude": {"status": "timeout", "limits": []},
+                              "gemini": {"status": "ok", "limits": []}},
+                "diagnostics": {"refreshedProviders": ["claude"]}, "config": {}}
+
+    monkeypatch.setattr(backend, "build_snapshot", _degraded)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--once"])
+    assert backend.main() == 0
+    capsys.readouterr()
+    assert saved == []
+    assert backend._snapshot_has_live_data(
+        {"providers": {"gemini": {"status": "ok"}}}, ["claude"]) is False
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_full_refresh_reports_refreshed_providers_and_stamps_fetched_at():
+    async def fake_claude(*a, **k):
+        return {"label": "Claude", "status": "ok", "source": "browser-api", "limits": []}
+
+    args = argparse.Namespace(no_network=False, timeout=2.0, background=True, provider=None)
+    cfg = {"providers": ["claude"], "providerCatalog": list(backend.PROVIDER_ORDER)}
+    with patch("backend.load_config", return_value=cfg), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", return_value=([], {"status": "ok"})), \
+         patch("backend.run_claude_api", side_effect=fake_claude), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}):
+        snap = await backend.build_snapshot(args)
+    assert snap["diagnostics"]["refreshedProviders"] == ["claude"]
+    assert isinstance(snap["providers"]["claude"].get("fetchedAt"), str)
+
+
+@pytest.mark.asyncio
+async def test_single_provider_refresh_copies_google_tier_onto_gemini():
+    async def fake_threaded(func, *a, **k):
+        if func.__name__ == "_run_antigravity":
+            return {"label": "Antigravity", "status": "ok", "source": "local-antigravity",
+                    "limits": [], "tier": "Google AI Ultra"}
+        return {"label": "Gemini", "status": "ok", "source": "gemini-web", "limits": []}
+
+    cached = {"ok": True, "timestamp": "2026-03-15T10:00:00+00:00", "providers": {
+        "gemini": {"label": "Gemini", "status": "ok", "source": "gemini-web", "limits": []},
+        "antigravity": {"label": "Antigravity", "status": "ok", "source": "local-antigravity",
+                        "limits": [], "tier": "Google AI Ultra"}}}
+    args = argparse.Namespace(no_network=False, timeout=2.0, background=True, provider="gemini")
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value=cached), \
+         patch("backend.collect_browser_sessions", return_value=([], {"status": "ok"})), \
+         patch("backend.run_threaded_provider", side_effect=fake_threaded), \
+         patch("backend.cost_worker.start_scan", side_effect=AssertionError("no cost scan")), \
+         patch("backend.compute_local_cost_summaries", side_effect=AssertionError("no cost scan")):
+        snap = await backend.build_snapshot(args)
+    assert snap["providers"]["gemini"]["tier"] == "Google AI Ultra"
