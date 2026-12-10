@@ -80,7 +80,7 @@ PlasmaCore.PopupPlasmaWindow {
         focus: true
 
         Keys.onEscapePressed: (event) => {
-            if (chartArea.tipShown || chartTipTimer.running || chartArea.expandedKey.length > 0) {
+            if (chartArea.tipShown || chartTipTimer.running || chartArea.expandedKey.length > 0 || hourStepperRow.anyTipActive) {
                 chartTipTimer.stop();
                 chartTipHideTimer.stop();
                 chartArea.expandedKey = "";
@@ -88,6 +88,7 @@ PlasmaCore.PopupPlasmaWindow {
                 chartArea.focusKey = "";
                 chartArea.pendingTip = "";
                 chartArea.tipShown = false;
+                hourStepperRow.dismissTips();
                 event.accepted = true;
                 return;
             }
@@ -307,6 +308,9 @@ PlasmaCore.PopupPlasmaWindow {
                     readonly property real weekMaxTokens: weekHistory.length > 0 ? root.maxCostTokens(weekHistory, false) : 1
                     readonly property real hourMaxTokens: hourHistory.length > 0 ? root.maxCostTokens(hourHistory, false) : 1
                     readonly property real monthMaxTokens: monthHistory.length > 0 ? root.maxCostTokens(monthHistory, true) : 1
+                    readonly property bool isEmptyChart: (root.costGraphMode === "day" && hourHistory.length === 0)
+                        || (root.costGraphMode === "week" && weekHistory.length === 0)
+                        || (root.costGraphMode === "month" && monthHistory.length === 0)
 
                     property string tipText: ""
                     property string pendingTip: ""
@@ -430,7 +434,11 @@ PlasmaCore.PopupPlasmaWindow {
                         id: chartTipHideTimer
                         interval: 120
                         onTriggered: {
-                            if (!chartTipHover.hovered && chartArea.hoverKey.length === 0 && chartArea.focusKey.length === 0) {
+                            if (!chartTipHover.hovered
+                                    && chartArea.hoverKey.length === 0
+                                    && chartArea.focusKey.length === 0
+                                    && !hourStepperRow.anyHovered
+                                    && !hourStepperRow.anyKeyFocused) {
                                 chartArea.expandedKey = "";
                                 chartArea.tipShown = false;
                             }
@@ -444,7 +452,7 @@ PlasmaCore.PopupPlasmaWindow {
                         anchors.bottomMargin: root.costGraphMode === "day" ? 19 : 21
                         height: 1
                         // Sits at the bar baseline above dayLabel (Week) and hourLabel (Day).
-                        visible: root.costGraphMode !== "month"
+                        visible: root.costGraphMode !== "month" && !chartArea.isEmptyChart
                         color: root.separatorColor(0.11)
                     }
 
@@ -836,6 +844,7 @@ epsilon: 0.01
                         Row {
                             id: monthWeekdayHeader
 
+                            visible: !chartArea.isEmptyChart
                             anchors.top: parent.top
                             anchors.horizontalCenter: parent.horizontalCenter
                             width: monthCalendar.width
@@ -1041,6 +1050,25 @@ epsilon: 0.01
 
                     }
 
+                    Text {
+                        id: emptyChartText
+
+                        visible: chartArea.isEmptyChart
+                        anchors.centerIn: parent
+                        width: Math.max(0, parent.width - 24)
+                        color: root.mutedTextColor(0.68)
+                        font.family: root.uiFont
+                        font.pixelSize: 12
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        text: root.costGraphMode === "day"
+                            ? i18n("No hourly usage recorded yet")
+                            : (root.costGraphMode === "week"
+                                ? i18n("No usage recorded in the last 7 days")
+                                : i18n("No usage recorded this month"))
+                    }
+
                     // Measures unwrapped tip width so chartTip can cap width and wrap
                     // chartTipLabel without a width <-> implicitWidth binding loop.
                     Text {
@@ -1103,7 +1131,10 @@ epsilon: 0.01
                             onHoveredChanged: {
                                 if (hovered) {
                                     chartTipHideTimer.stop();
-                                } else if (chartArea.hoverKey.length === 0 && chartArea.focusKey.length === 0) {
+                                } else if (chartArea.hoverKey.length === 0
+                                        && chartArea.focusKey.length === 0
+                                        && !hourStepperRow.anyHovered
+                                        && !hourStepperRow.anyKeyFocused) {
                                     chartTipHideTimer.restart();
                                 }
                             }
@@ -1140,6 +1171,40 @@ epsilon: 0.01
                     readonly property string activeHourLabel: activeBucket
                         ? root.formatHourLong(activeBucket.hour)
                         : i18n("No hourly data")
+                    readonly property bool anyHovered: prevHourMouse.containsMouse
+                        || inspectHourMouse.containsMouse
+                        || nextHourMouse.containsMouse
+                        || copyHourMouse.containsMouse
+                    readonly property bool anyKeyFocused: costPopout.keyNavigating
+                        && (prevHourMouse.activeFocus
+                            || inspectHourMouse.activeFocus
+                            || nextHourMouse.activeFocus
+                            || copyHourMouse.activeFocus)
+                    readonly property bool anyTipActive: prevHourTip.visible || prevHourTip.shouldShow
+                        || inspectHourTip.visible || inspectHourTip.shouldShow
+                        || nextHourTip.visible || nextHourTip.shouldShow
+                        || copyHourTip.visible || copyHourTip.shouldShow
+
+                    function scheduleTipHideIfIdle() {
+                        if (chartArea.hoverKey.length === 0
+                                && chartArea.focusKey.length === 0
+                                && !chartTipHover.hovered
+                                && !hourStepperRow.anyHovered
+                                && !hourStepperRow.anyKeyFocused) {
+                            chartTipHideTimer.restart();
+                        }
+                    }
+
+                    function dismissTips() {
+                        if (prevHourTip.visible || prevHourTip.shouldShow)
+                            prevHourTip.dismiss();
+                        if (inspectHourTip.visible || inspectHourTip.shouldShow)
+                            inspectHourTip.dismiss();
+                        if (nextHourTip.visible || nextHourTip.shouldShow)
+                            nextHourTip.dismiss();
+                        if (copyHourTip.visible || copyHourTip.shouldShow)
+                            copyHourTip.dismiss();
+                    }
 
                     visible: root.costGraphMode === "day"
                     Layout.fillWidth: true
@@ -1166,6 +1231,16 @@ epsilon: 0.01
                             text: "‹"
                         }
 
+                        PlainToolTip {
+                            id: prevHourTip
+                            parent: prevHourButton
+                            delay: 450
+                            text: i18n("Previous hour")
+                            triggerHovered: prevHourMouse.containsMouse
+                            triggerFocused: costPopout.keyNavigating && prevHourMouse.activeFocus
+                            enabledCondition: hourStepperRow.hasHours
+                        }
+
                         ActivateArea {
                             id: prevHourMouse
                             anchors.fill: parent
@@ -1173,7 +1248,20 @@ epsilon: 0.01
                             enabled: hourStepperRow.hasHours
                             hoverEnabled: true
                             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onActivated: chartArea.stepHour(-1)
+                            onEntered: chartTipHideTimer.stop()
+                            onExited: hourStepperRow.scheduleTipHideIfIdle()
+                            onActiveFocusChanged: {
+                                if (activeFocus) {
+                                    if (costPopout.keyNavigating)
+                                        chartTipHideTimer.stop();
+                                } else {
+                                    hourStepperRow.scheduleTipHideIfIdle();
+                                }
+                            }
+                            onActivated: {
+                                prevHourTip.dismiss();
+                                chartArea.stepHour(-1);
+                            }
                             Accessible.role: Accessible.Button
                             Accessible.name: i18n("Previous hour")
                         }
@@ -1208,6 +1296,16 @@ epsilon: 0.01
                             text: hourStepperRow.activeHourLabel
                         }
 
+                        PlainToolTip {
+                            id: inspectHourTip
+                            parent: inspectHourButton
+                            delay: 450
+                            text: i18n("Inspect %1 breakdown", hourStepperRow.activeHourLabel)
+                            triggerHovered: inspectHourMouse.containsMouse
+                            triggerFocused: costPopout.keyNavigating && inspectHourMouse.activeFocus
+                            enabledCondition: hourStepperRow.hasHours
+                        }
+
                         ActivateArea {
                             id: inspectHourMouse
                             anchors.fill: parent
@@ -1215,7 +1313,20 @@ epsilon: 0.01
                             enabled: hourStepperRow.hasHours
                             hoverEnabled: true
                             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onActivated: chartArea.hourTipRequested(chartArea.effectiveHourIndex(), true)
+                            onEntered: chartTipHideTimer.stop()
+                            onExited: hourStepperRow.scheduleTipHideIfIdle()
+                            onActiveFocusChanged: {
+                                if (activeFocus) {
+                                    if (costPopout.keyNavigating)
+                                        chartTipHideTimer.stop();
+                                } else {
+                                    hourStepperRow.scheduleTipHideIfIdle();
+                                }
+                            }
+                            onActivated: {
+                                inspectHourTip.dismiss();
+                                chartArea.hourTipRequested(chartArea.effectiveHourIndex(), true);
+                            }
                             Accessible.role: Accessible.Button
                             Accessible.name: hourStepperRow.hasHours
                                 ? i18n("Inspect %1 breakdown", hourStepperRow.activeHourLabel)
@@ -1243,6 +1354,16 @@ epsilon: 0.01
                             text: "›"
                         }
 
+                        PlainToolTip {
+                            id: nextHourTip
+                            parent: nextHourButton
+                            delay: 450
+                            text: i18n("Next hour")
+                            triggerHovered: nextHourMouse.containsMouse
+                            triggerFocused: costPopout.keyNavigating && nextHourMouse.activeFocus
+                            enabledCondition: hourStepperRow.hasHours
+                        }
+
                         ActivateArea {
                             id: nextHourMouse
                             anchors.fill: parent
@@ -1250,7 +1371,20 @@ epsilon: 0.01
                             enabled: hourStepperRow.hasHours
                             hoverEnabled: true
                             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onActivated: chartArea.stepHour(1)
+                            onEntered: chartTipHideTimer.stop()
+                            onExited: hourStepperRow.scheduleTipHideIfIdle()
+                            onActiveFocusChanged: {
+                                if (activeFocus) {
+                                    if (costPopout.keyNavigating)
+                                        chartTipHideTimer.stop();
+                                } else {
+                                    hourStepperRow.scheduleTipHideIfIdle();
+                                }
+                            }
+                            onActivated: {
+                                nextHourTip.dismiss();
+                                chartArea.stepHour(1);
+                            }
                             Accessible.role: Accessible.Button
                             Accessible.name: i18n("Next hour")
                         }
@@ -1276,6 +1410,16 @@ epsilon: 0.01
                             text: "⧉"
                         }
 
+                        PlainToolTip {
+                            id: copyHourTip
+                            parent: copyHourButton
+                            delay: 450
+                            text: i18n("Copy hourly breakdown")
+                            triggerHovered: copyHourMouse.containsMouse
+                            triggerFocused: costPopout.keyNavigating && copyHourMouse.activeFocus
+                            enabledCondition: hourStepperRow.hasHours
+                        }
+
                         ActivateArea {
                             id: copyHourMouse
                             anchors.fill: parent
@@ -1283,7 +1427,20 @@ epsilon: 0.01
                             enabled: hourStepperRow.hasHours
                             hoverEnabled: true
                             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onActivated: chartArea.hourCopyRequested(chartArea.effectiveHourIndex())
+                            onEntered: chartTipHideTimer.stop()
+                            onExited: hourStepperRow.scheduleTipHideIfIdle()
+                            onActiveFocusChanged: {
+                                if (activeFocus) {
+                                    if (costPopout.keyNavigating)
+                                        chartTipHideTimer.stop();
+                                } else {
+                                    hourStepperRow.scheduleTipHideIfIdle();
+                                }
+                            }
+                            onActivated: {
+                                copyHourTip.dismiss();
+                                chartArea.hourCopyRequested(chartArea.effectiveHourIndex());
+                            }
                             Accessible.role: Accessible.Button
                             Accessible.name: i18n("Copy hourly breakdown")
                         }
@@ -1429,13 +1586,16 @@ epsilon: 0.01
 
                 // Budget pace: active provider's projected share + scoped All-AI calendar pace vs budget.
                 RowLayout {
+                    id: budgetPaceRow
                     Layout.fillWidth: true
                     Layout.preferredHeight: root.costBudgetPaceRowHeight  // mirrored in drawerHeightFor()
                     spacing: 10
                     visible: root.monthlyBudgetValue() > 0
 
                     Text {
-                        Layout.preferredWidth: 82
+                        Layout.minimumWidth: 64
+                        Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                        Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                         color: root.mutedTextColor(0.68)
                         elide: Text.ElideRight
                         font.family: root.uiFont
@@ -1445,6 +1605,7 @@ epsilon: 0.01
 
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 80
                         color: {
                             const status = root.budgetPaceStatus();
                             if (status === "over")
@@ -1455,7 +1616,7 @@ epsilon: 0.01
                         }
                         elide: Text.ElideRight
                         font.family: root.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: 13
                         horizontalAlignment: Text.AlignRight
                         textFormat: Text.PlainText
                         text: root.budgetPaceText()

@@ -70,3 +70,63 @@ def test_cost_popout_chart_tip_hover_escape_and_keyboard_buckets():
         assert re.search(rf"ActivateArea\s*\{{\s*id:\s*{mouse_id}\b", src)
     assert src.count("mapToItem(chartArea, width / 2, height / 2)") == 3
     assert src.count("activeFocusOnTab:") >= 3
+
+
+def test_cost_popout_stepper_tooltip_teardown_and_plain_tooltips():
+    src = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    # Stepper hover and keyboard-focus tracking helpers on hourStepperRow.
+    assert "readonly property bool anyHovered:" in src
+    assert "readonly property bool anyKeyFocused: costPopout.keyNavigating" in src
+    assert "readonly property bool anyTipActive:" in src
+    assert "function scheduleTipHideIfIdle()" in src
+    assert "function dismissTips()" in src
+
+    # chartTipHideTimer and chartTipHover guard teardown with both stepper helpers.
+    hide_timer = re.search(r"Timer\s*\{\s*id:\s*chartTipHideTimer\b(.*?)\n                    \}", src, re.S)
+    assert hide_timer, "chartTipHideTimer block not found"
+    assert "!hourStepperRow.anyHovered" in hide_timer.group(1)
+    assert "!hourStepperRow.anyKeyFocused" in hide_timer.group(1)
+
+    tip_hover = re.search(r"HoverHandler\s*\{\s*id:\s*chartTipHover\b(.*?)\n                        \}", src, re.S)
+    assert tip_hover, "chartTipHover block not found"
+    assert "!hourStepperRow.anyHovered" in tip_hover.group(1)
+    assert "!hourStepperRow.anyKeyFocused" in tip_hover.group(1)
+
+    # Escape dismisses active stepper button tooltips before closing CostPopout.
+    esc = re.search(r"Keys\.onEscapePressed:\s*\(event\)\s*=>\s*\{(.*?)\n        \}", src, re.S)
+    assert esc, "CostPopout must handle Keys.onEscapePressed"
+    esc_body = esc.group(1)
+    assert "hourStepperRow.anyTipActive" in esc_body
+    assert "hourStepperRow.dismissTips()" in esc_body
+    assert esc_body.index("hourStepperRow.dismissTips()") < esc_body.index("root.costDrawerOpen = false")
+
+    # Each stepper button has a PlainToolTip and restarts chartTipHideTimer on exit / focus loss.
+    for btn_id, tip_id, mouse_id in (
+        ("prevHourButton", "prevHourTip", "prevHourMouse"),
+        ("inspectHourButton", "inspectHourTip", "inspectHourMouse"),
+        ("nextHourButton", "nextHourTip", "nextHourMouse"),
+        ("copyHourButton", "copyHourTip", "copyHourMouse"),
+    ):
+        btn_match = re.search(rf"Rectangle\s*\{{\s*id:\s*{btn_id}\b", src)
+        assert btn_match, f"{btn_id} not found"
+        brace = src.index("{", btn_match.start())
+        depth, i = 1, brace + 1
+        while i < len(src) and depth:
+            depth += {"{": 1, "}": -1}.get(src[i], 0)
+            i += 1
+        btn_block = src[brace:i]
+
+        assert f"id: {tip_id}" in btn_block
+        assert "PlainToolTip {" in btn_block
+        assert f"parent: {btn_id}" in btn_block
+        assert f"triggerHovered: {mouse_id}.containsMouse" in btn_block
+        assert f"triggerFocused: costPopout.keyNavigating && {mouse_id}.activeFocus" in btn_block
+        assert "enabledCondition: hourStepperRow.hasHours" in btn_block
+        assert re.search(r"text:\s*i18n\(", btn_block)
+
+        assert "onEntered: chartTipHideTimer.stop()" in btn_block
+        assert "onExited: hourStepperRow.scheduleTipHideIfIdle()" in btn_block
+        assert "onActiveFocusChanged:" in btn_block
+        assert f"{tip_id}.dismiss()" in btn_block
+
