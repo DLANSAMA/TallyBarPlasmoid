@@ -233,14 +233,32 @@ def test_qml_localization_invariants_and_pot_coverage():
 
     # make pot extracts the .pot from these sources.
     ui_src = "\n".join(f.read_text(encoding="utf-8") for f in UI.rglob("*.qml"))
+    pot_src = (REPO / "po" / "plasma_applet_io.github.dlansama.tallybar.pot").read_text(encoding="utf-8")
     for expected in (
         'msgid "Reset due"',
         'msgid "Resets in %1h %2m"',
+        'msgid "Monthly credit pool"',
+        'msgid "%1% used"',
+        'msgid "%1% left"',
+        'msgid "Not started"',
+        'msgid "Session"',
+        'msgid "Weekly"',
+        'msgid "Plan"',
+        'msgid "Credits"',
+        'msgid "On-demand"',
+        'msgid "Credits: %1 available"',
+        'msgid "Credits: %1 available · expires in %2"',
+        'msgid "Credits: %1 prompt / %2 flow available"',
+        'msgid "Prepaid usage: %1 this month"',
+        'msgid "This week (Grok Build): %1 tokens · %2"',
+        'msgid "This month: %1 / %2"',
         'msgid "On pace"',
         'msgid "Pace: %1 · Lasts to reset"',
         'msgid "At this pace: runs out in %1"',
         'msgid "%1: KWallet locked"',
         'msgid "All AI: on pace to exceed monthly budget"',
+        'msgid "Google session signed out — sign in to %1 in your browser"',
+        'msgid "Grok Bot rejected its saved sign-in — open Grok Bot and sign in again"',
         'msgid "Cached · Updated %1m ago"',
         'msgid_plural "Cached · Updated %1m ago"',
         'msgid "Refresh every %1 minute"',
@@ -248,6 +266,107 @@ def test_qml_localization_invariants_and_pot_coverage():
     ):
         msgid = expected.split(" ", 1)[1]
         assert msgid in ui_src, f"No i18n() source for: {expected}"
+        assert expected in pot_src, f"Missing .pot entry: {expected}"
+
+
+def test_format_quota_percent_matches_python_word_for_word():
+    from decimal import Decimal
+    from accounting.limits import _format_percent_text
+
+    vectors = [
+        0.0, 0.01, 0.04, 0.05, 0.4, 0.95, 1.0, 5.5, 9.94, 9.95, 9.96,
+        10.0, 34.0, 57.5, 90.04, 99.49, 99.5, 99.6, 99.9, 99.96, 100.0,
+    ]
+    for pct in vectors:
+        py_used = _format_percent_text(pct, "used")
+        js_used = f"{_js('formatQuotaPercent', pct, False)}% used"
+        assert js_used == py_used, (pct, "used", js_used, py_used)
+
+        rem = float(Decimal("100") - Decimal(str(pct)))
+        py_left = _format_percent_text(rem, "left")
+        js_left = f"{_js('formatQuotaPercent', pct, True)}% left"
+        assert js_left == py_left, (pct, "left", js_left, py_left)
+
+
+def test_canonical_label_key_maps_standard_labels_and_keeps_brands():
+    assert _js("canonicalLabelKey", {"labelKey": "session", "label": "Custom"}) == "session"
+    assert _js("canonicalLabelKey", {"label": "Session"}) == "session"
+    assert _js("canonicalLabelKey", {"label": "Weekly"}) == "weekly"
+    assert _js("canonicalLabelKey", {"label": "Plan"}) == "plan"
+    assert _js("canonicalLabelKey", {"label": "Credits"}) == "credits"
+    assert _js("canonicalLabelKey", {"label": "On-demand"}) == "on-demand"
+    assert _js("canonicalLabelKey", {"label": "Spark"}) == ""
+    assert _js("canonicalLabelKey", {"label": "Sonnet"}) == ""
+    assert _js("canonicalLabelKey", "weekly", "Fallback") == "weekly"
+    assert _js("canonicalLabelKey", "", "On-demand") == "on-demand"
+
+
+def test_backend_emits_structured_localization_keys_with_legacy_compatibility():
+    from providers import grok as grok_provider
+    from providers import grok_bot
+
+    # Codex rate limit rows emit labelKey alongside label, leaving Spark unmapped.
+    codex_rows = accounting.codex_rate_limit_rows({
+        "primary": {"usedPercent": 12.0, "windowDurationMins": 300},
+        "secondary": {"usedPercent": 45.0, "windowDurationMins": 10080},
+        "spark": {"usedPercent": 20.0},
+        "credits": {"usedPercent": 5.0},
+    })
+    by_label = {r["label"]: r for r in codex_rows}
+    assert by_label["Session"]["labelKey"] == "session"
+    assert by_label["Weekly"]["labelKey"] == "weekly"
+    assert by_label["Credits"]["labelKey"] == "credits"
+    assert "labelKey" not in by_label["Spark"]
+
+    # Antigravity credits emit promptAvailable, flowAvailable, labelKey, and resetKey.
+    balance, limit = accounting.antigravity_credit_state({
+        "userStatus": {
+            "planStatus": {
+                "availablePromptCredits": 500,
+                "availableFlowCredits": 200,
+                "planInfo": {"monthlyPromptCredits": 1000, "monthlyFlowCredits": 400},
+            }
+        }
+    })
+    assert balance is not None and limit is not None
+    assert balance["promptAvailable"] == 500.0
+    assert balance["flowAvailable"] == 200.0
+    assert balance["detail"] == "Credits: 500 prompt / 200 flow available"
+    assert limit["labelKey"] == "credits"
+    assert limit["resetKey"] == "monthly-credit-pool"
+    assert limit["reset"] == "Monthly credit pool"
+
+    # Default and missing-cookie providers emit canonical messageKey alongside message.
+    assert accounting.default_provider("Codex", "cli")["messageKey"] == "no-usage-data"
+    assert accounting.missing_cookie_provider("Claude")["messageKey"] == "missing-cookies"
+
+    # Grok billing week detail tags detailKind while keeping detailText.
+    providers = {
+        "grok": {
+            "label": "Grok",
+            "status": "ok",
+            "limits": [{"label": "Weekly", "percent": 25.0}],
+            "costSummary": {"billingWeekTokens": 1_500_000, "billingWeekCost": 4.25},
+        }
+    }
+    accounting.enrich_ui_formatting(providers)
+    weekly = providers["grok"]["limits"][0]
+    assert weekly["labelKey"] == "weekly"
+    assert weekly["detailKind"] == "grok-billing-week"
+    assert "This week (Grok Build):" in weekly["detailText"]
+
+    # Grok Bot emits labelKey, prepaidSpentCents, and folds them into Grok.
+    bot_weekly = grok_bot.map_grok_bot_weekly({"usagePercent": 30.0})
+    bot_od = grok_bot.map_grok_bot_on_demand({"spendLimitUsage": {"individualLimit": 5000, "individualUsed": 1250}})
+    assert bot_weekly is not None and bot_weekly["labelKey"] == "weekly"
+    assert bot_od is not None and bot_od["labelKey"] == "on-demand"
+    assert grok_bot.grok_bot_prepaid_cents({"billingMode": "BILLING_MODE_PREPAID", "spentThisMonthCents": "1250"}) == 1250
+    folded = grok_provider.fold_grok_bot(
+        {"label": "Grok", "status": "not-running", "limits": []},
+        {"status": "ok", "limits": [bot_weekly], "extraUsageText": "Prepaid usage: $12.50 this month", "prepaidSpentCents": 1250},
+    )
+    assert folded["prepaidSpentCents"] == 1250
+    assert folded["extraUsageText"] == "Prepaid usage: $12.50 this month"
 
 
 # ---- stale readings --------------------------------------------------------------------
@@ -737,11 +856,9 @@ def test_per_provider_refresh_wiring_in_qml():
     assert "root.isAllView()" in header
     assert "root.refreshRequested()" in header
     assert "root.providerRefreshRequested(root.selectedProvider)" in header
-    on_clicked = re.search(r"onClicked:\s*\{.*?\}", header, re.S).group(0)
-    assert "refreshProviderButton.requestRefresh();" in on_clicked
-    keys_pressed = re.search(r"Keys\.onPressed:\s*\(event\)\s*=>\s*\{.*?\n            \}", header, re.S).group(0)
-    assert "Qt.Key_Return" in keys_pressed and "Qt.Key_Enter" in keys_pressed and "Qt.Key_Space" in keys_pressed
-    assert "refreshProviderButton.requestRefresh();" in keys_pressed
+    assert "ActivateArea" in header
+    on_activated = re.search(r"onActivated:\s*\{.*?\}", header, re.S).group(0)
+    assert "refreshProviderButton.requestRefresh();" in on_activated
 
 
 _HEADER_REFRESH_PROBE = (
@@ -821,8 +938,9 @@ def test_empty_state_has_keyboard_accessible_retry_button_and_lockstep_height():
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     assert "id: retryButton" in empty_qml
     assert "visible: root.emptyStateShowsRetry()" in empty_qml
-    assert "onClicked: root.refreshRequested()" in empty_qml
-    assert "activeFocusOnTab: true" in empty_qml
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*retryMouse\b", empty_qml)
+    assert "busy: root.loading" in empty_qml
+    assert "onActivated: root.refreshRequested()" in empty_qml
     assert "Accessible.role: Accessible.Button" in empty_qml
     assert "function emptyStateShowsRetry()" in full_qml
     assert "root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0" in full_qml
@@ -989,11 +1107,11 @@ def test_action_footer_disables_only_refresh_while_loading():
     assert 'readonly property bool isBusy: root.loading && String(quickAction.modelData.command || "") === "refresh"' in src
     assert "Layout.preferredHeight: 44" in src
     assert 'text: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label' in src
-    assert "enabled: !quickAction.isBusy" in src
-    assert "activeFocusOnTab: !quickAction.isBusy" in src
-    assert "cursorShape: quickAction.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor" in src
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*quickActionMouse\b", src)
+    assert "busy: quickAction.isBusy" in src
+    assert "enabled: !quickAction.isBusy" not in src
+    assert "activeFocusOnTab: !quickAction.isBusy" not in src
     assert 'Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label' in src
-    assert "if (quickAction.isBusy)" in src
 
 
 def test_empty_state_disables_unlock_button_while_loading():
@@ -1005,19 +1123,20 @@ def test_empty_state_disables_unlock_button_while_loading():
     assert "opacity: root.loading ?" in body
     assert "textFormat: Text.PlainText" in body
     assert 'text: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")' in body
-    assert "enabled: !root.loading" in body
-    assert "activeFocusOnTab: !root.loading" in body
-    assert "cursorShape: root.loading ? Qt.ArrowCursor : Qt.PointingHandCursor" in body
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*unlockMouse\b", body)
+    assert "busy: root.loading" in body
+    assert "enabled: !root.loading" not in body
+    assert "activeFocusOnTab: !root.loading" not in body
     assert 'Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")' in body
-    assert "if (root.loading)" in body
 
 
 def test_degraded_banner_action_chip_disabled_while_loading():
     src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    chip = re.search(r"MouseArea\s*\{\s*id:\s*degradedActionMouse\b(.*?)\n                    \}", src, re.S)
-    assert chip, "degradedActionMouse block not found"
-    assert "enabled: !root.loading" in chip.group(1)
-    assert "activeFocusOnTab: !root.loading" in chip.group(1)
+    chip = re.search(r"ActivateArea\s*\{\s*id:\s*degradedActionMouse\b(.*?)\n                    \}", src, re.S)
+    assert chip, "degradedActionMouse ActivateArea block not found"
+    assert "busy: root.loading" in chip.group(1)
+    assert "enabled: !root.loading" not in chip.group(1)
+    assert "activeFocusOnTab: !root.loading" not in chip.group(1)
 
 
 def test_pending_refresh_interval_resets_on_save_completion_or_error():
@@ -1241,7 +1360,7 @@ def test_extra_usage_section_inverts_bar_and_guards_percent_label():
     metric_fn = re.search(r"function metricUsedText\(limit\)\s*\{.*?\n    \}", full, re.S)
     assert metric_fn, "metricUsedText function not found"
     fn_body = metric_fn.group(0)
-    assert "UIHelpers.displayQuotaPercent" in fn_body
+    assert "UIHelpers.formatQuotaPercent" in fn_body
     assert "isFinite(Number(limit.percent))" in fn_body
 
 
@@ -1386,6 +1505,8 @@ def _eval_main_tooltip(state: dict) -> str:
     if node is None:
         pytest.skip("node not available")
     status_fn = _extract_qml_function(UI / "main.qml", "statusLabel")
+    limit_label_fn = _extract_qml_function(UI / "main.qml", "localizedLimitLabel")
+    status_key_fn = _extract_qml_function(UI / "main.qml", "localizedStatusKey")
     tooltip_fn = _extract_qml_function(UI / "main.qml", "tooltipText")
     ago_fn = _extract_qml_function(UI / "main.qml", "agoText")
     reset_fn = _extract_qml_function(UI / "main.qml", "formatResetText")
@@ -1412,10 +1533,14 @@ def _eval_main_tooltip(state: dict) -> str:
     {ago_fn}
     {reset_fn}
     {status_fn}
+    {limit_label_fn}
+    {status_key_fn}
     {tooltip_fn}
     root.agoText = agoText;
     root.formatResetText = formatResetText;
     root.statusLabel = statusLabel;
+    root.localizedLimitLabel = localizedLimitLabel;
+    root.localizedStatusKey = localizedStatusKey;
     console.log(JSON.stringify(tooltipText()));
     """
     proc = subprocess.run(
