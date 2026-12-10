@@ -228,12 +228,36 @@ def test_settings_escape_closes_the_flyout(tmp_path):
     assert not out.exists()
 
 
+def _inline_component_block(src: str, name: str):
+    """Return (start, end, body) for ``component <name>: Type { ... }`` in ``src``."""
+    m = re.search(rf"\bcomponent\s+{re.escape(name)}\s*:\s*[A-Za-z_][\w.]*\s*\{{", src)
+    assert m, f"inline component {name} not found"
+    depth, i = 1, m.end()
+    while i < len(src) and depth:
+        depth += {"{": 1, "}": -1}.get(src[i], 0)
+        i += 1
+    return m.start(), i, src[m.end():i - 1]
+
+
 def test_every_settings_control_is_keyboard_reachable():
     # A bare MouseArea takes no Tab focus and has no focus ring; ActivateArea has both.
     # Static, so it runs in CI.
     src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", src)
-    assert src.count("ActivateArea {") >= 12
+    spans = []
+    for comp in ("OptionChip", "ToggleSwitch"):
+        start, end, body = _inline_component_block(src, comp)
+        assert "ActivateArea {" in body, f"{comp} must wrap ActivateArea"
+        spans.append((start, end))
+    body_without_defs = src
+    for start, end in sorted(spans, reverse=True):
+        body_without_defs = body_without_defs[:start] + body_without_defs[end:]
+    controls = (
+        body_without_defs.count("ActivateArea {")
+        + body_without_defs.count("OptionChip {")
+        + body_without_defs.count("ToggleSwitch {")
+    )
+    assert controls >= 12
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "activeFocusOnTab: true" in area and "Qt.Key_Space" in area and "border.width: 2" in area
 
@@ -280,6 +304,50 @@ def test_activate_area_takes_focus_on_press():
     assert "area.forceActiveFocus(Qt.MouseFocusReason)" in area
 
 
+def test_accessible_text_field_and_budget_field_semantics():
+    field = (UI / "components" / "AccessibleTextField.qml").read_text(encoding="utf-8")
+    assert "Accessible.role: Accessible.EditableText" in field
+    assert "Accessible.name: field.accessibleName" in field
+    assert "Accessible.description: field.accessibleDescription" in field
+    assert "border.width: 2" in field
+    assert "Qt.rgba(1, 1, 1, 0.9)" in field
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    budget = re.search(r"AccessibleTextField\s*\{\s*id:\s*budgetField\b(.*?)\n                \}", settings, re.S)
+    assert budget, "budgetField must use AccessibleTextField"
+    body = budget.group(1)
+    assert re.search(r"accessibleName:\s*i18n\(", body)
+    assert re.search(r"accessibleDescription:\s*i18n\(", body)
+
+
+def test_accessible_tab_buttons_expose_page_tab_and_checked_state():
+    tab = (UI / "components" / "AccessibleTabButton.qml").read_text(encoding="utf-8")
+    assert re.search(r"\bActivateArea\s*\{", tab)
+    assert "Accessible.role: Accessible.PageTab" in tab
+    assert "Accessible.checkable: true" in tab
+    assert re.search(r"Accessible\.checked:\s*\w+\.selected\b", tab)
+
+    provider_tabs = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", provider_tabs)
+    pt_block = re.search(r"AccessibleTabButton\s*\{\s*id:\s*tabMouse\b(.*?)\n                \}", provider_tabs, re.S)
+    assert pt_block and "selected: providerTab.selected" in pt_block.group(1)
+
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    gm_block = re.search(r"AccessibleTabButton\s*\{\s*id:\s*graphModeMouse\b(.*?)\n                                \}", cost, re.S)
+    assert gm_block and "selected: parent.selected" in gm_block.group(1)
+
+
+def test_month_calendar_padding_cells_are_ignored_for_accessibility():
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    cell = re.search(r"ActivateArea\s*\{\s*id:\s*monthCellMouse\b(.*?)\n                                        \}", cost, re.S)
+    assert cell, "monthCellMouse block not found"
+    body = cell.group(1)
+    assert "modelData.inMonth === true" in body
+    assert "enabled: inMonthCell" in body
+    assert "Accessible.ignored: !inMonthCell" in body
+    assert "Accessible.role: inMonthCell ? Accessible.Button : Accessible.NoRole" in body
+
+
 def test_usage_limit_card_gates_pulse_animation_on_host_expanded():
     # Static, so it runs in CI (which has no QtQuick modules).
     # In Plasma 6, closing the popup leaves root.visible true while hostExpanded goes false;
@@ -299,12 +367,12 @@ def test_every_cost_popout_control_is_keyboard_reachable():
     # per chart, padding cells disabled, and opener focus restoration in FullRepresentation.
     src = (UI / "CostPopout.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", src), "bare MouseArea found in CostPopout.qml"
-    assert src.count("ActivateArea {") >= 5
+    assert src.count("ActivateArea {") + src.count("AccessibleTabButton {") >= 5
     assert "property bool keyNavigating: false" in src
     assert "Qt.callLater(costPopout.focusSelectedTab)" in src
-    assert "Accessible.role: Accessible.RadioButton" in src
+    assert "AccessibleTabButton {" in src
     assert "gridColumns: 7" in src
-    assert "Accessible.ignored: !inMonth" in src
+    assert "Accessible.ignored: !inMonthCell" in src
     assert src.count("onCopyRequested:") == 3
     assert src.count("activeFocusOnTab:") == 3
 

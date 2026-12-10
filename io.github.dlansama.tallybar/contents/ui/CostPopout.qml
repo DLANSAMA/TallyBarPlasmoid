@@ -230,16 +230,14 @@ PlasmaCore.PopupPlasmaWindow {
                                     text: modelData.label
                                 }
 
-                                ActivateArea {
+                                AccessibleTabButton {
                                     id: graphModeMouse
-                                    Accessible.role: Accessible.RadioButton
-                                    Accessible.name: modelData.label
-                                    Accessible.description: i18n("Show %1 token usage", modelData.label)
-                                    Accessible.checked: parent.selected
 
                                     anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    hoverEnabled: true
+                                    ringRadius: 7
+                                    selected: parent.selected
+                                    accessibleName: modelData.label
+                                    accessibleDescription: i18n("Show %1 token usage", modelData.label)
                                     onActivated: root.costGraphMode = modelData.mode
                                 }
 
@@ -763,23 +761,23 @@ epsilon: 0.01
 
                                         ActivateArea {
                                             id: monthCellMouse
-                                            readonly property bool inMonth: Boolean(monthCell.modelData && monthCell.modelData.inMonth === true)
+                                            readonly property bool inMonthCell: Boolean(monthCell.modelData && monthCell.modelData.inMonth === true)
                                             anchors.fill: parent
                                             gridColumns: 7
                                             ringRadius: 3
-                                            hoverEnabled: true
                                             // Only the real month days are interactive; blank padding
                                             // cells stay disabled and out of keyboard/screen-reader reach.
-                                            enabled: inMonth
-                                            activeFocusOnTab: inMonth && monthCell.index === chartArea.resolvedMonthFocusIndex
-                                            cursorShape: inMonth ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                            enabled: inMonthCell
+                                            hoverEnabled: inMonthCell
+                                            activeFocusOnTab: inMonthCell && monthCell.index === chartArea.resolvedMonthFocusIndex
+                                            cursorShape: inMonthCell ? Qt.PointingHandCursor : Qt.ArrowCursor
                                             acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                            Accessible.ignored: !inMonth
-                                            Accessible.role: inMonth ? Accessible.Button : Accessible.NoRole
-                                            Accessible.name: inMonth ? root.monthCellTooltipText(monthCell.modelData).replace(/\n/g, ", ") : ""
-                                            Accessible.checkable: inMonth
-                                            Accessible.checked: inMonth && chartArea.expandedKey === tipKey()
-                                            Accessible.description: (inMonth && chartArea.expandedKey === tipKey())
+                                            Accessible.ignored: !inMonthCell
+                                            Accessible.role: inMonthCell ? Accessible.Button : Accessible.NoRole
+                                            Accessible.name: inMonthCell ? root.monthCellTooltipText(monthCell.modelData).replace(/\n/g, ", ") : ""
+                                            Accessible.checkable: inMonthCell
+                                            Accessible.checked: inMonthCell && chartArea.expandedKey === tipKey()
+                                            Accessible.description: (inMonthCell && chartArea.expandedKey === tipKey())
                                                 ? root.withModelLines(root.monthCellTooltipText(monthCell.modelData), monthCell.modelData, i18n("Daily total")).replace(/\n/g, ", ")
                                                 : ""
                                             function tipKey() {
@@ -809,7 +807,7 @@ epsilon: 0.01
                                             }
                                             onActiveFocusChanged: {
                                                 if (activeFocus) {
-                                                    if (!inMonth)
+                                                    if (!inMonthCell)
                                                         return;
                                                     chartArea.monthFocusIndex = monthCell.index;
                                                     if (costPopout.keyNavigating) {
