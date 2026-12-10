@@ -1360,6 +1360,12 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
     # "Last 7 days" = the daily buckets summed, so it matches the Week graph's bars exactly.
     week_tok = sum(b["tokens"] for b in daily.values())
     week_cost = sum(b["cost"] for b in daily.values())
+    monthly_usage = monthly_token_usage(monthly_buckets)
+    month_to_date_cost = sum(
+        float(b.get("cost", 0.0))
+        for b in monthly_usage
+        if isinstance(b, dict) and b.get("inMonth")
+    )
     burn_rate = week_cost / trailing_week_days(current)  # trailing-7-day average $/day (unbiased)
     result = {
         "title": "Cost (if pay-per-use)",
@@ -1368,13 +1374,14 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
         "last30Days": f"Last 30 days: {exact_usd(month_cost)} · {compact_token_count(month_tok)} tok",
         "source": "antigravity-token-ledger",
         "weeklyTokenUsage": weekly_token_usage(daily),
-        "monthlyTokenUsage": monthly_token_usage(monthly_buckets),
+        "monthlyTokenUsage": monthly_usage,
         "hourlyTokenUsage": hourly_token_usage(hourly),
         # Raw numeric fields (mirror accounting.token_summary) for the panel display
         # modes, burn-rate line, and `--cost` export.
         "costToday": round(today_cost, 6),
         "cost7d": round(week_cost, 6),
         "cost30d": round(month_cost, 6),
+        "costMonthToDate": round(month_to_date_cost, 6),
         "tokensToday": int(today_tok),
         "tokens7d": int(week_tok),
         "tokens30d": int(month_tok),

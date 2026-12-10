@@ -63,6 +63,7 @@ PlasmoidItem {
     property int configSeqAtRefreshStart: 0
     property var providerOrder: ["codex", "claude", "gemini", "antigravity", "grok"]
     property var activeProviders: activeProviderTabs()
+    property var chartHistory: ({})
     property var telemetry: ({
         "ok": false,
         "timestamp": "",
@@ -128,7 +129,7 @@ PlasmoidItem {
     // Passing a valid provider key narrows the run to that single provider (--provider).
     function backendCommand(background, provider) {
         const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
-        let cmd = root.pythonExec + " " + root.shellQuote(backend) + " --once --timeout " + root.backendTimeoutSeconds;
+        let cmd = root.pythonExec + " " + root.shellQuote(backend) + " --once --timeout " + root.backendTimeoutSeconds + " --omit-charts";
         if (background !== false)
             cmd += " --background";
         if (typeof provider === "string" && root.providerOrder.indexOf(provider) >= 0)
@@ -144,14 +145,20 @@ PlasmoidItem {
 
     function lastSnapshotCommand() {
         const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
-        return root.pythonExec + " " + root.shellQuote(backend) + " --last-snapshot";
+        return root.pythonExec + " " + root.shellQuote(backend) + " --last-snapshot --omit-charts";
+    }
+
+    function chartHistoryCommand() {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend) + " --chart-history";
+    }
+
+    function loadChartHistory() {
+        chartLoader.exec(root.chartHistoryCommand());
     }
 
     function telemetryWithConfig(config) {
-        const copy = JSON.parse(JSON.stringify(root.telemetry || ({
-        })));
-        copy.config = config;
-        return copy;
+        return Object.assign({}, root.telemetry || ({}), { "config": config });
     }
 
     function writeRefreshInterval(minutes) {
@@ -181,14 +188,24 @@ PlasmoidItem {
         configExecutable.exec(root.setConfigCommand(obj));
     }
 
-    function handleError(context, exitCode, stdout, stderr) {
-        if (exitCode !== 0)
-            return stderr.length > 0 ? stderr.trim() : i18n("%1 exited with %2", context, exitCode);
+    function parseBackendResponse(context, exitCode, stdout, stderr) {
+        if (exitCode !== 0) {
+            return {
+                "error": stderr.length > 0 ? stderr.trim() : i18n("%1 exited with %2", context, exitCode),
+                "parsed": null
+            };
+        }
         try {
             const parsed = JSON.parse(stdout);
-            return parsed.ok ? "" : (parsed.message || "");
+            return {
+                "error": parsed && parsed.ok ? "" : ((parsed && parsed.message) || ""),
+                "parsed": parsed
+            };
         } catch (error) {
-            return i18n("invalid backend JSON: %1", error);
+            return {
+                "error": i18n("invalid backend JSON: %1", error),
+                "parsed": null
+            };
         }
     }
 
@@ -582,10 +599,11 @@ PlasmoidItem {
             root.refreshingProvider = "";
             executable.disconnectSource(sourceName);
             
-            root.lastError = root.handleError("backend", exitCode, stdout, stderr);
-            if (root.lastError === "" && exitCode === 0) {
+            const result = root.parseBackendResponse("backend", exitCode, stdout, stderr);
+            root.lastError = result.error;
+            if (root.lastError === "" && exitCode === 0 && result.parsed) {
                 try {
-                    const parsed = JSON.parse(stdout);
+                    const parsed = result.parsed;
                     // A write in flight or landed mid-refresh: this refresh's parsed.config
                     // predates it, so keep the newer in-memory one.
                     const configWriteLandedMidRefresh = root.configWriteSeq !== root.configSeqAtRefreshStart;
@@ -610,6 +628,8 @@ PlasmoidItem {
                             root.lastRefreshMs = Date.now();
                     }
                     root.syncActiveProviders();
+                    if (fullRepresentationItem && fullRepresentationItem.costDrawerOpen)
+                        root.loadChartHistory();
                     // Threshold notifications: the backend already de-duped these (only
                     // newly-crossed limits arrive here) and attaches them ONLY to the live
                     // --once stdout, never the cached snapshot — so this can't re-fire on
@@ -652,6 +672,35 @@ PlasmoidItem {
                 }
             } catch (e) {
                 console.error("io.github.dlansama.tallybar: failed to parse/process cached JSON in cacheLoader: " + e + "\n" + e.stack);
+            }
+        }
+    }
+
+    // On-demand chart loader: reads per-provider chart arrays from the cached
+    // snapshot on disk only when CostPopout opens or a live refresh finishes
+    // while CostPopout is visible, avoiding shipping chart arrays on every tick.
+    Plasma5Support.DataSource {
+        id: chartLoader
+
+        function exec(command) {
+            chartLoader.connectSource(command);
+        }
+
+        engine: "executable"
+        connectedSources: []
+        onNewData: (sourceName, data) => {
+            const stdout = data["stdout"] || "";
+            const exitCode = Number(data["exit code"] || 0);
+            chartLoader.disconnectSource(sourceName);
+            if (exitCode !== 0)
+                return ;
+
+            try {
+                const parsed = JSON.parse(stdout);
+                if (parsed && parsed.ok && parsed.charts)
+                    root.chartHistory = parsed.charts;
+            } catch (e) {
+                console.error("io.github.dlansama.tallybar: failed to parse/process chart history JSON in chartLoader: " + e + "\n" + e.stack);
             }
         }
     }
@@ -818,10 +867,11 @@ PlasmoidItem {
             configExecutable.disconnectSource(sourceName);
             root.configSaving = false;
             
-            root.configError = root.handleError("config", exitCode, stdout, stderr);
-            if (root.configError === "" && exitCode === 0) {
+            const result = root.parseBackendResponse("config", exitCode, stdout, stderr);
+            root.configError = result.error;
+            if (root.configError === "" && exitCode === 0 && result.parsed) {
                 try {
-                    const parsed = JSON.parse(stdout);
+                    const parsed = result.parsed;
                     if (parsed && parsed.config) {
                         root.telemetry = root.telemetryWithConfig(parsed.config);
                         root.configWriteSeq++;
@@ -886,7 +936,12 @@ PlasmoidItem {
         screenGeometry: Plasmoid.containment ? Plasmoid.containment.screenGeometry : null
         tabs: root.activeProviders
         telemetry: root.telemetry
+        chartHistory: root.chartHistory
         loading: root.loading
+        onCostDrawerOpenChanged: {
+            if (fullRepresentationItem.costDrawerOpen)
+                root.loadChartHistory();
+        }
         refreshingProvider: root.refreshingProvider
         liveLoaded: root.liveLoaded
         lastError: root.lastError

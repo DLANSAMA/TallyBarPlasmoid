@@ -570,10 +570,14 @@ function allAiTotals(providers, enabledProviders, mutedProviders, budget, accent
         any = true;
         const p30 = Number(c.cost30d || 0);
         let pMtd = 0;
-        const buckets = c.monthlyTokenUsage || [];
-        for (let i = 0; i < buckets.length; ++i) {
-            if (buckets[i] && buckets[i].inMonth)
-                pMtd += Number(buckets[i].cost || 0);
+        if (typeof c.costMonthToDate === "number" && isFinite(c.costMonthToDate)) {
+            pMtd = c.costMonthToDate;
+        } else {
+            const buckets = c.monthlyTokenUsage || [];
+            for (let i = 0; i < buckets.length; ++i) {
+                if (buckets[i] && buckets[i].inMonth)
+                    pMtd += Number(buckets[i].cost || 0);
+            }
         }
         m30 += p30;
         mtd += pMtd;

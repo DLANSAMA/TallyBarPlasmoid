@@ -260,6 +260,11 @@ def token_summary(
     hour_history = hourly or []
     week_tokens = sum(int(d.get("tokens", 0)) for d in history)
     week_cost = sum(float(d.get("cost", 0.0)) for d in history)
+    month_to_date_cost = sum(
+        float(d.get("cost", 0.0))
+        for d in month_history
+        if isinstance(d, dict) and d.get("inMonth")
+    )
     burn_rate = week_cost / trailing_week_days(now)
     model_rows = model_breakdown_rows(model_costs)
     model_rows_7d = model_breakdown_rows(model_costs_7d)
@@ -269,6 +274,7 @@ def token_summary(
         "costToday": round(float(today_cost), 6),
         "cost7d": round(float(week_cost), 6),
         "cost30d": round(float(month_cost), 6),
+        "costMonthToDate": round(month_to_date_cost, 6),
         "tokensToday": int(today_tokens),
         "tokens7d": int(week_tokens),
         "tokens30d": int(month_tokens),

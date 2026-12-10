@@ -15,6 +15,8 @@ Item {
 
     property var telemetry: ({
     })
+    property var chartHistory: ({
+    })
     property string selectedProvider: "claude"
     property bool loading: false
     property string refreshingProvider: ""
@@ -1129,23 +1131,40 @@ Item {
         return root.hasCostSummary();
     }
 
+    function providerChartHistory() {
+        const charts = root.chartHistory || ({
+        });
+        return charts[root.selectedProvider] || ({
+        });
+    }
+
     function costWeekHistory() {
         const cost = root.costSummary() || ({
         });
-        const history = cost.weeklyTokenUsage || cost.daily || [];
-        return history;
+        if (cost.weeklyTokenUsage !== undefined && cost.weeklyTokenUsage !== null)
+            return cost.weeklyTokenUsage;
+        if (cost.daily !== undefined && cost.daily !== null)
+            return cost.daily;
+        const loaded = root.providerChartHistory();
+        return loaded.weeklyTokenUsage || [];
     }
 
     function costMonthHistory() {
         const cost = root.costSummary() || ({
         });
-        return cost.monthlyTokenUsage || [];
+        if (cost.monthlyTokenUsage !== undefined && cost.monthlyTokenUsage !== null)
+            return cost.monthlyTokenUsage;
+        const loaded = root.providerChartHistory();
+        return loaded.monthlyTokenUsage || [];
     }
 
     function costHourHistory() {
         const cost = root.costSummary() || ({
         });
-        return cost.hourlyTokenUsage || [];
+        if (cost.hourlyTokenUsage !== undefined && cost.hourlyTokenUsage !== null)
+            return cost.hourlyTokenUsage;
+        const loaded = root.providerChartHistory();
+        return loaded.hourlyTokenUsage || [];
     }
 
     function maxCostTokens(history, monthOnly) {
