@@ -6,10 +6,12 @@ HTTP requests to provider APIs.
 """
 from __future__ import annotations
 
+import configparser
 import contextlib
 import dataclasses
 import glob
 import hashlib
+import json
 import os
 import shutil
 import sqlite3
@@ -17,9 +19,10 @@ import stat
 import tempfile
 import time
 import urllib.parse
+from collections.abc import Callable
 from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from crypto import GCM_TAG_LEN, LINUX_IV, SALT, KeyringClient, KWalletClient, OpenSslEvp
 
@@ -47,6 +50,83 @@ class CookieStore:
     family: str
     profile: str
     path: Path
+    display_name: str | None = None
+
+
+_MAX_METADATA_BYTES = 4 * 1024 * 1024
+
+
+def _read_text_nofollow(path: Path, max_bytes: int = _MAX_METADATA_BYTES) -> str | None:
+    """Read a small UTF-8 text file without following symlinks (O_NOFOLLOW + regular-file check)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            return None
+        with os.fdopen(fd, "rb") as fh:
+            raw = fh.read(max_bytes + 1)
+    except OSError:
+        return None
+    if len(raw) > max_bytes:
+        return None
+    return raw.decode("utf-8", errors="replace")
+
+
+def _chromium_profile_display_names(user_data_dir: Path) -> dict[str, str]:
+    """Map Chromium profile directory names to human-readable names from Local State."""
+    text = _read_text_nofollow(user_data_dir / "Local State")
+    if not text:
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    profile_obj = data.get("profile")
+    if not isinstance(profile_obj, dict):
+        return {}
+    info_cache = profile_obj.get("info_cache")
+    if not isinstance(info_cache, dict):
+        return {}
+    names: dict[str, str] = {}
+    for dir_name, meta in info_cache.items():
+        if not isinstance(dir_name, str) or not isinstance(meta, dict):
+            continue
+        name = meta.get("name")
+        if isinstance(name, str) and name.strip():
+            names[dir_name] = name.strip()
+    return names
+
+
+def _gecko_profile_display_names(base_dir: Path) -> dict[str, str]:
+    """Map Gecko profile directory names (or full paths) to human-readable names from profiles.ini."""
+    text = _read_text_nofollow(base_dir / "profiles.ini")
+    if not text:
+        return {}
+    parser = configparser.RawConfigParser()
+    try:
+        parser.read_string(text)
+    except configparser.Error:
+        return {}
+    names: dict[str, str] = {}
+    for section in parser.sections():
+        name = parser.get(section, "Name", fallback="").strip()
+        raw_path = parser.get(section, "Path", fallback="").strip()
+        if not name or not raw_path:
+            continue
+        is_relative = parser.get(section, "IsRelative", fallback="1").strip() != "0"
+        if is_relative:
+            names[raw_path] = name
+            names[Path(raw_path).name] = name
+        else:
+            names[raw_path] = name
+            names[Path(raw_path).name] = name
+    return names
 
 
 def discover_cookie_stores(home: Path) -> list[CookieStore]:
@@ -55,8 +135,16 @@ def discover_cookie_stores(home: Path) -> list[CookieStore]:
         ("Chrome", "chrome", ".config/google-chrome/*/Network/Cookies"),
         ("Chromium", "chromium", ".config/chromium/*/Cookies"),
         ("Chromium", "chromium", ".config/chromium/*/Network/Cookies"),
+        ("Chromium", "chromium", ".var/app/org.chromium.Chromium/config/chromium/*/Cookies"),
+        ("Chromium", "chromium", ".var/app/org.chromium.Chromium/config/chromium/*/Network/Cookies"),
+        ("Chromium", "chromium", "snap/chromium/common/chromium/*/Cookies"),
+        ("Chromium", "chromium", "snap/chromium/common/chromium/*/Network/Cookies"),
         ("Brave", "brave", ".config/BraveSoftware/Brave-Browser/*/Cookies"),
         ("Brave", "brave", ".config/BraveSoftware/Brave-Browser/*/Network/Cookies"),
+        ("Vivaldi", "vivaldi", ".config/vivaldi/*/Cookies"),
+        ("Vivaldi", "vivaldi", ".config/vivaldi/*/Network/Cookies"),
+        ("Vivaldi", "vivaldi", ".var/app/com.vivaldi.Vivaldi/config/vivaldi/*/Cookies"),
+        ("Vivaldi", "vivaldi", ".var/app/com.vivaldi.Vivaldi/config/vivaldi/*/Network/Cookies"),
         ("Edge", "chrome", ".config/microsoft-edge/*/Cookies"),
         ("Edge", "chrome", ".config/microsoft-edge/*/Network/Cookies"),
         ("Antigravity", "antigravity", ".config/Antigravity/Cookies"),
@@ -67,32 +155,56 @@ def discover_cookie_stores(home: Path) -> list[CookieStore]:
     ]
     stores: list[CookieStore] = []
     seen: set[Path] = set()
+    display_cache: dict[Path, dict[str, str]] = {}
     for browser, family, pattern in patterns:
         for match in glob.glob(str(home / pattern)):
             path = Path(match)
             if not path.is_file() or path in seen:
                 continue
             seen.add(path)
-            profile = path.parent.name if path.parent.name != "Network" else path.parent.parent.name
-            stores.append(CookieStore(browser, family, profile, path))
+            profile_dir = path.parent if path.parent.name != "Network" else path.parent.parent
+            profile = profile_dir.name
+            user_data_dir = profile_dir.parent
+            if user_data_dir not in display_cache:
+                display_cache[user_data_dir] = _chromium_profile_display_names(user_data_dir)
+            display_name = display_cache[user_data_dir].get(profile)
+            stores.append(CookieStore(browser, family, profile, path, display_name=display_name))
+    return stores
+
+
+def discover_gecko_cookie_stores(home: Path) -> list[CookieStore]:
+    patterns: list[tuple[str, str, str]] = [
+        ("Firefox", "gecko", ".mozilla/firefox/*/cookies.sqlite"),
+        ("Firefox", "gecko", ".config/mozilla/firefox/*/cookies.sqlite"),
+        ("Firefox", "gecko", ".var/app/org.mozilla.firefox/.mozilla/firefox/*/cookies.sqlite"),
+        ("Zen", "gecko", ".zen/*/cookies.sqlite"),
+        ("Zen", "gecko", ".var/app/app.zen_browser.zen/.zen/*/cookies.sqlite"),
+        ("Zen", "gecko", ".var/app/io.github.zen_browser.zen/.zen/*/cookies.sqlite"),
+        ("LibreWolf", "gecko", ".librewolf/*/cookies.sqlite"),
+        ("LibreWolf", "gecko", ".var/app/io.gitlab.librewolf-community/.librewolf/*/cookies.sqlite"),
+    ]
+    stores: list[CookieStore] = []
+    seen: set[Path] = set()
+    display_cache: dict[Path, dict[str, str]] = {}
+    for browser, family, pattern in patterns:
+        for match in glob.glob(str(home / pattern)):
+            path = Path(match)
+            if not path.is_file() or path in seen:
+                continue
+            seen.add(path)
+            profile_dir = path.parent
+            profile = profile_dir.name
+            base_dir = profile_dir.parent
+            if base_dir not in display_cache:
+                display_cache[base_dir] = _gecko_profile_display_names(base_dir)
+            names = display_cache[base_dir]
+            display_name = names.get(str(profile_dir)) or names.get(profile)
+            stores.append(CookieStore(browser, family, profile, path, display_name=display_name))
     return stores
 
 
 def discover_firefox_cookie_stores(home: Path) -> list[Path]:
-    patterns = [
-        ".mozilla/firefox/*/cookies.sqlite",
-        ".config/mozilla/firefox/*/cookies.sqlite",
-        ".var/app/org.mozilla.firefox/.mozilla/firefox/*/cookies.sqlite",
-    ]
-    paths: list[Path] = []
-    seen: set[Path] = set()
-    for pattern in patterns:
-        for match in glob.glob(str(home / pattern)):
-            path = Path(match)
-            if path.is_file() and path not in seen:
-                seen.add(path)
-                paths.append(path)
-    return paths
+    return [store.path for store in discover_gecko_cookie_stores(home)]
 
 
 # Chromium stores times as MICROSECONDS since 1601-01-01 (the Windows FILETIME epoch).
@@ -220,7 +332,7 @@ def chromium_key_candidates(family: str, passwords: dict[str, list[bytes]]) -> l
     # its own key before the merged pool. NOTE: a v11 cookie whose Electron Safe Storage
     # key was rotated in KWallet is unrecoverable by any key here — that's a keyring fact,
     # not a bug (those Gemini domains are also covered by the Chrome cookie store).
-    for bucket in (family, "chrome", "chromium", "brave", "antigravity", "electron", "generic"):
+    for bucket in (family, "chrome", "chromium", "brave", "vivaldi", "antigravity", "electron", "generic"):
         for password in passwords.get(bucket, []):
             if password not in candidates:
                 candidates.append(password)
@@ -265,10 +377,6 @@ def _decode_plaintext_with_digest(plaintext: bytes, host_digest: bytes) -> str |
         if "\x00" not in decoded:
             return decoded
     return None
-
-
-def decode_plaintext(host: str, plaintext: bytes) -> str | None:
-    return _decode_plaintext_with_digest(plaintext, hashlib.sha256(host.encode("utf-8")).digest())
 
 
 def _decrypt_chromium_value_with_keys(
@@ -354,8 +462,8 @@ def decrypt_chromium_value(
 
 def _query_sqlite_with_wal_retry(
     tmp: Path,
-    query_fn: Callable[[sqlite3.Connection], tuple[list[BrowserCookie], dict[str, int]]],
-) -> tuple[list[BrowserCookie], dict[str, int]]:
+    query_fn: Callable[[sqlite3.Connection], tuple[list[BrowserCookie], dict[str, Any]]],
+) -> tuple[list[BrowserCookie], dict[str, Any]]:
     """Open `tmp` read-only and run `query_fn` against it. A torn/corrupted copy of
     an actively-written -wal or -shm sidecar can raise sqlite3.DatabaseError not just
     at connect() time but also once a pragma/execute/fetchall actually walks the
@@ -365,7 +473,7 @@ def _query_sqlite_with_wal_retry(
     connect()-time failure). query_fn returns its cookies with the row counters
     of that attempt, so a discarded attempt leaves nothing behind."""
 
-    def _attempt() -> tuple[list[BrowserCookie], dict[str, int]]:
+    def _attempt() -> tuple[list[BrowserCookie], dict[str, Any]]:
         con = sqlite3.connect(f"file:{urllib.parse.quote(str(tmp))}?mode=ro", uri=True, timeout=1.0)
         try:
             con.row_factory = sqlite3.Row
@@ -402,12 +510,15 @@ def read_chromium_cookies(
 ) -> tuple[list[BrowserCookie], dict[str, Any]]:
     stats: dict[str, Any] = {
         "browser": store.browser,
+        "family": store.family,
         "profile": store.profile,
+        "displayName": store.display_name or store.profile,
         "path": str(store.path),
         "rows": 0,
         "decrypted": 0,
         "matched": 0,
         "errors": 0,
+        "lastUsedUnix": 0.0,
         "undecryptedHosts": [],
     }
     cookies: list[BrowserCookie] = []
@@ -420,8 +531,8 @@ def read_chromium_cookies(
             stats["errors"] = 1
             return cookies, stats
 
-        def _query(con: sqlite3.Connection) -> tuple[list[BrowserCookie], dict[str, int]]:
-            counts = {"rows": 0, "matched": 0, "decrypted": 0, "errors": 0}
+        def _query(con: sqlite3.Connection) -> tuple[list[BrowserCookie], dict[str, Any]]:
+            counts: dict[str, Any] = {"rows": 0, "matched": 0, "decrypted": 0, "errors": 0, "lastUsedUnix": 0.0}
             found: list[BrowserCookie] = []
             undecrypted_hosts.clear()
             columns = {row["name"] for row in con.execute("pragma table_info(cookies)")}
@@ -430,8 +541,17 @@ def read_chromium_cookies(
             expiry_col = "expires_utc" if "expires_utc" in columns else "0 as expires_utc"
             access_col = "last_access_utc" if "last_access_utc" in columns else "0 as last_access_utc"
             if where_sql:
-                count_row = con.execute("SELECT COUNT(*) FROM cookies").fetchone()
-                counts["rows"] = int(count_row[0]) if count_row is not None else 0
+                agg_sql = (
+                    "SELECT COUNT(*), MAX(last_access_utc) FROM cookies"
+                    if "last_access_utc" in columns
+                    else "SELECT COUNT(*), 0 FROM cookies"
+                )
+                count_row = con.execute(agg_sql).fetchone()
+                if count_row is not None:
+                    counts["rows"] = int(count_row[0] or 0)
+                    max_access = _chromium_time_unix(count_row[1])
+                    if max_access is not None and max_access > counts["lastUsedUnix"]:
+                        counts["lastUsedUnix"] = max_access
                 rows = con.execute(
                     f"""
                     select host_key, name, path, {value_col}, encrypted_value, {secure_col}, {expiry_col},
@@ -454,8 +574,11 @@ def read_chromium_cookies(
             host_digests: dict[str, bytes] = {}
             with contextlib.ExitStack() as stack:
                 for row in rows:
+                    last_used = _chromium_time_unix(row["last_access_utc"])
                     if not where_sql:
                         counts["rows"] += 1
+                        if last_used is not None and last_used > counts["lastUsedUnix"]:
+                            counts["lastUsedUnix"] = last_used
                     host = str(row["host_key"] or "")
                     if normalized_domains and not _host_matches_normalized(host, normalized_domains):
                         continue
@@ -502,7 +625,7 @@ def read_chromium_cookies(
                             secure=bool(row["is_secure"]),
                             expires_utc=int(row["expires_utc"] or 0),
                             expires_unix=_chromium_time_unix(row["expires_utc"]),
-                            last_used_unix=_chromium_time_unix(row["last_access_utc"]),
+                            last_used_unix=last_used,
                         )
                     )
             return found, counts
@@ -516,15 +639,34 @@ def read_chromium_cookies(
     return cookies, stats
 
 
-def read_firefox_cookies(path: Path, domain_filter: tuple[str, ...]) -> tuple[list[BrowserCookie], dict[str, Any]]:
+def read_firefox_cookies(
+    store_or_path: CookieStore | Path,
+    domain_filter: tuple[str, ...],
+) -> tuple[list[BrowserCookie], dict[str, Any]]:
+    if isinstance(store_or_path, CookieStore):
+        browser = store_or_path.browser
+        family = store_or_path.family
+        profile = store_or_path.profile
+        display_name = store_or_path.display_name or profile
+        path = store_or_path.path
+    else:
+        browser = "Firefox"
+        family = "gecko"
+        profile = store_or_path.parent.name
+        display_name = profile
+        path = store_or_path
+
     stats: dict[str, Any] = {
-        "browser": "Firefox",
-        "profile": path.parent.name,
+        "browser": browser,
+        "family": family,
+        "profile": profile,
+        "displayName": display_name,
         "path": str(path),
         "rows": 0,
         "decrypted": 0,
         "matched": 0,
         "errors": 0,
+        "lastUsedUnix": 0.0,
     }
     cookies: list[BrowserCookie] = []
     normalized_domains = _normalize_domains(domain_filter) if domain_filter else ()
@@ -534,14 +676,23 @@ def read_firefox_cookies(path: Path, domain_filter: tuple[str, ...]) -> tuple[li
             stats["errors"] = 1
             return cookies, stats
 
-        def _query(con: sqlite3.Connection) -> tuple[list[BrowserCookie], dict[str, int]]:
-            counts = {"rows": 0, "matched": 0, "errors": 0}
+        def _query(con: sqlite3.Connection) -> tuple[list[BrowserCookie], dict[str, Any]]:
+            counts: dict[str, Any] = {"rows": 0, "matched": 0, "errors": 0, "lastUsedUnix": 0.0}
             found: list[BrowserCookie] = []
             columns = {r["name"] for r in con.execute("pragma table_info(moz_cookies)")}
             access_col = "lastAccessed" if "lastAccessed" in columns else "0 as lastAccessed"
             if where_sql:
-                count_row = con.execute("SELECT COUNT(*) FROM moz_cookies").fetchone()
-                counts["rows"] = int(count_row[0]) if count_row is not None else 0
+                agg_sql = (
+                    "SELECT COUNT(*), MAX(lastAccessed) FROM moz_cookies"
+                    if "lastAccessed" in columns
+                    else "SELECT COUNT(*), 0 FROM moz_cookies"
+                )
+                count_row = con.execute(agg_sql).fetchone()
+                if count_row is not None:
+                    counts["rows"] = int(count_row[0] or 0)
+                    max_access = _unix_time_any_unit(count_row[1])
+                    if max_access is not None and max_access > counts["lastUsedUnix"]:
+                        counts["lastUsedUnix"] = max_access
                 rows = con.execute(
                     f"select host, name, path, value, isSecure, expiry, {access_col} from moz_cookies {where_sql}",
                     where_params,
@@ -551,8 +702,11 @@ def read_firefox_cookies(path: Path, domain_filter: tuple[str, ...]) -> tuple[li
                     f"select host, name, path, value, isSecure, expiry, {access_col} from moz_cookies"
                 )
             for row in rows:
+                last_used = _unix_time_any_unit(row["lastAccessed"])
                 if not where_sql:
                     counts["rows"] += 1
+                    if last_used is not None and last_used > counts["lastUsedUnix"]:
+                        counts["lastUsedUnix"] = last_used
                 host = str(row["host"] or "")
                 if normalized_domains and not _host_matches_normalized(host, normalized_domains):
                     continue
@@ -561,8 +715,8 @@ def read_firefox_cookies(path: Path, domain_filter: tuple[str, ...]) -> tuple[li
                 if value:
                     found.append(
                         BrowserCookie(
-                            browser="Firefox",
-                            profile=path.parent.name,
+                            browser=browser,
+                            profile=profile,
                             host=host,
                             name=str(row["name"] or ""),
                             path=str(row["path"] or "/"),
@@ -570,7 +724,7 @@ def read_firefox_cookies(path: Path, domain_filter: tuple[str, ...]) -> tuple[li
                             secure=bool(row["isSecure"]),
                             expires_utc=int(row["expiry"] or 0),
                             expires_unix=_unix_time_any_unit(row["expiry"]),
-                            last_used_unix=_unix_time_any_unit(row["lastAccessed"]),
+                            last_used_unix=last_used,
                         )
                     )
             return found, counts
@@ -581,6 +735,9 @@ def read_firefox_cookies(path: Path, domain_filter: tuple[str, ...]) -> tuple[li
         except Exception:
             stats["errors"] += 1
     return cookies, stats
+
+
+read_gecko_cookies = read_firefox_cookies
 
 
 def _normalize_domains(domains: tuple[str, ...]) -> tuple[str, ...]:
@@ -624,10 +781,15 @@ def host_matches_any(host: str, domains: tuple[str, ...]) -> bool:
     return False
 
 
-def select_session_cookies(cookies: list[BrowserCookie], domains: tuple[str, ...],
-                           now: float | None = None) -> list[BrowserCookie]:
+def select_session_cookies(
+    cookies: list[BrowserCookie],
+    domains: tuple[str, ...],
+    now: float | None = None,
+    pinned_store: tuple[str, str] | None = None,
+) -> list[BrowserCookie]:
     """The cookies to authenticate ``domains`` with: unexpired, and all from ONE browser
-    profile — the one used most recently for these domains.
+    profile — either the explicitly ``pinned_store`` (with zero fallback if absent/expired)
+    or, in Auto mode, the one used most recently for these domains.
 
     A login session lives in one profile, so profiles are never merged. Profile choice =
     the latest ``last_used_unix`` among its matching cookies; ties (or stores without
@@ -636,6 +798,8 @@ def select_session_cookies(cookies: list[BrowserCookie], domains: tuple[str, ...
     normalized_domains = _normalize_domains(domains)
     stores: dict[tuple[str, str], list[BrowserCookie]] = {}
     for item in cookies:
+        if pinned_store is not None and (item.browser, item.profile) != pinned_store:
+            continue
         if not _host_matches_normalized(item.host, normalized_domains):
             continue
         if item.expires_unix is not None and item.expires_unix <= current:
@@ -643,6 +807,8 @@ def select_session_cookies(cookies: list[BrowserCookie], domains: tuple[str, ...
         stores.setdefault((item.browser, item.profile), []).append(item)
     if not stores:
         return []
+    if pinned_store is not None:
+        return stores.get(pinned_store, [])
     order = list(stores)
 
     def rank(key: tuple[str, str]) -> tuple[float, int, int]:
@@ -653,35 +819,52 @@ def select_session_cookies(cookies: list[BrowserCookie], domains: tuple[str, ...
     return stores[max(order, key=rank)]
 
 
-def has_undecrypted_cookies(browser: dict[str, Any] | None, domains: tuple[str, ...]) -> bool:
-    """True when any Chromium store holds cookies for ``domains`` that failed decryption."""
+def has_undecrypted_cookies(
+    browser: dict[str, Any] | None,
+    domains: tuple[str, ...],
+    pinned_store: tuple[str, str] | None = None,
+) -> bool:
+    """True when any (or the pinned) Chromium store holds cookies for ``domains`` that failed decryption."""
     browser = browser or {}
     normalized_domains = _normalize_domains(domains)
     return any(
         _host_matches_normalized(str(host), normalized_domains)
         for store in browser.get("stores") or []
+        if pinned_store is None or (store.get("browser"), store.get("profile")) == pinned_store
         for host in store.get("undecryptedHosts") or []
     )
 
 
-def pygobject_blocks_cookies(browser: dict[str, Any] | None, domains: tuple[str, ...]) -> bool:
+def pygobject_blocks_cookies(
+    browser: dict[str, Any] | None,
+    domains: tuple[str, ...],
+    pinned_store: tuple[str, str] | None = None,
+) -> bool:
     """True when a Chromium store holds cookies for ``domains`` that stayed encrypted because
     no keyring transport (PyGObject or Secret Service CLI) is available."""
     browser = browser or {}
     keyring = browser.get("keyring") or browser.get("kwallet") or {}
     if not keyring.get("missingDependency"):
         return False
-    return has_undecrypted_cookies(browser, domains)
+    return has_undecrypted_cookies(browser, domains, pinned_store=pinned_store)
 
 
-def has_session_cookies(cookies: list[BrowserCookie], domains: tuple[str, ...]) -> bool:
-    """True when some profile holds unexpired cookies for ``domains``."""
-    return bool(select_session_cookies(cookies, domains))
+def has_session_cookies(
+    cookies: list[BrowserCookie],
+    domains: tuple[str, ...],
+    pinned_store: tuple[str, str] | None = None,
+) -> bool:
+    """True when the pinned (or some) profile holds unexpired cookies for ``domains``."""
+    return bool(select_session_cookies(cookies, domains, pinned_store=pinned_store))
 
 
-def cookiejar_for_domains(cookies: list[BrowserCookie], domains: tuple[str, ...]) -> CookieJar:
+def cookiejar_for_domains(
+    cookies: list[BrowserCookie],
+    domains: tuple[str, ...],
+    pinned_store: tuple[str, str] | None = None,
+) -> CookieJar:
     jar = CookieJar()
-    for item in select_session_cookies(cookies, domains):
+    for item in select_session_cookies(cookies, domains, pinned_store=pinned_store):
         domain = item.host if item.host.startswith(".") else "." + item.host
         jar.set_cookie(
             Cookie(
@@ -716,7 +899,30 @@ def _open_kwallet_and_collect_passwords(background: bool) -> tuple[dict[str, lis
         return passwords, keyring.diagnostics(passwords)
 
 
-async def collect_browser_sessions(timeout: float, background: bool = False) -> tuple[list[BrowserCookie], dict[str, Any]]:
+def _discover_all_stores(home: Path) -> tuple[list[CookieStore], list[CookieStore], list[dict[str, str]]]:
+    chromium = discover_cookie_stores(home)
+    gecko = discover_gecko_cookie_stores(home)
+    available: list[dict[str, str]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for store in (*chromium, *gecko):
+        key = (store.browser, store.profile)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        available.append({
+            "browser": store.browser,
+            "profile": store.profile,
+            "displayName": store.display_name or store.profile,
+            "family": store.family,
+        })
+    return chromium, gecko, available
+
+
+async def collect_browser_sessions(
+    timeout: float,
+    background: bool = False,
+    only_stores: set[tuple[str, str]] | None = None,
+) -> tuple[list[BrowserCookie], dict[str, Any]]:
     import asyncio
     from io_helpers import to_daemon_thread
     home = Path.home()
@@ -731,29 +937,49 @@ async def collect_browser_sessions(timeout: float, background: bool = False) -> 
         "accounts.google.com",
         "generativelanguage.googleapis.com",
     )
+    all_chromium, all_gecko, available_stores = await to_daemon_thread(_discover_all_stores, home)
+    if only_stores is not None:
+        chromium_stores = [s for s in all_chromium if (s.browser, s.profile) in only_stores]
+        gecko_stores = [s for s in all_gecko if (s.browser, s.profile) in only_stores]
+    else:
+        chromium_stores = all_chromium
+        gecko_stores = all_gecko
+
     # KeyringClient's calls are synchronous Gio D-Bus round-trips or bounded CLI subprocesses:
     # run them on a daemon thread, or a wedged keyring daemon parks the event loop and
     # asyncio.wait_for can't fire. The keyring is closed inside the thread; `diagnostics()`
     # only reads cached attributes.
-    passwords, keyring_diagnostics = await to_daemon_thread(_open_kwallet_and_collect_passwords, background)
+    if only_stores is None or chromium_stores:
+        passwords, keyring_diagnostics = await to_daemon_thread(_open_kwallet_and_collect_passwords, background)
+    else:
+        passwords = {}
+        keyring_diagnostics = {
+            "available": False,
+            "status": "skipped",
+            "locked": False,
+            "background": background,
+            "message": "Skipped keyring (no Chromium stores pinned)",
+            "missingDependency": None,
+            "safeStorageKeys": {},
+        }
     crypto_evp = OpenSslEvp()
     cookies: list[BrowserCookie] = []
     stats: list[dict[str, Any]] = []
 
     chromium_tasks = [
         to_daemon_thread(read_chromium_cookies, store, crypto_evp, passwords, domain_filter)
-        for store in discover_cookie_stores(home)
+        for store in chromium_stores
     ]
-    firefox_tasks = [
-        to_daemon_thread(read_firefox_cookies, ff_path, domain_filter)
-        for ff_path in discover_firefox_cookie_stores(home)
+    gecko_tasks = [
+        to_daemon_thread(read_firefox_cookies, store, domain_filter)
+        for store in gecko_stores
     ]
 
-    if chromium_tasks or firefox_tasks:
+    if chromium_tasks or gecko_tasks:
         # On timeout this raises, which the orchestrator turns into an empty cookie
         # jar + "timeout" browser diagnostic.
         results = await asyncio.wait_for(
-            asyncio.gather(*chromium_tasks, *firefox_tasks), timeout
+            asyncio.gather(*chromium_tasks, *gecko_tasks), timeout
         )
         for store_cookies, store_stats in results:
             cookies.extend(store_cookies)
@@ -763,5 +989,6 @@ async def collect_browser_sessions(timeout: float, background: bool = False) -> 
         "kwallet": keyring_diagnostics,
         "keyring": keyring_diagnostics,
         "stores": stats,
+        "availableStores": available_stores,
         "matchedCookies": len(cookies),
     }

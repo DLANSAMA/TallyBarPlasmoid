@@ -19,21 +19,26 @@ from __future__ import annotations
 
 import base64
 import binascii
-import datetime as dt
 import json
 import math
 import re
 import time
 import urllib.error
+from collections.abc import Callable
 from http.cookiejar import CookieJar
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from accounting import default_provider, now_iso
 from cookies import decrypt_chromium_value
 from crypto import KeyringClient, OpenSslEvp
 from http_helpers import http_text as _default_http_text
-from parsers import add_pace_detail, relative_reset
+from parsers import (
+    add_pace_detail,
+    connect_timestamp_iso as _timestamp_iso,
+    parse_cursor_spend_limit_usage as map_grok_bot_on_demand,
+    relative_reset,
+)
 
 GROK_BOT_SECRETS_PATH = Path.home() / ".config" / "Grok Bot" / "sand-secrets.json"
 GROK_BOT_LABEL = "Grok Bot"
@@ -277,29 +282,6 @@ def _finite(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def _timestamp_iso(value: Any) -> str:
-    """A Connect JSON timestamp — RFC 3339 string, ``{seconds, nanos}`` object, or a number
-    (milliseconds above 1e12, else seconds) — as a UTC ISO string; "" when unusable."""
-    stamp: dt.datetime | None = None
-    try:
-        if isinstance(value, str) and value.strip():
-            stamp = dt.datetime.fromisoformat(value.strip())
-            if stamp.tzinfo is None:
-                stamp = stamp.replace(tzinfo=dt.UTC)
-        elif isinstance(value, dict):
-            seconds = float(value.get("seconds") or 0)
-            nanos = float(value.get("nanos") or 0)
-            if seconds > 0:
-                stamp = dt.datetime.fromtimestamp(seconds + nanos / 1e9, dt.UTC)
-        else:
-            number = _finite(value)
-            if number is not None and number > 0:
-                stamp = dt.datetime.fromtimestamp(number / 1000.0 if number > 1e12 else number, dt.UTC)
-    except (TypeError, ValueError, OverflowError, OSError):
-        return ""
-    return stamp.astimezone(dt.UTC).isoformat() if stamp is not None else ""
-
-
 def map_grok_bot_weekly(usage: Any) -> dict[str, Any] | None:
     """The Weekly row from ``GetSandUsageStatus``, or None when there is no own-account
     percentage to show (pooled team allowance, or no finite ``usagePercent``). ``usagePercent``
@@ -322,28 +304,6 @@ def map_grok_bot_weekly(usage: Any) -> dict[str, Any] | None:
         row["reset"] = relative_reset(reset_iso)
         add_pace_detail(row, reset_iso, _WEEK_MINUTES)
     return row
-
-
-def map_grok_bot_on_demand(period: Any) -> dict[str, Any] | None:
-    """The On-demand row from ``GetCurrentPeriodUsage.spendLimitUsage``: only when both cent
-    fields are numbers and the individual limit is a real one (above 0, below the int32
-    "unlimited" sentinel). Amounts are converted from cents to dollars."""
-    if not isinstance(period, dict):
-        return None
-    spend = period.get("spendLimitUsage")
-    if not isinstance(spend, dict):
-        return None
-    limit_cents = _finite(spend.get("individualLimit"))
-    used_cents = _finite(spend.get("individualUsed"))
-    if limit_cents is None or used_cents is None or not (0 < limit_cents < _UNLIMITED_CENTS):
-        return None
-    return {
-        "label": "On-demand",
-        "percent": max(0.0, min(100.0, used_cents / limit_cents * 100.0)),
-        "used": used_cents / 100.0,
-        "limit": limit_cents / 100.0,
-        "unit": "usd",
-    }
 
 
 def _is_grok_brand(value: Any) -> bool:
@@ -402,14 +362,6 @@ def _is_timeout(exc: BaseException) -> bool:
     if isinstance(exc, TimeoutError):
         return True
     return isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError)
-
-
-def _connect_error_code(body: str) -> str:
-    """The Connect error ``code`` (e.g. ``permission_denied``) — the only part of an error
-    body that ever reaches a message, and only in this validated shape."""
-    data = _json_object(body) if isinstance(body, str) else None
-    code = data.get("code") if data else None
-    return code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code) else ""
 
 
 def _request_headers(bearer: str, checksum: str, team_id: int | None) -> dict[str, str]:

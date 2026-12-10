@@ -13,9 +13,10 @@ from __future__ import annotations
 import datetime as dt
 import json
 import threading
+from collections.abc import Callable, Iterator
 from http.cookiejar import CookieJar
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any
 
 from accounting import default_provider, now_iso
 from http_helpers import http_text as _default_http_text
@@ -110,8 +111,7 @@ def _iter_billing_events_reverse(log_path: Path) -> Iterator[dict[str, Any]]:
                     parsed = _parse_billing_line(line)
                     if parsed is not None:
                         hits.append(parsed)
-                for event in reversed(hits):
-                    yield event
+                yield from reversed(hits)
                 end = start
     except OSError:
         return
