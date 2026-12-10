@@ -236,6 +236,10 @@ PlasmaCore.PopupPlasmaWindow {
 
         signal activated()
 
+        implicitWidth: 40
+        implicitHeight: settingsPopout.root.minPointerTargetSize
+        Layout.minimumWidth: settingsPopout.root.minPointerTargetSize
+        Layout.minimumHeight: settingsPopout.root.minPointerTargetSize
         radius: 12
         color: toggle.checked ? settingsPopout.root.accentTintColor(0.55) : Qt.rgba(1, 1, 1, 0.12)
 
@@ -377,7 +381,7 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            Text {
+            AccessibleAlertText {
                 id: configErrorDetail
                 Layout.fillWidth: true
                 visible: !root.configSaving && root.configError.length > 0
@@ -389,8 +393,7 @@ PlasmaCore.PopupPlasmaWindow {
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: root.configError
-                Accessible.role: Accessible.StaticText
-                Accessible.name: i18n("Save failed: %1", root.configError)
+                accessibleName: i18n("Save failed: %1", root.configError)
             }
 
             // --- Panel icon shows ----------------------------------------------
@@ -600,7 +603,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         readonly property int slotCount: root.allProviderKeys.length * 2
                         width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
-                        height: 20
+                        height: root.minPointerTargetSize
                         radius: 5
                         opacity: modelData.enabled ? 1.0 : 0.28
                         color: (modelData.enabled && moveMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.04)
@@ -774,7 +777,8 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            Text {
+            AccessibleAlertText {
+                id: notifyErrorText
                 Layout.fillWidth: true
                 visible: root.notifyError.length > 0
                 color: "#ff665d"
@@ -837,7 +841,7 @@ PlasmaCore.PopupPlasmaWindow {
                     id: pulseToggle
 
                     Layout.preferredWidth: 40
-                    Layout.preferredHeight: 22
+                    Layout.preferredHeight: 24
                     checked: root.warningPulseEnabledValue()
                     accessibleName: i18n("Warning pulse animation")
                     onActivated: root.configChangeRequested({
@@ -929,6 +933,7 @@ PlasmaCore.PopupPlasmaWindow {
                         borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : Qt.rgba(1, 1, 1, 0.14)
                         accessibleName: i18n("Custom monthly budget")
                         accessibleDescription: i18n("Enter a monthly budget in US dollars between 0 and 1,000,000")
+                        errorText: settingsPopout.budgetError
                         inputMethodHints: Qt.ImhFormattedNumbersOnly
 
                         function commit() {
@@ -982,7 +987,7 @@ PlasmaCore.PopupPlasmaWindow {
                     }
                 }
 
-                Text {
+                AccessibleAlertText {
                     id: budgetErrorText
                     visible: settingsPopout.budgetEditing && settingsPopout.budgetError.length > 0
                     Layout.fillWidth: true

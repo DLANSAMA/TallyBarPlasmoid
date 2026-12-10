@@ -14,6 +14,14 @@ Notable changes to TallyBar. Format follows
   In **Auto** mode, Gemini and Google One now rank candidate profiles by `gemini.google.com`
   and `one.google.com` activity before broad `google.com` cookies so routine Google browsing
   in another profile does not switch tracked accounts.
+- Historical cost navigation and CSV export in the Cost popout and CLI: step backward and
+  forward across past days, weeks, and months (or jump back to Current) with keyboard-accessible
+  controls, preserve the selected graph mode across popout reopens, copy the visible period as
+  RFC 4180 CSV via **Copy CSV**, and query or export local cost history directly from the CLI
+  (`backend.py --cost-history --provider <key> --mode <day|week|month> --date <YYYY-MM-DD>`
+  and `backend.py --cost --format csv --from <YYYY-MM-DD> --to <YYYY-MM-DD> --granularity <day|month>`).
+  `cost_archive.json` now uses backward-compatible schema v2 storing frozen per-day totals and
+  top models for closed months.
 - First-run provider auto-detection: when no provider list is saved in `config.json`,
   TallyBar shows only providers with live readings or local cost data (falling back to all
   five when none are active) and opens directly on the first active tab. Newly adopted
