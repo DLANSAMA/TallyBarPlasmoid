@@ -1828,7 +1828,44 @@ Item {
         return i18n("Waiting for update");
     }
 
-    onSelectedProviderChanged: root.costDrawerOpen = false
+    function inMetricsContent(item) {
+        for (let it = item; it; it = it.parent) {
+            if (it === metricsContent)
+                return true;
+        }
+        return false;
+    }
+
+    function revealMetricItem(item) {
+        const view = metricsScroller;
+        // Focus can land before layout sizes the viewport; a 0-high view would mis-scroll.
+        if (!item || !view || view.height <= 0)
+            return;
+        const maxY = Math.max(0, view.contentHeight - view.height);
+        if (maxY <= 0)
+            return;
+        const top = item.mapToItem(view.contentItem, 0, 0).y;
+        if (top < view.contentY + 8)
+            view.contentY = Math.max(0, Math.min(maxY, top - 8));
+        else if (top + item.height > view.contentY + view.height - 8)
+            view.contentY = Math.max(0, Math.min(maxY, top + item.height - view.height + 8));
+    }
+
+    Connections {
+        target: root.Window.window
+
+        function onActiveFocusItemChanged() {
+            const win = root.Window.window;
+            const item = win ? win.activeFocusItem : null;
+            if (item && root.inMetricsContent(item))
+                root.revealMetricItem(item);
+        }
+    }
+
+    onSelectedProviderChanged: {
+        root.costDrawerOpen = false;
+        metricsScroller.contentY = 0;
+    }
     onVisibleChanged: {
         if (!root.visible) {
             root.costDrawerOpen = false;
@@ -2325,12 +2362,53 @@ Item {
             Layout.fillHeight: true
             Layout.minimumHeight: 0
             Layout.topMargin: 10
+            activeFocusOnTab: metricsScroller.interactive
+            Accessible.role: Accessible.Pane
+            Accessible.name: i18n("Usage metrics")
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             contentHeight: metricsContent.implicitHeight
             contentWidth: width
             flickableDirection: Flickable.VerticalFlick
             interactive: contentHeight > height + 1
+
+            onContentHeightChanged: {
+                const maxY = Math.max(0, contentHeight - height);
+                if (contentY > maxY)
+                    contentY = maxY;
+            }
+            onHeightChanged: {
+                const maxY = Math.max(0, contentHeight - height);
+                if (contentY > maxY)
+                    contentY = maxY;
+            }
+
+            Keys.onPressed: (event) => {
+                if (!metricsScroller.interactive)
+                    return;
+                const maxY = Math.max(0, metricsScroller.contentHeight - metricsScroller.height);
+                const step = 40;
+                const pageStep = Math.max(step, metricsScroller.height - 24);
+                if (event.key === Qt.Key_Up) {
+                    metricsScroller.contentY = Math.max(0, metricsScroller.contentY - step);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Down) {
+                    metricsScroller.contentY = Math.min(maxY, metricsScroller.contentY + step);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_PageUp) {
+                    metricsScroller.contentY = Math.max(0, metricsScroller.contentY - pageStep);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_PageDown) {
+                    metricsScroller.contentY = Math.min(maxY, metricsScroller.contentY + pageStep);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Home) {
+                    metricsScroller.contentY = 0;
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_End) {
+                    metricsScroller.contentY = maxY;
+                    event.accepted = true;
+                }
+            }
 
             HoverHandler {
                 id: metricsHover
@@ -2413,6 +2491,19 @@ Item {
 
                 }
 
+            }
+
+            Rectangle {
+                x: 0
+                y: metricsScroller.contentY
+                width: metricsScroller.width
+                height: metricsScroller.height
+                radius: 8
+                color: "transparent"
+                border.width: 2
+                border.color: root.accentColor()
+                visible: metricsScroller.activeFocus
+                z: 10
             }
 
         }

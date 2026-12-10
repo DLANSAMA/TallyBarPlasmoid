@@ -978,3 +978,49 @@ Window {{
     assert err.count("openExternalUrlSafe https://example.com/signin") == 2, err
     assert "noLink tab=false visible=false staticRole=true" in err, err
 
+
+def test_metrics_scroller_focus_reveal_keyboard_scroll_and_overview_focus_ring():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+
+    # Focus-reveal helpers and window activeFocusItem tracking.
+    assert "function inMetricsContent(item)" in full
+    assert "function revealMetricItem(item)" in full
+    assert "view.height <= 0" in full
+    assert "top - 8" in full
+    assert "top + item.height - view.height + 8" in full
+    assert re.search(
+        r"Connections\s*\{[^}]*target:\s*root\.Window\.window[^}]*function\s+onActiveFocusItemChanged\s*\(\)",
+        full,
+        re.S,
+    )
+    assert "root.revealMetricItem(item)" in full
+    assert "metricsScroller.contentY = 0;" in full
+
+    # metricsScroller accessibility, Tab focusability, keyboard scroll keys, and focus ring.
+    scroller = re.search(r"Flickable\s*\{\s*id:\s*metricsScroller\b(.*?)\n        \}\n\n        ActionFooter", full, re.S)
+    assert scroller, "metricsScroller block not found"
+    body = scroller.group(1)
+    assert "activeFocusOnTab: metricsScroller.interactive" in body
+    assert "Accessible.role: Accessible.Pane" in body
+    assert re.search(r"Accessible\.name:\s*i18n\(", body)
+    for key in ("Qt.Key_Up", "Qt.Key_Down", "Qt.Key_PageUp", "Qt.Key_PageDown", "Qt.Key_Home", "Qt.Key_End"):
+        assert key in body, f"metricsScroller missing {key} handler"
+    assert "Math.max(0, metricsScroller.contentHeight - metricsScroller.height)" in body
+    assert "border.width: 2" in body
+    assert "border.color: root.accentColor()" in body
+    assert "visible: metricsScroller.activeFocus" in body
+
+    # OverviewProviderRow keeps rowSurface hover bleed while anchoring its focus ring to parent.
+    row = (UI / "components" / "OverviewProviderRow.qml").read_text(encoding="utf-8")
+    assert "anchors.leftMargin: -6" in row
+    assert "anchors.rightMargin: -6" in row
+    focus_ring = re.search(
+        r"Rectangle\s*\{[^}]*border\.width:\s*2[^}]*visible:\s*rowMouse\.activeFocus[^}]*\}",
+        row,
+        re.S,
+    )
+    assert focus_ring, "OverviewProviderRow focus ring Rectangle not found"
+    assert "anchors.fill: parent" in focus_ring.group(0)
+    assert "anchors.fill: rowSurface" not in focus_ring.group(0)
+
+

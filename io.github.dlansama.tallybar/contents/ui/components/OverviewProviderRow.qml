@@ -281,7 +281,7 @@ Item {
     }
 
     Rectangle {
-        anchors.fill: rowSurface
+        anchors.fill: parent
         radius: rowSurface.radius
         color: "transparent"
         border.width: 2
