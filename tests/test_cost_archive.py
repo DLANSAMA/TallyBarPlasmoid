@@ -43,12 +43,53 @@ def test_current_month_upsert_sums_inmonth_buckets(monkeypatch, tmp_path):
     }
     costmod.update_cost_archive(summaries, now=_now(2026, 6, 9))
     data = json.loads(arc.read_text())
-    assert data["version"] == 1
+    assert data["version"] == 2
     june = data["months"]["2026-06"]
     assert june["codex"] == {"cost": 2.0, "tokens": 150}
     assert june["claude"] == {"cost": 2.0, "tokens": 200}
     assert "gemini" not in june
     assert june.get("partial") is True  # first month ever written
+
+
+def test_v2_archive_stores_frozen_days_and_top_models(monkeypatch, tmp_path):
+    arc = _point_at(monkeypatch, tmp_path)
+    summaries = {
+        "antigravity": {
+            "monthlyTokenUsage": [
+                {
+                    "date": "2026-06-01",
+                    "inMonth": True,
+                    "cost": 1.25,
+                    "tokens": 1200,
+                    "models": [{"model": "Gemini 3.1 Pro", "cost": 1.25, "tokens": 1200}],
+                },
+                {
+                    "date": "2026-06-02",
+                    "inMonth": True,
+                    "cost": 0.75,
+                    "tokens": 800,
+                    "models": [{"model": "Claude Opus 4.6", "cost": 0.75, "tokens": 800}],
+                },
+                {
+                    "date": "2026-05-31",
+                    "inMonth": False,
+                    "cost": 99.0,
+                    "tokens": 9999,
+                },
+            ],
+        },
+    }
+    costmod.update_cost_archive(summaries, now=_now(2026, 6, 9))
+    data = json.loads(arc.read_text())
+    assert data["version"] == 2
+    ag = data["months"]["2026-06"]["antigravity"]
+    assert ag["cost"] == 2.0
+    assert ag["tokens"] == 2000
+    assert ag["days"]["2026-06-01"]["tokens"] == 1200
+    assert ag["days"]["2026-06-01"]["models"] == [{"model": "Gemini 3.1 Pro", "cost": 1.25, "tokens": 1200}]
+    assert "2026-05-31" not in ag["days"]
+    assert ag["models"][0]["model"] == "Gemini 3.1 Pro"
+    assert ag["models"][1]["model"] == "Claude Opus 4.6"
 
 
 def test_change_gate_skips_rewrite_when_unchanged(monkeypatch, tmp_path):
@@ -115,7 +156,22 @@ def test_load_recovers_from_bak_and_quarantines_corrupt_main(monkeypatch, tmp_pa
 
 def test_load_into_empty_only_when_truly_absent(monkeypatch, tmp_path):
     _point_at(monkeypatch, tmp_path)
-    assert costmod._load_cost_archive() == {"version": 1, "months": {}}
+    assert costmod._load_cost_archive() == {"version": 2, "months": {}}
+
+
+def test_v1_archive_loads_and_preserves_frozen_past_months(monkeypatch, tmp_path):
+    arc = _point_at(monkeypatch, tmp_path)
+    v1 = {"version": 1, "months": {"2026-05": {"codex": {"cost": 9.0, "tokens": 90}, "partial": True}}}
+    arc.write_text(json.dumps(v1))
+    costmod.update_cost_archive(
+        {"codex": _summary({"date": "2026-06-01", "inMonth": True, "cost": 1.5, "tokens": 150})},
+        now=_now(2026, 6, 9),
+    )
+    data = json.loads(arc.read_text())
+    assert data["version"] == 2
+    assert data["months"]["2026-05"] == v1["months"]["2026-05"]
+    assert data["months"]["2026-06"]["codex"]["cost"] == 1.5
+    assert data["months"]["2026-06"]["codex"]["days"]["2026-06-01"]["tokens"] == 150
 
 
 def test_flock_contention_returns_without_write(monkeypatch, tmp_path):
