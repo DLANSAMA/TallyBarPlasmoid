@@ -1010,11 +1010,12 @@ def test_local_rpc_csrf_header_omitted_when_tokenless(monkeypatch):
         def __exit__(self, *a):
             return False
 
-    def fake_urlopen(req, timeout=None, context=None):
-        seen["req"] = req
-        return _Resp()
+    class _Opener:
+        def open(self, req, timeout=None):
+            seen["req"] = req
+            return _Resp()
 
-    monkeypatch.setattr(agmod.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(agmod.urllib.request, "build_opener", lambda *handlers: _Opener())
     # urllib capitalizes stored header names: "X-Codeium-Csrf-Token" -> "X-codeium-csrf-token"
     agmod._post_local_rpc("http://127.0.0.1:1/x", "", {}, 1.0)
     assert not seen["req"].has_header("X-codeium-csrf-token")
@@ -1230,9 +1231,9 @@ def test_disk_scan_rescans_changed_db_skips_unchanged(monkeypatch, tmp_path):
     real_pb = cm._pb_generations
     calls = {"n": 0}
 
-    def spy(buf):
+    def spy(buf, *a, **k):
         calls["n"] += 1
-        return real_pb(buf)
+        return real_pb(buf, *a, **k)
     monkeypatch.setattr(cm, "_pb_generations", spy)
 
     res1 = costmod.update_antigravity_token_ledger()

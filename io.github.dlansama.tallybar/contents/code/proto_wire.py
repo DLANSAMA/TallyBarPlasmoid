@@ -17,16 +17,42 @@ USAGE_MARKER = 6      # 24 = steps.metadata layout, 26 = gen_metadata layout
 USAGE_THOUGHTS = 9    # thinking tokens
 USAGE_RESPONSE = 10   # response tokens (output = thoughts + response)
 
+_DEFAULT_MARKERS: frozenset[int] = frozenset((24, 26))
+# Canonical protobuf wire encoding for field 6 (tag (6 << 3) | 0 = 0x30) + varint marker.
+_DEFAULT_MARKER_NEEDLES: tuple[bytes, ...] = (b"\x30\x18", b"\x30\x1a")
 
-def _pb_read_varint(buf: bytes, i: int) -> tuple[int, int]:
-    """Read an unsigned LEB128 varint from buf[i:].
+
+def _encode_varint(val: int) -> bytes:
+    """Encode a non-negative integer as an unsigned LEB128 varint."""
+    if val < 0:
+        return b""
+    out = bytearray()
+    while True:
+        b = val & 0x7F
+        val >>= 7
+        if val:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            break
+    return bytes(out)
+
+
+def _pb_read_varint_bounded(buf: bytes | bytearray, i: int, end: int) -> tuple[int, int]:
+    """Read an unsigned LEB128 varint from buf[i:end].
 
     Raises IndexError on truncated buffer, ValueError on varint exceeding 64 bits.
     """
-    shift = result = 0
-    n = len(buf)
+    if i >= end:
+        raise IndexError("Unexpected EOF while reading varint")
+    byte = buf[i]
+    i += 1
+    if byte < 0x80:
+        return byte, i
+    result = byte & 0x7F
+    shift = 7
     while True:
-        if i >= n:
+        if i >= end:
             raise IndexError("Unexpected EOF while reading varint")
         byte = buf[i]
         i += 1
@@ -35,9 +61,87 @@ def _pb_read_varint(buf: bytes, i: int) -> tuple[int, int]:
         if shift == 63 and byte > 1:
             raise ValueError("Malformed varint: exceeds 64 bits")
         result |= (byte & 0x7F) << shift
-        if not (byte & 0x80):
+        if byte < 0x80:
             return result, i
         shift += 7
+
+
+def _pb_read_varint(buf: bytes, i: int) -> tuple[int, int]:
+    """Read an unsigned LEB128 varint from buf[i:].
+
+    Raises IndexError on truncated buffer, ValueError on varint exceeding 64 bits.
+    """
+    return _pb_read_varint_bounded(buf, i, len(buf))
+
+
+def _has_any_needle(buf: bytes | bytearray, start: int, end: int, needles: tuple[bytes, ...]) -> bool:
+    for ndl in needles:
+        if buf.find(ndl, start, end) != -1:
+            return True
+    return False
+
+
+def _pb_read_varint_field(buf: bytes | bytearray, start: int, end: int, target_fn: int) -> int | None:
+    """Scan a message span and return the last varint value for ``target_fn``, or None."""
+    val: int | None = None
+    i = start
+    while i < end:
+        try:
+            tag, i = _pb_read_varint_bounded(buf, i, end)
+            fn, wt = tag >> 3, tag & 7
+            if wt == 0:
+                v, i = _pb_read_varint_bounded(buf, i, end)
+                if fn == target_fn:
+                    val = v
+            elif wt == 2:
+                ln, i = _pb_read_varint_bounded(buf, i, end)
+                if ln < 0 or i + ln > end:
+                    break
+                i += ln
+            elif wt == 5:
+                if i + 4 > end:
+                    break
+                i += 4
+            elif wt == 1:
+                if i + 8 > end:
+                    break
+                i += 8
+            else:
+                break
+        except (IndexError, ValueError):
+            break
+    return val
+
+
+def _pb_read_varints_span(buf: bytes | bytearray, start: int, end: int) -> dict[int, int]:
+    """Scan a message span and return all top-level varint fields without copying slices."""
+    varints: dict[int, int] = {}
+    i = start
+    while i < end:
+        try:
+            tag, i = _pb_read_varint_bounded(buf, i, end)
+            fn, wt = tag >> 3, tag & 7
+            if wt == 0:
+                v, i = _pb_read_varint_bounded(buf, i, end)
+                varints[fn] = v
+            elif wt == 2:
+                ln, i = _pb_read_varint_bounded(buf, i, end)
+                if ln < 0 or i + ln > end:
+                    break
+                i += ln
+            elif wt == 5:
+                if i + 4 > end:
+                    break
+                i += 4
+            elif wt == 1:
+                if i + 8 > end:
+                    break
+                i += 8
+            else:
+                break
+        except (IndexError, ValueError):
+            break
+    return varints
 
 
 def _dominant_enum(found: list[dict[int, int]]) -> int:
@@ -92,6 +196,54 @@ def _pb_fields(buf: bytes) -> tuple[dict[int, int], list[tuple[int, bytes]]]:
     return varints, subs
 
 
+def _pb_find_usage_span(
+    buf: bytes | bytearray,
+    start: int,
+    end: int,
+    depth: int,
+    out: list[dict[int, int]],
+    valid_markers: frozenset[int],
+    needles: tuple[bytes, ...],
+) -> None:
+    varints: dict[int, int] = {}
+    subs: list[tuple[int, int]] = []
+    i = start
+    while i < end:
+        try:
+            tag, i = _pb_read_varint_bounded(buf, i, end)
+            fn, wt = tag >> 3, tag & 7
+            if wt == 0:
+                v, i = _pb_read_varint_bounded(buf, i, end)
+                varints[fn] = v
+            elif wt == 2:
+                ln, i = _pb_read_varint_bounded(buf, i, end)
+                sub_end = i + ln
+                if ln < 0 or sub_end > end:
+                    break
+                if depth < 8 and ln >= 6 and _has_any_needle(buf, i, sub_end, needles):
+                    subs.append((i, sub_end))
+                i = sub_end
+            elif wt == 5:
+                if i + 4 > end:
+                    break
+                i += 4
+            elif wt == 1:
+                if i + 8 > end:
+                    break
+                i += 8
+            else:
+                break
+        except (IndexError, ValueError):
+            break
+    if (varints.get(USAGE_MARKER) in valid_markers
+            and USAGE_MODEL in varints and USAGE_INPUT in varints):
+        out.append(varints)
+    if subs:
+        next_depth = depth + 1
+        for sub_start, sub_end in subs:
+            _pb_find_usage_span(buf, sub_start, sub_end, next_depth, out, valid_markers, needles)
+
+
 def _pb_find_usage(
     buf: bytes,
     depth: int = 0,
@@ -112,42 +264,22 @@ def _pb_find_usage(
         out = []
     if depth > 8:
         return out
-    _valid_markers = frozenset((24, 26)) if marker is None else frozenset((marker,))
-    varints: dict[int, int] = {}
-    subs: list[bytes] = []
-    i, n = 0, len(buf)
-    while i < n:
-        try:
-            tag, i = _pb_read_varint(buf, i)
-            fn, wt = tag >> 3, tag & 7
-            if wt == 0:
-                v, i = _pb_read_varint(buf, i)
-                varints[fn] = v
-            elif wt == 2:
-                ln, i = _pb_read_varint(buf, i)
-                if ln < 0 or i + ln > n:
-                    break
-                chunk = buf[i:i + ln]
-                i += ln
-                if len(chunk) >= 2:
-                    subs.append(chunk)
-            elif wt == 5:
-                if i + 4 > n:
-                    break
-                i += 4
-            elif wt == 1:
-                if i + 8 > n:
-                    break
-                i += 8
-            else:
-                break
-        except (IndexError, ValueError):
-            break
-    if (varints.get(USAGE_MARKER) in _valid_markers
-            and USAGE_MODEL in varints and USAGE_INPUT in varints):
-        out.append(varints)
-    for chunk in subs:
-        _pb_find_usage(chunk, depth + 1, out, marker)
+    raw: bytes | bytearray = buf if isinstance(buf, (bytes, bytearray)) else bytes(buf)
+    n = len(raw)
+    if n < 6:
+        return out
+    if marker is None:
+        valid_markers = _DEFAULT_MARKERS
+        needles = _DEFAULT_MARKER_NEEDLES
+    else:
+        valid_markers = frozenset((marker,))
+        encoded = _encode_varint(marker)
+        if not encoded:
+            return out
+        needles = (b"\x30" + encoded,)
+    if not _has_any_needle(raw, 0, n, needles):
+        return out
+    _pb_find_usage_span(raw, 0, n, depth, out, valid_markers, needles)
     return out
 
 
@@ -177,12 +309,35 @@ def _pb_step_secs(buf: bytes) -> int | None:
     epoch second (2001..2286, so a model enum or token count read from another layout can't
     pass) has no timestamp.
     """
-    _, subs = _pb_fields(buf)
-    for fn, sub in subs:
-        if fn == 1:
-            va, _ = _pb_fields(sub)
-            secs = va.get(1)
-            return secs if isinstance(secs, int) and 1_000_000_000 <= secs < 10_000_000_000 else None
+    raw: bytes | bytearray = buf if isinstance(buf, (bytes, bytearray)) else bytes(buf)
+    i, n = 0, len(raw)
+    while i < n:
+        try:
+            tag, i = _pb_read_varint_bounded(raw, i, n)
+            fn, wt = tag >> 3, tag & 7
+            if wt == 0:
+                _, i = _pb_read_varint_bounded(raw, i, n)
+            elif wt == 2:
+                ln, i = _pb_read_varint_bounded(raw, i, n)
+                sub_end = i + ln
+                if ln < 0 or sub_end > n:
+                    break
+                if fn == 1:
+                    secs = _pb_read_varint_field(raw, i, sub_end, 1)
+                    return secs if isinstance(secs, int) and 1_000_000_000 <= secs < 10_000_000_000 else None
+                i = sub_end
+            elif wt == 5:
+                if i + 4 > n:
+                    break
+                i += 4
+            elif wt == 1:
+                if i + 8 > n:
+                    break
+                i += 8
+            else:
+                break
+        except (IndexError, ValueError):
+            break
     return None
 
 
@@ -205,28 +360,108 @@ def _pb_generations(buf: bytes, require_timestamp: bool = True) -> list[dict[str
     ``require_timestamp=False``, which returns it with ``secs: None`` (the caller dates it) —
     still reading field 4 only, so it never picks up the field-17.2 duplicate.
     """
+    raw: bytes | bytearray = buf if isinstance(buf, (bytes, bytearray)) else bytes(buf)
+    n = len(raw)
+    if n == 0:
+        return []
     out: list[dict[str, Any]] = []
-    _, root_subs = _pb_fields(buf)
-    gen_frames = [sub for fn, sub in root_subs if fn == 1]
-    if not gen_frames:
-        gen_frames = [buf]
-    for gen in gen_frames:
-        _, gsubs = _pb_fields(gen)
+    gen_spans: list[tuple[int, int]] = []
+    i = 0
+    while i < n:
+        try:
+            tag, i = _pb_read_varint_bounded(raw, i, n)
+            fn, wt = tag >> 3, tag & 7
+            if wt == 0:
+                _, i = _pb_read_varint_bounded(raw, i, n)
+            elif wt == 2:
+                ln, i = _pb_read_varint_bounded(raw, i, n)
+                sub_end = i + ln
+                if ln < 0 or sub_end > n:
+                    break
+                if fn == 1:
+                    gen_spans.append((i, sub_end))
+                i = sub_end
+            elif wt == 5:
+                if i + 4 > n:
+                    break
+                i += 4
+            elif wt == 1:
+                if i + 8 > n:
+                    break
+                i += 8
+            else:
+                break
+        except (IndexError, ValueError):
+            break
+    if not gen_spans:
+        gen_spans.append((0, n))
+
+    for g_start, g_end in gen_spans:
         usage: dict[int, int] | None = None
         secs: int | None = None
-        for fn, sub in gsubs:
-            if fn == 4 and usage is None:
-                uva, _ = _pb_fields(sub)
-                if uva.get(USAGE_MARKER) in (24, 26) and USAGE_MODEL in uva and USAGE_INPUT in uva:
-                    usage = uva
-            elif fn == 9 and secs is None:
-                _, s9 = _pb_fields(sub)
-                for tfn, tsub in s9:
-                    if tfn == 4:
-                        tva, _ = _pb_fields(tsub)
-                        if 1 in tva:
-                            secs = tva[1]
-                            break
+        gi = g_start
+        while gi < g_end:
+            try:
+                tag, gi = _pb_read_varint_bounded(raw, gi, g_end)
+                fn, wt = tag >> 3, tag & 7
+                if wt == 0:
+                    _, gi = _pb_read_varint_bounded(raw, gi, g_end)
+                elif wt == 2:
+                    ln, gi = _pb_read_varint_bounded(raw, gi, g_end)
+                    sub_end = gi + ln
+                    if ln < 0 or sub_end > g_end:
+                        break
+                    if fn == 4 and usage is None:
+                        uva = _pb_read_varints_span(raw, gi, sub_end)
+                        if (uva.get(USAGE_MARKER) in _DEFAULT_MARKERS
+                                and USAGE_MODEL in uva and USAGE_INPUT in uva):
+                            usage = uva
+                    elif fn == 9 and secs is None:
+                        ti = gi
+                        while ti < sub_end:
+                            try:
+                                ttag, ti = _pb_read_varint_bounded(raw, ti, sub_end)
+                                tfn, twt = ttag >> 3, ttag & 7
+                                if twt == 0:
+                                    _, ti = _pb_read_varint_bounded(raw, ti, sub_end)
+                                elif twt == 2:
+                                    tln, ti = _pb_read_varint_bounded(raw, ti, sub_end)
+                                    tsub_end = ti + tln
+                                    if tln < 0 or tsub_end > sub_end:
+                                        break
+                                    if tfn == 4:
+                                        t_secs = _pb_read_varint_field(raw, ti, tsub_end, 1)
+                                        if t_secs is not None:
+                                            secs = t_secs
+                                            break
+                                    ti = tsub_end
+                                elif twt == 5:
+                                    if ti + 4 > sub_end:
+                                        break
+                                    ti += 4
+                                elif twt == 1:
+                                    if ti + 8 > sub_end:
+                                        break
+                                    ti += 8
+                                else:
+                                    break
+                            except (IndexError, ValueError):
+                                break
+                    gi = sub_end
+                    if usage is not None and secs is not None:
+                        break
+                elif wt == 5:
+                    if gi + 4 > g_end:
+                        break
+                    gi += 4
+                elif wt == 1:
+                    if gi + 8 > g_end:
+                        break
+                    gi += 8
+                else:
+                    break
+            except (IndexError, ValueError):
+                break
         if usage is not None and (secs is not None or not require_timestamp):
             out.append({
                 "u": usage.get(USAGE_INPUT, 0),
