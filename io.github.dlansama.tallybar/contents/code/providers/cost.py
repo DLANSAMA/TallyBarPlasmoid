@@ -300,7 +300,7 @@ def _step_times_from_disk(db_path: Path | None, idxs: list[int],
 
 
 def _drop_marker24_at_entries(entries: dict[str, Any], deadline: float | None,
-                              only: "set[str] | None" = None) -> tuple[bool, set[str], set[str]]:
+                              only: set[str] | None = None) -> tuple[bool, set[str], set[str]]:
     """Delete stored ``<stem>@<idx>.<gi>`` entries whose generation is a marker-24 record.
 
     Those duplicate the stem's ``steps`` usage. Proof comes from the DB itself: the entry's
@@ -997,7 +997,7 @@ _EXTRA_MODEL_PRICES: dict[str, dict[str, float]] = {
 
 # The RPC reports a model as MODEL_PLACEHOLDER_M<N>, where the protobuf model enum == 1000 + N
 # (M133->1133, M26->1026, M16->1016).
-def _placeholder_enum(placeholder: str) -> "int | None":
+def _placeholder_enum(placeholder: str) -> int | None:
     """``MODEL_PLACEHOLDER_M<N>`` -> protobuf model enum ``1000 + N`` (None if unparseable)."""
     if "_M" in str(placeholder):
         try:
@@ -1072,7 +1072,7 @@ _MODEL_ENUM_NAMES: dict[int, str] = {
 }
 
 
-def _resolve_model_key(e: dict[str, Any], learned: "dict[int, str] | None" = None) -> str | None:
+def _resolve_model_key(e: dict[str, Any], learned: dict[int, str] | None = None) -> str | None:
     """The model name a ledger entry resolves to, shared by display and pricing so the
     breakdown never names one model while the cost is computed for another.
 
@@ -1090,7 +1090,7 @@ def _resolve_model_key(e: dict[str, Any], learned: "dict[int, str] | None" = Non
     return name or e.get("model") or None
 
 
-def _resolve_model_display(e: dict[str, Any], learned: "dict[int, str] | None" = None) -> str:
+def _resolve_model_display(e: dict[str, Any], learned: dict[int, str] | None = None) -> str:
     """DISPLAY name for a ledger entry: ``_resolve_model_key``, else a self-documenting
     "Model M<N>" when ``me`` fits the MODEL_PLACEHOLDER_M<N> convention (enum = 1000 + N) —
     a model used ahead of both the static table and a live-learned name stays identifiable
