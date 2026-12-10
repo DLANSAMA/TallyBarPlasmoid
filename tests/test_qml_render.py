@@ -388,12 +388,12 @@ def test_warning_pulses_respect_reduced_motion_and_settings_toggle():
     )
 
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
-    assert re.search(r'id:\s*pulseToggle\b.*?property bool on:\s*root\.warningPulseEnabledValue\(\)', settings, re.S)
-    assert re.search(
-        r'id:\s*pulseToggle\b.*?ActivateArea\s*\{.*?"warningPulseEnabled":\s*!pulseToggle\.on.*?Accessible\.role:\s*Accessible\.CheckBox.*?Accessible\.name:\s*i18n\("Warning pulse animation"\).*?Accessible\.checked:\s*pulseToggle\.on',
-        settings,
-        re.S,
-    )
+    toggle = re.search(r"ToggleSwitch\s*\{\s*id:\s*pulseToggle\b(.*?)\n                \}", settings, re.S)
+    assert toggle, "pulseToggle must use the shared ToggleSwitch"
+    body = toggle.group(1)
+    assert "checked: root.warningPulseEnabledValue()" in body
+    assert 'accessibleName: i18n("Warning pulse animation")' in body
+    assert '"warningPulseEnabled": !pulseToggle.checked' in body
 
 
 def test_usage_limit_card_gates_pulse_animation_on_host_expanded():

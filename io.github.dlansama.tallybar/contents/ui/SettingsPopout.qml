@@ -617,44 +617,16 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("Warning pulse animation")
                 }
 
-                Rectangle {
+                ToggleSwitch {
                     id: pulseToggle
-
-                    property bool on: root.warningPulseEnabledValue()
 
                     Layout.preferredWidth: 40
                     Layout.preferredHeight: 22
-                    radius: 11
-                    color: pulseToggle.on ? root.accentTintColor(0.55) : Qt.rgba(1, 1, 1, 0.12)
-
-                    Behavior on color {
-                        ColorAnimation { duration: 140 }
-                    }
-
-                    Rectangle {
-                        width: 18
-                        height: 18
-                        radius: 9
-                        y: 2
-                        x: pulseToggle.on ? parent.width - width - 2 : 2
-                        color: "#f5f6f8"
-
-                        Behavior on x {
-                            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
-                        }
-                    }
-
-                    ActivateArea {
-                        anchors.fill: parent
-                        ringRadius: 11
-                        cursorShape: Qt.PointingHandCursor
-                        onActivated: root.configChangeRequested({
-                            "warningPulseEnabled": !pulseToggle.on
-                        })
-                        Accessible.role: Accessible.CheckBox
-                        Accessible.name: i18n("Warning pulse animation")
-                        Accessible.checked: pulseToggle.on
-                    }
+                    checked: root.warningPulseEnabledValue()
+                    accessibleName: i18n("Warning pulse animation")
+                    onActivated: root.configChangeRequested({
+                        "warningPulseEnabled": !pulseToggle.checked
+                    })
                 }
             }
 
