@@ -10,6 +10,7 @@ from proto_wire import (
     _pb_fields,
     _pb_find_usage,
     _pb_generations,
+    _pb_iter_fields,
     _pb_read_varint,
     _pb_step_secs,
 )
@@ -220,4 +221,77 @@ def test_pb_generations_early_exit_and_mixed_frames():
     unframed = _pb_generations(frame1)
     assert len(unframed) == 1
     assert unframed[0]["u"] == 100 and unframed[0]["secs"] == 1_750_000_100
+
+
+def test_pb_iter_fields_wire_types_0_1_2_5():
+    f_varint = _fv(1, 300)
+    f_fixed64 = _varint((2 << 3) | 1) + b"\x11\x22\x33\x44\x55\x66\x77\x88"
+    f_bytes = _fb(3, b"hello")
+    f_fixed32 = _varint((4 << 3) | 5) + b"\xaa\xbb\xcc\xdd"
+    f_tail = _fv(5, 42)
+    prefix = b"\xff\xff"
+    suffix = b"\xee\xee"
+    msg = f_varint + f_fixed64 + f_bytes + f_fixed32 + f_tail
+    buf = prefix + msg + suffix
+
+    start = len(prefix)
+    end = start + len(msg)
+    fields = list(_pb_iter_fields(buf, start, end))
+    assert len(fields) == 3
+    assert fields[0] == (1, 0, 300, 0)
+    fn, wt, sub_start, sub_end = fields[1]
+    assert (fn, wt) == (3, 2)
+    assert buf[sub_start:sub_end] == b"hello"
+    assert fields[2] == (5, 0, 42, 0)
+
+
+def test_pb_iter_fields_truncated_fixed_width():
+    # Wire type 5 (32-bit fixed) with only 3 bytes remaining stops cleanly after field 1
+    trunc_wt5 = _fv(1, 7) + _varint((2 << 3) | 5) + b"\x01\x02\x03"
+    assert list(_pb_iter_fields(trunc_wt5, 0, len(trunc_wt5))) == [(1, 0, 7, 0)]
+
+    # Wire type 1 (64-bit fixed) with only 7 bytes remaining stops cleanly after field 1
+    trunc_wt1 = _fv(1, 9) + _varint((2 << 3) | 1) + b"\x01\x02\x03\x04\x05\x06\x07"
+    assert list(_pb_iter_fields(trunc_wt1, 0, len(trunc_wt1))) == [(1, 0, 9, 0)]
+
+
+def test_pb_iter_fields_bad_lengths_and_malformed_varints():
+    # Length-delimited field whose declared length exceeds end
+    bad_len = _fv(1, 11) + _varint((2 << 3) | 2) + _varint(50) + b"short"
+    assert list(_pb_iter_fields(bad_len, 0, len(bad_len))) == [(1, 0, 11, 0)]
+
+    # Truncated varint value after tag
+    trunc_val = _fv(1, 12) + _varint((2 << 3) | 0) + b"\x80"
+    assert list(_pb_iter_fields(trunc_val, 0, len(trunc_val))) == [(1, 0, 12, 0)]
+
+    # Overflowing (>64-bit) varint length
+    overflow_len = _fv(1, 13) + _varint((2 << 3) | 2) + (b"\x80" * 12)
+    assert list(_pb_iter_fields(overflow_len, 0, len(overflow_len))) == [(1, 0, 13, 0)]
+
+
+def test_pb_iter_fields_unknown_wire_types():
+    for unknown_wt in (3, 4, 6, 7):
+        buf = _fv(1, 99) + _varint((2 << 3) | unknown_wt) + _fv(3, 123)
+        assert list(_pb_iter_fields(buf, 0, len(buf))) == [(1, 0, 99, 0)]
+
+
+def test_pb_iter_fields_lazy_early_exit(monkeypatch):
+    import proto_wire
+
+    # Valid field 1 followed by an unknown wire type tag (wire type 6)
+    buf = _fv(1, 55) + _varint((2 << 3) | 6) + b"\xff\xff"
+    calls = {"n": 0}
+    orig = proto_wire._pb_read_varint_bounded
+
+    def spy(b, i, end):
+        calls["n"] += 1
+        return orig(b, i, end)
+
+    monkeypatch.setattr(proto_wire, "_pb_read_varint_bounded", spy)
+    gen = _pb_iter_fields(buf, 0, len(buf))
+    first = next(gen)
+    assert first == (1, 0, 55, 0)
+    # Only tag + value of field 1 were decoded; trailing invalid wire type was never touched.
+    assert calls["n"] == 2
+
 

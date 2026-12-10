@@ -64,11 +64,13 @@ def test_cost_popout_chart_tip_hover_escape_and_keyboard_buckets():
     assert "id: chartTipHover" in src
     assert "chartTipHideTimer.stop()" in src
 
-    # All three bucket ActivateAreas preserve the guarded exit check and support keyboard focus.
-    assert src.count("if (chartArea.hoverKey !== tipKey()) return;") == 3
+    # All three bucket areas route through ChartBucketMouse (inheriting ActivateArea),
+    # preserving the guarded exit check, center-mapped keyboard tips, and roving Tab focus.
+    assert "component ChartBucketMouse: ActivateArea" in src
+    assert re.search(r"if\s*\(\s*chartArea\.hoverKey\s*!==\s*key\s*\)\s*return\s*;", src)
     for mouse_id in ("weekBarMouse", "hourBarMouse", "monthCellMouse"):
-        assert re.search(rf"ActivateArea\s*\{{\s*id:\s*{mouse_id}\b", src)
-    assert src.count("mapToItem(chartArea, width / 2, height / 2)") == 3
+        assert re.search(rf"ChartBucketMouse\s*\{{\s*id:\s*{mouse_id}\b", src)
+    assert "bucketMouse.width / 2" in src and "bucketMouse.height / 2" in src
     assert src.count("activeFocusOnTab:") >= 3
 
 
