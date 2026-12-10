@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
+import tempfile
 import time
 import urllib.parse
 from http.cookiejar import CookieJar
@@ -21,6 +23,12 @@ CURSOR_PERIOD_URL = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurr
 # Module-level Path so tests/conftest.py isolates it under the per-test home.
 CURSOR_STATE_DB = Path.home() / ".config" / "Cursor" / "User" / "globalStorage" / "state.vscdb"
 _CURSOR_STATE_SUFFIX = Path("Cursor") / "User" / "globalStorage" / "state.vscdb"
+
+_CURSOR_COPY_FALLBACK_CODES = frozenset({
+    sqlite3.SQLITE_BUSY,
+    sqlite3.SQLITE_LOCKED,
+    sqlite3.SQLITE_READONLY,
+})
 
 
 def _cursor_state_db_candidates(db_path: Path | None = None) -> list[Path]:
@@ -50,7 +58,7 @@ def _cursor_state_db_candidates(db_path: Path | None = None) -> list[Path]:
     return candidates
 
 
-def _read_cursor_token_from_sqlite(db: Path, *, immutable: bool = False) -> str | None:
+def _query_cursor_token_row_uri(db: Path, *, immutable: bool = False) -> Any:
     uri = f"file:{urllib.parse.quote(str(db.absolute()))}?mode=ro"
     if immutable:
         uri += "&immutable=1"
@@ -58,12 +66,46 @@ def _read_cursor_token_from_sqlite(db: Path, *, immutable: bool = False) -> str 
     try:
         con.execute("PRAGMA busy_timeout = 3000")
         con.execute("PRAGMA query_only = ON")
-        row = con.execute(
+        return con.execute(
             "SELECT value FROM ItemTable WHERE key = ?",
             ("cursorAuth/accessToken",),
         ).fetchone()
     finally:
         con.close()
+
+
+def _query_cursor_token_row(db: Path) -> Any:
+    """Open ``db`` directly in read-only mode, fetch the token row, and close before decoding."""
+    return _query_cursor_token_row_uri(db, immutable=False)
+
+
+def _should_fallback_to_copy(exc: sqlite3.OperationalError) -> bool:
+    code = getattr(exc, "sqlite_errorcode", None)
+    return isinstance(code, int) and (code & 0xFF) in _CURSOR_COPY_FALLBACK_CODES
+
+
+def _copy_and_query_cursor_token_row(db: Path) -> Any:
+    with tempfile.TemporaryDirectory(prefix="tallybar-cursor-") as tmp:
+        os.chmod(tmp, 0o700)
+        copy = Path(tmp) / "state.vscdb"
+        try:
+            shutil.copyfile(db, copy)
+        except OSError:
+            return None
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{db}{suffix}")
+            if sidecar.is_file():
+                try:
+                    shutil.copyfile(sidecar, Path(tmp) / f"state.vscdb{suffix}")
+                except OSError:
+                    pass
+        try:
+            return _query_cursor_token_row(copy)
+        except sqlite3.Error:
+            return None
+
+
+def _decode_cursor_token_row(row: Any) -> str | None:
     if not row or not row[0]:
         return None
     raw = row[0]
@@ -73,20 +115,28 @@ def _read_cursor_token_from_sqlite(db: Path, *, immutable: bool = False) -> str 
 
 
 def discover_cursor_token(db_path: Path | None = None) -> str | None:
-    """Open Cursor's ``state.vscdb`` directly in read-only SQLite URI mode (retrying once
-    with ``immutable=1`` on lock contention) and return ``cursorAuth/accessToken`` (or None)."""
+    """Read ``cursorAuth/accessToken`` from Cursor's live ``state.vscdb`` in read-only mode
+    (``PRAGMA busy_timeout = 3000``), falling back to a streaming copy into a 0700 temp
+    directory on SQLite lock/read-only directory errors (or ``immutable=1`` if no error code
+    is attached)."""
     for db in _cursor_state_db_candidates(db_path):
         if not db.is_file():
             continue
         try:
-            token = _read_cursor_token_from_sqlite(db, immutable=False)
-        except sqlite3.OperationalError:
-            try:
-                token = _read_cursor_token_from_sqlite(db, immutable=True)
-            except sqlite3.Error:
+            row = _query_cursor_token_row(db)
+        except sqlite3.OperationalError as exc:
+            if _should_fallback_to_copy(exc):
+                row = _copy_and_query_cursor_token_row(db)
+            elif getattr(exc, "sqlite_errorcode", None) is None:
+                try:
+                    row = _query_cursor_token_row_uri(db, immutable=True)
+                except sqlite3.Error:
+                    continue
+            else:
                 continue
         except sqlite3.Error:
             continue
+        token = _decode_cursor_token_row(row)
         if token:
             return token
     return None
