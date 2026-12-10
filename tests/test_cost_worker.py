@@ -541,3 +541,126 @@ def test_a_finished_run_from_another_local_day_is_not_used(started, filled):
     assert filled_names == ({"claude"} if filled else set())
     assert providers["codex"]["costSummary"] == {"cost30d": 9.0}
     assert "costSummary" not in providers["gemini"]
+
+
+def test_worker_fsyncs_only_on_finish_while_publishing_partials(monkeypatch):
+    monkeypatch.setattr(signal, "alarm", lambda seconds: 0)
+    real_fsync = os.fsync
+    fsync_calls = []
+
+    def tracked_fsync(fd):
+        fsync_calls.append(fd)
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", tracked_fsync)
+
+    observed_partials = []
+
+    def fake_scan(deadline, on_provider_done=None, order=None):
+        assert fsync_calls == []  # initial write skipped fsync
+        for idx, name in enumerate(order):
+            on_provider_done(name, {"cost30d": float(idx + 1)}, None)
+            doc = _result()
+            observed_partials.append((name, sorted(doc["summaries"]), len(fsync_calls)))
+
+    with patch("providers.cost.compute_local_cost_summaries", fake_scan):
+        assert cost_worker.main() == 0
+
+    assert len(observed_partials) == len(cost_worker.COST_SCAN_ORDER)
+    for idx, (name, seen_names, syncs_so_far) in enumerate(observed_partials):
+        assert name in seen_names
+        assert len(seen_names) == idx + 1
+        assert syncs_so_far == 0
+    # Final finish() write syncs temp file + parent directory (2 os.fsync calls total).
+    assert len(fsync_calls) == 2
+    doc = _result()
+    assert doc["finishedAt"] is not None
+    assert doc["pending"] == []
+    assert list(doc["summaries"]) == list(cost_worker.COST_SCAN_ORDER)
+
+
+@pytest.mark.asyncio
+async def test_await_scan_offloads_usable_to_daemon_thread_and_skips_idle_ticks(monkeypatch):
+    import threading
+
+    loop_thread = threading.current_thread()
+    caller_threads = []
+    real_usable = cost_worker._usable
+
+    def tracked_usable(handle):
+        caller_threads.append((threading.current_thread(), threading.current_thread().daemon))
+        return real_usable(handle)
+
+    monkeypatch.setattr(cost_worker, "_usable", tracked_usable)
+
+    proc = MagicMock()
+    proc.poll.return_value = None
+    handle = cost_worker.ScanHandle(proc, baseline=None)
+
+    cost_worker.COST_SCAN_RESULT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    cost_worker.atomic_write_text(
+        cost_worker.COST_SCAN_RESULT_PATH,
+        json.dumps({
+            "runId": "r-offload", "startedAt": time.time(), "finishedAt": None,
+            "summaries": {"codex": {"cost30d": 1.0}},
+            "pending": ["gemini", "grok", "antigravity", "claude"],
+            "errors": {}, "incomplete": False,
+        }),
+        fsync=False,
+    )
+
+    async def finish_later():
+        # Let several 50 ms idle poll ticks elapse without changing the file.
+        await asyncio.sleep(0.22)
+        cost_worker.atomic_write_text(
+            cost_worker.COST_SCAN_RESULT_PATH,
+            json.dumps({
+                "runId": "r-offload", "startedAt": time.time(), "finishedAt": time.time(),
+                "summaries": {"codex": {"cost30d": 1.0}},
+                "pending": [], "errors": {}, "incomplete": False,
+            }),
+            fsync=False,
+        )
+
+    writer = asyncio.create_task(finish_later())
+    outcome = await cost_worker.await_scan(handle, time.monotonic() + 3.0)
+    await writer
+
+    assert outcome.finished is True
+    assert outcome.result["runId"] == "r-offload"
+    # Called only on the two stat_key changes (partial + finished), not on idle 50 ms ticks.
+    assert len(caller_threads) == 2
+    assert all(t is not loop_thread and is_daemon for t, is_daemon in caller_threads)
+
+
+@pytest.mark.asyncio
+async def test_await_scan_honors_deadline_when_offloaded_read_blocks(monkeypatch):
+    import threading
+
+    release = threading.Event()
+    entered = threading.Event()
+
+    def slow_usable(handle):
+        entered.set()
+        release.wait(timeout=5.0)
+        return None
+
+    monkeypatch.setattr(cost_worker, "_usable", slow_usable)
+
+    cost_worker.COST_SCAN_RESULT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    cost_worker.COST_SCAN_RESULT_PATH.write_text("{}")
+
+    proc = MagicMock()
+    proc.poll.return_value = None
+    handle = cost_worker.ScanHandle(proc, baseline=None)
+
+    started = time.monotonic()
+    try:
+        outcome = await cost_worker.await_scan(handle, started + 0.15)
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+
+    assert entered.is_set()
+    assert outcome.finished is False and outcome.result is None
+    assert elapsed < 0.6, f"await_scan exceeded deadline: {elapsed:.2f}s"

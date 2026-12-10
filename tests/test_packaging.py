@@ -53,15 +53,16 @@ def test_notice_ships_and_points_at_logo_attribution():
 
 
 def test_provider_icons_match_provider_order():
-    # Each provider in PROVIDER_ORDER needs an inactive and selected switcher SVG,
-    # and no orphaned icons should ship in the packaged applet.
+    # Each provider in PROVIDER_ORDER (plus the merged "all" overview tab) needs an
+    # inactive and selected switcher SVG, and no orphaned icons should ship in the
+    # packaged applet.
     import backend
 
     icons_dir = APPLET_DIR / "contents" / "images" / "tallybar-provider-icons"
     actual = {p.name for p in icons_dir.iterdir()}
     expected = {
-        f"{provider}-{state}.svg"
-        for provider in backend.PROVIDER_ORDER
+        f"{tab}-{state}.svg"
+        for tab in ("all", *backend.PROVIDER_ORDER)
         for state in ("inactive", "selected")
     }
     assert actual == expected

@@ -192,16 +192,26 @@ def test_update_config_values_whitelist_and_validate(tmp_path, monkeypatch):
 
     out = backend.update_config_values({
         "notificationsEnabled": False,
+        "warningPulseEnabled": False,
         "panelDisplayMode": "cost",
         "usageDisplayMode": "remaining",
         "notificationThresholds": [95, 80, 80],
         "bogusKey": "ignored",
     })
     assert out["notificationsEnabled"] is False
+    assert out["warningPulseEnabled"] is False
     assert out["panelDisplayMode"] == "cost"
     assert out["usageDisplayMode"] == "remaining"
     assert out["notificationThresholds"] == [80, 95]
     assert "bogusKey" not in out
+
+    # warningPulseEnabled coerces truthy/falsy values to bool and persists across loads.
+    out_pulse_on = backend.update_config_values({"warningPulseEnabled": 1})
+    assert out_pulse_on["warningPulseEnabled"] is True
+    assert backend.load_config()["warningPulseEnabled"] is True
+    out_pulse_off = backend.update_config_values({"warningPulseEnabled": 0})
+    assert out_pulse_off["warningPulseEnabled"] is False
+    assert backend.load_config()["warningPulseEnabled"] is False
 
     # Invalid panel/usage display modes are ignored (prior values retained).
     out2 = backend.update_config_values({"panelDisplayMode": "nonsense", "usageDisplayMode": "bogus"})
@@ -211,18 +221,20 @@ def test_update_config_values_whitelist_and_validate(tmp_path, monkeypatch):
     out_used = backend.update_config_values({"usageDisplayMode": "used"})
     assert out_used["usageDisplayMode"] == "used"
 
-    # providers: canonical order, unknowns dropped, empty list ignored (never 0 tabs).
+    # providers: user order preserved, unknowns dropped, empty list ignored (never 0 tabs).
     out3 = backend.update_config_values({"providers": ["claude", "codex", "bogus"]})
-    assert out3["providers"] == ["codex", "claude"]
+    assert out3["providers"] == ["claude", "codex"]
     out4 = backend.update_config_values({"providers": []})
-    assert out4["providers"] == ["codex", "claude"]
+    assert out4["providers"] == ["claude", "codex"]
 
     # public_config surfaces the new keys with defaults when absent.
     pub = backend.public_config({})
     assert pub["notificationsEnabled"] is True
+    assert pub["warningPulseEnabled"] is True
     assert pub["panelDisplayMode"] == "percent"
     assert pub["usageDisplayMode"] == "used"
     assert pub["notificationThresholds"] == list(backend.DEFAULT_NOTIFY_THRESHOLDS)
+    assert backend.public_config({"warningPulseEnabled": False})["warningPulseEnabled"] is False
     assert backend.public_config({"usageDisplayMode": "remaining"})["usageDisplayMode"] == "remaining"
     assert backend.public_config({"usageDisplayMode": "invalid"})["usageDisplayMode"] == "used"
 
@@ -873,3 +885,76 @@ def test_default_provider_hidden_tab_falls_back_to_first_enabled_and_keeps_store
     assert backend.public_config(backend.load_config())["defaultProvider"] == "gemini"
     assert backend.public_config({"providers": ["claude"], "defaultProvider": "codex"})["defaultProvider"] == "claude"
     assert backend.public_config({"providers": ["claude"]})["defaultProvider"] == ""
+
+
+# --- Scoped All-AI budget totals & alert hysteresis -------------------------
+
+def test_scoped_all_ai_costs_exclude_hidden_and_muted_providers():
+    providers = {
+        "claude": {"costSummary": {"monthlyTokenUsage": [{"inMonth": True, "cost": 60.0}]}},
+        "codex": {"costSummary": {"monthlyTokenUsage": [{"inMonth": True, "cost": 30.0}]}},
+        "gemini": {"costSummary": {"monthlyTokenUsage": [{"inMonth": True, "cost": 20.0}]}},
+    }
+    cfg = {"providers": ["claude", "codex"], "mutedProviders": ["codex"]}
+    assert set(backend.scoped_providers(providers, cfg).keys()) == {"claude"}
+    assert backend.all_ai_month_to_date_cost(providers, cfg) == 60.0
+    lt = time.struct_time((2026, 6, 15, 12, 0, 0, 0, 0, 0))
+    assert backend.all_ai_projected_month_cost(providers, lt, cfg) == 120.0
+    # Unscoped calls remain backwards-compatible and sum all providers.
+    assert backend.all_ai_month_to_date_cost(providers) == 110.0
+
+
+def test_budget_notifications_exclude_hidden_and_muted_providers(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    day10 = time.strptime("2026-06-10", "%Y-%m-%d")
+    providers = {
+        "claude": {"label": "Claude", "limits": [],
+                   "costSummary": {"monthlyTokenUsage": [{"inMonth": True, "cost": 20.0}]}},
+        "codex": {"label": "Codex", "limits": [],
+                  "costSummary": {"monthlyTokenUsage": [{"inMonth": True, "cost": 90.0}]}},
+        "gemini": {"label": "Gemini", "limits": [],
+                   "costSummary": {"monthlyTokenUsage": [{"inMonth": True, "cost": 90.0}]}},
+    }
+    # Codex is muted and Gemini is hidden: only Claude ($20 mtd, $60 projected) is in scope ->
+    # neither real-spend (80/100) nor projected ($60 < $100) budget alerts fire.
+    cfg = {
+        "notificationsEnabled": True,
+        "monthlyBudget": 100.0,
+        "providers": ["claude", "codex"],
+        "mutedProviders": ["codex"],
+    }
+    assert [n for n in backend.compute_notifications(providers, cfg, now=day10) if n["provider"] == "all"] == []
+
+    # Unmuting Codex brings scoped mtd to $110 -> real-spend 100% alert fires.
+    cfg_unmuted = {**cfg, "mutedProviders": []}
+    out = [n for n in backend.compute_notifications(providers, cfg_unmuted, now=day10) if n["provider"] == "all"]
+    assert len(out) == 1 and out[0]["threshold"] == 100 and out[0]["urgency"] == "critical"
+
+
+def test_budget_alert_hysteresis_holds_in_5_point_rearm_gap(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    day1 = time.strptime("2026-01-01", "%Y-%m-%d")
+    cfg = {"notificationsEnabled": True, "monthlyBudget": 100.0}
+
+    def run(mtd):
+        p = _cost_providers([{"inMonth": True, "cost": mtd}])
+        return [n for n in backend.compute_notifications(p, cfg, now=day1) if n["provider"] == "all"]
+
+    # Cross 80% -> fires once.
+    assert [n["threshold"] for n in run(81.0)] == [80]
+    # Dip into [75, 80) hysteresis band -> stays armed, no re-fire on climb back to 81%.
+    assert run(76.0) == []
+    assert run(81.0) == []
+    # Drop below 75% (80 - 5) -> re-arms; next crossing of 80% fires again.
+    assert run(74.0) == []
+    assert [n["threshold"] for n in run(82.0)] == [80]
+
+    # Cross 100% -> fires critical.
+    assert [n["threshold"] for n in run(101.0)] == [100]
+    # Dip into [95, 100) hysteresis band -> stays armed, no re-fire on climb back to 101%.
+    assert run(96.0) == []
+    assert run(101.0) == []
+    # Drop below 95% (100 - 5) -> re-arms 100% (while 80% stays armed); climb to 101% re-fires 100%.
+    assert run(94.0) == []
+    assert [n["threshold"] for n in run(101.0)] == [100]
+
