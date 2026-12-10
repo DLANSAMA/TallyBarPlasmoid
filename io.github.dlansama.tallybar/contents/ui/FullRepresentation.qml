@@ -1249,15 +1249,17 @@ Item {
         return UIHelpers.isoDayNumber(cell.date);
     }
 
-    function monthCellTextColor(cell) {
+    function monthCellTextColor(cell, fillOpacity) {
         const state = root.monthCellTemporalState(cell);
         if (state === "out")
             return "transparent";
+        const tokens = Number(cell.tokens || 0);
+        if (tokens > 0) {
+            const effectiveOpacity = fillOpacity !== undefined ? fillOpacity : root.monthCellOpacity(cell);
+            return Fmt.contrastTextColor(root.accentColor(), effectiveOpacity);
+        }
         if (state === "today")
             return root.primaryTextColor(0.96);
-        const tokens = Number(cell.tokens || 0);
-        if (tokens > 0)
-            return root.primaryTextColor(0.95);
         if (state === "future")
             return root.mutedTextColor(0.55);
         return root.mutedTextColor(0.72);
