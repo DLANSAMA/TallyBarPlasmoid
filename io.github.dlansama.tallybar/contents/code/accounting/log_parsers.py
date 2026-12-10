@@ -943,6 +943,8 @@ def _parse_claude_file(path: Path, start: int = 0,
                 remaining -= len(line)
                 if remaining < 0:
                     break
+            if (b'"assistant"' not in line or b'"usage"' not in line) and b"\\u" not in line:
+                continue
             try:
                 record = json.loads(line)
             except (json.JSONDecodeError, UnicodeDecodeError):
