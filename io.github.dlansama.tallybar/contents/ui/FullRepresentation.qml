@@ -16,6 +16,8 @@ Item {
 
     property var telemetry: ({
     })
+    property var chartHistory: ({
+    })
     property string selectedProvider: "claude"
     property bool loading: false
     property string refreshingProvider: ""
@@ -42,8 +44,17 @@ Item {
     onConfigErrorChanged: {
         if (root.configError.length > 0) {
             root.pendingRefreshInterval = 0;
-            if (root.hostExpanded && root.visible)
+            if (root.hostExpanded && root.visible) {
+                root.settingsOpenedByKeyboard = false;
                 root.settingsDrawerOpen = true;
+            }
+        }
+    }
+    onSelectedProviderChanged: {
+        if (root.visible && root.hostExpanded && !root.settingsDrawerOpen && !root.costDrawerOpen) {
+            const win = root.Window.window;
+            if (win && !root.isItemFocusable(win.activeFocusItem))
+                Qt.callLater(root.focusAfterProviderSwitch);
         }
     }
     property var tabs: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
@@ -54,8 +65,13 @@ Item {
     property bool allAiExpanded: false
     // The item that had keyboard focus when Settings opened; SettingsPopout refocuses it on close.
     property Item settingsOpener: null
+    property bool settingsOpenedByKeyboard: false
     // The item that had keyboard focus when CostPopout opened; CostPopout refocuses it on close.
     property Item costOpener: null
+    property bool costOpenedByKeyboard: false
+    // False until a key is used in the main popup: ActivateArea hides its focus ring and
+    // focus tooltips after mouse clicks so they don't linger on clicked controls.
+    property bool keyNavigating: false
     // Set by the host (the panel's right-click "Settings" action) to ask for the Settings view;
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
@@ -64,7 +80,7 @@ Item {
     property bool costHistoryLoading: false
     property string costHistoryError: ""
     property var costHistoryData: null
-    readonly property real settingsWidth: 300
+    readonly property real settingsWidth: 390
     // QML font.family takes a single family name (not a CSS fallback stack), so
     // resolve to the first installed family from an Apple-first preference list via Fmt.pickFont.
     // SF Pro Text/Display mirror macOS's optical-size split (body vs. headings).
@@ -190,6 +206,69 @@ Item {
         return UIHelpers.providerPrimaryLimit(providers[providerKey]);
     }
 
+    function localizedLimitLabel(limit) {
+        if (!limit)
+            return "";
+        const key = UIHelpers.canonicalLabelKey(limit);
+        switch (key) {
+        case "session": return i18n("Session");
+        case "weekly": return i18n("Weekly");
+        case "plan": return i18n("Plan");
+        case "credits": return i18n("Credits");
+        case "on-demand": return i18n("On-demand");
+        default: return String(limit.label || "").trim();
+        }
+    }
+
+    function localizedMessageKey(providerKey, p) {
+        const key = String(p && p.messageKey ? p.messageKey : "").trim();
+        if (key.length === 0)
+            return "";
+        const label = (p && p.label) ? String(p.label) : root.tabLabel(providerKey);
+        switch (key) {
+        case "no-usage-data":
+            return i18n("No usage data");
+        case "missing-cookies":
+            return i18n("No matching browser cookies");
+        case "timeout":
+            return i18n("%1 request timed out", label);
+        case "unreachable":
+            return i18n("Couldn't reach %1", label);
+        case "unauthorized":
+            return i18n("%1 session expired — sign in to %2 in your browser", label, root.providerLoginSite(providerKey));
+        case "google-signed-out":
+            return i18n("Google session signed out — sign in to %1 in your browser", root.providerLoginSite(providerKey));
+        case "service-unavailable":
+            return i18n("%1 usage service is temporarily unavailable", label);
+        case "page-empty":
+            return i18n("Couldn't read %1 usage from the page", label);
+        case "parse-error":
+            return i18n("Couldn't read %1 usage response", label);
+        case "no-usage-limits":
+            return i18n("%1 didn't return any usage limits", label);
+        case "request-rejected":
+            return i18n("%1 usage service rejected the request", label);
+        case "wallet-locked":
+            return i18n("KWallet is locked — unlock it to read the Grok Bot sign-in");
+        case "wallet-state-unknown":
+            return i18n("KWallet couldn't be checked, so the Grok Bot sign-in is unreadable");
+        case "grok-bot-not-signed-in":
+            return i18n("Open Grok Bot and sign in to see its weekly usage");
+        case "grok-bot-sign-in-again":
+            return i18n("Grok Bot rejected its saved sign-in — open Grok Bot and sign in again");
+        case "grok-bot-undecryptable":
+            return i18n("Couldn't decrypt the Grok Bot sign-in");
+        case "grok-bot-store-error":
+            return i18n("Couldn't read Grok Bot's sign-in store");
+        case "grok-bot-pooled-allowance":
+            return i18n("This account uses your team's pooled Grok Bot allowance");
+        case "grok-bot-no-weekly":
+            return i18n("Grok Bot reported no weekly usage figure for this account");
+        default:
+            return "";
+        }
+    }
+
     function overviewStatusCue(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         const p = providers[providerKey] || ({});
@@ -199,20 +278,33 @@ Item {
         switch (s) {
         case "missing-cookies":
         case "unauthorized":
+        case "missing-oauth":
+        case "oauth-expired":
+        case "oauth-unavailable":
             return i18n("Sign-in needed");
         case "wallet-locked":
         case "wallet-state-unknown":
             return i18n("KWallet locked");
         case "missing-dependency":
             return i18n("PyGObject missing");
+        case "cookie-decrypt-failed":
+            return i18n("Cookie error");
         case "not-running":
+        case "no-port":
             return i18n("Not running");
         case "missing-cli":
             return i18n("Not installed");
         case "timeout":
             return i18n("Timed out");
+        case "api-error":
+        case "error":
+        case "partial":
+            return i18n("Unavailable");
+        case "api-empty":
+        case "idle":
+            return i18n("No usage data");
         default:
-            return String(p.message || "") || i18n("No usage data");
+            return root.localizedMessageKey(providerKey, p) || String(p.message || "") || i18n("No usage data");
         }
     }
 
@@ -262,8 +354,7 @@ Item {
     function hasExtraUsage() {
         if (root.isAllView())
             return false;
-        const provider = root.providerData();
-        return provider.formattedExtraUsageDetail !== undefined && String(provider.formattedExtraUsageDetail).length > 0;
+        return root.extraUsageDetail().length > 0;
     }
 
     function safePercent(value) {
@@ -465,6 +556,8 @@ Item {
     // fetch time). nowTick re-evaluates it every 30 s while the popup is open.
     function limitResetText(limit) {
         const _ = root.nowTick;
+        if (limit && String(limit.resetKey || "") === "monthly-credit-pool")
+            return i18n("Monthly credit pool");
         const p = UIHelpers.resetParts(limit, Date.now());
         if (p.kind === "due")
             return i18n("Reset due");
@@ -474,6 +567,8 @@ Item {
             return i18n("Resets in %1h %2m", p.hours, p.minutes);
         if (p.kind === "m")
             return i18n("Resets in %1m", p.minutes);
+        if (p.kind === "raw" && p.text.trim() === "Monthly credit pool")
+            return i18n("Monthly credit pool");
         return p.text;
     }
 
@@ -491,22 +586,20 @@ Item {
     function metricUsedText(limit) {
         if (!limit)
             return "";
+        if (limit.idle)
+            return i18n("Not started");
         const formattedRemaining = String(limit.formattedRemainingText || "").trim();
         const formattedUsed = String(limit.formattedUsedText || "").trim();
         const hasPercent = (typeof limit.percent === "number"
             || (typeof limit.percent === "string" && limit.percent.trim().length > 0))
             && isFinite(Number(limit.percent));
-        if (!limit.idle && formattedRemaining.length === 0 && formattedUsed.length === 0 && !hasPercent)
-            return "";
         if (root.showRemainingUsage()) {
-            if (limit.idle)
-                return i18n("Not started");
-            if (formattedRemaining.length > 0)
-                return formattedRemaining;
-            if (!hasPercent)
-                return "";
-            return i18n("%1% left", UIHelpers.displayQuotaPercent(limit.percent, true));
+            if (hasPercent)
+                return i18n("%1% left", UIHelpers.formatQuotaPercent(limit.percent, true));
+            return formattedRemaining;
         }
+        if (hasPercent)
+            return i18n("%1% used", UIHelpers.formatQuotaPercent(limit.percent, false));
         return formattedUsed;
     }
 
@@ -542,6 +635,17 @@ Item {
     function metricDetailText(limit) {
         if (!limit)
             return "";
+        if (String(limit.detailKind || "") === "grok-billing-week") {
+            const cs = root.costSummary();
+            const tokens = cs ? Number(cs.billingWeekTokens || 0) : 0;
+            if (isFinite(tokens) && tokens > 0) {
+                const tokText = Fmt.compactCount(tokens);
+                const cost = cs ? Number(cs.billingWeekCost || 0) : 0;
+                if (isFinite(cost) && cost > 0)
+                    return i18n("This week (Grok Build): %1 tokens · %2", tokText, root.formatExactUsd(cost));
+                return i18n("This week (Grok Build): %1 tokens", tokText);
+            }
+        }
         const custom = String(limit.detailText || limit.detail || "").trim();
         if (custom.length > 0)
             return String(limit.formattedDetailText || custom).trim();
@@ -594,8 +698,114 @@ Item {
         return root.showRemainingUsage() ? (100 - p) : p;
     }
 
+    function formatCurrencyAmount(value, currency) {
+        const amount = Math.max(0, Number(value || 0));
+        const num = amount.toLocaleString(Qt.locale(), 'f', 2);
+        const code = String(currency || "USD").trim().toUpperCase();
+        if (code === "USD" || code === "")
+            return "$" + num;
+        if (code === "EUR")
+            return "€" + num;
+        if (code === "GBP")
+            return "£" + num;
+        return code + " " + num;
+    }
+
+    function formatCreditAmount(amount) {
+        const n = Number(amount || 0);
+        if (!isFinite(n))
+            return "0";
+        if (n !== Math.floor(n) && Math.abs(n) < 1000) {
+            const loc = Qt.locale();
+            const dp = loc.decimalPoint;
+            let s = n.toLocaleString(loc, 'f', 2);
+            if (dp && s.indexOf(dp) >= 0) {
+                s = s.replace(/0+$/, "");
+                if (s.endsWith(dp))
+                    s = s.slice(0, -dp.length);
+            }
+            return s;
+        }
+        return Fmt.compactCount(n);
+    }
+
+    function formatExpirationDuration(expiration) {
+        const _ = root.nowTick;
+        const p = UIHelpers.resetParts({ "resetAt": expiration }, Date.now());
+        if (p.kind === "dh")
+            return i18nc("days and hours", "%1d %2h", p.days, p.hours);
+        if (p.kind === "hm")
+            return i18nc("hours and minutes", "%1h %2m", p.hours, p.minutes);
+        if (p.kind === "m")
+            return i18nc("short minutes", "%1m", p.minutes);
+        return "";
+    }
+
     function extraUsageDetail() {
-        return String(root.providerData().formattedExtraUsageDetail || "").trim();
+        const provider = root.providerData();
+        const creditBalance = provider.creditBalance;
+        const balanceAmount = creditBalance ? Number(creditBalance.amount) : NaN;
+        if (creditBalance && isFinite(balanceAmount) && balanceAmount > 0) {
+            const hasPrompt = creditBalance.promptAvailable !== undefined && creditBalance.promptAvailable !== null && isFinite(Number(creditBalance.promptAvailable));
+            const hasFlow = creditBalance.flowAvailable !== undefined && creditBalance.flowAvailable !== null && isFinite(Number(creditBalance.flowAvailable));
+            if (hasPrompt && hasFlow)
+                return i18n("Credits: %1 prompt / %2 flow available", Fmt.compactCount(Number(creditBalance.promptAvailable)), Fmt.compactCount(Number(creditBalance.flowAvailable)));
+            if (hasPrompt)
+                return i18n("Credits: %1 prompt available", Fmt.compactCount(Number(creditBalance.promptAvailable)));
+            if (hasFlow)
+                return i18n("Credits: %1 flow available", Fmt.compactCount(Number(creditBalance.flowAvailable)));
+
+            const expiration = String(creditBalance.expiration || "").trim();
+            if (expiration.length > 0 || String(creditBalance.source || "") === "google-one-ai") {
+                const when = expiration.length > 0 ? root.formatExpirationDuration(expiration) : "";
+                if (when.length > 0)
+                    return i18n("Credits: %1 available · expires in %2", Fmt.compactCount(balanceAmount), when);
+                return i18n("Credits: %1 available", Fmt.compactCount(balanceAmount));
+            }
+
+            const currency = String(creditBalance.currency || "").trim().toLowerCase();
+            const rawLabel = String(creditBalance.label || "").trim();
+            if (currency === "credits" || currency === "credit") {
+                const amtText = root.formatCreditAmount(balanceAmount);
+                if (rawLabel.length === 0 || UIHelpers.canonicalLabelKey("", rawLabel) === "credits")
+                    return i18n("Credits: %1 available", amtText);
+                return i18n("%1: %2 available", rawLabel, amtText);
+            }
+
+            const money = root.formatCurrencyAmount(balanceAmount, creditBalance.currency || "USD");
+            if (root.selectedProvider === "claude" || UIHelpers.canonicalLabelKey("", rawLabel) === "credits")
+                return i18n("Credits: %1 available", money);
+            if (rawLabel.length > 0 && rawLabel.toLowerCase() !== "usage credits")
+                return i18n("%1: %2", rawLabel, money);
+            return i18n("Usage credits: %1", money);
+        }
+
+        const extraLimit = root.extraUsageLimit();
+        if (extraLimit) {
+            const unit = String(extraLimit.currency || extraLimit.unit || "USD").toUpperCase();
+            const used = Number(extraLimit.used);
+            const cap = Number(extraLimit.limit);
+            if (extraLimit.used !== undefined && extraLimit.limit !== undefined && isFinite(used) && isFinite(cap) && cap > 0) {
+                if (unit === "CREDITS" || unit === "CREDIT")
+                    return i18n("This month: %1 / %2 credits", Math.round(used), Math.round(cap));
+                return i18n("This month: %1 / %2", root.formatCurrencyAmount(used, unit), root.formatCurrencyAmount(cap, unit));
+            }
+            const reset = String(extraLimit.reset || "").trim();
+            if (String(extraLimit.resetKey || "") === "monthly-credit-pool" || reset === "Monthly credit pool")
+                return i18n("Monthly credit pool");
+            if (reset.indexOf("$") >= 0)
+                return i18n("This month: %1", reset.replace(" of ", " / "));
+            if (reset.length > 0)
+                return reset;
+            if (extraLimit.percent !== undefined && extraLimit.percent !== null && isFinite(Number(extraLimit.percent)))
+                return i18n("%1% used", UIHelpers.formatQuotaPercent(extraLimit.percent, false));
+        }
+
+        const prepaidCents = Number(provider.prepaidSpentCents);
+        if (provider.prepaidSpentCents !== undefined && provider.prepaidSpentCents !== null && isFinite(prepaidCents) && prepaidCents > 0)
+            return i18n("Prepaid usage: %1 this month", root.formatExactUsd(prepaidCents / 100.0));
+
+        return String(provider.formattedExtraUsageDetail || provider.extraUsageText || "").trim();
     }
 
     function costSummary() {
@@ -961,8 +1171,22 @@ Item {
             return String(p.message || "") || root.notRunningHint(root.selectedProvider);
         if (status === "not-running")
             return root.notRunningHint(root.selectedProvider);
-        if (status === "api-error" || status === "error" || status === "timeout" || status === "unauthorized")
-            return String(p.message || "") || i18n("Couldn't reach %1.", root.tabLabel(root.selectedProvider));
+        const keyMsg = root.localizedMessageKey(root.selectedProvider, p);
+        if (keyMsg.length > 0)
+            return keyMsg;
+        if (status === "timeout")
+            return i18n("%1 request timed out.", root.tabLabel(root.selectedProvider));
+        if (status === "unauthorized") {
+            if (p.signInHint === "terminal")
+                return String(p.message || "") || i18n("%1 sign-in expired — sign in again in a terminal.", root.tabLabel(root.selectedProvider));
+            return i18n("%1 rejected the saved session — sign in again to restore usage.", root.tabLabel(root.selectedProvider));
+        }
+        if (status === "api-empty")
+            return i18n("%1 didn't return any usage limits.", root.tabLabel(root.selectedProvider));
+        if (status === "api-error" || status === "error")
+            return i18n("Couldn't reach %1.", root.tabLabel(root.selectedProvider));
+        if (status === "idle")
+            return i18n("No usage data");
         return String(p.message || "") || i18n("No usage data");
     }
 
@@ -1021,6 +1245,46 @@ Item {
         return root.statusIsBad(String(p.status || ""));
     }
 
+    function providerStatusSummary(providerKey, p) {
+        if (!p)
+            return "";
+        const keyMsg = root.localizedMessageKey(providerKey, p);
+        if (keyMsg.length > 0)
+            return keyMsg;
+        const s = String(p.status || "");
+        switch (s) {
+        case "missing-cookies":
+        case "unauthorized":
+        case "missing-oauth":
+        case "oauth-expired":
+        case "oauth-unavailable":
+            return i18n("Sign-in needed");
+        case "wallet-locked":
+        case "wallet-state-unknown":
+            return i18n("KWallet locked");
+        case "missing-dependency":
+            return i18n("PyGObject missing");
+        case "cookie-decrypt-failed":
+            return i18n("Cookie error");
+        case "not-running":
+        case "no-port":
+            return i18n("Not running");
+        case "missing-cli":
+            return i18n("Not installed");
+        case "timeout":
+            return i18n("Timed out");
+        case "api-error":
+        case "error":
+        case "partial":
+            return i18n("Unavailable");
+        case "api-empty":
+        case "idle":
+            return i18n("No usage data");
+        default:
+            return String(p.message || "") || s;
+        }
+    }
+
     function tabStatusMessage(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         if (providerKey === "all") {
@@ -1030,7 +1294,7 @@ Item {
                 const k = enabled[i];
                 if (root.tabStatusBad(k)) {
                     const p = providers[k] || {};
-                    msgs.push((p.label || root.tabLabel(k)) + ": " + (String(p.message || "") || String(p.status || "")));
+                    msgs.push((p.label || root.tabLabel(k)) + ": " + root.providerStatusSummary(k, p));
                 }
             }
             return msgs.join("\n");
@@ -1042,12 +1306,12 @@ Item {
         const incTitle = inc ? String(inc.title || "").trim() : "";
         const statusBad = root.statusIsBad(String(p.status || ""));
         if (incTitle.length > 0 && statusBad) {
-            const msg = String(p.message || "") || String(p.status || "");
+            const msg = root.providerStatusSummary(providerKey, p);
             return msg ? (incTitle + " · " + msg) : incTitle;
         }
         if (incTitle.length > 0)
             return incTitle;
-        return String(p.message || "") || String(p.status || "");
+        return root.providerStatusSummary(providerKey, p);
     }
 
     // The cost block's title, marked "as of" when the backend kept previous totals because
@@ -1149,6 +1413,13 @@ Item {
         return root.hasCostSummary();
     }
 
+    function providerChartHistory() {
+        const charts = root.chartHistory || ({
+        });
+        return charts[root.selectedProvider] || ({
+        });
+    }
+
     function isViewingHistory() {
         return root.costHistoryDate.length > 0;
     }
@@ -1209,8 +1480,12 @@ Item {
         }
         const cost = root.costSummary() || ({
         });
-        const history = cost.weeklyTokenUsage || cost.daily || [];
-        return history;
+        if (cost.weeklyTokenUsage !== undefined && cost.weeklyTokenUsage !== null)
+            return cost.weeklyTokenUsage;
+        if (cost.daily !== undefined && cost.daily !== null)
+            return cost.daily;
+        const loaded = root.providerChartHistory();
+        return loaded.weeklyTokenUsage || [];
     }
 
     function costMonthHistory() {
@@ -1220,7 +1495,10 @@ Item {
         }
         const cost = root.costSummary() || ({
         });
-        return cost.monthlyTokenUsage || [];
+        if (cost.monthlyTokenUsage !== undefined && cost.monthlyTokenUsage !== null)
+            return cost.monthlyTokenUsage;
+        const loaded = root.providerChartHistory();
+        return loaded.monthlyTokenUsage || [];
     }
 
     function costHourHistory() {
@@ -1230,7 +1508,10 @@ Item {
         }
         const cost = root.costSummary() || ({
         });
-        return cost.hourlyTokenUsage || [];
+        if (cost.hourlyTokenUsage !== undefined && cost.hourlyTokenUsage !== null)
+            return cost.hourlyTokenUsage;
+        const loaded = root.providerChartHistory();
+        return loaded.hourlyTokenUsage || [];
     }
 
     function maxCostTokens(history, monthOnly) {
@@ -1517,7 +1798,42 @@ Item {
         return text;
     }
 
-    function toggleCostPopout() {
+    function isItemFocusable(item) {
+        if (!item || !item.visible || !item.enabled)
+            return false;
+        for (let it = item.parent; it; it = it.parent) {
+            if (!it.visible || !it.enabled)
+                return false;
+        }
+        return true;
+    }
+
+    function restoreFocusOrFallback(preferredItem) {
+        if (root.isItemFocusable(preferredItem)) {
+            preferredItem.forceActiveFocus(Qt.OtherFocusReason);
+            return true;
+        }
+        if (providerDock && providerDock.focusSelectedTab && providerDock.focusSelectedTab())
+            return true;
+        if (heroPanel && heroPanel.focusRefreshButton && heroPanel.focusRefreshButton())
+            return true;
+        const first = root.nextItemInFocusChain(true);
+        if (first && first !== root && root.isItemFocusable(first)) {
+            first.forceActiveFocus(Qt.OtherFocusReason);
+            return true;
+        }
+        return false;
+    }
+
+    function focusAfterProviderSwitch() {
+        if (providerDock && providerDock.focusSelectedTab && providerDock.focusSelectedTab())
+            return true;
+        if (heroPanel && heroPanel.focusRefreshButton && heroPanel.focusRefreshButton())
+            return true;
+        return root.restoreFocusOrFallback(null);
+    }
+
+    function toggleCostPopout(fromKeyboard) {
         if (!root.hasCostSection()) {
             root.costDrawerOpen = false;
             return ;
@@ -1527,15 +1843,19 @@ Item {
         if (!root.costDrawerOpen) {
             const win = root.Window.window;
             root.costOpener = win ? win.activeFocusItem : null;
+            root.costOpenedByKeyboard = fromKeyboard === true
+                || (fromKeyboard === undefined && !!(root.costOpener && root.costOpener.lastActivatedByKeyboard === true));
         }
         root.costDrawerOpen = !root.costDrawerOpen;
     }
 
-    function toggleSettingsPopout() {
+    function toggleSettingsPopout(fromKeyboard) {
         root.costDrawerOpen = false;  // mutually exclusive with the cost flyout
         if (!root.settingsDrawerOpen) {
             const win = root.Window.window;
             root.settingsOpener = win ? win.activeFocusItem : null;
+            root.settingsOpenedByKeyboard = fromKeyboard === true
+                || (fromKeyboard === undefined && !!(root.settingsOpener && root.settingsOpener.lastActivatedByKeyboard === true));
         }
         root.settingsDrawerOpen = !root.settingsDrawerOpen;
     }
@@ -1544,6 +1864,7 @@ Item {
         root.costDrawerOpen = false;
         const win = root.Window.window;
         root.settingsOpener = opener || (win ? win.activeFocusItem : null);
+        root.settingsOpenedByKeyboard = !!(root.settingsOpener && root.settingsOpener.lastActivatedByKeyboard === true);
         root.settingsDrawerOpen = true;
     }
 
@@ -1555,6 +1876,7 @@ Item {
         // that isn't mapped yet.
         Qt.callLater(() => {
             root.costDrawerOpen = false;
+            root.settingsOpenedByKeyboard = false;
             root.settingsDrawerOpen = true;
         });
     }
@@ -1811,14 +2133,14 @@ Item {
         return allAi + 1 + 44 + 1 + height;
     }
 
-    function triggerAction(action) {
+    function triggerAction(action, fromKeyboard) {
         const command = String(action && action.command || "");
         if (command === "refresh") {
             root.refreshRequested();
             return ;
         }
         if (command === "settings") {
-            root.toggleSettingsPopout();
+            root.toggleSettingsPopout(fromKeyboard);
             return ;
         }
         if (command === "quit") {
@@ -1989,6 +2311,7 @@ Item {
     }
     onVisibleChanged: {
         if (!root.visible) {
+            root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
         }
@@ -1999,6 +2322,7 @@ Item {
         if (root.hostExpanded) {
             root.forceActiveFocus(Qt.PopupFocusReason);
         } else {
+            root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
         }
@@ -2018,6 +2342,7 @@ Item {
     }
 
     Keys.onPressed: (event) => {
+        root.keyNavigating = true;
         if (event.matches(StandardKey.Refresh) || (event.key === Qt.Key_R && event.modifiers === Qt.NoModifier)) {
             event.accepted = true;
             if (!event.isAutoRepeat && !root.loading)
@@ -2025,7 +2350,7 @@ Item {
         } else if (event.matches(StandardKey.Preferences) || (event.key === Qt.Key_Comma && event.modifiers === Qt.ControlModifier)) {
             event.accepted = true;
             if (!event.isAutoRepeat)
-                root.toggleSettingsPopout();
+                root.toggleSettingsPopout(true);
         } else if (event.modifiers === Qt.NoModifier && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
             event.accepted = true;
             if (!event.isAutoRepeat) {
@@ -2485,34 +2810,24 @@ Item {
                         font.weight: Font.DemiBold
                     }
 
-                    MouseArea {
+                    ActivateArea {
                         id: degradedActionMouse
                         Accessible.role: Accessible.Button
-                        Accessible.name: degradedActionButton.actionKind === "unlock" ? i18n("Unlock KWallet") : i18n("Retry refresh")
-                        Accessible.description: degradedActionButton.actionKind === "unlock"
-                            ? i18n("Run a foreground refresh that prompts for the KWallet password")
-                            : i18n("Refresh usage data now")
+                        Accessible.name: root.loading
+                            ? i18n("Refreshing…")
+                            : (degradedActionButton.actionKind === "unlock" ? i18n("Unlock KWallet") : i18n("Retry refresh"))
+                        Accessible.description: root.loading
+                            ? i18n("A refresh is already in progress")
+                            : (degradedActionButton.actionKind === "unlock"
+                                ? i18n("Run a foreground refresh that prompts for the KWallet password")
+                                : i18n("Refresh usage data now"))
                         anchors.fill: parent
-                        enabled: !root.loading
-                        cursorShape: root.loading ? Qt.ArrowCursor : Qt.PointingHandCursor
+                        busy: root.loading
                         hoverEnabled: true
-                        activeFocusOnTab: !root.loading
-                        onClicked: root.triggerDegradedAction()
-                        Keys.onPressed: (event) => {
-                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                                event.accepted = true;
-                                root.triggerDegradedAction();
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: degradedActionButton.radius
-                        color: "transparent"
-                        border.width: 2
-                        border.color: root.accentColor()
-                        visible: degradedActionMouse.activeFocus
+                        stepWithArrows: false
+                        ringRadius: degradedActionButton.radius
+                        ringColor: root.accentColor()
+                        onActivated: root.triggerDegradedAction()
                     }
                 }
             }
