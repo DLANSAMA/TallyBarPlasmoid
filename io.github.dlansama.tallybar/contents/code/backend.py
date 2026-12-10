@@ -970,6 +970,9 @@ def carry_forward_partial_antigravity_lanes(provider: dict[str, Any],
             provider["limits"] = prev_limits
             provider["stale"] = True
             provider["staleAsOf"] = origin[0]
+            provider["message"] = (
+                "Full Antigravity session limits are temporarily unavailable — showing cached session limits."
+            )
     return provider
 
 
