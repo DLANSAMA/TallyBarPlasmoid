@@ -147,7 +147,7 @@ Item {
             h += root.costModelSeparatorHeight + root.costModelHeaderHeight + models * (root.costModelRowHeight + root.costFooterSpacing);
         return h;
     }
-    readonly property real drawerHeight: root.drawerHeightFor()
+    readonly property real drawerHeight: root.drawerExpanded ? root.drawerHeightFor() : root.costDrawerBaseHeight
     readonly property real drawerGap: 22
 
     signal providerRequested(string provider)

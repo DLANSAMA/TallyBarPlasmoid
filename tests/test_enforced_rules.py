@@ -255,8 +255,8 @@ def test_muted_text_color_floor_and_accent_text_bindings():
         "EmptyStateSection link must bind color to root.accentTextColor()"
     )
     cost_popout = _strip_qml_comments((UI / "CostPopout.qml").read_text())
-    assert "color: root.accentTextColor()" in cost_popout, (
-        "CostPopout burn rate must bind color to root.accentTextColor()"
+    assert "color: costPopout.visible ? root.accentTextColor()" in cost_popout, (
+        "CostPopout burn rate must bind color to root.accentTextColor() when visible"
     )
 
 
