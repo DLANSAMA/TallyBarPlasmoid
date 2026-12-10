@@ -234,6 +234,10 @@ PlasmaCore.PopupPlasmaWindow {
 
         signal activated()
 
+        implicitWidth: 40
+        implicitHeight: settingsPopout.root.minPointerTargetSize
+        Layout.minimumWidth: settingsPopout.root.minPointerTargetSize
+        Layout.minimumHeight: settingsPopout.root.minPointerTargetSize
         radius: 12
         color: toggle.checked ? settingsPopout.root.accentTintColor(0.55) : Qt.rgba(1, 1, 1, 0.12)
 
@@ -535,7 +539,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         readonly property int slotCount: root.allProviderKeys.length * 2
                         width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
-                        height: 20
+                        height: root.minPointerTargetSize
                         radius: 5
                         opacity: modelData.enabled ? 1.0 : 0.28
                         color: (modelData.enabled && moveMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.04)
@@ -772,7 +776,7 @@ PlasmaCore.PopupPlasmaWindow {
                     id: pulseToggle
 
                     Layout.preferredWidth: 40
-                    Layout.preferredHeight: 22
+                    Layout.preferredHeight: 24
                     checked: root.warningPulseEnabledValue()
                     accessibleName: i18n("Warning pulse animation")
                     onActivated: root.configChangeRequested({

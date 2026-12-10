@@ -69,6 +69,8 @@ Item {
     readonly property real contentWidth: 380
     readonly property real availableScreenHeight: screenGeometry && Number(screenGeometry.height) > 0 ? Number(screenGeometry.height) : Number(Screen.height || 760)
     readonly property real drawerWidth: 312
+    // WCAG 2.2 SC 2.5.8 minimum interactive pointer target size (24x24 px). → tests/test_qml_render.py::test_popout_close_buttons_and_toggles_meet_minimum_target_size
+    readonly property int minPointerTargetSize: 24
     // The cost popout sizes to its footer content (chartArea is fixed at 150) so a sparse
     // provider (no burn rate, no per-model data — e.g. Gemini web) doesn't leave dead glass.
     // Per-section pixel heights of the cost-popout footer, shared by the footer rows
@@ -1662,7 +1664,7 @@ Item {
     // per-provider breakdown.
     readonly property int allAiRowBaseHeight: 27
     readonly property int allAiBudgetTrackHeight: 10
-    readonly property int allAiBreakdownRowHeight: 22
+    readonly property int allAiBreakdownRowHeight: root.minPointerTargetSize
     readonly property int allAiBreakdownPadding: 6
 
     function allAiHeaderHeight() {
@@ -2076,7 +2078,8 @@ Item {
     // Inline service incident strip, when shown: its own strip plus one ColumnLayout gap.
     readonly property int incidentBannerHeight: 28 + 8
     // The degraded banner, when shown: its own strip plus one ColumnLayout gap above the body.
-    readonly property int degradedBannerHeight: 28 + 8
+    readonly property int degradedBannerStripHeight: 32
+    readonly property int degradedBannerHeight: root.degradedBannerStripHeight + 8
     readonly property real popupChromeHeight: root.popupChromeFixedHeight + root.actionFooterHeight() + (root.incidentBannerText().length > 0 ? root.incidentBannerHeight : 0) + (root.degradedText().length > 0 ? root.degradedBannerHeight : 0)
     readonly property real popupScreenCap: Math.max(440, root.availableScreenHeight - 96)
     readonly property real popupFitHeight: Math.max(360, Math.min(root.popupScreenCap, root.popupChromeHeight + root.metricsBodyHeight() + 6))
@@ -2238,11 +2241,11 @@ Item {
         // Degraded-state banner: first UI consumer of telemetry.diagnostics (cost-scan
         // timeout / KWallet locked / cost error). Lives in the fixed chrome above the
         // scrollable body — never inside it — so it doesn't touch metricsBodyHeight().
-        // Its height (28) + one ColumnLayout gap (8) is mirrored in popupChromeHeight.
+        // Its strip height (degradedBannerStripHeight) + one ColumnLayout gap (8) is mirrored in popupChromeHeight.
         Rectangle {
             id: degradedBanner
             Layout.fillWidth: true
-            Layout.preferredHeight: visible ? 28 : 0
+            Layout.preferredHeight: visible ? root.degradedBannerStripHeight : 0
             visible: root.degradedText().length > 0
             radius: 7
             color: Qt.rgba(0.92, 0.6, 0.2, 0.16)
@@ -2284,11 +2287,11 @@ Item {
                     readonly property string actionLabel: actionKind === "unlock" ? i18n("Unlock") : i18n("Retry")
 
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.preferredHeight: 20
-                    Layout.preferredWidth: degradedActionText.implicitWidth + 16
+                    Layout.preferredHeight: root.minPointerTargetSize
+                    Layout.preferredWidth: Math.max(root.minPointerTargetSize, degradedActionText.implicitWidth + 16)
                     visible: actionKind.length > 0
                     opacity: root.loading ? 0.5 : 1.0
-                    radius: 10
+                    radius: 12
                     color: (!root.loading && degradedActionMouse.containsMouse) ? Qt.rgba(0.98, 0.78, 0.36, 0.30) : Qt.rgba(0.98, 0.78, 0.36, 0.20)
                     border.width: 1
                     border.color: Qt.rgba(0.99, 0.84, 0.48, 0.32)
