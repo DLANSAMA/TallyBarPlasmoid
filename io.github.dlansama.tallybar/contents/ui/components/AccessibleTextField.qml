@@ -29,9 +29,27 @@ FocusScope {
     property alias text: input.text
     property alias validator: input.validator
     property alias selectByMouse: input.selectByMouse
+    property alias echoMode: input.echoMode
 
     function selectAll() {
         input.selectAll();
+    }
+
+    // Qt's TextInput.copy() is intentionally disabled under TextInput.Password; stage through
+    // a hidden Normal TextInput so Save can hand off to --from-clipboard without argv secrets.
+    function copyPlaintextToClipboard() {
+        clipboardBridge.text = input.text;
+        clipboardBridge.selectAll();
+        clipboardBridge.copy();
+        clipboardBridge.text = "";
+    }
+
+    TextInput {
+        id: clipboardBridge
+        visible: false
+        width: 0
+        height: 0
+        echoMode: TextInput.Normal
     }
 
     Rectangle {

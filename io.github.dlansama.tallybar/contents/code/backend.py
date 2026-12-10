@@ -16,7 +16,9 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -27,6 +29,7 @@ import cost_worker
 import pricing_data
 from accounting import default_provider, enrich_ui_formatting, now_iso
 from cookies import (
+    BrowserCookie,
     collect_browser_sessions,
     has_undecrypted_cookies,
     host_matches_any,
@@ -77,6 +80,7 @@ __all__ = [
     "CONFIG_PATH",
     "DEFAULT_NOTIFY_THRESHOLDS",
     "GEMINI_DOMAINS",
+    "MANUAL_COOKIES_PATH",
     "NOTIFY_STATE_PATH",
     "PROVIDER_ORDER",
     "SNAPSHOT_PATH",
@@ -93,6 +97,7 @@ __all__ = [
     "carry_forward_partial_antigravity_lanes",
     "carry_forward_provider_last_good",
     "choose_antigravity_result",
+    "clear_manual_cookie",
     "collect_browser_sessions",
     "collect_cost_history_rows",
     "compute_local_cost_summaries",
@@ -107,9 +112,13 @@ __all__ = [
     "host_matches_any",
     "load_claude_statusline",
     "load_config",
+    "load_manual_cookies",
     "load_snapshot",
     "main",
+    "manual_cookie_status",
+    "manual_cookies_for_provider",
     "now_iso",
+    "parse_manual_cookie_header",
     "poll_provider_statuses",
     "public_config",
     "query_cost_history",
@@ -131,6 +140,7 @@ __all__ = [
     "save_config",
     "save_snapshot",
     "scrub_credentials",
+    "set_manual_cookie",
     "to_daemon_thread",
     "update_config_values",
     "update_refresh_interval",
@@ -146,8 +156,17 @@ COST_SCAN_IN_PROCESS = False
 # if the catalog the list was saved under knew that key (see _enabled_providers).
 _LEGACY_PROVIDER_CATALOG = ("codex", "claude", "gemini", "antigravity", "grok")
 CONFIG_PATH = Path.home() / ".tallybar" / "config.json"
+MANUAL_COOKIES_PATH = Path.home() / ".tallybar" / "manual_cookies.json"
 SNAPSHOT_PATH = Path.home() / ".tallybar" / "last_snapshot.json"
 NOTIFY_STATE_PATH = Path.home() / ".tallybar" / "notify_state.json"
+MANUAL_COOKIE_MAX_BYTES = 32 * 1024
+MANUAL_COOKIE_BROWSER = "Manual"
+_MANUAL_COOKIE_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+_MANUAL_PROVIDER_DOMAINS: dict[str, tuple[str, ...]] = {
+    "claude": ("claude.ai",),
+    "gemini": ("gemini.google.com", "one.google.com", "google.com", "accounts.google.com"),
+    "codex": ("chatgpt.com", "openai.com"),
+}
 DEFAULT_NOTIFY_THRESHOLDS = (90, 100)
 # Hysteresis gap for re-arming usage-threshold keys. A rolling-window limit (e.g. Codex's
 # 5h session cap) flaps 100→98→100 at the ceiling; without a gap the 100-key re-arms on
@@ -364,9 +383,239 @@ def _effective_default_provider(config: dict[str, Any], enabled: list[str]) -> s
 COOKIE_SOURCE_PROVIDERS = ("claude", "gemini", "codex")
 
 
+def parse_manual_cookie_header(raw: str) -> list[tuple[str, str]]:
+    """Validate and parse a manual HTTP Cookie header into (name, value) pairs.
+
+    Rejects empty input, headers exceeding 32 KiB, control characters, and malformed
+    segments. Error messages never echo raw cookie values."""
+    if not isinstance(raw, str):
+        raise ValueError("Cookie header must be text.")
+    if len(raw.encode("utf-8")) > MANUAL_COOKIE_MAX_BYTES:
+        raise ValueError("Cookie header exceeds 32 KiB limit.")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError("Cookie header contains invalid control characters.")
+    text = raw.strip(" ")
+    text = re.sub(r"(?i)^cookie\s*:\s*", "", text).strip(" ")
+    if not text:
+        raise ValueError("Cookie header is empty.")
+    pairs: dict[str, str] = {}
+    for segment in text.split(";"):
+        part = segment.strip(" ")
+        if not part:
+            continue
+        if "=" not in part:
+            raise ValueError("Malformed cookie header: expected semicolon-separated name=value pairs.")
+        name, value = part.split("=", 1)
+        name = name.strip(" ")
+        value = value.strip(" ")
+        if not name or not _MANUAL_COOKIE_NAME_RE.fullmatch(name):
+            raise ValueError("Malformed cookie header: invalid cookie name.")
+        if not value:
+            continue
+        pairs[name] = value
+    if not pairs:
+        raise ValueError("Malformed cookie header: no valid cookie values found.")
+    return list(pairs.items())
+
+
+def load_manual_cookies() -> dict[str, dict[str, Any]]:
+    """Read ~/.tallybar/manual_cookies.json with O_NOFOLLOW and regular-file validation."""
+    path = MANUAL_COOKIES_PATH
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return {}
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            return {}
+        max_file_bytes = MANUAL_COOKIE_MAX_BYTES * len(COOKIE_SOURCE_PROVIDERS) + 65536
+        with os.fdopen(fd, "rb") as fh:
+            raw = fh.read(max_file_bytes + 1)
+    except OSError:
+        return {}
+    if len(raw) > max_file_bytes:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    cleaned: dict[str, dict[str, Any]] = {}
+    for provider in COOKIE_SOURCE_PROVIDERS:
+        entry = data.get(provider)
+        if not isinstance(entry, dict):
+            continue
+        header = entry.get("header")
+        if not isinstance(header, str) or not header:
+            continue
+        try:
+            parsed = parse_manual_cookie_header(header)
+        except ValueError:
+            continue
+        updated_at = entry.get("updatedAt")
+        cleaned[provider] = {
+            "header": header,
+            "cookieCount": len(parsed),
+            "updatedAt": str(updated_at) if isinstance(updated_at, str) else "",
+        }
+    return cleaned
+
+
+def manual_cookie_status(store_data: dict[str, dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
+    """Return non-secret manual cookie metadata per provider (configured, cookieCount, updatedAt)."""
+    data = load_manual_cookies() if store_data is None else store_data
+    status: dict[str, dict[str, Any]] = {}
+    for provider in COOKIE_SOURCE_PROVIDERS:
+        entry = data.get(provider) if isinstance(data, dict) else None
+        if isinstance(entry, dict) and int(entry.get("cookieCount") or 0) > 0:
+            status[provider] = {
+                "configured": True,
+                "cookieCount": int(entry["cookieCount"]),
+                "updatedAt": str(entry.get("updatedAt") or ""),
+            }
+        else:
+            status[provider] = {
+                "configured": False,
+                "cookieCount": 0,
+                "updatedAt": "",
+            }
+    return status
+
+
+def set_manual_cookie(provider: str, raw_header: str) -> dict[str, Any]:
+    """Validate and save a manual Cookie header for ``provider`` at 0600, then select manual mode."""
+    if provider not in COOKIE_SOURCE_PROVIDERS:
+        raise ValueError(f"Unsupported manual cookie provider: {provider}")
+    pairs = parse_manual_cookie_header(raw_header)
+    canonical_header = "; ".join(f"{name}={value}" for name, value in pairs)
+    import fcntl
+    MANUAL_COOKIES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        MANUAL_COOKIES_PATH.parent.chmod(0o700)
+    except OSError:
+        pass
+    lock_path = MANUAL_COOKIES_PATH.with_name(".manual_cookies.lock")
+    with _open_lock_0600(lock_path) as lock_fh:
+        lock_fd = lock_fh.fileno()
+        if not flock_with_timeout(lock_fd, 2.0):
+            raise TimeoutError("Timed out waiting for manual cookie lock")
+        try:
+            data = load_manual_cookies()
+            data[provider] = {
+                "header": canonical_header,
+                "cookieCount": len(pairs),
+                "updatedAt": now_iso(),
+            }
+            _atomic_write_text(
+                MANUAL_COOKIES_PATH,
+                json.dumps(data, indent=2, sort_keys=True) + "\n",
+                mode=0o600,
+            )
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    return update_config_values({"cookieSources": {provider: "manual"}})
+
+
+def clear_manual_cookie(provider: str) -> dict[str, Any]:
+    """Delete the saved manual Cookie header for ``provider`` and resume Auto if it was manual."""
+    if provider not in COOKIE_SOURCE_PROVIDERS:
+        raise ValueError(f"Unsupported manual cookie provider: {provider}")
+    import fcntl
+    if MANUAL_COOKIES_PATH.parent.exists():
+        lock_path = MANUAL_COOKIES_PATH.with_name(".manual_cookies.lock")
+        with _open_lock_0600(lock_path) as lock_fh:
+            lock_fd = lock_fh.fileno()
+            if not flock_with_timeout(lock_fd, 2.0):
+                raise TimeoutError("Timed out waiting for manual cookie lock")
+            try:
+                data = load_manual_cookies()
+                if provider in data:
+                    del data[provider]
+                    _atomic_write_text(
+                        MANUAL_COOKIES_PATH,
+                        json.dumps(data, indent=2, sort_keys=True) + "\n",
+                        mode=0o600,
+                    )
+            finally:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    config = load_config()
+    sources = _normalize_cookie_sources(config.get("cookieSources"))
+    if sources.get(provider) == "manual":
+        return update_config_values({"cookieSources": {provider: "auto"}})
+    return config
+
+
+def manual_cookies_for_provider(
+    provider: str,
+    store_data: dict[str, dict[str, Any]] | None = None,
+) -> list[BrowserCookie]:
+    """Build domain-scoped BrowserCookie records for a provider's saved manual Cookie header."""
+    if provider not in _MANUAL_PROVIDER_DOMAINS:
+        return []
+    data = load_manual_cookies() if store_data is None else store_data
+    entry = data.get(provider)
+    if not isinstance(entry, dict):
+        return []
+    header = entry.get("header")
+    if not isinstance(header, str):
+        return []
+    try:
+        pairs = parse_manual_cookie_header(header)
+    except ValueError:
+        return []
+    now_ts = time.time()
+    out: list[BrowserCookie] = []
+    for domain in _MANUAL_PROVIDER_DOMAINS[provider]:
+        for name, value in pairs:
+            out.append(
+                BrowserCookie(
+                    browser=MANUAL_COOKIE_BROWSER,
+                    profile=provider,
+                    host=domain,
+                    name=name,
+                    path="/",
+                    value=value,
+                    secure=True,
+                    expires_utc=None,
+                    expires_unix=None,
+                    last_used_unix=now_ts,
+                )
+            )
+    return out
+
+
+def _read_clipboard_text() -> str:
+    """Read plain text from the desktop clipboard using Wayland, X11, or KDE Klipper helpers."""
+    candidates: list[list[str]] = [
+        ["wl-paste", "--no-newline"],
+        ["xclip", "-o", "-selection", "clipboard"],
+        ["xsel", "--clipboard", "--output"],
+        ["qdbus6", "org.kde.klipper", "/klipper", "getClipboardContents"],
+    ]
+    any_tool = False
+    for cmd in candidates:
+        if shutil.which(cmd[0]) is None:
+            continue
+        any_tool = True
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3.0)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode == 0:
+            return proc.stdout
+    if not any_tool:
+        raise ValueError("No clipboard helper found (install wl-clipboard, xclip, or xsel).")
+    raise ValueError("Clipboard is empty or unreadable.")
+
+
 def _normalize_cookie_source_entry(value: Any) -> str | dict[str, str]:
     if value == "auto" or value is None:
         return "auto"
+    if value == "manual":
+        return "manual"
     if isinstance(value, dict):
         browser = value.get("browser")
         profile = value.get("profile")
@@ -396,13 +645,20 @@ def _cookie_source_pin(value: Any) -> tuple[str, str] | None:
     return None
 
 
+def _provider_cookie_pin(sources: dict[str, str | dict[str, str]], provider: str) -> tuple[str, str] | None:
+    entry = sources.get(provider)
+    if entry == "manual":
+        return (MANUAL_COOKIE_BROWSER, provider)
+    return _cookie_source_pin(entry)
+
+
 def _pinned_cookie_stores_for_snapshot(
     config: dict[str, Any],
     target_providers: set[str] | None = None,
 ) -> set[tuple[str, str]] | None:
     """Return the exact set of (browser, profile) stores to scan when every targeted
-    browser-backed provider has an explicit pin, or None when any targeted browser-backed
-    provider is in Auto mode."""
+    browser-backed provider has an explicit pin or uses manual cookies, or None when any
+    targeted browser-backed provider is in Auto mode."""
     enabled = set(_enabled_providers(config)) if target_providers is None else target_providers
     sources = _normalize_cookie_sources(config.get("cookieSources"))
     needed: list[str] = []
@@ -416,7 +672,10 @@ def _pinned_cookie_stores_for_snapshot(
         return set()
     pins: set[tuple[str, str]] = set()
     for provider in needed:
-        pin = _cookie_source_pin(sources.get(provider))
+        source = sources.get(provider)
+        if source == "manual":
+            continue
+        pin = _cookie_source_pin(source)
         if pin is None:
             return None
         pins.add(pin)
@@ -438,6 +697,7 @@ def public_config(config: dict[str, Any], providers: dict[str, Any] | None = Non
         "defaultProvider": _effective_default_provider(config, enabled),
         "claudeSignInFallback": config.get("claudeSignInFallback") is True,
         "cookieSources": _normalize_cookie_sources(config.get("cookieSources")),
+        "manualCookieStatus": manual_cookie_status(),
         # Per-provider mute. A muted provider is dropped from the panel's
         # attention/badge logic and from desktop notifications, but stays visible in the popup.
         "mutedProviders": config.get("mutedProviders", []),
@@ -1260,8 +1520,8 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
                 for provider, raw_source in updates["cookieSources"].items():
                     if provider not in COOKIE_SOURCE_PROVIDERS:
                         continue
-                    if raw_source == "auto":
-                        current_sources[provider] = "auto"
+                    if raw_source in ("auto", "manual"):
+                        current_sources[provider] = raw_source
                     elif isinstance(raw_source, dict):
                         norm = _normalize_cookie_source_entry(raw_source)
                         if isinstance(norm, dict):
@@ -1394,10 +1654,14 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         )
 
         cookie_sources = _normalize_cookie_sources(config.get("cookieSources"))
-        claude_pin = _cookie_source_pin(cookie_sources.get("claude"))
-        gemini_pin = _cookie_source_pin(cookie_sources.get("gemini"))
-        codex_pin = _cookie_source_pin(cookie_sources.get("codex"))
+        claude_pin = _provider_cookie_pin(cookie_sources, "claude")
+        gemini_pin = _provider_cookie_pin(cookie_sources, "gemini")
+        codex_pin = _provider_cookie_pin(cookie_sources, "codex")
         only_stores = _pinned_cookie_stores_for_snapshot(config, target_providers)
+        manual_providers = {
+            p for p in COOKIE_SOURCE_PROVIDERS
+            if cookie_sources.get(p) == "manual"
+        }
 
         cookies: list[Any] = []
         api_tasks: dict[str, asyncio.Task[Any]] = {}
@@ -1547,23 +1811,48 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         async def _run_cookie_branch() -> None:
             nonlocal cookies, cookie_to_expired
             cookie_start = time.monotonic()
-            try:
-                collect_coro = (
-                    collect_browser_sessions(args.timeout, args.background)
-                    if only_stores is None
-                    else collect_browser_sessions(args.timeout, args.background, only_stores=only_stores)
-                )
-                cookies, browser_stats = await asyncio.wait_for(
-                    collect_coro,
-                    timeout=args.timeout + 1.0,
-                )
-                diagnostics["browser"] = browser_stats
-            except TimeoutError:
+            needs_browser_scan = only_stores is None or bool(only_stores)
+            if needs_browser_scan:
+                try:
+                    collect_coro = (
+                        collect_browser_sessions(args.timeout, args.background)
+                        if only_stores is None
+                        else collect_browser_sessions(args.timeout, args.background, only_stores=only_stores)
+                    )
+                    cookies, browser_stats = await asyncio.wait_for(
+                        collect_coro,
+                        timeout=args.timeout + 1.0,
+                    )
+                    diagnostics["browser"] = browser_stats
+                except TimeoutError:
+                    cookies = []
+                    diagnostics["browser"] = {"status": "timeout", "message": "Browser cookie collection timed out"}
+                except Exception as exc:
+                    cookies = []
+                    diagnostics["browser"] = {"status": "error", "message": scrub_credentials(str(exc))[:160]}
+            else:
                 cookies = []
-                diagnostics["browser"] = {"status": "timeout", "message": "Browser cookie collection timed out"}
-            except Exception as exc:
-                cookies = []
-                diagnostics["browser"] = {"status": "error", "message": scrub_credentials(str(exc))[:160]}
+                diagnostics["browser"] = {
+                    "status": "skipped",
+                    "message": "Skipped browser scan (manual cookies active)",
+                    "kwallet": {
+                        "available": False,
+                        "status": "skipped",
+                        "locked": False,
+                        "background": bool(args.background),
+                        "message": "Skipped KWallet (manual cookies active)",
+                        "missingDependency": None,
+                        "safeStorageKeys": {},
+                    },
+                    "stores": [],
+                    "availableStores": [],
+                    "matchedCookies": 0,
+                }
+            if manual_providers:
+                manual_store_data = load_manual_cookies()
+                for provider in COOKIE_SOURCE_PROVIDERS:
+                    if provider in manual_providers:
+                        cookies.extend(manual_cookies_for_provider(provider, store_data=manual_store_data))
             mark("cookies", cookie_start)
 
             if not args.no_network:
@@ -1812,10 +2101,15 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 if provider not in target_providers:
                     continue
                 count = len(select_session_cookies(cookies, domains, pinned_store=pin))
+                is_manual = provider in manual_providers
                 providers[provider].update(
                     status="cookies-ready" if count else "missing-cookies",
-                    source="browser-cookies",
-                    message=f"{count} matching cookies decrypted" if count else "No matching browser cookies",
+                    source="manual-cookies" if is_manual else "browser-cookies",
+                    message=(
+                        f"{count} manual cookies ready" if (is_manual and count)
+                        else ("No manual cookie configured" if is_manual
+                              else (f"{count} matching cookies decrypted" if count else "No matching browser cookies"))
+                    ),
                 )
             # Google One credits need the network; drop the misleading plan-status
             # credit figures so they aren't shown with stale/wrong numbers offline.
@@ -1860,6 +2154,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 if isinstance(s, dict) and s.get("family") == "gecko"
             }
             for provider, _domains, pin in cookie_provider_specs:
+                if provider in manual_providers:
+                    continue
                 if pin is not None and pin in gecko_keys:
                     continue
                 if provider in target_providers and providers[provider]["status"] == "missing-cookies":
@@ -1872,6 +2168,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # missing-dependency is deliberately absent from _ACTIONABLE_BAD_STATUSES (no notification).
         # → tests/test_backend.py::test_missing_pygobject_relabels_and_stays_quiet
         for provider, provider_domains, pin in cookie_provider_specs:
+            if provider in manual_providers:
+                continue
             if (provider in target_providers
                     and providers[provider]["status"] == "missing-cookies"
                     and pygobject_blocks_cookies(diagnostics.get("browser"), provider_domains, pinned_store=pin)):
@@ -1880,6 +2178,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # Cookies left encrypted for another keyring/profile reason are a decryption failure, not a
         # sign-out: cookie-decrypt-failed stays out of _ACTIONABLE_BAD_STATUSES like missing-dependency.
         for provider, provider_domains, pin in cookie_provider_specs:
+            if provider in manual_providers:
+                continue
             if (provider in target_providers
                     and providers[provider]["status"] == "missing-cookies"
                     and has_undecrypted_cookies(diagnostics.get("browser"), provider_domains, pinned_store=pin)):
@@ -1890,6 +2190,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         browser_diag = diagnostics.get("browser") or {}
         if browser_diag.get("status") in ("timeout", "error"):
             for provider, _domains, _pin in cookie_provider_specs:
+                if provider in manual_providers:
+                    continue
                 if provider in target_providers and providers[provider]["status"] == "missing-cookies":
                     providers[provider].update(
                         status="timeout",
@@ -2265,6 +2567,9 @@ def main() -> int:
     parser.add_argument("--to", dest="date_to", type=str, default=None, help="end date (YYYY-MM-DD, inclusive) for --cost history filtering")
     parser.add_argument("--granularity", choices=("day", "month"), default="day", help="row granularity for --cost CSV/date-filtered export (day or month)")
     parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, refreshIntervalMinutes) and exit")
+    parser.add_argument("--set-manual-cookie", action="store_true", help="save a manual Cookie header for --provider (reads from stdin, or --from-clipboard) and exit")
+    parser.add_argument("--from-clipboard", action="store_true", help="with --set-manual-cookie, read the Cookie header from the desktop clipboard instead of stdin")
+    parser.add_argument("--clear-manual-cookie", action="store_true", help="clear the saved manual Cookie header for --provider and exit")
     args = parser.parse_args()
 
     if args.version:
@@ -2273,6 +2578,43 @@ def main() -> int:
 
     if args.chart_history:
         print(_dump_json(_extract_chart_history(load_snapshot()), args.pretty))
+        return 0
+
+    if args.set_manual_cookie:
+        if args.provider not in COOKIE_SOURCE_PROVIDERS:
+            print("--set-manual-cookie requires --provider (claude, gemini, or codex)", file=sys.stderr)
+            return 2
+        try:
+            raw_cookie = (
+                _read_clipboard_text()
+                if args.from_clipboard
+                else sys.stdin.read(MANUAL_COOKIE_MAX_BYTES + 64)
+            )
+            config = set_manual_cookie(args.provider, raw_cookie.rstrip("\r\n"))
+        except (ValueError, TimeoutError, OSError) as exc:
+            print(scrub_credentials(str(exc)), file=sys.stderr)
+            return 2
+        cached_providers = load_snapshot().get("providers")
+        print(json.dumps(
+            {"ok": True, "config": public_config(config, cached_providers if isinstance(cached_providers, dict) else None)},
+            indent=2 if args.pretty else None,
+        ))
+        return 0
+
+    if args.clear_manual_cookie:
+        if args.provider not in COOKIE_SOURCE_PROVIDERS:
+            print("--clear-manual-cookie requires --provider (claude, gemini, or codex)", file=sys.stderr)
+            return 2
+        try:
+            config = clear_manual_cookie(args.provider)
+        except (ValueError, TimeoutError, OSError) as exc:
+            print(scrub_credentials(str(exc)), file=sys.stderr)
+            return 2
+        cached_providers = load_snapshot().get("providers")
+        print(json.dumps(
+            {"ok": True, "config": public_config(config, cached_providers if isinstance(cached_providers, dict) else None)},
+            indent=2 if args.pretty else None,
+        ))
         return 0
 
     if args.set_config is not None:

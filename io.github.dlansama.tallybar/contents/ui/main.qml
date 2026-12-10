@@ -51,6 +51,7 @@ PlasmoidItem {
     property string lastError: ""
     property bool configSaving: false
     property string configError: ""
+    property string pendingManualRefreshProvider: ""
     property string notifyError: ""
     property bool costHistoryLoading: false
     property string costHistoryError: ""
@@ -202,8 +203,46 @@ PlasmoidItem {
 
         root.configSaving = true;
         root.configError = "";
+        root.pendingManualRefreshProvider = "";
         configWatchdog.restart();
         configExecutable.exec(root.setConfigCommand(obj));
+    }
+
+    // Manual cookie IPC never passes raw cookie values in command arguments (/proc/<pid>/cmdline).
+    function setManualCookieFromClipboardCommand(provider) {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend)
+            + " --set-manual-cookie --provider " + provider + " --from-clipboard";
+    }
+
+    function clearManualCookieCommand(provider) {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend)
+            + " --clear-manual-cookie --provider " + provider;
+    }
+
+    function importManualCookieFromClipboard(provider) {
+        if (root.configSaving)
+            return;
+        if (provider !== "claude" && provider !== "gemini" && provider !== "codex")
+            return;
+        root.configSaving = true;
+        root.configError = "";
+        root.pendingManualRefreshProvider = provider;
+        configWatchdog.restart();
+        configExecutable.exec(root.setManualCookieFromClipboardCommand(provider));
+    }
+
+    function clearManualCookie(provider) {
+        if (root.configSaving)
+            return;
+        if (provider !== "claude" && provider !== "gemini" && provider !== "codex")
+            return;
+        root.configSaving = true;
+        root.configError = "";
+        root.pendingManualRefreshProvider = provider;
+        configWatchdog.restart();
+        configExecutable.exec(root.clearManualCookieCommand(provider));
     }
 
     function costHistoryCommand(provider, mode, dateIso, seq) {
@@ -1098,6 +1137,8 @@ PlasmoidItem {
             root.configSaving = false;
             
             const result = root.parseBackendResponse("config", exitCode, stdout, stderr);
+            const refreshProv = root.pendingManualRefreshProvider;
+            root.pendingManualRefreshProvider = "";
             root.configError = result.error;
             if (root.configError === "" && exitCode === 0 && result.parsed) {
                 try {
@@ -1110,6 +1151,8 @@ PlasmoidItem {
                         // selectedProvider to a visible tab so the body/tab/popout/icon
                         // follow immediately instead of orphaning until the next refresh.
                         root.syncActiveProviders();
+                        if (refreshProv.length > 0 && !root.loading)
+                            root.refreshProvider(refreshProv);
                     }
                 } catch (e) {
                     console.error("io.github.dlansama.tallybar: failed to parse/process config JSON in configExecutable: " + e + "\n" + e.stack);
@@ -1211,6 +1254,12 @@ PlasmoidItem {
         }
         onConfigChangeRequested: (changes) => {
             root.writeConfig(changes);
+        }
+        onManualCookieImportRequested: (provider) => {
+            root.importManualCookieFromClipboard(provider);
+        }
+        onManualCookieClearRequested: (provider) => {
+            root.clearManualCookie(provider);
         }
         onTestNotificationRequested: () => {
             root.notifyError = "";

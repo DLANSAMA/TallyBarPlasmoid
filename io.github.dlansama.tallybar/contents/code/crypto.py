@@ -432,6 +432,7 @@ class KWalletClient:
             "chromium": [],
             "brave": [],
             "vivaldi": [],
+            "opera": [],
             "antigravity": [],
             "electron": [],
             "generic": [],
@@ -441,6 +442,7 @@ class KWalletClient:
             "Chromium Keys": "chromium",
             "Brave Keys": "brave",
             "Vivaldi Keys": "vivaldi",
+            "Opera Keys": "opera",
             "Antigravity Keys": "antigravity",
             "ai-usage-monitor Keys": "antigravity",
             # The Antigravity Gemini browser profile (~/.gemini/antigravity-browser-profile)

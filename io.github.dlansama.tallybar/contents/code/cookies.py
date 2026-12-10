@@ -131,6 +131,8 @@ def discover_cookie_stores(home: Path) -> list[CookieStore]:
     patterns: list[tuple[str, str, str]] = [
         ("Chrome", "chrome", ".config/google-chrome/*/Cookies"),
         ("Chrome", "chrome", ".config/google-chrome/*/Network/Cookies"),
+        ("Chrome", "chrome", ".var/app/com.google.Chrome/config/google-chrome/*/Cookies"),
+        ("Chrome", "chrome", ".var/app/com.google.Chrome/config/google-chrome/*/Network/Cookies"),
         ("Chromium", "chromium", ".config/chromium/*/Cookies"),
         ("Chromium", "chromium", ".config/chromium/*/Network/Cookies"),
         ("Chromium", "chromium", ".var/app/org.chromium.Chromium/config/chromium/*/Cookies"),
@@ -139,12 +141,24 @@ def discover_cookie_stores(home: Path) -> list[CookieStore]:
         ("Chromium", "chromium", "snap/chromium/common/chromium/*/Network/Cookies"),
         ("Brave", "brave", ".config/BraveSoftware/Brave-Browser/*/Cookies"),
         ("Brave", "brave", ".config/BraveSoftware/Brave-Browser/*/Network/Cookies"),
+        ("Brave", "brave", ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/*/Cookies"),
+        ("Brave", "brave", ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/*/Network/Cookies"),
         ("Vivaldi", "vivaldi", ".config/vivaldi/*/Cookies"),
         ("Vivaldi", "vivaldi", ".config/vivaldi/*/Network/Cookies"),
         ("Vivaldi", "vivaldi", ".var/app/com.vivaldi.Vivaldi/config/vivaldi/*/Cookies"),
         ("Vivaldi", "vivaldi", ".var/app/com.vivaldi.Vivaldi/config/vivaldi/*/Network/Cookies"),
         ("Edge", "chrome", ".config/microsoft-edge/*/Cookies"),
         ("Edge", "chrome", ".config/microsoft-edge/*/Network/Cookies"),
+        ("Edge", "chrome", ".var/app/com.microsoft.Edge/config/microsoft-edge/*/Cookies"),
+        ("Edge", "chrome", ".var/app/com.microsoft.Edge/config/microsoft-edge/*/Network/Cookies"),
+        ("Opera", "opera", ".config/opera/Cookies"),
+        ("Opera", "opera", ".config/opera/Network/Cookies"),
+        ("Opera", "opera", ".config/opera/*/Cookies"),
+        ("Opera", "opera", ".config/opera/*/Network/Cookies"),
+        ("Opera", "opera", ".var/app/com.opera.Opera/config/opera/Cookies"),
+        ("Opera", "opera", ".var/app/com.opera.Opera/config/opera/Network/Cookies"),
+        ("Opera", "opera", ".var/app/com.opera.Opera/config/opera/*/Cookies"),
+        ("Opera", "opera", ".var/app/com.opera.Opera/config/opera/*/Network/Cookies"),
         ("Antigravity", "antigravity", ".config/Antigravity/Cookies"),
         ("Antigravity", "antigravity", ".config/Antigravity/Network/Cookies"),
         ("Antigravity Gemini", "electron", ".gemini/antigravity-browser-profile/*/Cookies"),
@@ -175,6 +189,11 @@ def discover_gecko_cookie_stores(home: Path) -> list[CookieStore]:
         ("Firefox", "gecko", ".mozilla/firefox/*/cookies.sqlite"),
         ("Firefox", "gecko", ".config/mozilla/firefox/*/cookies.sqlite"),
         ("Firefox", "gecko", ".var/app/org.mozilla.firefox/.mozilla/firefox/*/cookies.sqlite"),
+        ("Firefox", "gecko", "snap/firefox/common/.mozilla/firefox/*/cookies.sqlite"),
+        ("Floorp", "gecko", ".floorp/*/cookies.sqlite"),
+        ("Floorp", "gecko", ".var/app/one.ablaze.floorp/.floorp/*/cookies.sqlite"),
+        ("Waterfox", "gecko", ".waterfox/*/cookies.sqlite"),
+        ("Waterfox", "gecko", ".var/app/net.waterfox.waterfox/.waterfox/*/cookies.sqlite"),
         ("Zen", "gecko", ".zen/*/cookies.sqlite"),
         ("Zen", "gecko", ".var/app/app.zen_browser.zen/.zen/*/cookies.sqlite"),
         ("Zen", "gecko", ".var/app/io.github.zen_browser.zen/.zen/*/cookies.sqlite"),
@@ -330,7 +349,7 @@ def chromium_key_candidates(family: str, passwords: dict[str, list[bytes]]) -> l
     # its own key before the merged pool. NOTE: a v11 cookie whose Electron Safe Storage
     # key was rotated in KWallet is unrecoverable by any key here — that's a keyring fact,
     # not a bug (those Gemini domains are also covered by the Chrome cookie store).
-    for bucket in (family, "chrome", "chromium", "brave", "vivaldi", "antigravity", "electron", "generic"):
+    for bucket in (family, "chrome", "chromium", "brave", "vivaldi", "opera", "antigravity", "electron", "generic"):
         for password in passwords.get(bucket, []):
             if password not in candidates:
                 candidates.append(password)

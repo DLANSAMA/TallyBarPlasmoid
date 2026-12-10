@@ -157,6 +157,8 @@ Item {
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
     signal configChangeRequested(var changes)
+    signal manualCookieImportRequested(string provider)
+    signal manualCookieClearRequested(string provider)
     signal testNotificationRequested()
     // Request a FOREGROUND refresh (backend run without --background) so a locked
     // KWallet pops its native unlock dialog. main.qml builds the flag conditionally.
@@ -1919,6 +1921,9 @@ Item {
     }
     function cookieSourceFor(providerKey) {
         return UIHelpers.cookieSourceForProvider(root.telemetry, providerKey);
+    }
+    function manualCookieStatusFor(providerKey) {
+        return UIHelpers.manualCookieStatusForProvider(root.telemetry, providerKey);
     }
     function setCookieSource(providerKey, source) {
         const next = root.cookieSourcesValue();

@@ -580,6 +580,8 @@ function cookieSourceForProvider(telemetry, providerKey) {
     const cfg = telemetry && telemetry.config ? telemetry.config : null;
     const sources = cfg && cfg.cookieSources ? cfg.cookieSources : null;
     const entry = sources ? sources[providerKey] : null;
+    if (entry === "manual")
+        return "manual";
     if (entry && typeof entry === "object" && !Array.isArray(entry)) {
         const browser = String(entry.browser || "").trim();
         const profile = String(entry.profile || "").trim();
@@ -587,6 +589,79 @@ function cookieSourceForProvider(telemetry, providerKey) {
             return { "browser": browser, "profile": profile };
     }
     return "auto";
+}
+
+function manualCookieStatusForProvider(telemetry, providerKey) {
+    const cfg = telemetry && telemetry.config ? telemetry.config : null;
+    const map = cfg && cfg.manualCookieStatus ? cfg.manualCookieStatus : null;
+    const entry = map ? map[providerKey] : null;
+    if (entry && typeof entry === "object" && entry.configured === true) {
+        return {
+            "configured": true,
+            "cookieCount": Math.max(0, Number(entry.cookieCount) || 0),
+            "updatedAt": String(entry.updatedAt || "")
+        };
+    }
+    return {
+        "configured": false,
+        "cookieCount": 0,
+        "updatedAt": ""
+    };
+}
+
+function utf8ByteLength(text) {
+    let bytes = 0;
+    for (let i = 0; i < text.length; ++i) {
+        const code = text.charCodeAt(i);
+        if (code <= 0x7f) {
+            bytes += 1;
+        } else if (code <= 0x7ff) {
+            bytes += 2;
+        } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+            bytes += 4;
+            i += 1;
+        } else {
+            bytes += 3;
+        }
+    }
+    return bytes;
+}
+
+// Mirrors backend.parse_manual_cookie_header so invalid input is rejected inline without
+// invoking the backend or echoing raw cookie text in error messages.
+function validateManualCookieHeader(raw) {
+    if (typeof raw !== "string")
+        return { "ok": false, "error": "empty" };
+    if (utf8ByteLength(raw) > 32768)
+        return { "ok": false, "error": "too-large" };
+    for (let i = 0; i < raw.length; ++i) {
+        const code = raw.charCodeAt(i);
+        if (code < 0x20 || code === 0x7f)
+            return { "ok": false, "error": "control-chars" };
+    }
+    const stripped = raw.replace(/^ +| +$/g, "").replace(/^cookie\s*:\s*/i, "").replace(/^ +| +$/g, "");
+    if (stripped.length === 0)
+        return { "ok": false, "error": "empty" };
+    const nameRe = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+    const parts = stripped.split(";");
+    let count = 0;
+    for (let i = 0; i < parts.length; ++i) {
+        const part = parts[i].replace(/^ +| +$/g, "");
+        if (part.length === 0)
+            continue;
+        const eq = part.indexOf("=");
+        if (eq < 0)
+            return { "ok": false, "error": "malformed" };
+        const name = part.substring(0, eq).replace(/^ +| +$/g, "");
+        const value = part.substring(eq + 1).replace(/^ +| +$/g, "");
+        if (!nameRe.test(name))
+            return { "ok": false, "error": "malformed" };
+        if (value.length > 0)
+            count += 1;
+    }
+    if (count === 0)
+        return { "ok": false, "error": "malformed" };
+    return { "ok": true, "error": "", "cookieCount": count };
 }
 
 function availableBrowserStores(telemetry) {
@@ -664,6 +739,8 @@ function resolveCookieHintTarget(telemetry, providerKey) {
     const scanned = browser && browser.stores ? browser.stores : [];
     const available = availableBrowserStores(telemetry);
     const pin = cookieSourceForProvider(telemetry, providerKey);
+    if (pin === "manual")
+        return null;
     if (pin !== "auto") {
         let displayName = pin.profile;
         for (let i = 0; i < available.length; ++i) {
@@ -937,6 +1014,8 @@ if (typeof module !== 'undefined') {
         parseLocaleAmount: parseLocaleAmount,
         prettyModelName: prettyModelName,
         cookieSourceForProvider: cookieSourceForProvider,
+        manualCookieStatusForProvider: manualCookieStatusForProvider,
+        validateManualCookieHeader: validateManualCookieHeader,
         availableBrowserStores: availableBrowserStores,
         formatBrowserProfile: formatBrowserProfile,
         formatBrowserChipLabel: formatBrowserChipLabel,
