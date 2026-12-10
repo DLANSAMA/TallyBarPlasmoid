@@ -41,6 +41,8 @@ Item {
     property bool settingsDrawerOpen: false
     // The item that had keyboard focus when Settings opened; SettingsPopout refocuses it on close.
     property Item settingsOpener: null
+    // The item that had keyboard focus when CostPopout opened; CostPopout refocuses it on close.
+    property Item costOpener: null
     // Set by the host (the panel's right-click "Settings" action) to ask for the Settings view;
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
@@ -1031,8 +1033,11 @@ Item {
         }
         root.settingsDrawerOpen = false;  // the two flyouts are mutually exclusive
         // Always (re)open on the Week tab — Day/Month are opt-in each time.
-        if (!root.costDrawerOpen)
+        if (!root.costDrawerOpen) {
+            const win = root.Window.window;
+            root.costOpener = win ? win.activeFocusItem : null;
             root.costGraphMode = "week";
+        }
         root.costDrawerOpen = !root.costDrawerOpen;
     }
 
