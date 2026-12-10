@@ -93,7 +93,7 @@ def _save_parse_cache(cache_path: Path, parse_version: int,
     except (TypeError, ValueError):
         return
     try:
-        atomic_write_text(cache_path, body)
+        atomic_write_text(cache_path, body, fsync=False)
     except OSError:
         pass
 
@@ -367,6 +367,23 @@ def _valid_index_row(row: Any) -> bool:
             and (row[3] is None or type(row[3]) is int))
 
 
+def _estimate_hot_bytes(hot: dict[str, dict[str, Any]]) -> int:
+    """Conservative lower-bound estimate of ``len(_ClaudeLogStore._dump(hot))`` in O(len(hot))
+    time so compaction can skip a discarded JSON serialization of ``hot``."""
+    total = 45  # JSON envelope overhead
+    for key, entry in hot.items():
+        total += len(key) + 80
+        state = entry.get("s")
+        if isinstance(state, dict):
+            groups = state.get("g")
+            if isinstance(groups, dict):
+                total += len(groups) * 140
+            keyless = state.get("k")
+            if isinstance(keyless, list):
+                total += len(keyless) * 90
+    return total
+
+
 class _ClaudeLogStore:
     """Where the Claude parse cache lives, laid out so a refresh reads and writes only
     what is in the active window or changed instead of the whole history.
@@ -637,8 +654,11 @@ class _ClaudeLogStore:
                 elif entry["delta"] is not None:
                     hot[key] = {**meta, "s": entry["delta"], "base": entry["cold"]["off"],
                                 "bfp": entry["cold"]["fp"]}
-            body = self._dump(hot)
-            if complete and len(body) > _CLAUDE_HOT_LIMIT:
+            compact = complete and bool(hot) and _estimate_hot_bytes(hot) > _CLAUDE_HOT_LIMIT
+            if not compact:
+                body = self._dump(hot)
+                compact = complete and bool(hot) and len(body) > _CLAUDE_HOT_LIMIT
+            if compact:
                 for key in hot:
                     folded = updated.get(key)
                     if folded is None:
@@ -663,11 +683,12 @@ class _ClaudeLogStore:
                 body = self._dump({})
         try:
             for bucket in sorted(dirty):
-                atomic_write_text(self._path(bucket), self._dump(self.cold.get(bucket, {})))
+                atomic_write_text(self._path(bucket), self._dump(self.cold.get(bucket, {})),
+                                  fsync=False)
             if body is not None:
-                atomic_write_text(self._path("hot"), body)
+                atomic_write_text(self._path("hot"), body, fsync=False)
             if complete and index_dirty:
-                atomic_write_text(self._path("idx"), self._dump(self.index))
+                atomic_write_text(self._path("idx"), self._dump(self.index), fsync=False)
             if complete:
                 for old_path in self.migrated_hash_shards:
                     try:
