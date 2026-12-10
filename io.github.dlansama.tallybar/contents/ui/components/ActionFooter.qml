@@ -156,7 +156,7 @@ ColumnLayout {
                 triggerFocused: allAiMouse.activeFocus
             }
 
-            MouseArea {
+            ActivateArea {
                 id: allAiMouse
                 Accessible.role: Accessible.Button
                 Accessible.name: i18n("All AI spend breakdown")
@@ -165,31 +165,23 @@ ColumnLayout {
                     : i18n("Expand per-provider spend breakdown")
 
                 anchors.fill: parent
+                anchors.topMargin: 2
+                anchors.leftMargin: -4
+                anchors.rightMargin: -4
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                activeFocusOnTab: true
-                onClicked: root.allAiExpanded = !root.allAiExpanded
+                ringRadius: 5
+                ringColor: root.accentColor()
+                stepWithArrows: false
+                focusOnPress: false
+                keyboardOnlyRing: true
+                onActivated: root.allAiExpanded = !root.allAiExpanded
                 Keys.onPressed: (event) => {
                     if (event.key === Qt.Key_Escape && (allAiTip.visible || allAiTip.shouldShow)) {
                         event.accepted = true;
                         allAiTip.dismiss();
-                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                        event.accepted = true;
-                        root.allAiExpanded = !root.allAiExpanded;
                     }
                 }
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                anchors.topMargin: 2
-                anchors.leftMargin: -4
-                anchors.rightMargin: -4
-                radius: 5
-                color: "transparent"
-                border.width: 2
-                border.color: root.accentColor()
-                visible: allAiMouse.activeFocus
             }
         }
 
@@ -270,9 +262,12 @@ ColumnLayout {
                         anchors.leftMargin: -4
                         anchors.rightMargin: -4
                         hoverEnabled: true
-                        stepWithArrows: false
+                        cursorShape: Qt.PointingHandCursor
                         ringRadius: 5
                         ringColor: actionFooter.root.accentColor()
+                        stepWithArrows: false
+                        focusOnPress: false
+                        keyboardOnlyRing: true
                         onActivated: {
                             actionFooter.root.costDrawerOpen = false;
                             actionFooter.root.providerRequested(entryRow.modelData.key);
@@ -361,6 +356,9 @@ ColumnLayout {
                         hoverEnabled: true
                         ringRadius: 8
                         ringColor: root.accentColor()
+                        stepWithArrows: false
+                        focusOnPress: false
+                        keyboardOnlyRing: true
                         onActivated: root.triggerAction(quickAction.modelData, quickActionMouse.lastActivatedByKeyboard)
                         Keys.onPressed: (event) => {
                             if (event.key === Qt.Key_Escape && (quickActionTip.visible || quickActionTip.shouldShow)) {
@@ -436,36 +434,23 @@ ColumnLayout {
                 }
             }
 
-            MouseArea {
+            ActivateArea {
                 id: actionMouse
                 Accessible.role: Accessible.Button
                 Accessible.name: actionRow.modelData.label
                 Accessible.description: i18n("Activate %1", actionRow.modelData.label)
 
                 anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                activeFocusOnTab: true
-                onClicked: (mouse) => {
-                    root.triggerAction(actionRow.modelData);
-                }
-                Keys.onPressed: (event) => {
-                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                        event.accepted = true;
-                        root.triggerAction(actionRow.modelData);
-                    }
-                }
-            }
-
-            Rectangle {
-                anchors.fill: parent
                 anchors.leftMargin: -2
                 anchors.rightMargin: -2
-                radius: 5
-                color: "transparent"
-                border.width: 2
-                border.color: root.accentColor()
-                visible: actionMouse.activeFocus
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                ringRadius: 5
+                ringColor: root.accentColor()
+                stepWithArrows: false
+                focusOnPress: false
+                keyboardOnlyRing: true
+                onActivated: root.triggerAction(actionRow.modelData)
             }
         }
     }

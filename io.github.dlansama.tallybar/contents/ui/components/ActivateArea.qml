@@ -92,6 +92,9 @@ MouseArea {
 
     activeFocusOnTab: true
     cursorShape: area.busy ? Qt.ArrowCursor : area.idleCursorShape
+    Accessible.checkable: Accessible.role === Accessible.CheckBox
+                          || Accessible.role === Accessible.RadioButton
+                          || Accessible.role === Accessible.PageTab
     onActiveFocusChanged: {
         if (!area.activeFocus)
             area.pointerFocused = false;
