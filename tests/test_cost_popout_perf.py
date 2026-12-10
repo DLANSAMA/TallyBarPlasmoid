@@ -158,7 +158,7 @@ def test_cost_popout_runtime_probe_hidden_repeaters_delegate_reuse_and_tip_updat
         if (popouts.length !== 1) return { error: "costPopout not found: " + popouts.length };
         const pop = popouts[0];
         const repeaters = findAll(pop.mainItem, (o) => o.count !== undefined && o.itemAt !== undefined, []);
-        const dataRepeaters = repeaters.slice(1); // skip the 3-tab Day/Week/Month switcher
+        const dataRepeaters = repeaters.slice(1); // skip the 3-tab Day/Week/Month switcher; includes the month weekday header
         const counts = () => dataRepeaters.map((r) => r.count);
 
         // 1. Hidden popout stays at 0 delegates across initial load, refresh, and tab switch.
@@ -211,9 +211,9 @@ def test_cost_popout_runtime_probe_hidden_repeaters_delegate_reuse_and_tip_updat
     assert "TypeError" not in proc.stderr and "ReferenceError" not in proc.stderr, proc.stderr[-600:]
     res = json.loads(lines[-1].split("PROBE ", 1)[1])[0]
     assert "error" not in res, res
-    assert res["hiddenInitial"] == [0, 0, 0, 0, 0]
-    assert res["hiddenAfterRefresh"] == [0, 0, 0, 0, 0]
-    assert res["hiddenAfterSwitch"] == [0, 0, 0, 0, 0]
+    assert res["hiddenInitial"] == [0, 0, 0, 0, 0, 0]
+    assert res["hiddenAfterRefresh"] == [0, 0, 0, 0, 0, 0]
+    assert res["hiddenAfterSwitch"] == [0, 0, 0, 0, 0, 0]
     assert res["openCount"] == 7
     assert res["delegateReused"] is True
     assert res["moveKeptText"] is True
