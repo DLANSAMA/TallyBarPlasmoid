@@ -365,7 +365,7 @@ def test_qml_history_datasource_controls_and_mode_persistence():
     assert "sourceName !== root.costHistoryActiveSource" in main_qml
 
     # FullRepresentation.qml: toggleCostPopout preserves costGraphMode (does not reset to week).
-    toggle_fn = re.search(r"function\s+toggleCostPopout\s*\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    toggle_fn = re.search(r"function\s+toggleCostPopout\s*\([^)]*\)\s*\{(.*?)\n    \}", full_qml, re.S)
     assert toggle_fn is not None
     assert 'costGraphMode = "week"' not in toggle_fn.group(1)
 
