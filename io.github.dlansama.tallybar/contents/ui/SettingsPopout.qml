@@ -381,7 +381,7 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            Text {
+            AccessibleAlertText {
                 id: configErrorDetail
                 Layout.fillWidth: true
                 visible: !root.configSaving && root.configError.length > 0
@@ -393,8 +393,7 @@ PlasmaCore.PopupPlasmaWindow {
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: root.configError
-                Accessible.role: Accessible.StaticText
-                Accessible.name: i18n("Save failed: %1", root.configError)
+                accessibleName: i18n("Save failed: %1", root.configError)
             }
 
             // --- Panel icon shows ----------------------------------------------
@@ -525,9 +524,8 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            // Reorder enabled providers left/right; flat Flow (up to 4 pairs / 8 buttons per
-            // row, matching the 4-chip SHOW PROVIDERS grid above) so every button clears the
-            // 24 px minimum pointer target width while ActivateArea Left/Right steps across all.
+            // Reorder enabled providers left/right; flat Flow so ActivateArea Left/Right
+            // arrow keys step across every move button while matching the 4-provider Flow above.
             Flow {
                 Layout.fillWidth: true
                 Layout.topMargin: -5
@@ -540,8 +538,9 @@ PlasmaCore.PopupPlasmaWindow {
                     delegate: Rectangle {
                         required property var modelData
 
-                        readonly property int slotsPerRow: Math.min(root.allProviderKeys.length * 2, 8)
-                        width: (root.settingsWidth - 28 - 2 * (slotsPerRow - 1)) / slotsPerRow
+                        // 4 providers (8 buttons) per row across the 300px settings card, matching SHOW PROVIDERS above.
+                        readonly property int slotCount: Math.min(root.allProviderKeys.length, 4) * 2
+                        width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
                         height: root.minPointerTargetSize
                         radius: 5
                         opacity: modelData.enabled ? 1.0 : 0.28
@@ -716,7 +715,8 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            Text {
+            AccessibleAlertText {
+                id: notifyErrorText
                 Layout.fillWidth: true
                 visible: root.notifyError.length > 0
                 color: "#ff665d"
@@ -871,6 +871,7 @@ PlasmaCore.PopupPlasmaWindow {
                         borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : root.controlBorderColor()
                         accessibleName: i18n("Custom monthly budget")
                         accessibleDescription: i18n("Enter a monthly budget in US dollars between 0 and 1,000,000")
+                        errorText: settingsPopout.budgetError
                         inputMethodHints: Qt.ImhFormattedNumbersOnly
 
                         function commit() {
@@ -924,7 +925,7 @@ PlasmaCore.PopupPlasmaWindow {
                     }
                 }
 
-                Text {
+                AccessibleAlertText {
                     id: budgetErrorText
                     visible: settingsPopout.budgetEditing && settingsPopout.budgetError.length > 0
                     Layout.fillWidth: true

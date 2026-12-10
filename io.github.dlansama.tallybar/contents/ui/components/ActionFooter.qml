@@ -26,6 +26,22 @@ ColumnLayout {
         property real budgetPercent: allAiRow.hasBudget ? (allAiRow.totals.mtd / allAiRow.budget * 100) : 0
         property bool isOverrun: UIHelpers.budgetOverrun(allAiRow.totals.mtd, allAiRow.budget)
         property bool isWarning: allAiRow.hasBudget && !allAiRow.isOverrun && allAiRow.budgetPercent >= 80
+        property string spendText: {
+            const t = allAiRow.totals;
+            // Default: the 30-day total (sums each provider's "Last 30 days", so
+            // it adds up to the tabs). With a monthly budget set, switch to
+            // month-to-date vs that budget — the window the budget alert tracks.
+            if (allAiRow.hasBudget) {
+                const pct = UIHelpers.displayPercent(t.mtd / allAiRow.budget * 100);
+                const base = i18n("%1 of %2 this month · %3%", root.compactUsd(t.mtd), root.compactUsd(allAiRow.budget), pct);
+                if (allAiRow.isOverrun)
+                    return i18n("%1 · Over budget", base);
+                if (allAiRow.isWarning)
+                    return i18n("%1 · Near budget", base);
+                return base;
+            }
+            return i18n("%1 · last 30 days", root.compactUsd(t.m30));
+        }
         property string tooltipText: {
             const entries = allAiRow.totals.entries || [];
             const lines = [];
@@ -109,17 +125,7 @@ ColumnLayout {
                     font.pixelSize: 11
                     horizontalAlignment: Text.AlignRight
                     textFormat: Text.PlainText
-                    text: {
-                        const t = allAiRow.totals;
-                        // Default: the 30-day total (sums each provider's "Last 30 days", so
-                        // it adds up to the tabs). With a monthly budget set, switch to
-                        // month-to-date vs that budget — the window the budget alert tracks.
-                        if (allAiRow.hasBudget) {
-                            const pct = UIHelpers.displayPercent(t.mtd / allAiRow.budget * 100);
-                            return i18n("%1 of %2 this month · %3%", root.compactUsd(t.mtd), root.compactUsd(allAiRow.budget), pct);
-                        }
-                        return i18n("%1 · last 30 days", root.compactUsd(t.m30));
-                    }
+                    text: allAiRow.spendText
                 }
             }
 
@@ -160,9 +166,14 @@ ColumnLayout {
                 id: allAiMouse
                 Accessible.role: Accessible.Button
                 Accessible.name: i18n("All AI spend breakdown")
-                Accessible.description: root.allAiExpanded
-                    ? i18n("Collapse per-provider spend breakdown")
-                    : i18n("Expand per-provider spend breakdown")
+                Accessible.description: {
+                    const action = root.allAiExpanded
+                        ? i18n("Collapse per-provider spend breakdown")
+                        : i18n("Expand per-provider spend breakdown");
+                    return i18n("%1. %2", allAiRow.spendText, action);
+                }
+                Accessible.checkable: true
+                Accessible.checked: root.allAiExpanded
 
                 anchors.fill: parent
                 anchors.topMargin: 2
@@ -353,6 +364,8 @@ ColumnLayout {
                         Accessible.description: quickAction.isBusy
                             ? i18n("A refresh is already in progress")
                             : i18n("Execute quick action: %1", quickAction.modelData.label)
+                        Accessible.checkable: quickAction.modelData.command === "settings"
+                        Accessible.checked: quickAction.modelData.command === "settings" && root.settingsDrawerOpen
 
                         anchors.fill: parent
                         enabled: !quickAction.isBusy

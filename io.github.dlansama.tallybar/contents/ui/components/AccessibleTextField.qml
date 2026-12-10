@@ -10,6 +10,7 @@ FocusScope {
 
     required property string accessibleName
     property string accessibleDescription: ""
+    property string errorText: ""
     property string prefixText: ""
     property color fillColor: Qt.rgba(1, 1, 1, 0.06)
     property color textColor: "#f5f6f8"
@@ -83,7 +84,11 @@ FocusScope {
             inputMethodHints: field.inputMethodHints
             Accessible.role: Accessible.EditableText
             Accessible.name: field.accessibleName
-            Accessible.description: field.accessibleDescription
+            Accessible.description: field.errorText.length > 0
+                ? (field.accessibleDescription.length > 0
+                    ? field.errorText + ". " + field.accessibleDescription
+                    : field.errorText)
+                : field.accessibleDescription
             onAccepted: field.accepted()
             onTextEdited: field.textEdited()
         }
