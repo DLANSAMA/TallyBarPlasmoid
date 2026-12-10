@@ -80,6 +80,24 @@ PlasmaCore.PopupPlasmaWindow {
     // False until a key is used in this window: ActivateArea hides its focus ring until then,
     // so the control focused on open doesn't look like a selected chip to a mouse user.
     property bool keyNavigating: false
+    property string pendingReorderFocusKey: ""
+    property int pendingReorderFocusDelta: 0
+
+    Connections {
+        target: root
+
+        function onTelemetryChanged() {
+            if (settingsPopout.pendingReorderFocusKey.length > 0)
+                Qt.callLater(settingsPopout.focusMovedProviderButton);
+        }
+
+        function onConfigErrorChanged() {
+            if (root.configError.length > 0) {
+                settingsPopout.pendingReorderFocusKey = "";
+                settingsPopout.pendingReorderFocusDelta = 0;
+            }
+        }
+    }
 
     onActiveChanged: {
         if (!active)
@@ -90,17 +108,50 @@ PlasmaCore.PopupPlasmaWindow {
         if (visible) {
             if (root.cookieSourceProviderKeys.indexOf(root.selectedProvider) >= 0)
                 settingsPopout.profileProvider = root.selectedProvider;
-            settingsPopout.keyNavigating = false;
+            settingsPopout.keyNavigating = root.settingsOpenedByKeyboard === true;
+            root.settingsOpenedByKeyboard = false;
             Qt.callLater(settingsPopout.focusFirstControl);
         } else {
             settingsPopout.budgetEditing = false;
             settingsPopout.budgetError = "";
+            settingsPopout.pendingReorderFocusKey = "";
+            settingsPopout.pendingReorderFocusDelta = 0;
             // Hand focus back to the control that opened Settings (the footer button when
-            // opened from the keyboard) so the next Tab continues from there.
+            // opened from the keyboard) or a visible fallback so the next Tab continues in order.
             const opener = root.settingsOpener;
             root.settingsOpener = null;
-            if (opener)
+            if (root && root.restoreFocusOrFallback)
+                root.restoreFocusOrFallback(opener);
+            else if (opener)
                 opener.forceActiveFocus(Qt.OtherFocusReason);
+        }
+    }
+
+    function focusMovedProviderButton() {
+        const key = settingsPopout.pendingReorderFocusKey;
+        const delta = settingsPopout.pendingReorderFocusDelta;
+        settingsPopout.pendingReorderFocusKey = "";
+        settingsPopout.pendingReorderFocusDelta = 0;
+        if (!settingsPopout.visible || key.length === 0)
+            return;
+        const buttons = root.providerReorderButtons();
+        let targetIdx = -1;
+        let fallbackIdx = -1;
+        for (let i = 0; i < buttons.length; ++i) {
+            if (buttons[i].key === key) {
+                if (buttons[i].delta === delta && buttons[i].enabled) {
+                    targetIdx = i;
+                    break;
+                }
+                if (buttons[i].enabled)
+                    fallbackIdx = i;
+            }
+        }
+        const idx = targetIdx >= 0 ? targetIdx : fallbackIdx;
+        if (idx >= 0 && idx < reorderRepeater.count) {
+            const item = reorderRepeater.itemAt(idx);
+            if (item && item.takeFocus)
+                item.takeFocus();
         }
     }
 
@@ -175,6 +226,7 @@ PlasmaCore.PopupPlasmaWindow {
         property color activeBorderColor: settingsPopout.root.accentTintColor(0.4)
         property real inactiveTextAlpha: 0.7
         property bool controlEnabled: true
+        property bool busy: settingsPopout.root.configSaving
         property int controlCursorShape: Qt.PointingHandCursor
         property int gridColumns: 0
         property int accessibleRole: Accessible.RadioButton
@@ -216,7 +268,8 @@ PlasmaCore.PopupPlasmaWindow {
             id: chipArea
             anchors.fill: parent
             enabled: chip.controlEnabled
-            cursorShape: chip.controlCursorShape
+            busy: chip.busy
+            idleCursorShape: chip.controlCursorShape
             gridColumns: chip.gridColumns
             hoverEnabled: true
             onActivated: chip.activated()
@@ -232,6 +285,7 @@ PlasmaCore.PopupPlasmaWindow {
         id: toggle
 
         property bool checked: false
+        property bool busy: settingsPopout.root.configSaving
         property string accessibleName: ""
 
         signal activated()
@@ -263,7 +317,7 @@ PlasmaCore.PopupPlasmaWindow {
         ActivateArea {
             anchors.fill: parent
             ringRadius: 12
-            cursorShape: Qt.PointingHandCursor
+            busy: toggle.busy
             onActivated: toggle.activated()
             Accessible.role: Accessible.CheckBox
             Accessible.name: toggle.accessibleName
@@ -310,10 +364,8 @@ PlasmaCore.PopupPlasmaWindow {
             anchors.margins: 14
             spacing: 11
 
-            // Dim and disable every control while a config write is in flight.
-            // Escape (settingsCard.Keys) and click-away (window onActiveChanged) still
-            // dismiss the popout, so the close × being briefly inert is harmless.
-            enabled: !root.configSaving
+            // Dim controls visually while a config write is in flight, but keep the column
+            // enabled so keyboard focus is never stripped; ActivateArea.busy gates input.
             opacity: root.configSaving ? 0.55 : 1.0
 
             // --- Header: title + saving/error status + close --------------------
@@ -564,25 +616,28 @@ PlasmaCore.PopupPlasmaWindow {
                 spacing: 6
 
                 Repeater {
-                    model: root.orderedProviderKeys()
+                    id: showProvidersRepeater
+                    model: root.allProviderKeys.length
 
                     delegate: OptionChip {
                         id: provChip
-                        required property var modelData
+                        required property int index
+                        readonly property var orderedKeys: root.orderedProviderKeys()
+                        readonly property string providerKey: index < orderedKeys.length ? orderedKeys[index] : ""
 
                         // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
-                        label: root.providerShortLabel(modelData)
-                        selected: root.providerEnabled(modelData)
-                        activeColor: root.tabAccentTintColor(modelData, 0.24)
-                        activeBorderColor: root.tabAccentTintColor(modelData, 0.45)
+                        label: root.providerShortLabel(provChip.providerKey)
+                        selected: root.providerEnabled(provChip.providerKey)
+                        activeColor: root.tabAccentTintColor(provChip.providerKey, 0.24)
+                        activeBorderColor: root.tabAccentTintColor(provChip.providerKey, 0.45)
                         inactiveTextAlpha: 0.55
                         // The protected last-on provider reads as non-deselectable.
                         controlCursorShape: (provChip.selected && root.providersValue().length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
                         accessibleRole: Accessible.CheckBox
-                        accessibleName: i18n("Show %1", root.providerShortLabel(modelData))
-                        onActivated: root.toggleProvider(modelData)
+                        accessibleName: i18n("Show %1", root.providerShortLabel(provChip.providerKey))
+                        onActivated: root.toggleProvider(provChip.providerKey)
                     }
                 }
             }
@@ -597,19 +652,29 @@ PlasmaCore.PopupPlasmaWindow {
                 spacing: 2
 
                 Repeater {
-                    model: root.providerReorderButtons()
+                    id: reorderRepeater
+                    model: root.providersValue().length * 2
 
                     delegate: Rectangle {
-                        id: moveButton
-                        required property var modelData
+                        id: reorderBtn
+                        required property int index
+                        readonly property var buttons: root.providerReorderButtons()
+                        readonly property var entry: index < buttons.length ? buttons[index] : ({ "key": "", "delta": -1, "enabled": false })
+                        readonly property string providerKey: String(entry.key || "")
+                        readonly property int moveDelta: Number(entry.delta || 0)
+                        readonly property bool moveEnabled: Boolean(entry.enabled)
+
+                        function takeFocus() {
+                            moveMouse.forceActiveFocus(Qt.OtherFocusReason);
+                        }
 
                         // 4 providers (8 buttons) per row across the 300px settings card, matching SHOW PROVIDERS above.
                         readonly property int slotCount: Math.min(root.allProviderKeys.length, 4) * 2
                         width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
                         height: root.minPointerTargetSize
                         radius: 5
-                        opacity: modelData.enabled ? 1.0 : 0.28
-                        color: (modelData.enabled && moveMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.04)
+                        opacity: reorderBtn.moveEnabled ? 1.0 : 0.28
+                        color: (reorderBtn.moveEnabled && moveMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.04)
 
                         Text {
                             anchors.centerIn: parent
@@ -617,22 +682,27 @@ PlasmaCore.PopupPlasmaWindow {
                             font.family: root.uiFont
                             font.pixelSize: 12
                             textFormat: Text.PlainText
-                            text: modelData.delta < 0 ? "‹" : "›"
+                            text: reorderBtn.moveDelta < 0 ? "‹" : "›"
                         }
 
                         ActivateArea {
                             id: moveMouse
                             anchors.fill: parent
                             ringRadius: 5
-                            gridColumns: moveButton.slotCount
+                            gridColumns: reorderBtn.slotCount
                             hoverEnabled: true
-                            enabled: modelData.enabled
-                            cursorShape: modelData.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onActivated: root.moveProvider(modelData.key, modelData.delta)
+                            busy: root.configSaving
+                            enabled: reorderBtn.moveEnabled
+                            idleCursorShape: reorderBtn.moveEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: {
+                                settingsPopout.pendingReorderFocusKey = reorderBtn.providerKey;
+                                settingsPopout.pendingReorderFocusDelta = reorderBtn.moveDelta;
+                                root.moveProvider(reorderBtn.providerKey, reorderBtn.moveDelta);
+                            }
                             Accessible.role: Accessible.Button
-                            Accessible.name: modelData.delta < 0
-                                ? i18n("Move %1 left", root.providerShortLabel(modelData.key))
-                                : i18n("Move %1 right", root.providerShortLabel(modelData.key))
+                            Accessible.name: reorderBtn.moveDelta < 0
+                                ? i18n("Move %1 left", root.providerShortLabel(reorderBtn.providerKey))
+                                : i18n("Move %1 right", root.providerShortLabel(reorderBtn.providerKey))
                         }
                     }
                 }
@@ -648,26 +718,29 @@ PlasmaCore.PopupPlasmaWindow {
                 spacing: 6
 
                 Repeater {
-                    model: ["all"].concat(root.orderedProviderKeys())
+                    id: openOnRepeater
+                    model: root.allProviderKeys.length + 1
 
                     delegate: OptionChip {
                         id: openChip
-                        required property var modelData
+                        required property int index
+                        readonly property var openKeys: ["all"].concat(root.orderedProviderKeys())
+                        readonly property string targetKey: index < openKeys.length ? openKeys[index] : "all"
 
                         // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
                         labelPixelSize: 10
                         elideLabel: true
-                        label: modelData === "all" ? i18n("All") : root.providerShortLabel(modelData)
-                        selected: root.defaultProviderValue() === modelData
+                        label: openChip.targetKey === "all" ? i18n("All") : root.providerShortLabel(openChip.targetKey)
+                        selected: root.defaultProviderValue() === openChip.targetKey
                         accessibleRole: Accessible.RadioButton
-                        accessibleName: modelData === "all"
+                        accessibleName: openChip.targetKey === "all"
                             ? i18n("Open on All")
-                            : i18n("Open on %1", root.providerShortLabel(modelData))
+                            : i18n("Open on %1", root.providerShortLabel(openChip.targetKey))
                         // Clicking the chosen one again clears it.
                         onActivated: root.configChangeRequested({
-                            "defaultProvider": openChip.selected ? "" : modelData
+                            "defaultProvider": openChip.selected ? "" : openChip.targetKey
                         })
                     }
                 }
@@ -755,7 +828,7 @@ PlasmaCore.PopupPlasmaWindow {
                         id: testMouse
                         anchors.fill: parent
                         enabled: root.notificationsEnabledValue()
-                        cursorShape: Qt.PointingHandCursor
+                        busy: root.configSaving
                         hoverEnabled: true
                         onActivated: root.testNotificationRequested()
                         Accessible.role: Accessible.Button
@@ -941,6 +1014,8 @@ PlasmaCore.PopupPlasmaWindow {
                         inputMethodHints: Qt.ImhFormattedNumbersOnly
 
                         function commit() {
+                            if (root.configSaving)
+                                return;
                             // Parse with the RUNTIME locale's separators, the ones the user types.
                             const loc = Qt.locale();
                             const v = UIHelpers.parseLocaleAmount(budgetField.text, loc.decimalPoint, loc.groupSeparator);
@@ -1051,8 +1126,8 @@ PlasmaCore.PopupPlasmaWindow {
                         ActivateArea {
                             id: bpProvMouse
                             anchors.fill: parent
+                            busy: root.configSaving
                             hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
                             onActivated: settingsPopout.profileProvider = modelData
                             Accessible.role: Accessible.RadioButton
                             Accessible.name: i18n("Browser profile for %1", root.providerShortLabel(modelData))
@@ -1100,8 +1175,8 @@ PlasmaCore.PopupPlasmaWindow {
                         ActivateArea {
                             id: bpChipMouse
                             anchors.fill: parent
+                            busy: root.configSaving
                             hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
                             onActivated: root.setCookieSource(
                                 settingsPopout.profileProvider,
                                 modelData.auto ? "auto" : {
