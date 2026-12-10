@@ -925,18 +925,18 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
         "degradedBannerStripHeight must be >= 32 px to pad the 24 px action pill"
     )
     assert re.search(
-        r"readonly\s+property\s+int\s+degradedBannerHeight\s*:\s*root\.degradedBannerStripHeight\s*\+\s*8\b",
+        r"readonly\s+property\s+int\s+degradedBannerHeight\s*:\s*\(root\.degradedBannerExpanded\s*\?\s*root\.degradedBannerExpandedHeight\s*:\s*root\.degradedBannerStripHeight\)\s*\+\s*8\b",
         full,
-    ), "degradedBannerHeight must be root.degradedBannerStripHeight + 8"
+    ), "degradedBannerHeight must bind root.degradedBannerStripHeight (when collapsed) + 8"
     assert re.search(
         r"readonly\s+property\s+real\s+popupChromeHeight\s*:[^\n]*root\.actionFooterHeight\(\)[^\n]*root\.degradedText\(\)\.length\s*>\s*0\s*\?\s*root\.degradedBannerHeight\s*:\s*0",
         full,
     ), "popupChromeHeight must mirror actionFooterHeight() and degradedBannerHeight"
     degraded_banner = _object_block_for_id(full, "degradedBanner")
     assert re.search(
-        r"Layout\.preferredHeight\s*:\s*visible\s*\?\s*root\.degradedBannerStripHeight\s*:\s*0\b",
+        r"Layout\.preferredHeight\s*:\s*visible\s*\?\s*\(root\.degradedBannerExpanded\s*\?\s*root\.degradedBannerExpandedHeight\s*:\s*root\.degradedBannerStripHeight\)\s*:\s*0\b",
         degraded_banner,
-    ), "degradedBanner Layout.preferredHeight must bind root.degradedBannerStripHeight"
+    ), "degradedBanner Layout.preferredHeight must bind root.degradedBannerStripHeight when collapsed"
     degraded_btn = _object_block_for_id(full, "degradedActionButton")
     assert re.search(r"Layout\.preferredHeight\s*:\s*root\.minPointerTargetSize\b", degraded_btn)
     assert re.search(
@@ -1094,7 +1094,7 @@ def test_compact_representation_uses_activate_area_for_keyboard_and_a11y():
 def test_empty_state_section_uses_activate_area_for_link_and_buttons():
     src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
     assert not re.search(r"\b(?:HoverHandler|TapHandler)\s*\{", src)
-    for area_id in ("emptyStateLinkArea", "unlockMouse", "signInMouse"):
+    for area_id in ("emptyStateLinkArea", "actionMouse", "compactHideTabMouse", "fullHideTabMouse"):
         assert re.search(r"ActivateArea\s*\{\s*id:\s*%s\b" % area_id, src), area_id
     assert "enabled: emptyStateText.isLink" in src
     assert "visible: emptyStateText.isLink" in src
@@ -1103,7 +1103,7 @@ def test_empty_state_section_uses_activate_area_for_link_and_buttons():
     assert "onActivated: root.openExternalUrlSafe(emptyStateText.actionUrl)" in src
     assert "Accessible.role: Accessible.Link" in src
     assert "Accessible.role: Accessible.StaticText" in src
-    assert "onActivated: root.openExternalUrlSafe(root.providerLoginUrl(root.selectedProvider))" in src
+    assert "root.triggerRecoveryAction(actionButton.modelData)" in src
     assert "Qt.openUrlExternally" not in src
 
 
@@ -1242,6 +1242,11 @@ Window {{
         function emptyStateShowsSignIn() {{ return false; }}
         function emptyStateShowsRetry() {{ return false; }}
         function emptyStateShowsHide() {{ return false; }}
+        function emptyStateRecoveryActions() {{ return []; }}
+        function emptyStateShowsHideTab() {{ return false; }}
+        function emptyStateActionLabel() {{ return ""; }}
+        function emptyStateActionAccessibleName() {{ return ""; }}
+        function triggerRecoveryAction() {{}}
         function accentTextColor() {{ return "#4285f4"; }}
         function tabLabel(key) {{ return key; }}
         property bool loading: false
@@ -1382,7 +1387,8 @@ def test_safe_opener_restoration_and_view_switch_focus_handoff():
 
     empty = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", empty)
-    assert re.search(r"ActivateArea\s*\{\s*id:\s*hideMouse\b", empty)
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*compactHideTabMouse\b", empty)
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*fullHideTabMouse\b", empty)
     assert "Qt.callLater(root.focusAfterProviderSwitch)" in empty
 
 
@@ -1394,12 +1400,11 @@ def test_busy_triggers_use_activate_area_without_dropping_focus():
     assert "enabled: !root.loading" not in refresh_block
 
     empty = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
-    for mouse_id in ("unlockMouse", "retryMouse"):
-        block = _object_block_for_id(empty, mouse_id)
-        assert "busy: root.loading" in block
-        assert 'i18n("Refreshing…")' in block
-        assert "enabled: !root.loading" not in block
-        assert "activeFocusOnTab: !root.loading" not in block
+    action_block = _object_block_for_id(empty, "actionMouse")
+    assert "busy: actionButton.isBusy" in action_block
+    assert 'i18n("Refreshing…")' in action_block
+    assert "enabled: !actionButton.isBusy" not in action_block
+    assert "activeFocusOnTab: !actionButton.isBusy" not in action_block
 
     footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
     qa_block = _object_block_for_id(footer, "quickActionMouse")
@@ -1409,11 +1414,12 @@ def test_busy_triggers_use_activate_area_without_dropping_focus():
     assert "activeFocusOnTab: !quickAction.isBusy" not in qa_block
 
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    deg_block = _object_block_for_id(full, "degradedActionMouse")
-    assert "busy: root.loading" in deg_block
-    assert 'i18n("Refreshing…")' in deg_block
-    assert "enabled: !root.loading" not in deg_block
-    assert "activeFocusOnTab: !root.loading" not in deg_block
+    for mouse_id in ("degradedActionMouse", "bannerRetryMouse"):
+        deg_block = _object_block_for_id(full, mouse_id)
+        assert "busy: root.loading" in deg_block
+        assert 'i18n("Refreshing…")' in deg_block
+        assert "enabled: !root.loading" not in deg_block
+        assert "activeFocusOnTab: !root.loading" not in deg_block
 
 
 def test_activate_area_soft_busy_and_modality_qml_probe(tmp_path):

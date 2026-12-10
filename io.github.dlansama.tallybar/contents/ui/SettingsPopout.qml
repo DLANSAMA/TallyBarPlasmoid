@@ -555,19 +555,69 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            AccessibleAlertText {
-                id: configErrorDetail
+            // --- Save error strip (wrapped configError + Copy error) ------------
+            Rectangle {
+                id: saveErrorStrip
                 Layout.fillWidth: true
+                Layout.preferredHeight: visible ? saveErrorContent.implicitHeight + 16 : 0
                 visible: !root.configSaving && root.configError.length > 0
-                color: "#ff8a82"
-                font.family: root.uiFont
-                font.pixelSize: 11
-                wrapMode: Text.Wrap
-                maximumLineCount: 3
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-                text: root.configError
-                accessibleName: i18n("Save failed: %1", root.configError)
+                radius: 8
+                color: Qt.rgba(0.65, 0.12, 0.14, 0.24)
+                border.width: 1
+                border.color: Qt.rgba(1.0, 0.4, 0.36, 0.35)
+
+                ColumnLayout {
+                    id: saveErrorContent
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 8
+                    spacing: 6
+
+                    AccessibleAlertText {
+                        id: configErrorDetail
+                        Layout.fillWidth: true
+                        color: "#ffb4ab"
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        text: i18n("Save failed: %1", root.configError)
+                        accessibleName: i18n("Save failed: %1", root.configError)
+                    }
+
+                    Rectangle {
+                        Layout.alignment: Qt.AlignRight
+                        Layout.preferredWidth: Math.max(root.minPointerTargetSize, copyConfigErrLabel.implicitWidth + 18)
+                        Layout.preferredHeight: root.minPointerTargetSize
+                        radius: 12
+                        color: copyConfigErrMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.16)
+
+                        Text {
+                            id: copyConfigErrLabel
+                            anchors.centerIn: parent
+                            color: "#ffb4ab"
+                            font.family: root.uiFont
+                            font.pixelSize: 10
+                            font.weight: Font.Medium
+                            textFormat: Text.PlainText
+                            text: root.copiedFeedbackKey === "config-error" ? i18n("Copied") : i18n("Copy error")
+                        }
+
+                        ActivateArea {
+                            id: copyConfigErrMouse
+                            anchors.fill: parent
+                            ringRadius: 12
+                            cursorShape: Qt.PointingHandCursor
+                            hoverEnabled: true
+                            onActivated: root.copyToClipboard(root.configError, "config-error")
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Copy error")
+                        }
+                    }
+                }
             }
 
             // --- Panel icon shows ----------------------------------------------
@@ -1505,6 +1555,48 @@ PlasmaCore.PopupPlasmaWindow {
                     font.pixelSize: 10
                     wrapMode: Text.WordWrap
                     text: i18n("Read-only status. Paste the copied JSON into the external settings file; TallyBar never edits files outside ~/.tallybar.")
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                Layout.preferredHeight: 1
+                color: root.separatorColor(0.12)
+            }
+
+            // --- Diagnostics ----------------------------------------------------
+            SectionHeader {
+                text: i18n("DIAGNOSTICS")
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 30
+                radius: 7
+                color: diagCopyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.06)
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.12)
+
+                Text {
+                    anchors.centerIn: parent
+                    color: root.copiedFeedbackKey === "diagnostics" ? root.accentColor() : root.primaryTextColor(0.88)
+                    font.family: root.uiFont
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                    textFormat: Text.PlainText
+                    text: root.copiedFeedbackKey === "diagnostics" ? i18n("Copied") : i18n("Copy diagnostics JSON")
+                }
+
+                ActivateArea {
+                    id: diagCopyMouse
+                    anchors.fill: parent
+                    ringRadius: 7
+                    cursorShape: Qt.PointingHandCursor
+                    hoverEnabled: true
+                    onActivated: root.copyDiagnosticsJson()
+                    Accessible.role: Accessible.Button
+                    Accessible.name: i18n("Copy diagnostics JSON")
                 }
             }
         }

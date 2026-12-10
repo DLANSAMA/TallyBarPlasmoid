@@ -198,11 +198,14 @@ def refresh_worst_case_seconds(timeout: float) -> float:
     The cookie branch runs browser-cookie collection (bounded at ``timeout + 1``) followed by
     cookie-dependent providers (``timeout + 1``) concurrently with the non-cookie provider
     TaskGroup (``timeout + 1``); then the lazy OpenAI cookie fallback is capped to whatever
-    remains of this budget (at most ``timeout``). The cost scan overlaps them and is bounded
-    from the start (by the same ``timeout``, whether it runs in a thread or its worker is
-    awaited). The widget's refresh watchdog (main.qml ``refreshWatchdogMs``) must exceed this
-    plus interpreter startup — otherwise a slow-but-healthy refresh is declared dead and its
-    result dropped. → tests/test_backend.py::test_refresh_watchdog_*"""
+    remains of this budget (at most ``timeout``). When eager cookie collection is skipped,
+    lazy cookie collection (at most ``timeout + 1``) and the OpenAI fallback (at most
+    ``timeout``) share the same remaining budget after the non-cookie branch (at most
+    ``timeout + 1``), preserving the ``3 * timeout + 2`` bound. The cost scan overlaps them
+    and is bounded from the start (by the same ``timeout``, whether it runs in a thread or its
+    worker is awaited). The widget's refresh watchdog (main.qml ``refreshWatchdogMs``) must
+    exceed this plus interpreter startup — otherwise a slow-but-healthy refresh is declared
+    dead and its result dropped. → tests/test_backend.py::test_refresh_watchdog_*"""
     return 3 * timeout + 2
 
 
@@ -1424,15 +1427,14 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # fetchedAt is not re-stamped, so the carry stays age-bounded.
         # → tests/test_backend.py::test_build_snapshot_google_one_carried_when_fresh
         carried_g1 = google_one_credit_fresh(prev_antigravity)
-        # Skip browser cookie collection when no targeted provider reads cookies (e.g. grok alone,
-        # or Claude on oauth/statusline and Codex on cli with Gemini/Antigravity not needing cookies).
+        # Skip eager browser cookie collection when no targeted provider reads cookies upfront
+        # (e.g. grok alone, Claude on oauth/statusline, Codex on cli, or Codex on auto which
+        # collects lazily only if its local RPC fails).
         needs_cookies = (
             "gemini" in target_providers
             or ("claude" in target_providers and claude_uses_cookies)
-            or (not args.no_network and (
-                ("codex" in target_providers and codex_uses_cookies)
-                or ("antigravity" in target_providers and carried_g1 is None)
-            ))
+            or ("codex" in target_providers and codex_source == "browser")
+            or (not args.no_network and "antigravity" in target_providers and carried_g1 is None)
         )
 
         cookie_sources = _normalize_cookie_sources(config.get("cookieSources"))
@@ -1442,6 +1444,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         only_stores = _pinned_cookie_stores_for_snapshot(config, target_providers)
 
         cookies: list[Any] = []
+        cookies_collected = False
         api_tasks: dict[str, asyncio.Task[Any]] = {}
         local_tasks: dict[str, asyncio.Task[Any]] = {}
         pricing_task: asyncio.Task[Any] | None = None
@@ -1595,8 +1598,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             except Exception as exc:
                 orchestrator_errors.append(f"{exc.__class__.__name__}: {str(exc)}")
 
-        async def _run_cookie_branch() -> None:
-            nonlocal cookies, cookie_to_expired
+        async def _collect_cookies(budget: float) -> None:
+            nonlocal cookies, cookies_collected
             cookie_start = time.monotonic()
             try:
                 collect_coro = (
@@ -1606,7 +1609,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 )
                 cookies, browser_stats = await asyncio.wait_for(
                     collect_coro,
-                    timeout=args.timeout + 1.0,
+                    timeout=budget,
                 )
                 diagnostics["browser"] = browser_stats
             except TimeoutError:
@@ -1615,7 +1618,12 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             except Exception as exc:
                 cookies = []
                 diagnostics["browser"] = {"status": "error", "message": scrub_credentials(str(exc))[:160]}
+            cookies_collected = True
             mark("cookies", cookie_start)
+
+        async def _run_cookie_branch() -> None:
+            nonlocal cookie_to_expired
+            await _collect_cookies(args.timeout + 1.0)
 
             if not args.no_network:
                 try:
@@ -1866,6 +1874,9 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             if "codex" in target_providers and codex_source == "auto" and providers["codex"].get("status") != "ok":
                 # Capped to what's left of the refresh budget so refresh_worst_case_seconds is a
                 # guarantee the widget's watchdog can rely on, not just the usual case.
+                if not cookies_collected:
+                    cookie_budget = min(args.timeout + 1.0, max(0.1, snapshot_deadline - time.monotonic()))
+                    await _collect_cookies(cookie_budget)
                 fallback_budget = min(args.timeout, max(0.1, snapshot_deadline - time.monotonic()))
                 codex_coro = (
                     run_openai_cookie_api(cookies, fallback_budget)
