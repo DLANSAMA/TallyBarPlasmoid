@@ -2176,6 +2176,31 @@ Item {
         return tier.length > 0 ? updated + " · " + tier : updated;
     }
 
+    // Live-region text for ProviderHeader: announces refresh, pause, and stale state
+    // transitions without reading nowTick so 30-second age ticks stay silent.
+    function providerStatusAnnouncement() {
+        if (root.isSelectedProviderRefreshing())
+            return i18n("Refreshing");
+
+        if (root.telemetry && root.telemetry.timestamp) {
+            const cold = !root.liveLoaded;
+            const paused = root.refreshPaused();
+            const stale = root.liveLoaded && root.providerStale();
+
+            if (cold && paused)
+                return i18n("Cached (paused: screen locked)");
+            if (cold)
+                return i18n("Cached");
+            if (paused)
+                return i18n("Updated (paused: screen locked)");
+            if (stale)
+                return i18n("Updated (cached)");
+            return i18n("Updated");
+        }
+
+        return i18n("Waiting for update");
+    }
+
     // Bumped while the popup is open so updatedText() re-evaluates and the
     // relative age advances (otherwise it'd show "just now" until the next refresh).
     property int nowTick: 0
@@ -2662,7 +2687,9 @@ Item {
                     color: "#e0a23c"
                 }
 
-                Text {
+                AccessibleAlertText {
+                    id: incidentBannerLabel
+
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignVCenter
                     verticalAlignment: Text.AlignVCenter
@@ -2674,6 +2701,8 @@ Item {
                     font.weight: Font.Medium
                     textFormat: Text.PlainText
                     text: root.incidentBannerText()
+                    accessibleName: i18n("Service incident: %1", root.incidentBannerText())
+                    active: root.hostExpanded
                 }
 
                 Text {
@@ -2734,7 +2763,9 @@ Item {
                 anchors.rightMargin: 6
                 spacing: 8
 
-                Text {
+                AccessibleAlertText {
+                    id: degradedBannerLabel
+
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignVCenter
                     verticalAlignment: Text.AlignVCenter
@@ -2745,6 +2776,7 @@ Item {
                     font.pixelSize: 11
                     textFormat: Text.PlainText
                     text: root.degradedText()
+                    active: root.hostExpanded
                 }
 
                 Rectangle {

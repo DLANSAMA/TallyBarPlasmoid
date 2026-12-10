@@ -380,8 +380,10 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("Settings")
                 }
 
-                Text {
+                AccessibleAlertText {
+                    id: savingLabel
                     visible: root.configSaving
+                    active: root.configSaving && settingsPopout.visible
                     color: root.mutedTextColor(0.6)
                     font.family: root.uiFont
                     font.pixelSize: 11

@@ -227,15 +227,19 @@ PlasmaCore.PopupPlasmaWindow {
 	                            text: i18n("Token usage")
 	                        }
 
-                    Text {
+                    AccessibleAlertText {
+                        id: costSubtitleLabel
+
                         Layout.fillWidth: true
                         color: root.mutedTextColor(0.64)
-	                            elide: Text.ElideRight
-	                            font.family: root.uiFont
-	                            font.pixelSize: 11
-	                            textFormat: Text.PlainText
-	                            text: root.costGraphSubtitle()
-	                        }
+                        elide: Text.ElideRight
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        textFormat: Text.PlainText
+                        text: root.costGraphSubtitle()
+                        hideWhenInactive: false
+                        active: root.drawerExpanded
+                    }
 
                 }
 
