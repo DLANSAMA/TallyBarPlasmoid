@@ -12,6 +12,38 @@ Item {
     // triggers qmllint's [id-shadows-member] warning and inside a delegate resolves to the
     // delegate's own undefined `root` property. → tests/test_qml_render.py
     readonly property Item host: root
+    property var _tooltips: []
+
+    focus: true
+
+    function registerTooltip(tip) {
+        if (tip && root._tooltips.indexOf(tip) < 0)
+            root._tooltips.push(tip);
+    }
+
+    function unregisterTooltip(tip) {
+        const idx = root._tooltips.indexOf(tip);
+        if (idx >= 0)
+            root._tooltips.splice(idx, 1);
+    }
+
+    function dismissActiveTooltips() {
+        let dismissedAny = false;
+        const list = root._tooltips.slice();
+        for (let i = 0; i < list.length; ++i) {
+            const tip = list[i];
+            if (tip && (tip.visible || tip.shouldShow)) {
+                tip.dismiss();
+                dismissedAny = true;
+            }
+        }
+        return dismissedAny;
+    }
+
+    Keys.onEscapePressed: (event) => {
+        if (root.dismissActiveTooltips())
+            event.accepted = true;
+    }
 
     property var telemetry: ({
     })
@@ -2231,9 +2263,14 @@ Item {
             }
 
             PlainToolTip {
-                visible: degradedBannerHover.hovered && root.degradedText().length > 0
+                id: degradedBannerTip
+                parent: degradedBanner
                 delay: 300
                 text: root.degradedText()
+                coordinator: root
+                enabledCondition: degradedBanner.visible && root.degradedText().length > 0
+                triggerHovered: degradedBannerHover.hovered
+                triggerFocused: degradedBannerTrigger.activeFocus
             }
 
             RowLayout {
@@ -2242,17 +2279,38 @@ Item {
                 anchors.rightMargin: 6
                 spacing: 8
 
-                Text {
+                Item {
+                    id: degradedBannerTrigger
                     Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignVCenter
-                    verticalAlignment: Text.AlignVCenter
-                    horizontalAlignment: Text.AlignLeft
-                    elide: Text.ElideRight
-                    color: Qt.rgba(1, 0.92, 0.78, 0.95)
-                    font.family: root.uiFont
-                    font.pixelSize: 11
-                    textFormat: Text.PlainText
-                    text: root.degradedText()
+                    Layout.fillHeight: true
+                    activeFocusOnTab: degradedBanner.visible
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: root.degradedText()
+
+                    Text {
+                        anchors.fill: parent
+                        verticalAlignment: Text.AlignVCenter
+                        horizontalAlignment: Text.AlignLeft
+                        elide: Text.ElideRight
+                        color: Qt.rgba(1, 0.92, 0.78, 0.95)
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        textFormat: Text.PlainText
+                        text: root.degradedText()
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.topMargin: 2
+                        anchors.bottomMargin: 2
+                        anchors.leftMargin: -4
+                        anchors.rightMargin: -4
+                        radius: 5
+                        color: "transparent"
+                        border.width: 2
+                        border.color: root.accentColor()
+                        visible: degradedBannerTrigger.activeFocus
+                    }
                 }
 
                 Rectangle {

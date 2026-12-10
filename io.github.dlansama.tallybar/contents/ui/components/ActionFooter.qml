@@ -152,6 +152,7 @@ ColumnLayout {
                 parent: allAiHeader
                 delay: 350
                 text: allAiRow.tooltipText
+                coordinator: root
                 triggerHovered: allAiMouse.containsMouse
                 triggerFocused: allAiMouse.activeFocus
             }
@@ -170,10 +171,7 @@ ColumnLayout {
                 activeFocusOnTab: true
                 onClicked: root.allAiExpanded = !root.allAiExpanded
                 Keys.onPressed: (event) => {
-                    if (event.key === Qt.Key_Escape && (allAiTip.visible || allAiTip.shouldShow)) {
-                        event.accepted = true;
-                        allAiTip.dismiss();
-                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                         event.accepted = true;
                         root.allAiExpanded = !root.allAiExpanded;
                     }
@@ -339,6 +337,7 @@ ColumnLayout {
                         parent: quickAction
                         delay: 450
                         text: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label
+                        coordinator: root
                         triggerHovered: quickActionMouse.containsMouse || quickActionHover.hovered
                         triggerFocused: quickActionMouse.activeFocus
                     }
@@ -385,12 +384,9 @@ ColumnLayout {
                             root.triggerAction(quickAction.modelData);
                         }
                         Keys.onPressed: (event) => {
-                            if (event.key === Qt.Key_Escape && (quickActionTip.visible || quickActionTip.shouldShow)) {
-                                event.accepted = true;
-                                quickActionTip.dismiss();
-                            } else if (quickAction.isBusy) {
+                            if (quickAction.isBusy)
                                 return;
-                            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                                 event.accepted = true;
                                 root.triggerAction(quickAction.modelData);
                             }

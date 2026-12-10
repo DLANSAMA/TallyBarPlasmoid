@@ -52,6 +52,7 @@ Item {
                     parent: providerTab
                     delay: 350
                     text: providerTab.statusTipText
+                    coordinator: root
                     enabledCondition: providerTab.hasStatusTip
                     triggerHovered: tabMouse.containsMouse
                     triggerFocused: tabMouse.activeFocus
@@ -184,12 +185,6 @@ Item {
                         root.costDrawerOpen = false;
                         root.providerRequested(providerTab.providerKey);
                     }
-                    Keys.onPressed: (event) => {
-                        if (event.key === Qt.Key_Escape && (tabTip.visible || tabTip.shouldShow)) {
-                            event.accepted = true;
-                            tabTip.dismiss();
-                        }
-                    }
                 }
             }
         }
@@ -206,6 +201,7 @@ Item {
                 parent: addProviderButton
                 delay: 350
                 text: i18n("Add provider")
+                coordinator: root
                 triggerHovered: addMouse.containsMouse
                 triggerFocused: addMouse.activeFocus
             }
@@ -249,12 +245,6 @@ Item {
                 Accessible.name: i18n("Add provider")
                 Accessible.description: i18n("Open Settings to show or hide provider tabs")
                 onActivated: root.toggleSettingsPopout()
-                Keys.onPressed: (event) => {
-                    if (event.key === Qt.Key_Escape && (addProviderTip.visible || addProviderTip.shouldShow)) {
-                        event.accepted = true;
-                        addProviderTip.dismiss();
-                    }
-                }
             }
         }
     }

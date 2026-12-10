@@ -978,3 +978,119 @@ Window {{
     assert err.count("openExternalUrlSafe https://example.com/signin") == 2, err
     assert "noLink tab=false visible=false staticRole=true" in err, err
 
+
+def test_plain_tooltip_hover_persistence_and_host_escape_dismissal(tmp_path):
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "plain_tooltip_registry", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{comp_url}" as Comp
+
+Window {{
+    id: win
+    width: 320; height: 160; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    Item {{
+        id: outerShell
+        anchors.fill: parent
+        property int outerEscapes: 0
+
+        Keys.onEscapePressed: (event) => {{
+            outerShell.outerEscapes += 1;
+            event.accepted = true;
+        }}
+
+        Item {{
+            id: host
+            anchors.fill: parent
+            focus: true
+            property var _tooltips: []
+
+            function registerTooltip(tip) {{
+                if (tip && host._tooltips.indexOf(tip) < 0)
+                    host._tooltips.push(tip);
+            }}
+
+            function unregisterTooltip(tip) {{
+                const idx = host._tooltips.indexOf(tip);
+                if (idx >= 0)
+                    host._tooltips.splice(idx, 1);
+            }}
+
+            function dismissActiveTooltips() {{
+                let dismissedAny = false;
+                const list = host._tooltips.slice();
+                for (let i = 0; i < list.length; ++i) {{
+                    const tip = list[i];
+                    if (tip && (tip.visible || tip.shouldShow)) {{
+                        tip.dismiss();
+                        dismissedAny = true;
+                    }}
+                }}
+                return dismissedAny;
+            }}
+
+            Keys.onEscapePressed: (event) => {{
+                if (host.dismissActiveTooltips())
+                    event.accepted = true;
+            }}
+
+            Item {{
+                id: trigger
+                width: 80; height: 28
+                property bool hovered: false
+
+                Comp.PlainToolTip {{
+                    id: tip
+                    parent: trigger
+                    delay: 0
+                    text: "Full diagnostic detail"
+                    coordinator: host
+                    enabledCondition: true
+                    triggerHovered: trigger.hovered
+                    triggerFocused: false
+                }}
+            }}
+
+            Item {{
+                id: otherControl
+                width: 80; height: 28
+                activeFocusOnTab: true
+            }}
+        }}
+    }}
+
+    Timer {{
+        interval: 200; running: true; repeat: false
+        onTriggered: {{
+            console.log("registered=" + host._tooltips.length);
+            trigger.hovered = true;
+            console.log("hoverShow visible=" + tip.visible + " shouldShow=" + tip.shouldShow + " latched=" + tip.hoverLatched);
+            // Pointer leaves trigger toward tooltip: hoverLatched keeps it open across the gap.
+            trigger.hovered = false;
+            console.log("afterGap visible=" + tip.visible + " latched=" + tip.hoverLatched);
+            // Hover again while focus sits on a completely different control.
+            otherControl.forceActiveFocus(Qt.TabFocusReason);
+            trigger.hovered = true;
+            ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
+            console.log("afterEsc1 visible=" + tip.visible + " shouldShow=" + tip.shouldShow
+                        + " otherFocus=" + otherControl.activeFocus + " outerEsc=" + outerShell.outerEscapes);
+            // Second Escape with no active tooltip bubbles to outerShell.
+            ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
+            console.log("afterEsc2 outerEsc=" + outerShell.outerEscapes);
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "registered=1" in err, err
+    assert "hoverShow visible=true shouldShow=true latched=true" in err, err
+    assert "afterGap visible=true latched=true" in err, err
+    assert "afterEsc1 visible=false shouldShow=false otherFocus=true outerEsc=0" in err, err
+    assert "afterEsc2 outerEsc=1" in err, err
+
+

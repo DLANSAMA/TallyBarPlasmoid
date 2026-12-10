@@ -61,6 +61,7 @@ Item {
             text: root.isSelectedProviderRefreshing()
                 ? i18n("Refreshing %1", root.providerData().label)
                 : i18n("Refresh %1", root.providerData().label)
+            coordinator: root
             triggerHovered: refreshProviderMouse.containsMouse
             triggerFocused: refreshProviderMouse.activeFocus
         }
@@ -104,10 +105,7 @@ Item {
                 root.providerRefreshRequested(root.selectedProvider);
             }
             Keys.onPressed: (event) => {
-                if (event.key === Qt.Key_Escape && refreshProviderTip.visible) {
-                    event.accepted = true;
-                    refreshProviderTip.dismiss();
-                } else if (!root.loading && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)) {
+                if (!root.loading && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)) {
                     event.accepted = true;
                     root.providerRefreshRequested(root.selectedProvider);
                 }
