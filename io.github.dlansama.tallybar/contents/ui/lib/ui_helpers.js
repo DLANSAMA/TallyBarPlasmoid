@@ -146,9 +146,9 @@ function statusAllowedHosts(providerKey) {
     if (providerKey === "grok")
         return ["status.x.ai"];
     if (providerKey === "copilot")
-        return ["www.githubstatus.com"];
+        return ["www.githubstatus.com", "stspg.io"];
     if (providerKey === "cursor")
-        return ["status.cursor.com"];
+        return ["status.cursor.com", "stspg.io"];
     return ["status.openai.com", "stspg.io"];
 }
 
@@ -985,12 +985,39 @@ function csvEscapeField(value) {
 }
 
 // Serialize the displayed CostPopout period buckets as RFC 4180 CSV with header
-// `date,provider,tokens,cost_usd`.
-function formatPeriodCsv(providerKey, mode, buckets, dateIso) {
+// `date,provider,tokens,cost_usd`. Returns "" when no data rows exist and no
+// aggregate summary is provided. When `aggregateSummary` has non-zero totals
+// (archived day or v1 month without per-bucket rows), emits one summary row.
+function formatPeriodCsv(providerKey, mode, buckets, dateIso, aggregateSummary) {
     const prov = String(providerKey || "");
     const list = buckets || [];
     const lines = ["date,provider,tokens,cost_usd"];
     const dayPrefix = String(dateIso || "").slice(0, 10);
+    if (aggregateSummary && typeof aggregateSummary === "object") {
+        const rawTokens = aggregateSummary.totalTokens !== undefined
+            ? aggregateSummary.totalTokens
+            : aggregateSummary.tokens;
+        const rawCost = aggregateSummary.totalCost !== undefined
+            ? aggregateSummary.totalCost
+            : aggregateSummary.cost;
+        const aggTokens = Math.round(Number(rawTokens || 0));
+        const aggCost = Number(rawCost || 0);
+        const hasTokens = isFinite(aggTokens) && aggTokens > 0;
+        const hasCost = isFinite(aggCost) && aggCost > 0;
+        if (hasTokens || hasCost) {
+            let aggDate = String(aggregateSummary.date || "");
+            if (aggDate.length === 0)
+                aggDate = mode === "month" ? dayPrefix.slice(0, 7) : dayPrefix;
+            const costText = isFinite(aggCost) ? aggCost.toFixed(6) : "0.000000";
+            lines.push([
+                csvEscapeField(aggDate),
+                csvEscapeField(prov),
+                String(isFinite(aggTokens) ? aggTokens : 0),
+                costText
+            ].join(","));
+            return lines.join("\r\n") + "\r\n";
+        }
+    }
     const pad = function(n) { return n < 10 ? "0" + n : String(n); };
     for (let i = 0; i < list.length; ++i) {
         const b = list[i];
@@ -1015,6 +1042,8 @@ function formatPeriodCsv(providerKey, mode, buckets, dateIso) {
             costText
         ].join(","));
     }
+    if (lines.length <= 1)
+        return "";
     return lines.join("\r\n") + "\r\n";
 }
 

@@ -129,6 +129,13 @@ Item {
     // OverviewProviderRow's Layout.preferredHeight and metricsBodyHeight().
     readonly property int overviewRowHeight: 62
 
+    property int lastCostModelCount: 0
+    readonly property int currentCostModelCount: root.costModelBreakdown().length
+    onCurrentCostModelCountChanged: {
+        if (!root.costHistoryLoading && root.currentCostModelCount > 0)
+            root.lastCostModelCount = root.currentCostModelCount;
+    }
+
     function drawerHeightFor() {
         const cost = root.costSummary() || ({});
         let h = root.costDrawerBaseHeight + root.costPeriodControlHeight + 10 + root.costEstimateNoteHeight + 10;
@@ -143,7 +150,8 @@ Item {
         const types = root.costTypeRows(root.costTypePeriod()).length;
         if (types > 0)
             h += root.costTypeSeparatorHeight + root.costTypeHeaderHeight + types * (root.costTypeRowHeight + root.costFooterSpacing);
-        const models = root.costModelBreakdown().length;
+        const liveModels = root.costModelBreakdown().length;
+        const models = (root.costHistoryLoading && liveModels === 0) ? root.lastCostModelCount : liveModels;
         if (models > 0)
             h += root.costModelSeparatorHeight + root.costModelHeaderHeight + models * (root.costModelRowHeight + root.costFooterSpacing);
         return h;
@@ -1419,6 +1427,18 @@ Item {
         return Boolean(match && match.partial === true);
     }
 
+    function isHistoryAggregateOnly() {
+        const match = root.activeHistoryMatch();
+        if (!match || match.fromArchive !== true)
+            return false;
+        const totalTokens = Number(match.totalTokens || 0);
+        const totalCost = Number(match.totalCost || 0);
+        if (totalTokens <= 0 && totalCost <= 0)
+            return false;
+        const buckets = match.buckets || [];
+        return root.costHistoryTotal(buckets, root.costGraphMode === "month") <= 0;
+    }
+
     function stepCostPeriod(delta) {
         const today = root.todayIsoDate();
         const base = root.costHistoryDate.length > 0 ? root.costHistoryDate : today;
@@ -1433,18 +1453,56 @@ Item {
         root.costHistoryRequested(root.selectedProvider, root.costGraphMode, nextDate);
     }
 
+    function retryCostHistory() {
+        if (!root.isViewingHistory())
+            return;
+        root.costHistoryRequested(root.selectedProvider, root.costGraphMode, root.costHistoryDate);
+    }
+
     function resetCostPeriod() {
         if (root.costHistoryDate.length > 0)
             root.costHistoryDate = "";
         root.costHistoryCleared();
     }
 
-    function costCsvForCurrentPeriod() {
+    function canCopyCostCsv() {
+        if (root.isViewingHistory()) {
+            if (root.costHistoryLoading || root.costHistoryError.length > 0)
+                return false;
+            if (root.isHistoryAggregateOnly())
+                return true;
+        }
         const mode = root.costGraphMode;
         const buckets = mode === "day"
             ? root.costHourHistory()
             : (mode === "month" ? root.costMonthHistory() : root.costWeekHistory());
+        if (!buckets || buckets.length === 0)
+            return false;
+        if (mode === "month") {
+            for (let i = 0; i < buckets.length; ++i) {
+                if (buckets[i] && buckets[i].inMonth === true)
+                    return true;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    function costCsvForCurrentPeriod() {
+        if (!root.canCopyCostCsv())
+            return "";
+        const mode = root.costGraphMode;
         const dateIso = root.isViewingHistory() ? root.costHistoryDate : root.todayIsoDate();
+        if (root.isHistoryAggregateOnly()) {
+            const match = root.activeHistoryMatch();
+            return UIHelpers.formatPeriodCsv(root.selectedProvider, mode, [], dateIso, {
+                "totalTokens": Number(match.totalTokens || 0),
+                "totalCost": Number(match.totalCost || 0)
+            });
+        }
+        const buckets = mode === "day"
+            ? root.costHourHistory()
+            : (mode === "month" ? root.costMonthHistory() : root.costWeekHistory());
         return UIHelpers.formatPeriodCsv(root.selectedProvider, mode, buckets, dateIso);
     }
 
@@ -1574,22 +1632,31 @@ Item {
             if (root.costHistoryLoading)
                 return i18n("Loading…");
             if (root.costHistoryError.length > 0)
-                return root.costHistoryError;
+                return i18n("Query failed");
             const match = root.activeHistoryMatch();
             const totalTokens = match ? Number(match.totalTokens || 0) : root.costGraphTotal();
             const total = Fmt.compactCount(totalTokens);
+            const archived = root.isHistoryAggregateOnly();
             if (root.costGraphMode === "day") {
                 const label = root.longMonthDate(root.costHistoryDate) || root.costHistoryDate;
+                if (archived)
+                    return i18n("%1 · %2 tokens · archived", label, total);
                 return i18n("%1 · %2 tokens", label, total);
             }
             if (root.costGraphMode === "month") {
                 const label = root.monthGraphNameWithYear(root.costHistoryDate) || root.monthGraphName();
+                if (root.isHistoryPartial() && archived)
+                    return i18n("%1 · %2 tokens · partial · archived", label, total);
                 if (root.isHistoryPartial())
                     return i18n("%1 · %2 tokens · partial", label, total);
+                if (archived)
+                    return i18n("%1 · %2 tokens · archived", label, total);
                 return i18n("%1 · %2 tokens", label, total);
             }
             const startLabel = root.shortMonthDate(match ? match.periodStart : UIHelpers.stepPeriodDate(root.costHistoryDate, "day", -6));
             const endLabel = root.shortMonthDate(match ? match.periodEnd : root.costHistoryDate);
+            if (archived)
+                return i18n("%1 – %2 · %3 tokens · archived", startLabel, endLabel, total);
             return i18n("%1 – %2 · %3 tokens", startLabel, endLabel, total);
         }
 
@@ -1857,7 +1924,11 @@ Item {
     }
 
     onSettingsRequestedChanged: root.openRequestedSettings()
-    Component.onCompleted: root.openRequestedSettings()
+    Component.onCompleted: {
+        if (root.currentCostModelCount > 0)
+            root.lastCostModelCount = root.currentCostModelCount;
+        root.openRequestedSettings();
+    }
 
     // --- Settings config reads (with defaults matching backend.public_config) ---
     function configValue(key, fallback) {
@@ -2295,6 +2366,7 @@ Item {
     onSelectedProviderChanged: {
         root.costDrawerOpen = false;
         root.resetCostPeriod();
+        root.lastCostModelCount = root.costModelBreakdown().length;
     }
     onCostGraphModeChanged: {
         if (root.isViewingHistory()) {

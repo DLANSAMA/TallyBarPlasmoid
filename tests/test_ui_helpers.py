@@ -98,7 +98,9 @@ def test_safe_incident_url():
     assert _run_js_fn("safeIncidentUrl", google_inc, "antigravity") == google_inc
     assert _run_js_fn("safeIncidentUrl", "https://status.x.ai/inc", "grok") == "https://status.x.ai/inc"
     assert _run_js_fn("safeIncidentUrl", "https://www.githubstatus.com/incidents/1", "copilot") == "https://www.githubstatus.com/incidents/1"
+    assert _run_js_fn("safeIncidentUrl", "https://stspg.io/copilot1", "copilot") == "https://stspg.io/copilot1"
     assert _run_js_fn("safeIncidentUrl", "https://status.cursor.com/incidents/1", "cursor") == "https://status.cursor.com/incidents/1"
+    assert _run_js_fn("safeIncidentUrl", "https://stspg.io/cursor1", "cursor") == "https://stspg.io/cursor1"
 
     # Untrusted domains, spoofing, cross-provider hosts, non-standard ports, and control chars fall back
     claude_fallback = "https://status.claude.com/"
@@ -478,4 +480,49 @@ def test_bad_status_provider_keys_and_any_status_bad_delegation():
     import re
     m = re.search(r"function anyStatusBad\([^)]*\)\s*\{(.*?)\n\}", src, re.S)
     assert m and "badStatusProviderKeys(" in m.group(1)
+
+
+def test_format_period_csv_empty_suppression_and_aggregate_archive():
+    # Empty buckets (or month buckets with no in-month cells) suppress header-only CSV.
+    assert _run_js_fn("formatPeriodCsv", "claude", "day", [], "2026-03-05") == ""
+    assert _run_js_fn("formatPeriodCsv", "claude", "week", None, "2026-03-05") == ""
+    assert _run_js_fn(
+        "formatPeriodCsv",
+        "claude",
+        "month",
+        [{"date": "2026-02-28", "inMonth": False, "tokens": 99, "cost": 1.0}],
+        "2026-03-01",
+    ) == ""
+    # Aggregate summary with zero totals still suppresses header-only CSV.
+    assert _run_js_fn(
+        "formatPeriodCsv",
+        "claude",
+        "day",
+        [],
+        "2026-03-05",
+        {"totalTokens": 0, "totalCost": 0},
+    ) == ""
+
+    # Aggregate-only archived day emits header + single YYYY-MM-DD summary row.
+    day_csv = _run_js_fn(
+        "formatPeriodCsv",
+        "claude",
+        "day",
+        [],
+        "2026-01-18",
+        {"totalTokens": 30000, "totalCost": 3.0},
+    )
+    assert day_csv == "date,provider,tokens,cost_usd\r\n2026-01-18,claude,30000,3.000000\r\n"
+
+    # Aggregate-only archived v1 month emits header + single YYYY-MM summary row.
+    month_csv = _run_js_fn(
+        "formatPeriodCsv",
+        "antigravity",
+        "month",
+        [],
+        "2026-01-15",
+        {"totalTokens": 50000, "totalCost": 4.5},
+    )
+    assert month_csv == "date,provider,tokens,cost_usd\r\n2026-01,antigravity,50000,4.500000\r\n"
+
 
