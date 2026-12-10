@@ -1045,19 +1045,25 @@ def test_antigravity_remote_no_credentials():
     assert res["limits"] == []
 
 
-def test_antigravity_remote_oauth_unavailable():
+def test_antigravity_remote_oauth_unavailable(capsys):
     # A credential source exists but the per-credential fetch fails for every
-    # source -> the loop collects failures and returns "api-error" (an outage, not a sign-in problem).
-    creds = ({"access_token": "tok"}, Path("/dev/null"), {}, "test-source")
+    # source -> the loop returns "api-error" with plain user copy while logging scrubbed details.
+    creds = ({"access_token": "tok"}, Path("/dev/null"), {}, "antigravity-cli-oauth")
     with patch("providers.antigravity.load_antigravity_oauth_credentials", return_value=[creds]), \
          patch(
              "providers.antigravity.run_antigravity_remote_with_credentials",
-             side_effect=RuntimeError("boom"),
+             side_effect=RuntimeError("boom Bearer ya29.SECRET123456"),
          ):
         res = providers.antigravity.run_antigravity_remote(timeout=1.0)
     assert res["status"] == "api-error"
-    assert "boom" in res["message"]
+    assert "boom" not in res["message"]
+    assert "antigravity-cli-oauth" not in res["message"]
+    assert "ya29." not in res["message"]
+    assert "; " not in res["message"]
     assert res["limits"] == []
+    err = capsys.readouterr().err
+    assert "ya29.SECRET123456" not in err
+    assert "[REDACTED]" in err
 
 
 # ---------------------------------------------------------------------------
@@ -1331,7 +1337,8 @@ def test_antigravity_remote_with_credentials_refresh_failure(tmp_path):
             credentials, tmp_path / "creds.json", {}, "test-source", timeout=1.0,
         )
     assert res["status"] == "oauth-expired"
-    assert "test-source" in res["message"]
+    assert "test-source" not in res["message"]
+    assert "sign-in expired" in res["message"].lower()
     assert not (tmp_path / "creds.json").exists()  # never reached the persist step
 
 
@@ -3162,3 +3169,124 @@ def test_choose_antigravity_result_keeps_remote_outage_text_when_server_down(mon
     local = {"status": "not-running", "message": "Antigravity isn't running — open it to read live usage.", "limits": []}
     out = providers.antigravity.choose_antigravity_result(local, remote)
     assert "HTTP 503" in out["message"] and "noCredentials" not in out
+
+
+_FORBIDDEN_PROVIDER_COPY = ("antigravity-cli-oauth", "tallybar-oauth", "~/.grok", "HTTP ", "; ")
+
+
+def _assert_plain_provider_message(msg: str) -> None:
+    assert msg.strip()
+    for token in _FORBIDDEN_PROVIDER_COPY:
+        assert token not in msg, f"unexpected {token!r} in {msg!r}"
+
+
+def test_antigravity_remote_messages_are_plain_language(tmp_path):
+    # Expired, unauthorized, HTTP 503, api-empty, and partial states must never expose
+    # internal source keys, raw HTTP codes, or false cached-limits claims.
+    creds = {"access_token": "tok-1", "expiry_date": int((time.time() + 3600) * 1000)}
+
+    for source_name in ("antigravity-cli-oauth", "tallybar-oauth"):
+        # Missing access token
+        missing = providers.antigravity.run_antigravity_remote_with_credentials(
+            {}, tmp_path / "creds.json", {}, source_name, timeout=1.0)
+        assert missing["status"] == "missing-oauth"
+        _assert_plain_provider_message(missing["message"])
+
+        # Unauthorized (401)
+        with _patch_antigravity_transport(_fake_urlopen(load_code_assist=(401, {}))), \
+             patch("providers.antigravity.refresh_antigravity_credentials", return_value=None):
+            unauth = providers.antigravity.run_antigravity_remote_with_credentials(
+                dict(creds), tmp_path / "creds.json", {}, source_name, timeout=1.0)
+        assert unauth["status"] == "unauthorized"
+        _assert_plain_provider_message(unauth["message"])
+
+        # Remote HTTP 503
+        with _patch_antigravity_transport(_fake_urlopen(load_code_assist=(503, {}))):
+            err = providers.antigravity.run_antigravity_remote_with_credentials(
+                dict(creds), tmp_path / "creds.json", {}, source_name, timeout=1.0)
+        assert err["status"] == "api-error"
+        _assert_plain_provider_message(err["message"])
+
+        # Partial daily-quota read: neutral message, does NOT claim cached limits are shown
+        def _partial_urlopen(request, timeout=None, context=None):
+            url = request.full_url
+            if "loadCodeAssist" in url:
+                return _FakeHTTPResponse(200, {})
+            if "retrieveUserQuotaSummary" in url:
+                return _FakeHTTPResponse(403, {})
+            if "fetchAvailableModels" in url:
+                return _FakeHTTPResponse(403, {})
+            if "retrieveUserQuota" in url:
+                return _FakeHTTPResponse(200, {
+                    "buckets": [
+                        {"modelId": "gemini-3-flash", "remainingFraction": 0.8,
+                         "resetTime": "2099-06-24T01:03:34Z"}
+                    ]
+                })
+            return _FakeHTTPResponse(404, {})
+
+        with _patch_antigravity_transport(_partial_urlopen):
+            partial = providers.antigravity.run_antigravity_remote_with_credentials(
+                dict(creds), tmp_path / "creds.json", {}, source_name, timeout=1.0)
+        assert partial["status"] == "partial"
+        assert partial["limits"] == []
+        _assert_plain_provider_message(partial["message"])
+        assert "cached" not in partial["message"].lower()
+        assert "last-known" not in partial["message"].lower()
+
+
+def test_antigravity_remote_and_choose_pick_single_prioritized_message():
+    sources = [
+        ({"access_token": "a"}, Path("/dev/null"), {}, "antigravity-cli-oauth"),
+        ({"access_token": "b"}, Path("/dev/null"), {}, "tallybar-oauth"),
+    ]
+    responses = iter([
+        {"status": "oauth-expired", "message": "Antigravity sign-in expired — open Antigravity or sign in again.", "limits": []},
+        {"status": "api-error", "message": "Couldn't reach Antigravity — try again soon.", "limits": []},
+    ])
+    with patch("providers.antigravity.load_antigravity_oauth_credentials", return_value=sources), \
+         patch("providers.antigravity.run_antigravity_remote_with_credentials", side_effect=lambda *a, **k: next(responses)):
+        remote = providers.antigravity.run_antigravity_remote(timeout=1.0)
+    assert remote["status"] == "api-error"
+    assert remote["message"] == "Couldn't reach Antigravity — try again soon."
+    _assert_plain_provider_message(remote["message"])
+
+    local = {"status": "not-running", "message": providers.antigravity.ANTIGRAVITY_NOT_RUNNING, "limits": []}
+    chosen = providers.antigravity.choose_antigravity_result(local, remote)
+    assert chosen["status"] == "api-error"
+    assert chosen["message"] == remote["message"]
+    _assert_plain_provider_message(chosen["message"])
+
+
+def test_run_grok_local_messages_are_plain_language(tmp_path):
+    from providers import grok as grok_mod
+
+    # 1. Not set up (~/.grok absent)
+    absent = grok_mod.run_grok_local(timeout=1.0, grok_home=tmp_path / "missing", log_path=tmp_path / "none")
+    assert absent["status"] == "not-running"
+    _assert_plain_provider_message(absent["message"])
+
+    # 2. Installed but signed out (no auth.json, no billing event)
+    home = tmp_path / "grok_home"
+    home.mkdir()
+    signed_out = grok_mod.run_grok_local(timeout=1.0, grok_home=home, log_path=home / "logs" / "unified.jsonl")
+    assert signed_out["status"] == "not-running"
+    _assert_plain_provider_message(signed_out["message"])
+    assert "sign in" in signed_out["message"].lower()
+
+    # 3. Signed in (auth.json present) but no usage yet
+    (home / "auth.json").write_text("{}", encoding="utf-8")
+    no_usage = grok_mod.run_grok_local(timeout=1.0, grok_home=home, log_path=home / "logs" / "unified.jsonl")
+    assert no_usage["status"] == "api-empty"
+    _assert_plain_provider_message(no_usage["message"])
+
+    # 4. Unreadable/incomplete billing event
+    logs = home / "logs"
+    logs.mkdir()
+    bad_event = json.dumps({"ts": "2026-07-10T12:00:00Z", "msg": "billing: fetched credits config", "ctx": {}})
+    (logs / "unified.jsonl").write_text(bad_event + "\n", encoding="utf-8")
+    unreadable = grok_mod.run_grok_local(timeout=1.0, grok_home=home, log_path=logs / "unified.jsonl")
+    assert unreadable["status"] == "api-empty"
+    _assert_plain_provider_message(unreadable["message"])
+    assert "unparseable" not in unreadable["message"].lower()
+    assert "billing event" not in unreadable["message"].lower()

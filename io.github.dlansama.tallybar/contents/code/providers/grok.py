@@ -13,9 +13,10 @@ from __future__ import annotations
 import datetime as dt
 import json
 import threading
+from collections.abc import Callable, Iterator
 from http.cookiejar import CookieJar
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any
 
 from accounting import default_provider, now_iso
 from http_helpers import http_text as _default_http_text
@@ -110,8 +111,7 @@ def _iter_billing_events_reverse(log_path: Path) -> Iterator[dict[str, Any]]:
                     parsed = _parse_billing_line(line)
                     if parsed is not None:
                         hits.append(parsed)
-                for event in reversed(hits):
-                    yield event
+                yield from reversed(hits)
                 end = start
     except OSError:
         return
@@ -361,14 +361,14 @@ def run_grok_local(
     result = {
         **default_provider("Grok", "local-grok-build"),
         "status": "api-empty",
-        "message": "No Grok Build usage data yet",
+        "message": "No recent Grok Build usage yet.",
         "limits": [],
     }
 
     if not home.is_dir():
         result.update(
             status="not-running",
-            message="Grok Build data dir (~/.grok) not found",
+            message="Grok Build isn't set up yet — install and sign in to Grok Build to see usage.",
         )
         return result
 
@@ -383,17 +383,17 @@ def run_grok_local(
     if event is None:
         auth = home / "auth.json"
         if auth.is_file():
-            result["message"] = "Logged in; no credit usage snapshot in recent logs"
+            result["message"] = "Signed in to Grok Build, but no recent usage was found yet."
         else:
             result.update(
                 status="not-running",
-                message="Grok Build installed but not authenticated",
+                message="Sign in to Grok Build to see your usage.",
             )
         return result
 
     parsed = parse_grok_billing_config(event)
     if parsed is None:
-        result["message"] = "Billing event present but unparseable"
+        result["message"] = "Couldn't read recent Grok Build usage — try again after your next session."
         return result
 
     # fetchedAt is when the NUMBER was captured (by the CLI into the log, or by our live
