@@ -753,3 +753,124 @@ def test_usage_day_validates_iso_dates_and_falls_back_to_today(monkeypatch):
     ):
         assert pricing_data._usage_day(invalid) == "2026-12-09", f"expected fallback for {invalid!r}"
 
+
+def test_fetch_litellm_pricing_refuses_plaintext_redirect_downgrade(monkeypatch, tmp_path):
+    """A 302 from HTTPS to plaintext HTTP must fail closed with ValueError and never hit the HTTP target."""
+    import http.server
+    import shutil
+    import ssl
+    import subprocess
+    import threading
+
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl CLI not available")
+
+    cert = tmp_path / "loopback.crt"
+    key = tmp_path / "loopback.key"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+            "-days",
+            "1",
+            "-nodes",
+            "-subj",
+            "/CN=127.0.0.1",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    http_hits: list[str] = []
+
+    class _PlaintextTarget(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            http_hits.append(self.path)
+            body = b'{"gpt-5": {"litellm_provider": "openai", "mode": "chat", "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6}}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    http_server = http.server.HTTPServer(("127.0.0.1", 0), _PlaintextTarget)
+    http_port = http_server.server_port
+
+    class _HttpsRedirector(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{http_port}/pricing.json")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    https_server = http.server.HTTPServer(("127.0.0.1", 0), _HttpsRedirector)
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(certfile=str(cert), keyfile=str(key))
+    https_server.socket = server_ctx.wrap_socket(https_server.socket, server_side=True)
+    https_port = https_server.server_port
+
+    threads = [
+        threading.Thread(target=s.serve_forever, daemon=True)
+        for s in (http_server, https_server)
+    ]
+    for t in threads:
+        t.start()
+
+    real_create_default_context = ssl.create_default_context
+    monkeypatch.setattr(
+        pricing_data.ssl,
+        "create_default_context",
+        lambda *a, **k: real_create_default_context(cafile=str(cert)),
+    )
+    monkeypatch.setattr(
+        pricing_data,
+        "LITELLM_PRICING_URL",
+        f"https://127.0.0.1:{https_port}/model_prices_and_context_window.json",
+    )
+
+    try:
+        result = pricing_data._fetch_litellm_pricing(timeout=5.0)
+    finally:
+        for s in (https_server, http_server):
+            s.shutdown()
+            s.server_close()
+
+    assert result is None
+    assert http_hits == []
+    assert pricing_data.last_fetch_error is not None
+    assert "ValueError" in pricing_data.last_fetch_error
+    assert "refusing non-https" in pricing_data.last_fetch_error
+
+
+def test_fetch_litellm_pricing_rejects_non_https_url_and_missing_ssl(monkeypatch):
+    import urllib.request
+
+    def _must_not_open(*a, **k):
+        raise AssertionError("build_opener must not be called for non-https URL")
+
+    monkeypatch.setattr(urllib.request, "build_opener", _must_not_open)
+    monkeypatch.setattr(pricing_data, "LITELLM_PRICING_URL", "http://example.com/pricing.json")
+    assert pricing_data._fetch_litellm_pricing(timeout=1.0) is None
+    assert "ValueError" in (pricing_data.last_fetch_error or "")
+    assert "refusing non-https" in (pricing_data.last_fetch_error or "")
+
+    monkeypatch.setattr(pricing_data, "SSL_AVAILABLE", False)
+    assert pricing_data._fetch_litellm_pricing(timeout=1.0) is None
+    assert pricing_data.last_fetch_error == "TLS unavailable"
+

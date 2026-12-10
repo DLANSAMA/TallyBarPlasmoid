@@ -49,6 +49,15 @@ Item {
     Item {
         id: refreshProviderButton
 
+        function requestRefresh() {
+            if (root.loading)
+                return;
+            if (root.isAllView())
+                root.refreshRequested();
+            else
+                root.providerRefreshRequested(root.selectedProvider);
+        }
+
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         anchors.verticalCenterOffset: -1
@@ -102,7 +111,7 @@ Item {
             hoverEnabled: true
             activeFocusOnTab: true
             onClicked: {
-                root.providerRefreshRequested(root.selectedProvider);
+                refreshProviderButton.requestRefresh();
             }
             Keys.onPressed: (event) => {
                 if (event.key === Qt.Key_Escape && refreshProviderTip.visible) {
@@ -110,7 +119,7 @@ Item {
                     refreshProviderTip.dismiss();
                 } else if (!root.loading && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)) {
                     event.accepted = true;
-                    root.providerRefreshRequested(root.selectedProvider);
+                    refreshProviderButton.requestRefresh();
                 }
             }
         }
