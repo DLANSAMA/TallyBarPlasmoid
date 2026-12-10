@@ -77,6 +77,7 @@ Rectangle {
     Rectangle {
         id: paceMarker
 
+        Accessible.ignored: true
         visible: bar.pacePct >= 0
         anchors.verticalCenter: parent.verticalCenter
         x: Math.round(parent.width * bar.pacePct / 100) - (width / 2)
