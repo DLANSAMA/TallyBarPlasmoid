@@ -476,83 +476,91 @@ def parse_gemini_usage_info(data: Any) -> list[dict[str, Any]]:
     return [limit for _, limit in sorted(windows, key=lambda item: item[0])]
 
 
+def _build_claude_limit_row(
+    label: str,
+    percent: float,
+    window: dict[str, Any],
+    window_minutes: int,
+    *,
+    reset_fallback: Any = None,
+) -> dict[str, Any]:
+    reset = str(
+        window.get("resets_at")
+        or window.get("reset_at")
+        or window.get("resetAt")
+        or reset_fallback
+        or ""
+    )
+    return add_pace_detail(
+        {
+            "label": label,
+            "percent": max(0.0, min(100.0, float(percent))),
+            "reset": relative_reset(reset),
+            "unit": "%",
+        },
+        normalize_reset_iso(reset),
+        window_minutes,
+    )
+
+
+def _parse_claude_window_limit(
+    window: Any,
+    label: str,
+    window_minutes: int,
+    *,
+    allow_remaining: bool = False,
+    reset_fallback: Any = None,
+) -> dict[str, Any] | None:
+    if not isinstance(window, dict):
+        return None
+    percent: float | None = None
+    if allow_remaining:
+        remaining = first_number(window, ("remaining_fraction", "remainingFraction"))
+        if remaining is not None:
+            percent = (1.0 - remaining) * 100.0
+    if percent is None:
+        utilization = first_number(window, ("utilization",))
+        if utilization is not None:
+            percent = utilization
+        else:
+            consumed = first_number(window, ("consumed", "used"))
+            limit = first_number(window, ("limit", "total"))
+            if consumed is not None and limit is not None and limit > 0:
+                percent = consumed / limit * 100.0
+    if percent is None:
+        return None
+    return _build_claude_limit_row(
+        label,
+        percent,
+        window,
+        window_minutes,
+        reset_fallback=reset_fallback,
+    )
+
+
 def parse_claude_usage(data: Any, session_window: bool = True) -> list[dict[str, Any]]:
     """session_window=False for a plan with no 5-hour limit: no idle Session row."""
     if not isinstance(data, dict):
         return []
     limits: list[dict[str, Any]] = []
 
-    five_hour = data.get("five_hour") or data.get("fiveHour") or {}
-    if isinstance(five_hour, dict):
-        remaining = first_number(five_hour, ("remaining_fraction", "remainingFraction"))
-        utilization = first_number(five_hour, ("utilization",))
-        consumed = first_number(five_hour, ("consumed", "used"))
-        limit = first_number(five_hour, ("limit", "total"))
-        reset = str(five_hour.get("resets_at") or five_hour.get("reset_at") or five_hour.get("resetAt") or data.get("sessionResetsAt") or "")
-        reset_iso = normalize_reset_iso(reset)
-        if remaining is not None:
-            limits.append(add_pace_detail(
-                {
-                    "label": "Session",
-                    "percent": max(0.0, min(100.0, (1.0 - remaining) * 100.0)),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                reset_iso,
-                300,
-            ))
-        elif utilization is not None:
-            limits.append(add_pace_detail(
-                {
-                    "label": "Session",
-                    "percent": max(0.0, min(100.0, utilization)),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                reset_iso,
-                300,
-            ))
-        elif consumed is not None and limit and limit > 0:
-            limits.append(add_pace_detail(
-                {
-                    "label": "Session",
-                    "percent": max(0.0, min(100.0, consumed / limit * 100.0)),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                reset_iso,
-                300,
-            ))
+    session_row = _parse_claude_window_limit(
+        data.get("five_hour") or data.get("fiveHour"),
+        "Session",
+        300,
+        allow_remaining=True,
+        reset_fallback=data.get("sessionResetsAt"),
+    )
+    if session_row is not None:
+        limits.append(session_row)
 
-    seven_day = data.get("seven_day") or data.get("sevenDay") or {}
-    if isinstance(seven_day, dict):
-        utilization = first_number(seven_day, ("utilization",))
-        consumed = first_number(seven_day, ("consumed", "used"))
-        limit = first_number(seven_day, ("limit", "total"))
-        reset = str(seven_day.get("resets_at") or seven_day.get("reset_at") or seven_day.get("resetAt") or "")
-        reset_iso = normalize_reset_iso(reset)
-        if utilization is not None:
-            limits.append(add_pace_detail(
-                {
-                    "label": "Weekly",
-                    "percent": max(0.0, min(100.0, utilization)),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                reset_iso,
-                10080,
-            ))
-        elif consumed is not None and limit and limit > 0:
-            limits.append(add_pace_detail(
-                {
-                    "label": "Weekly",
-                    "percent": max(0.0, min(100.0, consumed / limit * 100.0)),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                reset_iso,
-                10080,
-            ))
+    weekly_row = _parse_claude_window_limit(
+        data.get("seven_day") or data.get("sevenDay"),
+        "Weekly",
+        10080,
+    )
+    if weekly_row is not None:
+        limits.append(weekly_row)
 
     # Per-model 7-day windows: Anthropic keys these "seven_day_<model>" (snake_case)
     # or "sevenDay<Model>" (camelCase) — seven_day_sonnet/seven_day_opus are the
@@ -582,33 +590,9 @@ def parse_claude_usage(data: Any, session_window: bool = True) -> list[dict[str,
     # A match for one model's window must not short-circuit another's, since a
     # payload can carry several simultaneously (independent per-model caps).
     for model_label, model_window in model_windows:
-        utilization = first_number(model_window, ("utilization",))
-        consumed = first_number(model_window, ("consumed", "used"))
-        limit = first_number(model_window, ("limit", "total"))
-        reset = str(model_window.get("resets_at") or model_window.get("reset_at") or model_window.get("resetAt") or "")
-        reset_iso = normalize_reset_iso(reset)
-        if utilization is not None:
-            limits.append(add_pace_detail(
-                {
-                    "label": model_label,
-                    "percent": max(0.0, min(100.0, utilization)),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                reset_iso,
-                10080,
-            ))
-        elif consumed is not None and limit and limit > 0:
-            limits.append(add_pace_detail(
-                {
-                    "label": model_label,
-                    "percent": max(0.0, min(100.0, consumed / limit * 100.0)),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                reset_iso,
-                10080,
-            ))
+        model_row = _parse_claude_window_limit(model_window, model_label, 10080)
+        if model_row is not None:
+            limits.append(model_row)
 
     # Newer payloads carry a "limits" ARRAY of window objects (kind/group, percent,
     # resets_at, scope) alongside — and eventually instead of — the flat five_hour /
@@ -648,17 +632,14 @@ def parse_claude_usage(data: Any, session_window: bool = True) -> list[dict[str,
             if label.lower() in emitted:
                 continue
             emitted.add(label.lower())
-            reset = str(entry.get("resets_at") or entry.get("reset_at") or entry.get("resetAt") or "")
-            limits.append(add_pace_detail(
-                {
-                    "label": label,
-                    "percent": max(0.0, min(100.0, float(percent))),
-                    "reset": relative_reset(reset),
-                    "unit": "%",
-                },
-                normalize_reset_iso(reset),
-                300 if session_like else 10080,
-            ))
+            limits.append(
+                _build_claude_limit_row(
+                    label,
+                    percent,
+                    entry,
+                    300 if session_like else 10080,
+                )
+            )
 
     _apply_claude_limit_severity(limits, array_limits)
     _apply_claude_weekly_breakdown(limits, data.get("seven_day_breakdown"))
