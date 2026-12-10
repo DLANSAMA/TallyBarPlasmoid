@@ -249,6 +249,9 @@ def test_every_settings_control_is_keyboard_reachable():
         start, end, body = _inline_component_block(src, comp)
         assert "ActivateArea {" in body, f"{comp} must wrap ActivateArea"
         spans.append((start, end))
+    tr_start, tr_end, tr_body = _inline_component_block(src, "ToggleRow")
+    assert "ToggleSwitch {" in tr_body, "ToggleRow must wrap ToggleSwitch"
+    spans.append((tr_start, tr_end))
     body_without_defs = src
     for start, end in sorted(spans, reverse=True):
         body_without_defs = body_without_defs[:start] + body_without_defs[end:]
@@ -256,6 +259,7 @@ def test_every_settings_control_is_keyboard_reachable():
         body_without_defs.count("ActivateArea {")
         + body_without_defs.count("OptionChip {")
         + body_without_defs.count("ToggleSwitch {")
+        + body_without_defs.count("ToggleRow {")
     )
     assert controls >= 14
     assert 'i18n("BROWSER PROFILES")' in src
@@ -659,12 +663,10 @@ def test_warning_pulses_respect_reduced_motion_and_settings_toggle():
     )
 
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
-    toggle = re.search(r"ToggleSwitch\s*\{\s*id:\s*pulseToggle\b(.*?)\n                \}", settings, re.S)
-    assert toggle, "pulseToggle must use the shared ToggleSwitch"
-    body = toggle.group(1)
-    assert "checked: root.warningPulseEnabledValue()" in body
-    assert 'accessibleName: i18n("Warning pulse animation")' in body
-    assert '"warningPulseEnabled": !pulseToggle.checked' in body
+    toggle = _qml_block(settings, r"ToggleRow\s*\{\s*id:\s*pulseToggle\b")
+    assert "checked: root.warningPulseEnabledValue()" in toggle
+    assert 'label: i18n("Warning pulse animation")' in toggle
+    assert '"warningPulseEnabled": !pulseToggle.checked' in toggle
 
 
 def test_usage_limit_card_gates_pulse_animation_on_host_expanded():
@@ -874,11 +876,18 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
     assert re.search(r"\bLayout\.minimumWidth\s*:\s*settingsPopout\.root\.minPointerTargetSize\b", toggle_comp)
     assert re.search(r"\bLayout\.minimumHeight\s*:\s*settingsPopout\.root\.minPointerTargetSize\b", toggle_comp)
 
-    # SettingsPopout toggles: notifToggle, pulseToggle, and signInToggle must all be at least 24 px tall & wide.
+    # SettingsPopout toggles: ToggleRow must size its ToggleSwitch to at least 24x24 px,
+    # and notifToggle, pulseToggle, and signInToggle must all use ToggleRow without shrinking below 24 px.
+    _, _, toggle_row_body = _inline_component_block(settings, "ToggleRow")
+    switch_block = _qml_block(toggle_row_body, r"ToggleSwitch\s*\{")
+    assert _layout_int(toggle_row_body, "preferredHeight") >= min_target, f"ToggleRow height < {min_target}"
+    assert _layout_int(switch_block, "preferredWidth") >= min_target, f"ToggleRow ToggleSwitch width < {min_target}"
+    assert _layout_int(switch_block, "preferredHeight") >= min_target, f"ToggleRow ToggleSwitch height < {min_target}"
+
     for toggle_id in ("notifToggle", "pulseToggle", "signInToggle"):
-        block = _object_block_for_id(settings, toggle_id)
-        assert _layout_int(block, "preferredWidth") >= min_target, f"{toggle_id} width < {min_target}"
-        assert _layout_int(block, "preferredHeight") >= min_target, f"{toggle_id} height < {min_target}"
+        block = _qml_block(settings, rf"ToggleRow\s*\{{\s*id:\s*{re.escape(toggle_id)}\b")
+        for height in re.findall(r"\b(?:Layout\.preferredHeight|implicitHeight|height)\s*:\s*(\d+)\b", block):
+            assert int(height) >= min_target, f"{toggle_id} shrinks height to {height} (< {min_target})"
 
     # Provider reorder buttons in SettingsPopout.qml: 24 px height and >= 24 px computed width.
     reorder_m = re.search(r"id\s*:\s*reorderRepeater\b", settings)
