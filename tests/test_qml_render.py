@@ -286,7 +286,8 @@ def test_right_click_settings_request_opens_the_flyout(request_mode, tmp_path):
 
 
 def test_settings_focus_returns_to_the_same_control_after_a_config_write(tmp_path):
-    # configSaving dims the column without disabling it, so focus stays on the active control throughout.
+    # configSaving dims the column and sets ActivateArea.busy without disabling it, so focus
+    # stays on the same control before, during, and after the write.
     _, err = _render(tmp_path, "restore", "component=SettingsPopout",
                      "keys=Tab,Right,Report,Saving,Report,Saved,Report", strict=True)
     focus = [line.rsplit(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: focus ")]
@@ -428,8 +429,10 @@ def test_settings_has_reorder_controls_and_all_opens_on_chip():
 def test_provider_header_refresh_button_is_accessible_and_elides_text():
     header = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
     assert "anchors.right: refreshProviderButton.left" in header
-    assert "activeFocusOnTab: true" in header
-    assert "Qt.Key_Space" in header
+    assert not re.search(r"\bMouseArea\s*\{", header)
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*refreshProviderMouse\b", header)
+    assert "busy: root.loading" in header
+    assert "enabled: !root.loading" not in header
     assert "Accessible.role: Accessible.Button" in header
     assert "PlainToolTip" in header
 
@@ -803,8 +806,8 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
         assert _layout_int(block, "preferredHeight") >= min_target, f"{toggle_id} height < {min_target}"
 
     # Provider reorder buttons in SettingsPopout.qml: 24 px height and >= 24 px computed width.
-    reorder_m = re.search(r"model\s*:\s*root\.providerReorderButtons\(\)", settings)
-    assert reorder_m, "providerReorderButtons() Repeater not found in SettingsPopout.qml"
+    reorder_m = re.search(r"id\s*:\s*reorderRepeater\b", settings)
+    assert reorder_m, "reorderRepeater not found in SettingsPopout.qml"
     reorder_delegate = _qml_block(settings[reorder_m.start():], r"delegate\s*:\s*Rectangle")
     assert re.search(r"\bheight\s*:\s*root\.minPointerTargetSize\b", reorder_delegate), (
         "provider reorder button height must bind root.minPointerTargetSize"
@@ -1196,6 +1199,179 @@ Window {{
     assert "linkFocus ring=true underline=true role=true" in err, err
     assert err.count("openExternalUrlSafe https://example.com/signin") == 2, err
     assert "noLink tab=false visible=false staticRole=true" in err, err
+
+
+def test_popout_keyboard_modality_propagation_and_pointer_open_ring_suppression():
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    assert "property bool lastActivatedByKeyboard: false" in area
+    assert "area.lastActivatedByKeyboard = false;" in area
+    assert "area.lastActivatedByKeyboard = true;" in area
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "property bool settingsOpenedByKeyboard: false" in full
+    assert "property bool costOpenedByKeyboard: false" in full
+    assert "function toggleCostPopout(fromKeyboard)" in full
+    assert "function toggleSettingsPopout(fromKeyboard)" in full
+    assert "root.settingsOpenedByKeyboard = false;" in full
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert "settingsPopout.keyNavigating = root.settingsOpenedByKeyboard === true;" in settings
+    assert "root.settingsOpenedByKeyboard = false;" in settings
+
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    assert "costPopout.keyNavigating = root.costOpenedByKeyboard === true;" in cost
+    assert "root.costOpenedByKeyboard = false;" in cost
+
+    cost_sec = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
+    assert "root.toggleCostPopout(false);" in cost_sec
+    assert "root.toggleCostPopout(true);" in cost_sec
+
+    tab_bar = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    assert "root.toggleSettingsPopout(addMouse.lastActivatedByKeyboard)" in tab_bar
+
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    assert "root.triggerAction(quickAction.modelData, quickActionMouse.lastActivatedByKeyboard)" in footer
+
+
+def test_activate_area_soft_busy_and_settings_save_focus_continuity():
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    assert "property bool busy: false" in area
+    assert "cursorShape: area.busy ? Qt.ArrowCursor : area.idleCursorShape" in area
+    assert "if (area.busy)" in area
+    assert "!event.isAutoRepeat && !area.busy" in area
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    col = _object_block_for_id(settings, "settingsColumn")
+    assert "enabled: !root.configSaving" not in col
+    assert "opacity: root.configSaving ? 0.55 : 1.0" in col
+    assert "property bool busy: settingsPopout.root.configSaving" in settings
+    assert settings.count("busy: root.configSaving") >= 3
+
+    commit_fn = _qml_block(settings, r"function\s+commit\s*\(\)")
+    assert "if (root.configSaving)" in commit_fn
+    assert "customBudgetChip.takeFocus()" in commit_fn
+
+
+def test_settings_provider_repeaters_use_stable_count_models_and_reorder_focus():
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert "model: root.orderedProviderKeys()" not in settings
+    assert "model: root.providerReorderButtons()" not in settings
+    assert 'model: ["all"].concat(root.orderedProviderKeys())' not in settings
+
+    assert "model: root.allProviderKeys.length" in settings
+    assert "model: root.providersValue().length * 2" in settings
+    assert "model: root.allProviderKeys.length + 1" in settings
+    assert "function focusMovedProviderButton()" in settings
+    assert "function onTelemetryChanged()" in settings
+    assert "settingsPopout.pendingReorderFocusKey = reorderBtn.providerKey;" in settings
+
+
+def test_safe_opener_restoration_and_view_switch_focus_handoff():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "function isItemFocusable(item)" in full
+    assert "function restoreFocusOrFallback(preferredItem)" in full
+    assert "function focusAfterProviderSwitch()" in full
+    assert "providerDock.focusSelectedTab()" in full
+    assert "heroPanel.focusRefreshButton()" in full
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert "root.restoreFocusOrFallback(opener)" in settings
+
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    assert "root.restoreFocusOrFallback(opener)" in cost
+
+    tab_bar = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    assert "function focusSelectedTab()" in tab_bar
+
+    header = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
+    assert "function focusRefreshButton()" in header
+
+    overview_row = (UI / "components" / "OverviewProviderRow.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", overview_row)
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*rowMouse\b", overview_row)
+    assert "Qt.callLater(root.focusAfterProviderSwitch)" in overview_row
+
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*entryMouse\b", footer)
+    assert "Qt.callLater(actionFooter.root.focusAfterProviderSwitch)" in footer
+
+    empty = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", empty)
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*hideMouse\b", empty)
+    assert "Qt.callLater(root.focusAfterProviderSwitch)" in empty
+
+
+def test_busy_triggers_use_activate_area_without_dropping_focus():
+    header = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
+    refresh_block = _object_block_for_id(header, "refreshProviderMouse")
+    assert "busy: root.loading" in refresh_block
+    assert 'i18n("Refreshing…")' in refresh_block
+    assert "enabled: !root.loading" not in refresh_block
+
+    empty = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    for mouse_id in ("unlockMouse", "retryMouse"):
+        block = _object_block_for_id(empty, mouse_id)
+        assert "busy: root.loading" in block
+        assert 'i18n("Refreshing…")' in block
+        assert "enabled: !root.loading" not in block
+        assert "activeFocusOnTab: !root.loading" not in block
+
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    qa_block = _object_block_for_id(footer, "quickActionMouse")
+    assert "busy: quickAction.isBusy" in qa_block
+    assert 'i18n("Refreshing…")' in qa_block
+    assert "enabled: !quickAction.isBusy" not in qa_block
+    assert "activeFocusOnTab: !quickAction.isBusy" not in qa_block
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    deg_block = _object_block_for_id(full, "degradedActionMouse")
+    assert "busy: root.loading" in deg_block
+    assert 'i18n("Refreshing…")' in deg_block
+    assert "enabled: !root.loading" not in deg_block
+    assert "activeFocusOnTab: !root.loading" not in deg_block
+
+
+def test_activate_area_soft_busy_and_modality_qml_probe(tmp_path):
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "activate_busy", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import "{comp_url}" as Comp
+
+Window {{
+    id: win
+    width: 160; height: 80; visible: true
+    property bool keyNavigating: false
+    TestEvent {{ id: ev }}
+
+    Comp.ActivateArea {{
+        id: btn
+        anchors.centerIn: parent
+        width: 80; height: 32
+        property int activations: 0
+        onActivated: activations += 1
+    }}
+
+    Timer {{
+        interval: 150; running: true; repeat: false
+        onTriggered: {{
+            ev.mouseClick(btn, btn.width / 2, btn.height / 2, Qt.LeftButton, Qt.NoModifier, 0);
+            console.log("click act=" + btn.activations + " kb=" + btn.lastActivatedByKeyboard + " nav=" + win.keyNavigating);
+            ev.keyClick(Qt.Key_Space, Qt.NoModifier, 0);
+            console.log("space act=" + btn.activations + " kb=" + btn.lastActivatedByKeyboard + " nav=" + win.keyNavigating + " ring=" + btn.ringShown);
+            btn.busy = true;
+            ev.keyClick(Qt.Key_Space, Qt.NoModifier, 0);
+            ev.mouseClick(btn, btn.width / 2, btn.height / 2, Qt.LeftButton, Qt.NoModifier, 0);
+            console.log("busy act=" + btn.activations + " focus=" + btn.activeFocus + " arrow=" + (btn.cursorShape === Qt.ArrowCursor));
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "click act=1 kb=false nav=false" in err, err
+    assert "space act=2 kb=true nav=true ring=true" in err, err
+    assert "busy act=2 focus=true arrow=true" in err, err
 
 
 def test_overview_provider_row_accessible_description_probe(tmp_path):
