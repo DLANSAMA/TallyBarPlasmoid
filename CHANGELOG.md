@@ -7,6 +7,13 @@ Notable changes to TallyBar. Format follows
 ## [Unreleased]
 
 ### Added
+- Global **Browser profile** pinning in Settings (`browserProfile` in `config.json`): pin
+  TallyBar to a single discovered browser profile so Gemini, Google One, Claude, and Codex
+  cookies are read only from that profile (skipping all other browser stores during refresh
+  and naming the pinned profile in missing-cookie hints instead of silently falling back).
+  In **Auto** mode, Gemini and Google One now rank candidate profiles by `gemini.google.com`
+  and `one.google.com` activity before broad `google.com` cookies so routine Google browsing
+  in another profile does not switch tracked accounts.
 - First-run provider auto-detection: when no provider list is saved in `config.json`,
   TallyBar shows only providers with live readings or local cost data (falling back to all
   five when none are active) and opens directly on the first active tab. Newly adopted

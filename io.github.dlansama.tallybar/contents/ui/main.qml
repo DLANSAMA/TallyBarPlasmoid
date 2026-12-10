@@ -50,6 +50,8 @@ PlasmoidItem {
     readonly property int popupRefreshDebounceMs: 20000
     property string lastError: ""
     property bool configSaving: false
+    property bool refreshAfterConfigSave: false
+    property bool pendingRefresh: false
     property string configError: ""
     property string notifyError: ""
     // Monotonic counter bumped each time a config write (writeConfig/writeRefreshInterval)
@@ -159,6 +161,7 @@ PlasmoidItem {
             return ;
 
         root.configSaving = true;
+        root.refreshAfterConfigSave = false;
         root.configError = "";
         configWatchdog.restart();
         configExecutable.exec(root.configCommand(minutes));
@@ -176,6 +179,7 @@ PlasmoidItem {
             return ;
 
         root.configSaving = true;
+        root.refreshAfterConfigSave = !!(obj && obj.browserProfile !== undefined);
         root.configError = "";
         configWatchdog.restart();
         configExecutable.exec(root.setConfigCommand(obj));
@@ -485,6 +489,7 @@ PlasmoidItem {
             if (root.configSaving) {
                 console.warn("io.github.dlansama.tallybar config watchdog fired; forcing configSaving=false");
                 root.configSaving = false;
+                root.refreshAfterConfigSave = false;
                 if (root.configError === "")
                     root.configError = i18n("Backend did not respond in time");
                 // Same as refreshWatchdog: onNewData never fired, so drop the hung
@@ -620,6 +625,10 @@ PlasmoidItem {
                     console.error("io.github.dlansama.tallybar: failed to parse/process backend JSON in executable: " + e + "\n" + e.stack);
                     root.lastError = i18n("JSON processing failed: %1", e.message);
                 }
+            }
+            if (root.pendingRefresh) {
+                root.pendingRefresh = false;
+                root.refresh();
             }
         }
     }
@@ -816,6 +825,8 @@ PlasmoidItem {
             const exitCode = Number(data["exit code"] || 0);
             configWatchdog.stop();
             configExecutable.disconnectSource(sourceName);
+            const shouldRefresh = root.refreshAfterConfigSave;
+            root.refreshAfterConfigSave = false;
             root.configSaving = false;
             
             root.configError = root.handleError("config", exitCode, stdout, stderr);
@@ -830,6 +841,12 @@ PlasmoidItem {
                         // selectedProvider to a visible tab so the body/tab/popout/icon
                         // follow immediately instead of orphaning until the next refresh.
                         root.syncActiveProviders();
+                        if (shouldRefresh) {
+                            if (root.loading)
+                                root.pendingRefresh = true;
+                            else
+                                root.refresh();
+                        }
                     }
                 } catch (e) {
                     console.error("io.github.dlansama.tallybar: failed to parse/process config JSON in configExecutable: " + e + "\n" + e.stack);

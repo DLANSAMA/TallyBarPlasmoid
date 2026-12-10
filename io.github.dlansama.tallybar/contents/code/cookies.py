@@ -622,18 +622,50 @@ def host_matches_any(host: str, domains: tuple[str, ...]) -> bool:
     return False
 
 
-def select_session_cookies(cookies: list[BrowserCookie], domains: tuple[str, ...],
-                           now: float | None = None) -> list[BrowserCookie]:
-    """The cookies to authenticate ``domains`` with: unexpired, and all from ONE browser
-    profile — the one used most recently for these domains.
+def format_profile_id(browser: str, profile: str) -> str:
+    """Canonical ``<browser>:<profile>`` identifier persisted in ``config.browserProfile``."""
+    return f"{browser}:{profile}"
 
-    A login session lives in one profile, so profiles are never merged. Profile choice =
-    the latest ``last_used_unix`` among its matching cookies; ties (or stores without
-    access times) fall back to the most cookies, then discovery order."""
+
+def parse_profile_id(profile_id: str | None) -> tuple[str, str] | None:
+    """Parse a canonical ``<browser>:<profile>`` identifier, or return None if empty/invalid."""
+    if not isinstance(profile_id, str):
+        return None
+    cleaned = profile_id.strip()
+    if not cleaned or len(cleaned) > 256 or "\n" in cleaned or "\r" in cleaned or "\x00" in cleaned:
+        return None
+    browser, sep, profile = cleaned.partition(":")
+    if not sep or not browser or not profile:
+        return None
+    return browser, profile
+
+
+def select_session_cookies(
+    cookies: list[BrowserCookie],
+    domains: tuple[str, ...],
+    now: float | None = None,
+    preferred_profile: str | None = None,
+    primary_domains: tuple[str, ...] | None = None,
+) -> list[BrowserCookie]:
+    """The cookies to authenticate ``domains`` with: unexpired, and all from ONE browser
+    profile.
+
+    A login session lives in one profile, so profiles are never merged. When
+    ``preferred_profile`` is set (``<browser>:<profile>``), only cookies from that profile
+    are eligible (never silently falling back to another profile). Otherwise, when
+    ``primary_domains`` is given, candidate profiles are ranked by latest ``last_used_unix``
+    on ``primary_domains`` first before falling back to the full domain set, cookie count,
+    and discovery order — while still returning all matching cookies from the winning profile."""
     current = time.time() if now is None else now
     normalized_domains = _normalize_domains(domains)
+    raw_pin = preferred_profile.strip() if isinstance(preferred_profile, str) else ""
+    pinned = parse_profile_id(raw_pin) if raw_pin else None
+    if raw_pin and pinned is None:
+        return []
     stores: dict[tuple[str, str], list[BrowserCookie]] = {}
     for item in cookies:
+        if pinned is not None and (item.browser, item.profile) != pinned:
+            continue
         if not _host_matches_normalized(item.host, normalized_domains):
             continue
         if item.expires_unix is not None and item.expires_unix <= current:
@@ -642,11 +674,21 @@ def select_session_cookies(cookies: list[BrowserCookie], domains: tuple[str, ...
     if not stores:
         return []
     order = list(stores)
+    normalized_primary = _normalize_domains(primary_domains) if primary_domains else ()
 
-    def rank(key: tuple[str, str]) -> tuple[float, int, int]:
+    def rank(key: tuple[str, str]) -> tuple[int, float, int, float, int, int]:
         items = stores[key]
+        if normalized_primary:
+            primary_items = [c for c in items if _host_matches_normalized(c.host, normalized_primary)]
+            has_primary = 1 if primary_items else 0
+            primary_last = max((c.last_used_unix or 0.0) for c in primary_items) if primary_items else 0.0
+            primary_count = len(primary_items)
+        else:
+            has_primary = 0
+            primary_last = 0.0
+            primary_count = 0
         last = max((c.last_used_unix or 0.0) for c in items)
-        return (last, len(items), -order.index(key))
+        return (has_primary, primary_last, primary_count, last, len(items), -order.index(key))
 
     return stores[max(order, key=rank)]
 
@@ -671,14 +713,36 @@ def pygobject_blocks_cookies(browser: dict[str, Any] | None, domains: tuple[str,
     return has_undecrypted_cookies(browser, domains)
 
 
-def has_session_cookies(cookies: list[BrowserCookie], domains: tuple[str, ...]) -> bool:
-    """True when some profile holds unexpired cookies for ``domains``."""
-    return bool(select_session_cookies(cookies, domains))
+def has_session_cookies(
+    cookies: list[BrowserCookie],
+    domains: tuple[str, ...],
+    preferred_profile: str | None = None,
+    primary_domains: tuple[str, ...] | None = None,
+) -> bool:
+    """True when some eligible profile holds unexpired cookies for ``domains``."""
+    return bool(
+        select_session_cookies(
+            cookies,
+            domains,
+            preferred_profile=preferred_profile,
+            primary_domains=primary_domains,
+        )
+    )
 
 
-def cookiejar_for_domains(cookies: list[BrowserCookie], domains: tuple[str, ...]) -> CookieJar:
+def cookiejar_for_domains(
+    cookies: list[BrowserCookie],
+    domains: tuple[str, ...],
+    preferred_profile: str | None = None,
+    primary_domains: tuple[str, ...] | None = None,
+) -> CookieJar:
     jar = CookieJar()
-    for item in select_session_cookies(cookies, domains):
+    for item in select_session_cookies(
+        cookies,
+        domains,
+        preferred_profile=preferred_profile,
+        primary_domains=primary_domains,
+    ):
         domain = item.host if item.host.startswith(".") else "." + item.host
         jar.set_cookie(
             Cookie(
@@ -712,7 +776,11 @@ def _open_kwallet_and_collect_passwords(background: bool) -> tuple[dict[str, lis
         return passwords, kwallet.diagnostics(passwords)
 
 
-async def collect_browser_sessions(timeout: float, background: bool = False) -> tuple[list[BrowserCookie], dict[str, Any]]:
+async def collect_browser_sessions(
+    timeout: float,
+    background: bool = False,
+    preferred_profile: str | None = None,
+) -> tuple[list[BrowserCookie], dict[str, Any]]:
     import asyncio
     from io_helpers import to_daemon_thread
     home = Path.home()
@@ -727,21 +795,64 @@ async def collect_browser_sessions(timeout: float, background: bool = False) -> 
         "accounts.google.com",
         "generativelanguage.googleapis.com",
     )
-    # KWalletClient's calls are synchronous Gio D-Bus round-trips: run them on a daemon
-    # thread, or a wedged kwalletd parks the event loop and asyncio.wait_for can't fire.
-    # The wallet is closed inside the thread; `diagnostics()` only reads cached attributes.
-    passwords, kwallet_diagnostics = await to_daemon_thread(_open_kwallet_and_collect_passwords, background)
+    chromium_stores = discover_cookie_stores(home)
+    firefox_paths = discover_firefox_cookie_stores(home)
+
+    available_profiles: list[dict[str, str]] = []
+    seen_profiles: set[tuple[str, str]] = set()
+    for store in chromium_stores:
+        key = (store.browser, store.profile)
+        if key not in seen_profiles:
+            seen_profiles.add(key)
+            available_profiles.append({
+                "id": format_profile_id(store.browser, store.profile),
+                "browser": store.browser,
+                "profile": store.profile,
+            })
+    for ff_path in firefox_paths:
+        ff_profile = ff_path.parent.name
+        key = ("Firefox", ff_profile)
+        if key not in seen_profiles:
+            seen_profiles.add(key)
+            available_profiles.append({
+                "id": format_profile_id("Firefox", ff_profile),
+                "browser": "Firefox",
+                "profile": ff_profile,
+            })
+
+    raw_pin = preferred_profile.strip() if isinstance(preferred_profile, str) else ""
+    pinned = parse_profile_id(raw_pin) if raw_pin else None
+    if raw_pin:
+        if pinned is None:
+            chromium_to_read: list[CookieStore] = []
+            firefox_to_read: list[Path] = []
+        else:
+            chromium_to_read = [s for s in chromium_stores if (s.browser, s.profile) == pinned]
+            firefox_to_read = [p for p in firefox_paths if ("Firefox", p.parent.name) == pinned]
+    else:
+        chromium_to_read = chromium_stores
+        firefox_to_read = firefox_paths
+
+    if raw_pin and not chromium_to_read:
+        passwords: dict[str, list[bytes]] = {}
+        kwallet_diagnostics: dict[str, Any] = {"available": False, "status": "ok", "skipped": True}
+    else:
+        # KWalletClient's calls are synchronous Gio D-Bus round-trips: run them on a daemon
+        # thread, or a wedged kwalletd parks the event loop and asyncio.wait_for can't fire.
+        # The wallet is closed inside the thread; `diagnostics()` only reads cached attributes.
+        passwords, kwallet_diagnostics = await to_daemon_thread(_open_kwallet_and_collect_passwords, background)
+
     crypto_evp = OpenSslEvp()
     cookies: list[BrowserCookie] = []
     stats: list[dict[str, Any]] = []
 
     chromium_tasks = [
         to_daemon_thread(read_chromium_cookies, store, crypto_evp, passwords, domain_filter)
-        for store in discover_cookie_stores(home)
+        for store in chromium_to_read
     ]
     firefox_tasks = [
         to_daemon_thread(read_firefox_cookies, ff_path, domain_filter)
-        for ff_path in discover_firefox_cookie_stores(home)
+        for ff_path in firefox_to_read
     ]
 
     if chromium_tasks or firefox_tasks:
@@ -758,4 +869,6 @@ async def collect_browser_sessions(timeout: float, background: bool = False) -> 
         "kwallet": kwallet_diagnostics,
         "stores": stats,
         "matchedCookies": len(cookies),
+        "availableProfiles": available_profiles,
+        "selectedProfile": format_profile_id(*pinned) if pinned is not None else "",
     }

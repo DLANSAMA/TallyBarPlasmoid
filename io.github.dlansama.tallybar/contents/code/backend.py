@@ -28,8 +28,10 @@ import pricing_data
 from accounting import default_provider, enrich_ui_formatting, now_iso
 from cookies import (
     collect_browser_sessions,
+    format_profile_id,
     has_undecrypted_cookies,
     host_matches_any,
+    parse_profile_id,
     pygobject_blocks_cookies,
     select_session_cookies,
 )
@@ -44,6 +46,7 @@ from io_helpers import (
 from provider_status import STATUS_FETCH_TIMEOUT, load_cached_statuses, poll_provider_statuses
 from providers import (
     GEMINI_DOMAINS,
+    GEMINI_PRIMARY_DOMAINS,
     OPENAI_COOKIE_DOMAINS,
     apply_claude_oauth_fallback,
     apply_claude_statusline_fallback,
@@ -347,6 +350,12 @@ def _effective_default_provider(config: dict[str, Any], enabled: list[str]) -> s
     return saved if saved in enabled else enabled[0]
 
 
+def _normalize_browser_profile(value: Any) -> str:
+    """Canonical ``<browser>:<profile>`` string, or ``""`` for Auto."""
+    parsed = parse_profile_id(value if isinstance(value, str) else None)
+    return format_profile_id(*parsed) if parsed is not None else ""
+
+
 def public_config(config: dict[str, Any], providers: dict[str, Any] | None = None) -> dict[str, Any]:
     enabled = _enabled_providers(config, providers)
     return {
@@ -361,6 +370,7 @@ def public_config(config: dict[str, Any], providers: dict[str, Any] | None = Non
         "monthlyBudget": config.get("monthlyBudget", 0),
         "defaultProvider": _effective_default_provider(config, enabled),
         "claudeSignInFallback": config.get("claudeSignInFallback") is True,
+        "browserProfile": _normalize_browser_profile(config.get("browserProfile")),
         # Per-provider mute. A muted provider is dropped from the panel's
         # attention/badge logic and from desktop notifications, but stays visible in the popup.
         "mutedProviders": config.get("mutedProviders", []),
@@ -1081,7 +1091,7 @@ _USAGE_DISPLAY_MODES = ("used", "remaining")
 def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
     """Whitelisted, validated load-modify-save of the user-tunable config keys
     (notifications, warningPulseEnabled, panel display, usage display, providers, mutedProviders, monthlyBudget,
-    defaultProvider, claudeSignInFallback, refreshIntervalMinutes), under the same exclusive flock as
+    defaultProvider, claudeSignInFallback, browserProfile, refreshIntervalMinutes), under the same exclusive flock as
     update_refresh_interval so concurrent writes can't lost-update config.json.
     Unknown/invalid keys are ignored rather than raising."""
     import fcntl
@@ -1147,6 +1157,16 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
                     config["defaultProvider"] = key
             if "claudeSignInFallback" in updates:
                 config["claudeSignInFallback"] = updates["claudeSignInFallback"] is True
+            if "browserProfile" in updates:
+                raw_bp = updates["browserProfile"]
+                if isinstance(raw_bp, str):
+                    cleaned_bp = raw_bp.strip()
+                    if cleaned_bp == "":
+                        config["browserProfile"] = ""
+                    else:
+                        parsed_bp = parse_profile_id(cleaned_bp)
+                        if parsed_bp is not None:
+                            config["browserProfile"] = format_profile_id(*parsed_bp)
             if "monthlyBudget" in updates:
                 # 0 (or absent) disables the budget alert.
                 try:
@@ -1395,12 +1415,19 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             except Exception as exc:
                 orchestrator_errors.append(f"{exc.__class__.__name__}: {str(exc)}")
 
+        preferred_profile: str | None = _normalize_browser_profile(config.get("browserProfile")) or None
+
         async def _run_cookie_branch() -> None:
             nonlocal cookies, cookie_to_expired
             cookie_start = time.monotonic()
             try:
+                cookie_coro = (
+                    collect_browser_sessions(args.timeout, args.background)
+                    if preferred_profile is None
+                    else collect_browser_sessions(args.timeout, args.background, preferred_profile=preferred_profile)
+                )
                 cookies, browser_stats = await asyncio.wait_for(
-                    collect_browser_sessions(args.timeout, args.background),
+                    cookie_coro,
                     timeout=args.timeout + 1.0,
                 )
                 diagnostics["browser"] = browser_stats
@@ -1422,13 +1449,19 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                                         run_gemini_web,
                                         cookies,
                                         args.timeout,
+                                        *(() if preferred_profile is None else (preferred_profile,)),
                                         timeout=args.timeout,
                                         fallback=providers["gemini"],
                                     )
                                 )
                             if "claude" in target_providers:
+                                claude_coro = (
+                                    run_claude_api(cookies, args.timeout, prev_claude)
+                                    if preferred_profile is None
+                                    else run_claude_api(cookies, args.timeout, prev_claude, preferred_profile=preferred_profile)
+                                )
                                 api_tasks["claude"] = group.create_task(
-                                    bounded_provider(run_claude_api(cookies, args.timeout, prev_claude), args.timeout, providers["claude"])
+                                    bounded_provider(claude_coro, args.timeout, providers["claude"])
                                 )
                             # Skip the one.google.com credit RPC when the previous snapshot's balance
                             # is still fresh; it's carried forward at the apply site below.
@@ -1438,6 +1471,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                                         run_google_one_credits,
                                         cookies,
                                         args.timeout,
+                                        *(() if preferred_profile is None else (preferred_profile,)),
                                         timeout=args.timeout,
                                         fallback={"label": "Google One", "status": "error", "creditBalance": None},
                                     )
@@ -1576,8 +1610,13 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 # Capped to what's left of the refresh budget so refresh_worst_case_seconds is a
                 # guarantee the widget's watchdog can rely on, not just the usual case.
                 fallback_budget = min(args.timeout, max(0.1, snapshot_deadline - time.monotonic()))
+                codex_coro = (
+                    run_openai_cookie_api(cookies, fallback_budget)
+                    if preferred_profile is None
+                    else run_openai_cookie_api(cookies, fallback_budget, preferred_profile=preferred_profile)
+                )
                 codex_cookie = await bounded_provider(
-                    run_openai_cookie_api(cookies, fallback_budget),
+                    codex_coro,
                     fallback_budget,
                     default_provider("Codex", "browser-api"),
                 )
@@ -1603,13 +1642,21 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                     apply_google_one_credits(providers["antigravity"], google_one_result)
 
         else:
-            for provider, domains in {
-                "gemini": GEMINI_DOMAINS,
-                "claude": ("claude.ai",),
-            }.items():
+            offline_cookie_specs: tuple[tuple[str, tuple[str, ...], tuple[str, ...] | None], ...] = (
+                ("gemini", GEMINI_DOMAINS, GEMINI_PRIMARY_DOMAINS),
+                ("claude", ("claude.ai",), None),
+            )
+            for provider, offline_domains, primary in offline_cookie_specs:
                 if provider not in target_providers:
                     continue
-                count = len(select_session_cookies(cookies, domains))
+                count = len(
+                    select_session_cookies(
+                        cookies,
+                        offline_domains,
+                        preferred_profile=preferred_profile,
+                        primary_domains=primary,
+                    )
+                )
                 providers[provider].update(
                     status="cookies-ready" if count else "missing-cookies",
                     source="browser-cookies",
@@ -1976,7 +2023,7 @@ def main() -> int:
     parser.add_argument("--set-refresh-interval", type=float, help="write the refresh interval to the TallyBar config")
     parser.add_argument("--last-snapshot", action="store_true", help="print the cached last snapshot (no network) and exit")
     parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON) and exit")
-    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, refreshIntervalMinutes) and exit")
+    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, browserProfile, refreshIntervalMinutes) and exit")
     args = parser.parse_args()
 
     if args.version:

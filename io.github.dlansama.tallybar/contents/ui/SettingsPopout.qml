@@ -130,6 +130,7 @@ PlasmaCore.PopupPlasmaWindow {
         property real inactiveTextAlpha: 0.7
         property bool controlEnabled: true
         property int controlCursorShape: Qt.PointingHandCursor
+        property int gridColumns: 0
         property int accessibleRole: Accessible.RadioButton
         property string accessibleName: ""
         property bool accessibleChecked: chip.selected
@@ -168,6 +169,7 @@ PlasmaCore.PopupPlasmaWindow {
             anchors.fill: parent
             enabled: chip.controlEnabled
             cursorShape: chip.controlCursorShape
+            gridColumns: chip.gridColumns
             hoverEnabled: true
             onActivated: chip.activated()
             Accessible.role: chip.accessibleRole
@@ -457,6 +459,69 @@ PlasmaCore.PopupPlasmaWindow {
                         onActivated: root.selectRefreshInterval(Number(modelData))
                     }
                 }
+            }
+
+            // --- Browser profile pinning ---------------------------------------
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                Layout.preferredHeight: 1
+                color: root.separatorColor(0.12)
+            }
+
+            SectionHeader {
+                text: i18n("BROWSER PROFILE")
+            }
+
+            Grid {
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: 6
+                rowSpacing: 6
+
+                Repeater {
+                    model: root.browserProfileOptions()
+
+                    delegate: OptionChip {
+                        id: profileChip
+                        required property var modelData
+
+                        width: (root.settingsWidth - 28 - 6) / 2
+                        chipHeight: 28
+                        elideLabel: true
+                        gridColumns: 2
+                        label: modelData.label
+                        selected: root.browserProfileValue() === modelData.id
+                        accessibleRole: Accessible.RadioButton
+                        accessibleName: modelData.id === ""
+                            ? i18n("Browser profile Auto")
+                            : i18n("Browser profile %1", modelData.label)
+                        onActivated: {
+                            if (root.browserProfileValue() !== modelData.id) {
+                                root.configChangeRequested({
+                                    "browserProfile": modelData.id
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                color: root.mutedTextColor(0.55)
+                font.family: root.uiFont
+                font.pixelSize: 10
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                text: root.browserProfileCaption()
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                Layout.preferredHeight: 1
+                color: root.separatorColor(0.12)
             }
 
             // --- Provider visibility and order ---------------------------------

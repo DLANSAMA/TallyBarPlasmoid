@@ -420,12 +420,16 @@ def _transient_usage_status(code: int) -> bool:
     return code in (_FAILED, _FAILED_TIMEOUT, 403, 429, 401) or code >= 500
 
 
-async def run_claude_api(cookies: list[BrowserCookie], timeout: float,
-                         prev: dict[str, Any] | None = None) -> dict[str, Any]:
+async def run_claude_api(
+    cookies: list[BrowserCookie],
+    timeout: float,
+    prev: dict[str, Any] | None = None,
+    preferred_profile: str | None = None,
+) -> dict[str, Any]:
     domains = CLAUDE_DOMAINS
-    if not has_session_cookies(cookies, domains):
+    if not has_session_cookies(cookies, domains, preferred_profile=preferred_profile):
         return missing_cookie_provider("Claude")
-    jar = cookiejar_for_domains(cookies, domains)
+    jar = cookiejar_for_domains(cookies, domains, preferred_profile=preferred_profile)
     # Zero-network fallback tier from the local OAuth creds file (read once). Stamped
     # onto the base result so EVERY degraded/early return (timeout, api-error,
     # unauthorized, api-empty) still shows a tier; the /organizations API result

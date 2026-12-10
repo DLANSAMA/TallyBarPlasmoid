@@ -796,8 +796,12 @@ Item {
         const browser = d && d.browser ? d.browser : null;
         const stores = browser && browser.stores ? browser.stores : [];
         const site = root.providerLoginSite(root.selectedProvider);
+        const pinned = root.browserProfileValue();
         let hint = "";
-        if (!stores || stores.length === 0) {
+        if (pinned.length > 0) {
+            const label = root.browserProfileDisplayLabel(pinned);
+            hint = i18n("Sign in to %1 in %2, or switch browser profiles in Settings.", site, label);
+        } else if (!stores || stores.length === 0) {
             hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser.", site);
         } else {
             // Pick the store with the most decrypted rows — the one most likely to be the user's
@@ -1471,6 +1475,57 @@ Item {
     }
     function claudeSignInFallbackValue() {
         return root.configValue("claudeSignInFallback", false) === true;
+    }
+    function browserProfileValue() {
+        return String(root.configValue("browserProfile", "")).trim();
+    }
+    function browserProfileDisplayLabel(profileId) {
+        const raw = String(profileId || "").trim();
+        if (raw.length === 0)
+            return i18n("Auto");
+        const sep = raw.indexOf(":");
+        if (sep > 0 && sep < raw.length - 1)
+            return raw.slice(0, sep) + " · " + raw.slice(sep + 1);
+        return raw;
+    }
+    function browserProfileOptions() {
+        const out = [{
+            "id": "",
+            "label": i18n("Auto")
+        }];
+        const seen = ({ "": true });
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const browser = d && d.browser ? d.browser : null;
+        const list = browser && browser.availableProfiles ? browser.availableProfiles : [];
+        for (let i = 0; i < list.length; ++i) {
+            const item = list[i];
+            if (!item)
+                continue;
+            const b = String(item.browser || "").trim();
+            const p = String(item.profile || "").trim();
+            const id = String(item.id || (b && p ? (b + ":" + p) : "")).trim();
+            if (id.length === 0 || seen[id])
+                continue;
+            seen[id] = true;
+            out.push({
+                "id": id,
+                "label": p.length > 0 ? (b + " · " + p) : (b || id)
+            });
+        }
+        const pinned = root.browserProfileValue();
+        if (pinned.length > 0 && !seen[pinned]) {
+            out.push({
+                "id": pinned,
+                "label": root.browserProfileDisplayLabel(pinned)
+            });
+        }
+        return out;
+    }
+    function browserProfileCaption() {
+        const pinned = root.browserProfileValue();
+        if (pinned.length > 0)
+            return i18n("Reads Gemini, Claude, and Codex cookies only from %1.", root.browserProfileDisplayLabel(pinned));
+        return i18n("Automatically selects the most recently used browser profile.");
     }
     function thresholdsValue() {
         const t = root.configValue("notificationThresholds", [90, 100]);

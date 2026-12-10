@@ -1,5 +1,5 @@
 """Public provider API: the names backend.py imports, pinned by ``__all__``."""
-from .gemini import GEMINI_DOMAINS, run_gemini_web, run_google_one_credits, google_one_credit_fresh
+from .gemini import GEMINI_DOMAINS, GEMINI_PRIMARY_DOMAINS, run_gemini_web, run_google_one_credits, google_one_credit_fresh
 from .claude import (
     apply_claude_oauth_fallback,
     apply_claude_statusline_fallback,
@@ -16,6 +16,7 @@ from .cost import compute_local_cost_summaries, apply_cost_summaries, apply_goog
 
 __all__ = [
     "GEMINI_DOMAINS",
+    "GEMINI_PRIMARY_DOMAINS",
     "OPENAI_COOKIE_DOMAINS",
     "run_gemini_web",
     "run_google_one_credits",
