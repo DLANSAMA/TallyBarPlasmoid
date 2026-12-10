@@ -317,7 +317,7 @@ Item {
     readonly property int switcherAddButtonWidth: 34
 
     function switcherShowsAddButton() {
-        return root.switcherTabs().length < root.allProviderKeys.length;
+        return (root.tabs || []).length < root.allProviderKeys.length;
     }
 
     function switcherContentWidth() {

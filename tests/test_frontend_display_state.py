@@ -358,6 +358,9 @@ def test_first_run_hide_button_replaces_passive_hint_for_never_worked_providers(
     assert _probe(tmp_path, snap, ["(item.tabs = ['gemini'], item.emptyStateShowsHide())",
                                    "item.switcherShowsAddButton()"],
                   provider="gemini") == [False, True]
+    # four of five visible: the "All" tab is not a provider, so the + button still shows
+    assert _probe(tmp_path, snap, ["(item.tabs = ['codex', 'claude', 'gemini', 'grok'], item.switcherShowsAddButton())"],
+                  provider="gemini") == [True]
 
 
 def test_first_run_hide_button_also_shows_in_the_compact_strip_and_fits(tmp_path):
