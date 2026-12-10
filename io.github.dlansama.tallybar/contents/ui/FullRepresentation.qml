@@ -133,10 +133,27 @@ Item {
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
     signal configChangeRequested(var changes)
+    signal retryConfigWriteRequested()
+    signal clearConfigErrorRequested()
+    signal clearNotifyErrorRequested()
     signal testNotificationRequested()
     // Request a FOREGROUND refresh (backend run without --background) so a locked
     // KWallet pops its native unlock dialog. main.qml builds the flag conditionally.
     signal unlockWalletRequested()
+
+    function retryLastConfigWrite() {
+        if (root.configSaving)
+            return ;
+        root.retryConfigWriteRequested();
+    }
+
+    function clearConfigError() {
+        root.clearConfigErrorRequested();
+    }
+
+    function clearNotifyError() {
+        root.clearNotifyErrorRequested();
+    }
 
     readonly property var refreshIntervalOptions: [1, 2, 5, 15, 30]
     // Optimistic selection so the segmented control updates the instant it is
@@ -633,12 +650,16 @@ Item {
         return Number(root.configValue("monthlyBudget", 0)) || 0;
     }
 
+    function activeNotifyError() {
+        return (root.notificationsEnabledValue() && root.notifyError.length > 0) ? root.notifyError : "";
+    }
+
     // Degraded-state banner text from telemetry.diagnostics — values the backend computes
     // but the UI showed nowhere. Empty string = no banner.
     function degradedText() {
         const d = root.telemetry && root.telemetry.diagnostics;
         if (!d)
-            return root.refreshFailedText() || root.configErrorBannerText() || root.notifyError;
+            return root.refreshFailedText() || root.configErrorBannerText() || root.activeNotifyError();
         // A whole-refresh fatal, or a post-snapshot (cache/notify) failure, reprints STALE
         // cached data with ok:true — the most severe cases, surfaced first. Truncate to ~80
         // chars so a stack string can't overflow the one-line banner (no raw tracebacks).
@@ -676,8 +697,8 @@ Item {
             return i18n("Price list is %1 days old — costs use those rates", d.pricing_catalog_age_days);
         if (d.pricing_catalog === "built-in")
             return i18n("No downloaded price list — costs use built-in rates");
-        if (root.notifyError.length > 0)
-            return root.notifyError;
+        if (root.activeNotifyError().length > 0)
+            return root.activeNotifyError();
         // refresh_skipped === "screen-locked" is deliberately NOT a banner: it happens on
         // every unlock, and the banner's +32px chrome (popupChromeHeight) squeezes the
         // metrics body into a scrollbar. The paused state rides the "Updated…" subtitle
@@ -697,13 +718,23 @@ Item {
     }
 
     // Action chip shown on the right of the degraded banner: "unlock" for KWallet lock states,
-    // "retry" for recoverable refresh/backend/cost/orchestrator errors, or "" when informational.
+    // "retry" for recoverable refresh/backend/cost/orchestrator errors, "retry-config" for
+    // failed config writes, "dismiss-notify" for notification errors, or "" when informational.
     function degradedAction() {
         const d = root.telemetry && root.telemetry.diagnostics;
-        if (!d)
-            return root.refreshFailedText().length > 0 ? "retry" : "";
+        if (!d) {
+            if (root.refreshFailedText().length > 0)
+                return "retry";
+            if (root.configErrorBannerText().length > 0)
+                return "retry-config";
+            if (root.activeNotifyError().length > 0)
+                return "dismiss-notify";
+            return "";
+        }
         if (d.fatal || d.post_snapshot_error || root.refreshFailedText().length > 0)
             return "retry";
+        if (root.configErrorBannerText().length > 0)
+            return "retry-config";
         if (d.cost_scan_running)
             return "";
         if (d.cost_summary_timeout)
@@ -713,6 +744,10 @@ Item {
             return "unlock";
         if (d.cost_summary_error || d.orchestrator_error || d.pricing_refresh_error)
             return "retry";
+        if (d.pricing_catalog_old || d.pricing_catalog === "built-in")
+            return "";
+        if (root.activeNotifyError().length > 0)
+            return "dismiss-notify";
         return "";
     }
 
@@ -722,6 +757,10 @@ Item {
             root.unlockWalletRequested();
         else if (action === "retry")
             root.refreshRequested();
+        else if (action === "retry-config")
+            root.retryLastConfigWrite();
+        else if (action === "dismiss-notify")
+            root.clearNotifyError();
     }
 
     // A refresh that failed while readings are on screen: the values below are the last good
@@ -2258,7 +2297,9 @@ Item {
                 Rectangle {
                     id: degradedActionButton
                     readonly property string actionKind: root.degradedAction()
-                    readonly property string actionLabel: actionKind === "unlock" ? i18n("Unlock") : i18n("Retry")
+                    readonly property string actionLabel: actionKind === "unlock"
+                        ? i18n("Unlock")
+                        : (actionKind === "dismiss-notify" ? i18n("Dismiss") : i18n("Retry"))
 
                     Layout.alignment: Qt.AlignVCenter
                     Layout.preferredHeight: 20
@@ -2288,10 +2329,20 @@ Item {
                     MouseArea {
                         id: degradedActionMouse
                         Accessible.role: Accessible.Button
-                        Accessible.name: degradedActionButton.actionKind === "unlock" ? i18n("Unlock KWallet") : i18n("Retry refresh")
+                        Accessible.name: degradedActionButton.actionKind === "unlock"
+                            ? i18n("Unlock KWallet")
+                            : (degradedActionButton.actionKind === "retry-config"
+                                ? i18n("Retry saving settings")
+                                : (degradedActionButton.actionKind === "dismiss-notify"
+                                    ? i18n("Dismiss notification error")
+                                    : i18n("Retry refresh")))
                         Accessible.description: degradedActionButton.actionKind === "unlock"
                             ? i18n("Run a foreground refresh that prompts for the KWallet password")
-                            : i18n("Refresh usage data now")
+                            : (degradedActionButton.actionKind === "retry-config"
+                                ? i18n("Retry the last settings save")
+                                : (degradedActionButton.actionKind === "dismiss-notify"
+                                    ? i18n("Clear the notification error banner")
+                                    : i18n("Refresh usage data now")))
                         anchors.fill: parent
                         enabled: !root.loading
                         cursorShape: root.loading ? Qt.ArrowCursor : Qt.PointingHandCursor

@@ -979,3 +979,52 @@ def test_probe_config_error_never_reopens_settings_when_popup_closed(tmp_path):
     assert "Settings save failed" in res[0][1] and "<b>disk full</b>" in res[0][1]
     assert res[1] is False
 
+
+def test_sanitize_stderr_collapses_multiline_and_tracebacks():
+    assert _js("sanitizeStderr", "Permission denied: /tmp/config.json\n") == "Permission denied: /tmp/config.json"
+    assert _js("sanitizeStderr", "   \n\t\n  ") == ""
+    tb = (
+        "Traceback (most recent call last):\n"
+        "  File \"backend.py\", line 1991, in main\n"
+        "    config = update_config_values(updates)\n"
+        "PermissionError: [Errno 13] Permission denied: '/tmp/config.json'\n"
+    )
+    assert _js("sanitizeStderr", tb) == "PermissionError: [Errno 13] Permission denied: '/tmp/config.json'"
+    assert _js("sanitizeStderr", "first line\n  second   line\n") == "first line second line"
+
+
+def test_config_error_recovery_focus_retention_and_notify_clear_contracts():
+    main = (UI / "main.qml").read_text(encoding="utf-8")
+    assert "property var lastConfigWrite: null" in main
+    assert "function retryLastConfigWrite()" in main
+    assert "function clearConfigError()" in main
+    assert "function clearNotifyError()" in main
+    assert "UIHelpers.sanitizeStderr(stderr)" in main
+    assert "if (parsed.config.notificationsEnabled === false)" in main
+    assert 'root.notifyError = "";' in main
+    assert "onRetryConfigWriteRequested:" in main
+    assert "onClearConfigErrorRequested:" in main
+    assert "onClearNotifyErrorRequested:" in main
+
+    popout = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert "enabled: !root.configSaving" not in popout
+    assert "opacity: root.configSaving ? 0.55 : 1.0" in popout
+    assert "id: configErrorCard" in popout
+    assert "id: retryConfigMouse" in popout
+    assert "id: dismissConfigMouse" in popout
+    assert "root.retryLastConfigWrite()" in popout
+    assert "root.clearConfigError()" in popout
+    assert "id: notifyErrorRow" in popout
+    assert "visible: root.notificationsEnabledValue() && root.notifyError.length > 0" in popout
+    assert "id: dismissNotifyMouse" in popout
+    assert "root.clearNotifyError()" in popout
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "signal retryConfigWriteRequested()" in full
+    assert "signal clearConfigErrorRequested()" in full
+    assert "signal clearNotifyErrorRequested()" in full
+    assert 'return "retry-config";' in full
+    assert 'return "dismiss-notify";' in full
+    assert 'else if (action === "retry-config")' in full
+    assert 'else if (action === "dismiss-notify")' in full
+

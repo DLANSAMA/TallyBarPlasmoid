@@ -284,11 +284,11 @@ def test_right_click_settings_request_opens_the_flyout(request_mode, tmp_path):
 
 
 def test_settings_focus_returns_to_the_same_control_after_a_config_write(tmp_path):
-    # configSaving disables the column (dropping focus); the control that held focus gets it back.
+    # configSaving dims the column without disabling it, so focus stays on the active control throughout.
     _, err = _render(tmp_path, "restore", "component=SettingsPopout",
                      "keys=Tab,Right,Report,Saving,Report,Saved,Report", strict=True)
     focus = [line.rsplit(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: focus ")]
-    assert len(focus) == 3 and focus[0] != "none" and focus[1] == "0,0" and focus[2] == focus[0], err[-600:]
+    assert len(focus) == 3 and focus[0] != "none" and focus[1] == focus[0] and focus[2] == focus[0], err[-600:]
 
 
 def test_a_mouse_click_moves_focus_to_the_clicked_control(tmp_path):

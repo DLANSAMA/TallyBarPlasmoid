@@ -1915,6 +1915,14 @@ def _exc_detail(exc: BaseException) -> str:
     return f"{exc.__class__.__name__}: {str(exc)}"
 
 
+def _format_cli_error(exc: BaseException) -> str:
+    """Collapse a CLI error (including OSError) into a single plain stderr line."""
+    if isinstance(exc, OSError) and exc.strerror:
+        detail = f"{exc.strerror}: {exc.filename}" if exc.filename else str(exc.strerror)
+        return " ".join(detail.split())
+    return " ".join(str(exc).split())
+
+
 def _finite(obj: Any) -> Any:
     """``obj`` with every NaN/Infinity float replaced by None (JSON null)."""
     if isinstance(obj, float):
@@ -1989,11 +1997,10 @@ def main() -> int:
             if not isinstance(updates, dict):
                 raise ValueError("--set-config expects a JSON object")
             config = update_config_values(updates)
-        except (ValueError, json.JSONDecodeError, TimeoutError) as exc:
-            # TimeoutError is raised by update_config_values on config-lock contention
-            # (another --set-config/--set-refresh-interval writer holding .config.lock) —
-            # map it to the same clean non-zero exit instead of an uncaught traceback.
-            print(str(exc), file=sys.stderr)
+        except (ValueError, json.JSONDecodeError, TimeoutError, OSError) as exc:
+            # TimeoutError (config-lock contention) and OSError (permissions, full disk)
+            # map to the same single-line stderr message and exit code 2 instead of a traceback.
+            print(_format_cli_error(exc), file=sys.stderr)
             return 2
         cached_providers = load_snapshot().get("providers")
         print(json.dumps(
@@ -2027,10 +2034,10 @@ def main() -> int:
     if args.set_refresh_interval is not None:
         try:
             config = update_refresh_interval(args.set_refresh_interval)
-        except (ValueError, TimeoutError) as exc:
-            # TimeoutError is raised by update_refresh_interval on config-lock contention —
-            # map it to the same clean non-zero exit instead of an uncaught traceback.
-            print(str(exc), file=sys.stderr)
+        except (ValueError, TimeoutError, OSError) as exc:
+            # TimeoutError (config-lock contention) and OSError (permissions, full disk)
+            # map to the same single-line stderr message and exit code 2 instead of a traceback.
+            print(_format_cli_error(exc), file=sys.stderr)
             return 2
         cached_providers = load_snapshot().get("providers")
         print(json.dumps(

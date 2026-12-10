@@ -167,9 +167,12 @@ PlasmaCore.PopupPlasmaWindow {
             id: chipArea
             anchors.fill: parent
             enabled: chip.controlEnabled
-            cursorShape: chip.controlCursorShape
+            cursorShape: settingsPopout.root.configSaving ? Qt.ArrowCursor : chip.controlCursorShape
             hoverEnabled: true
-            onActivated: chip.activated()
+            onActivated: {
+                if (!settingsPopout.root.configSaving)
+                    chip.activated();
+            }
             Accessible.role: chip.accessibleRole
             Accessible.name: chip.accessibleName
             Accessible.checked: chip.accessibleChecked
@@ -184,6 +187,10 @@ PlasmaCore.PopupPlasmaWindow {
         property string accessibleName: ""
 
         signal activated()
+
+        function takeFocus() {
+            toggleArea.forceActiveFocus(Qt.OtherFocusReason);
+        }
 
         radius: 12
         color: toggle.checked ? settingsPopout.root.accentTintColor(0.55) : Qt.rgba(1, 1, 1, 0.12)
@@ -206,10 +213,14 @@ PlasmaCore.PopupPlasmaWindow {
         }
 
         ActivateArea {
+            id: toggleArea
             anchors.fill: parent
             ringRadius: 12
-            cursorShape: Qt.PointingHandCursor
-            onActivated: toggle.activated()
+            cursorShape: settingsPopout.root.configSaving ? Qt.ArrowCursor : Qt.PointingHandCursor
+            onActivated: {
+                if (!settingsPopout.root.configSaving)
+                    toggle.activated();
+            }
             Accessible.role: Accessible.CheckBox
             Accessible.name: toggle.accessibleName
             Accessible.checked: toggle.checked
@@ -255,13 +266,12 @@ PlasmaCore.PopupPlasmaWindow {
             anchors.margins: 14
             spacing: 11
 
-            // Dim and disable every control while a config write is in flight.
-            // Escape (settingsCard.Keys) and click-away (window onActiveChanged) still
-            // dismiss the popout, so the close × being briefly inert is harmless.
-            enabled: !root.configSaving
+            // Dim while a config write is in flight, but keep the column enabled so Qt Quick
+            // never revokes activeFocus from the active control; activation handlers guard
+            // against re-entry while root.configSaving is true.
             opacity: root.configSaving ? 0.55 : 1.0
 
-            // --- Header: title + saving/error status + close --------------------
+            // --- Header: title + saving status + close --------------------------
             RowLayout {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 24
@@ -281,26 +291,6 @@ PlasmaCore.PopupPlasmaWindow {
                     font.family: root.uiFont
                     font.pixelSize: 11
                     text: i18n("Saving…")
-                }
-
-                Text {
-                    id: saveFailedLabel
-                    visible: !root.configSaving && root.configError.length > 0
-                    color: "#ff665d"
-                    font.family: root.uiFont
-                    font.pixelSize: 11
-                    text: i18n("Save failed")
-
-                    HoverHandler {
-                        id: saveFailedHover
-                    }
-
-                    PlainToolTip {
-                        parent: saveFailedLabel
-                        delay: 300
-                        text: root.configError
-                        visible: saveFailedHover.hovered && root.configError.length > 0
-                    }
                 }
 
                 Text {
@@ -326,20 +316,148 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            Text {
-                id: configErrorDetail
+            Rectangle {
+                id: configErrorCard
                 Layout.fillWidth: true
+                implicitHeight: configErrorColumn.implicitHeight + 20
+                Layout.preferredHeight: visible ? implicitHeight : 0
                 visible: !root.configSaving && root.configError.length > 0
-                color: "#ff8a82"
-                font.family: root.uiFont
-                font.pixelSize: 11
-                wrapMode: Text.Wrap
-                maximumLineCount: 3
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-                text: root.configError
-                Accessible.role: Accessible.StaticText
-                Accessible.name: i18n("Save failed: %1", root.configError)
+                radius: 9
+                color: Qt.rgba(58 / 255, 28 / 255, 30 / 255, 0.85)
+                border.width: 1
+                border.color: Qt.rgba(248 / 255, 113 / 255, 113 / 255, 0.32)
+
+                HoverHandler {
+                    id: configErrorHover
+                }
+
+                PlainToolTip {
+                    parent: configErrorCard
+                    delay: 300
+                    text: root.configError
+                    visible: configErrorHover.hovered && root.configError.length > 0
+                }
+
+                ColumnLayout {
+                    id: configErrorColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 10
+                    spacing: 8
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+
+                        Text {
+                            Layout.fillWidth: true
+                            color: "#fca5a5"
+                            font.family: root.uiFont
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            text: i18n("Save failed")
+                        }
+
+                        Text {
+                            id: configErrorDetail
+                            Layout.fillWidth: true
+                            color: Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.88)
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 3
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            text: root.configError
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: i18n("Save failed: %1", root.configError)
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Item {
+                            Layout.fillWidth: true
+                        }
+
+                        Rectangle {
+                            Layout.preferredWidth: Math.max(52, Math.ceil(retryConfigLabel.implicitWidth) + 20)
+                            Layout.preferredHeight: 24
+                            radius: 6
+                            color: retryConfigMouse.containsMouse
+                                ? Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.25)
+                                : Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.15)
+                            border.width: 1
+                            border.color: Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.32)
+
+                            Text {
+                                id: retryConfigLabel
+                                anchors.centerIn: parent
+                                color: "#fecaca"
+                                font.family: root.uiFont
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                text: i18n("Retry")
+                            }
+
+                            ActivateArea {
+                                id: retryConfigMouse
+                                ringRadius: 6
+                                anchors.fill: parent
+                                cursorShape: root.configSaving ? Qt.ArrowCursor : Qt.PointingHandCursor
+                                hoverEnabled: true
+                                onActivated: {
+                                    if (!root.configSaving)
+                                        root.retryLastConfigWrite();
+                                }
+                                Accessible.role: Accessible.Button
+                                Accessible.name: i18n("Retry saving settings")
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.preferredWidth: Math.max(58, Math.ceil(dismissConfigLabel.implicitWidth) + 20)
+                            Layout.preferredHeight: 24
+                            radius: 6
+                            color: dismissConfigMouse.containsMouse
+                                ? Qt.rgba(1, 1, 1, 0.14)
+                                : Qt.rgba(1, 1, 1, 0.08)
+                            border.width: 1
+                            border.color: Qt.rgba(1, 1, 1, 0.12)
+
+                            Text {
+                                id: dismissConfigLabel
+                                anchors.centerIn: parent
+                                color: root.primaryTextColor(0.85)
+                                font.family: root.uiFont
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                text: i18n("Dismiss")
+                            }
+
+                            ActivateArea {
+                                id: dismissConfigMouse
+                                ringRadius: 6
+                                anchors.fill: parent
+                                cursorShape: root.configSaving ? Qt.ArrowCursor : Qt.PointingHandCursor
+                                hoverEnabled: true
+                                onActivated: {
+                                    if (root.configSaving)
+                                        return;
+                                    const hadFocus = dismissConfigMouse.activeFocus;
+                                    root.clearConfigError();
+                                    if (hadFocus && settingsPopout.visible)
+                                        Qt.callLater(settingsPopout.focusFirstControl);
+                                }
+                                Accessible.role: Accessible.Button
+                                Accessible.name: i18n("Dismiss save error")
+                            }
+                        }
+                    }
+                }
             }
 
             // --- Panel icon shows ----------------------------------------------
@@ -421,11 +539,15 @@ PlasmaCore.PopupPlasmaWindow {
                         ActivateArea {
                             id: udMouse
                             anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
+                            cursorShape: root.configSaving ? Qt.ArrowCursor : Qt.PointingHandCursor
                             hoverEnabled: true
-                            onActivated: root.configChangeRequested({
-                                "usageDisplayMode": modelData.m
-                            })
+                            onActivated: {
+                                if (!root.configSaving) {
+                                    root.configChangeRequested({
+                                        "usageDisplayMode": modelData.m
+                                    });
+                                }
+                            }
                             Accessible.role: Accessible.RadioButton
                             Accessible.name: i18n("Quota display %1", modelData.l)
                             Accessible.checked: parent.sel
@@ -529,8 +651,11 @@ PlasmaCore.PopupPlasmaWindow {
                             ringRadius: 5
                             hoverEnabled: true
                             enabled: modelData.enabled
-                            cursorShape: modelData.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onActivated: root.moveProvider(modelData.key, modelData.delta)
+                            cursorShape: (!root.configSaving && modelData.enabled) ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onActivated: {
+                                if (!root.configSaving)
+                                    root.moveProvider(modelData.key, modelData.delta);
+                            }
                             Accessible.role: Accessible.Button
                             Accessible.name: modelData.delta < 0
                                 ? i18n("Move %1 left", root.providerShortLabel(modelData.key))
@@ -659,9 +784,12 @@ PlasmaCore.PopupPlasmaWindow {
                         id: testMouse
                         anchors.fill: parent
                         enabled: root.notificationsEnabledValue()
-                        cursorShape: Qt.PointingHandCursor
+                        cursorShape: root.configSaving ? Qt.ArrowCursor : Qt.PointingHandCursor
                         hoverEnabled: true
-                        onActivated: root.testNotificationRequested()
+                        onActivated: {
+                            if (!root.configSaving)
+                                root.testNotificationRequested();
+                        }
                         Accessible.role: Accessible.Button
                         Accessible.name: i18n("Send a test notification")
                     }
@@ -685,15 +813,62 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            Text {
+            RowLayout {
+                id: notifyErrorRow
                 Layout.fillWidth: true
-                visible: root.notifyError.length > 0
-                color: "#ff665d"
-                font.family: root.uiFont
-                font.pixelSize: 11
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                text: root.notifyError
+                visible: root.notificationsEnabledValue() && root.notifyError.length > 0
+                spacing: 8
+
+                Text {
+                    id: notifyErrorDetail
+                    Layout.fillWidth: true
+                    color: "#fca5a5"
+                    font.family: root.uiFont
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: root.notifyError
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: root.notifyError
+                }
+
+                Rectangle {
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: Math.max(54, Math.ceil(dismissNotifyLabel.implicitWidth) + 18)
+                    Layout.preferredHeight: 22
+                    radius: 6
+                    color: dismissNotifyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.08)
+                    border.width: 1
+                    border.color: Qt.rgba(1, 1, 1, 0.12)
+
+                    Text {
+                        id: dismissNotifyLabel
+                        anchors.centerIn: parent
+                        color: root.primaryTextColor(0.85)
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                        text: i18n("Dismiss")
+                    }
+
+                    ActivateArea {
+                        id: dismissNotifyMouse
+                        ringRadius: 6
+                        anchors.fill: parent
+                        cursorShape: root.configSaving ? Qt.ArrowCursor : Qt.PointingHandCursor
+                        hoverEnabled: true
+                        onActivated: {
+                            if (root.configSaving)
+                                return;
+                            const hadFocus = dismissNotifyMouse.activeFocus;
+                            root.clearNotifyError();
+                            if (hadFocus && settingsPopout.visible)
+                                notifToggle.takeFocus();
+                        }
+                        Accessible.role: Accessible.Button
+                        Accessible.name: i18n("Dismiss notification error")
+                    }
+                }
             }
 
             // --- Alert thresholds ----------------------------------------------
@@ -839,6 +1014,8 @@ PlasmaCore.PopupPlasmaWindow {
                         inputMethodHints: Qt.ImhFormattedNumbersOnly
 
                         function commit() {
+                            if (root.configSaving)
+                                return;
                             // Parse with the RUNTIME locale's separators, the ones the user types.
                             const loc = Qt.locale();
                             const v = UIHelpers.parseLocaleAmount(budgetField.text, loc.decimalPoint, loc.groupSeparator);

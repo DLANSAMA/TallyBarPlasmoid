@@ -52,6 +52,8 @@ PlasmoidItem {
     property bool configSaving: false
     property string configError: ""
     property string notifyError: ""
+    // Last attempted config write so Retry can replay it after a failure without re-toggling.
+    property var lastConfigWrite: null
     // Monotonic counter bumped each time a config write (writeConfig/writeRefreshInterval)
     // successfully lands a new config (configExecutable.onNewData). refresh()/refreshForeground()
     // snapshot it into configSeqAtRefreshStart when a refresh begins; if the counter has moved
@@ -158,6 +160,7 @@ PlasmoidItem {
         if (root.configSaving)
             return ;
 
+        root.lastConfigWrite = { "kind": "interval", "minutes": Number(minutes) };
         root.configSaving = true;
         root.configError = "";
         configWatchdog.restart();
@@ -175,15 +178,35 @@ PlasmoidItem {
         if (root.configSaving)
             return ;
 
+        root.lastConfigWrite = { "kind": "config", "payload": JSON.parse(JSON.stringify(obj || ({}))) };
         root.configSaving = true;
         root.configError = "";
         configWatchdog.restart();
         configExecutable.exec(root.setConfigCommand(obj));
     }
 
+    function retryLastConfigWrite() {
+        if (root.configSaving || !root.lastConfigWrite)
+            return ;
+        if (root.lastConfigWrite.kind === "interval")
+            root.writeRefreshInterval(root.lastConfigWrite.minutes);
+        else if (root.lastConfigWrite.kind === "config")
+            root.writeConfig(root.lastConfigWrite.payload);
+    }
+
+    function clearConfigError() {
+        root.configError = "";
+    }
+
+    function clearNotifyError() {
+        root.notifyError = "";
+    }
+
     function handleError(context, exitCode, stdout, stderr) {
-        if (exitCode !== 0)
-            return stderr.length > 0 ? stderr.trim() : i18n("%1 exited with %2", context, exitCode);
+        if (exitCode !== 0) {
+            const cleaned = UIHelpers.sanitizeStderr(stderr);
+            return cleaned.length > 0 ? cleaned : i18n("%1 exited with %2", context, exitCode);
+        }
         try {
             const parsed = JSON.parse(stdout);
             return parsed.ok ? "" : (parsed.message || "");
@@ -825,6 +848,9 @@ PlasmoidItem {
                     if (parsed && parsed.config) {
                         root.telemetry = root.telemetryWithConfig(parsed.config);
                         root.configWriteSeq++;
+                        root.lastConfigWrite = null;
+                        if (parsed.config.notificationsEnabled === false)
+                            root.notifyError = "";
                         // Re-sync after a config write too (the fetch paths already do):
                         // if the user just hid the SELECTED provider, this re-points
                         // selectedProvider to a visible tab so the body/tab/popout/icon
@@ -917,6 +943,15 @@ PlasmoidItem {
         }
         onConfigChangeRequested: (changes) => {
             root.writeConfig(changes);
+        }
+        onRetryConfigWriteRequested: () => {
+            root.retryLastConfigWrite();
+        }
+        onClearConfigErrorRequested: () => {
+            root.clearConfigError();
+        }
+        onClearNotifyErrorRequested: () => {
+            root.clearNotifyError();
         }
         onTestNotificationRequested: () => {
             root.notifyError = "";
