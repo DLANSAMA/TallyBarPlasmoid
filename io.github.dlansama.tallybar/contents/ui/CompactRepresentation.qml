@@ -223,9 +223,7 @@ Item {
         const m = cfg && cfg.panelDisplayMode ? String(cfg.panelDisplayMode) : "percent";
         return (m === "reset" || m === "cost" || m === "pace") ? m : "percent";
     }
-    // Text metric only applies to a horizontal panel; a narrow vertical panel keeps the
-    // two-bar glyph (rotated horizontal text wouldn't fit).
-    readonly property bool textMode: root.panelMode !== "percent" && !root.vertical
+    readonly property bool textMode: root.panelMode !== "percent"
 
     function primaryLimit() {
         const limits = root.usageRows();
@@ -323,17 +321,17 @@ Item {
         case "cost":
             return i18n("Cost");
         case "pace":
-            return i18n("Pace");
+            return i18n("Percent");
         default:
             return i18n("Bars");
         }
     }
 
-    // In text mode the icon sizes to the value (e.g. "$1.2k" / "3d 18h"); in percent
-    // mode it keeps the original compact bar-glyph width.
-    Layout.minimumWidth: root.textMode ? (panelLabel.implicitWidth + 8) : (vertical ? 24 : 32)
-    Layout.preferredWidth: root.textMode ? (panelLabel.implicitWidth + 12) : (vertical ? 28 : 36)
-    Layout.maximumWidth: root.textMode ? (panelLabel.implicitWidth + 16) : (vertical ? 32 : 38)
+    // In text mode on a horizontal panel the icon sizes to the value (e.g. "$1.2k" / "3d 18h");
+    // vertical panels keep their narrow width bounds so long text scales/elides instead of widening the panel.
+    Layout.minimumWidth: (root.textMode && !root.vertical) ? (panelLabel.implicitWidth + 8) : (vertical ? 24 : 32)
+    Layout.preferredWidth: (root.textMode && !root.vertical) ? (panelLabel.implicitWidth + 12) : (vertical ? 28 : 36)
+    Layout.maximumWidth: (root.textMode && !root.vertical) ? (panelLabel.implicitWidth + 16) : (vertical ? 32 : 38)
     Layout.minimumHeight: 0
     Layout.preferredHeight: vertical ? 28 : 24
     Layout.maximumHeight: Infinity
@@ -360,6 +358,7 @@ Item {
 
         visible: root.textMode
         anchors.centerIn: parent
+        width: root.vertical ? Math.max(0, root.width - 2) : implicitWidth
         textFormat: Text.PlainText
         text: root.panelText()
         color: root.accentTextColor()
@@ -368,6 +367,9 @@ Item {
         font.pixelSize: root.vertical ? 11 : 12
         font.weight: Font.DemiBold
         font.family: root.uiFont
+        fontSizeMode: root.vertical ? Text.HorizontalFit : Text.FixedSize
+        minimumPixelSize: 8
+        elide: root.vertical ? Text.ElideRight : Text.ElideNone
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
     }

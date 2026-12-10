@@ -32,6 +32,17 @@ PlasmoidItem {
     ]
 
     property string selectedProvider: "claude"
+    readonly property string panelProvider: {
+        const cfg = root.telemetry && root.telemetry.config;
+        const pinned = cfg && typeof cfg.panelProvider === "string" ? cfg.panelProvider : "";
+        if (pinned.length > 0) {
+            const tabs = root.activeProviders || [];
+            const selectable = tabs.length >= 2 ? ["all"].concat(tabs) : tabs;
+            if (selectable.indexOf(pinned) >= 0)
+                return pinned;
+        }
+        return root.selectedProvider;
+    }
     property bool defaultProviderApplied: false
     property bool loading: false
     // Empty during a full refresh (or idle); set to a provider key during a single-provider
@@ -327,7 +338,8 @@ PlasmoidItem {
 
     function tooltipText() {
         const _ = root.nowTick;  // re-evaluate with the shared tick
-        if (root.selectedProvider === "all") {
+        const target = root.panelProvider;
+        if (target === "all") {
             if (root.loading)
                 return i18n("Refreshing usage");
             const showRemaining = root.showRemainingUsage();
@@ -355,9 +367,9 @@ PlasmoidItem {
             }
             return lines.join("\n");
         }
-        const provider = root.providerData(root.selectedProvider);
+        const provider = root.providerData(target);
         const limits = provider.limits || [];
-        if (root.loading && (root.refreshingProvider === "" || root.refreshingProvider === root.selectedProvider))
+        if (root.loading && (root.refreshingProvider === "" || root.refreshingProvider === target))
             return i18n("Refreshing %1 usage", provider.label);
 
         if (limits.length === 0)
@@ -529,14 +541,14 @@ PlasmoidItem {
     // rows (Claude overage, credit pools), which the backend's notifications skip too,
     // and never for an unconfigured status on a provider that has never worked.
     // Rule lives in ui_helpers.needsAttention / anyNeedsAttention (node-tested).
-    Plasmoid.status: (root.selectedProvider === "all"
+    Plasmoid.status: (root.panelProvider === "all"
             ? UIHelpers.anyNeedsAttention(root.telemetry && root.telemetry.providers,
                                           root.activeProviders, root.mutedProvidersList(),
                                           root.monthlyBudgetOverrun(), root.neverWorkedList())
-            : UIHelpers.needsAttention(root.providerData(root.selectedProvider),
-                                       root.providerMuted(root.selectedProvider),
+            : UIHelpers.needsAttention(root.providerData(root.panelProvider),
+                                       root.providerMuted(root.panelProvider),
                                        root.monthlyBudgetOverrun(),
-                                       root.providerNeverWorked(root.selectedProvider)))
+                                       root.providerNeverWorked(root.panelProvider)))
         ? PlasmaCore.Types.NeedsAttentionStatus : PlasmaCore.Types.ActiveStatus
     Plasmoid.title: "TallyBar"
     toolTipMainText: "TallyBar"
@@ -855,7 +867,7 @@ PlasmoidItem {
 
     compactRepresentation: CompactRepresentation {
         vertical: Plasmoid.formFactor === PlasmaCore.Types.Vertical
-        selectedProvider: root.selectedProvider
+        selectedProvider: root.panelProvider
         activeProviders: root.activeProviders
         telemetry: root.telemetry
         nowTick: root.nowTick

@@ -87,9 +87,9 @@ msgstr ""
 msgid "Cost"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/CompactRepresentation.qml:326
+#: io.github.dlansama.tallybar/contents/ui/CompactRepresentation.qml:324
 #: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:362
-msgid "Pace"
+msgid "Percent"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/CompactRepresentation.qml:328
@@ -1053,6 +1053,18 @@ msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:372
 msgid "Panel icon shows %1"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:381
+msgid "PANEL PROVIDER"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:402
+msgid "Auto"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:406
+msgid "Panel provider %1"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:386

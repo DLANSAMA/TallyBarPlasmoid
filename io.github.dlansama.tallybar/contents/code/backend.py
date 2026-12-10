@@ -347,6 +347,18 @@ def _effective_default_provider(config: dict[str, Any], enabled: list[str]) -> s
     return saved if saved in enabled else enabled[0]
 
 
+def _effective_panel_provider(config: dict[str, Any], enabled: list[str]) -> str:
+    """The provider pinned to the panel icon: '' follows the active popup tab, 'all' monitors
+    all enabled providers (or the sole enabled provider when only one is enabled), and a hidden
+    pinned provider falls back to '' without erasing the stored key."""
+    saved = config.get("panelProvider")
+    if saved == "all":
+        return "all" if len(enabled) >= 2 else enabled[0]
+    if saved not in PROVIDER_ORDER:
+        return ""
+    return saved if saved in enabled else ""
+
+
 def public_config(config: dict[str, Any], providers: dict[str, Any] | None = None) -> dict[str, Any]:
     enabled = _enabled_providers(config, providers)
     return {
@@ -360,6 +372,7 @@ def public_config(config: dict[str, Any], providers: dict[str, Any] | None = Non
         "usageDisplayMode": config.get("usageDisplayMode") if config.get("usageDisplayMode") in _USAGE_DISPLAY_MODES else "used",
         "monthlyBudget": config.get("monthlyBudget", 0),
         "defaultProvider": _effective_default_provider(config, enabled),
+        "panelProvider": _effective_panel_provider(config, enabled),
         "claudeSignInFallback": config.get("claudeSignInFallback") is True,
         # Per-provider mute. A muted provider is dropped from the panel's
         # attention/badge logic and from desktop notifications, but stays visible in the popup.
@@ -1081,7 +1094,7 @@ _USAGE_DISPLAY_MODES = ("used", "remaining")
 def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
     """Whitelisted, validated load-modify-save of the user-tunable config keys
     (notifications, warningPulseEnabled, panel display, usage display, providers, mutedProviders, monthlyBudget,
-    defaultProvider, claudeSignInFallback, refreshIntervalMinutes), under the same exclusive flock as
+    defaultProvider, panelProvider, claudeSignInFallback, refreshIntervalMinutes), under the same exclusive flock as
     update_refresh_interval so concurrent writes can't lost-update config.json.
     Unknown/invalid keys are ignored rather than raising."""
     import fcntl
@@ -1145,6 +1158,11 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
                 key = updates["defaultProvider"]
                 if key == "" or key == "all" or key in PROVIDER_ORDER:
                     config["defaultProvider"] = key
+            if "panelProvider" in updates:
+                # "" follows the active popup tab; "all" pins the merged overview; a provider key pins that provider.
+                key = updates["panelProvider"]
+                if isinstance(key, str) and (key == "" or key == "all" or key in PROVIDER_ORDER):
+                    config["panelProvider"] = key
             if "claudeSignInFallback" in updates:
                 config["claudeSignInFallback"] = updates["claudeSignInFallback"] is True
             if "monthlyBudget" in updates:
@@ -1976,7 +1994,7 @@ def main() -> int:
     parser.add_argument("--set-refresh-interval", type=float, help="write the refresh interval to the TallyBar config")
     parser.add_argument("--last-snapshot", action="store_true", help="print the cached last snapshot (no network) and exit")
     parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON) and exit")
-    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, refreshIntervalMinutes) and exit")
+    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, panelProvider, claudeSignInFallback, refreshIntervalMinutes) and exit")
     args = parser.parse_args()
 
     if args.version:

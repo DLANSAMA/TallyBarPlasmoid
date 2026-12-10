@@ -979,3 +979,74 @@ def test_probe_config_error_never_reopens_settings_when_popup_closed(tmp_path):
     assert "Settings save failed" in res[0][1] and "<b>disk full</b>" in res[0][1]
     assert res[1] is False
 
+
+# ---- pinned panel provider, Percent label, and vertical text mode ----------------------
+
+def test_panel_provider_pinning_percent_label_and_vertical_text_wiring():
+    main = (UI / "main.qml").read_text(encoding="utf-8")
+    assert "readonly property string panelProvider:" in main
+    assert "selectedProvider: root.panelProvider" in main
+    assert "selectedProvider: root.selectedProvider" in main
+    tooltip = re.search(r"function tooltipText\(\).*?\n    \}", main, re.S).group(0)
+    assert "root.panelProvider" in tooltip and "root.selectedProvider" not in tooltip
+    status = re.search(r"Plasmoid\.status:.*?ActiveStatus", main, re.S).group(0)
+    assert "root.panelProvider" in status and "root.selectedProvider" not in status
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert 'function panelProviderValue()' in full
+    assert 'root.configValue("panelProvider", "")' in full
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert '"m": "pace", "l": i18n("Percent")' in settings
+    assert 'i18n("Pace")' not in settings
+    assert 'i18n("PANEL PROVIDER")' in settings
+    assert '["", "all"].concat(root.orderedProviderKeys())' in settings
+    assert 'i18n("Auto")' in settings
+    assert "root.panelProviderValue()" in settings
+    assert '"panelProvider": modelData' in settings
+
+    compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert 'readonly property bool textMode: root.panelMode !== "percent"' in compact
+    mode_label = re.search(r"function panelModeLabel\(\).*?\n    \}", compact, re.S).group(0)
+    assert 'return i18n("Percent");' in mode_label and 'i18n("Pace")' not in mode_label
+    assert "(root.textMode && !root.vertical) ? (panelLabel.implicitWidth + 8) : (vertical ? 24 : 32)" in compact
+    assert "(root.textMode && !root.vertical) ? (panelLabel.implicitWidth + 12) : (vertical ? 28 : 36)" in compact
+    assert "(root.textMode && !root.vertical) ? (panelLabel.implicitWidth + 16) : (vertical ? 32 : 38)" in compact
+    panel_label = re.search(r"Text\s*\{\s*id:\s*panelLabel\b.*?\n    \}", compact, re.S).group(0)
+    assert "textFormat: Text.PlainText" in panel_label
+    assert "width: root.vertical ? Math.max(0, root.width - 2) : implicitWidth" in panel_label
+    assert "fontSizeMode: root.vertical ? Text.HorizontalFit : Text.FixedSize" in panel_label
+    assert "minimumPixelSize: 8" in panel_label
+    assert "elide: root.vertical ? Text.ElideRight : Text.ElideNone" in panel_label
+
+
+def test_probe_vertical_panel_text_mode_and_percent_label(tmp_path):
+    snap = _snapshot()
+    snap["config"]["panelDisplayMode"] = "pace"
+    res = _probe(
+        tmp_path,
+        snap,
+        [
+            "(item.vertical = true, item.width = 28, "
+            "[item.textMode, item.panelModeLabel(), item.Layout.minimumWidth, "
+            "item.Layout.preferredWidth, item.Layout.maximumWidth])",
+        ],
+        provider="claude",
+        component="CompactRepresentation",
+    )[0]
+    assert res == [True, "Percent", 24, 28, 32], res
+
+
+def test_probe_pinned_panel_provider_value_in_full_representation(tmp_path):
+    snap = _snapshot()
+    snap["config"]["panelProvider"] = "codex"
+    panel_prov, selected_prov = _probe(
+        tmp_path,
+        snap,
+        ["item.panelProviderValue()", "item.selectedProvider"],
+        provider="claude",
+    )
+    assert panel_prov == "codex"
+    assert selected_prov == "claude"
+
+
