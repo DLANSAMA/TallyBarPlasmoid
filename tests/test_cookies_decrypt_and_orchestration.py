@@ -64,7 +64,7 @@ def test_decrypt_chromium_value_empty_bytes_returns_empty_string():
 
 
 def test_decrypt_chromium_value_unversioned_falls_back_to_plaintext_decode():
-    # No v10/v11 prefix -> decode_plaintext(host, encrypted) path, not the crypto path at all.
+    # No v10/v11 prefix -> _decode_plaintext_with_digest(encrypted, host_digest) path, not the crypto path at all.
     result = decrypt_chromium_value(MagicMock(), "example.com", b"already-plaintext", "chrome", {})
     assert result == "already-plaintext"
 

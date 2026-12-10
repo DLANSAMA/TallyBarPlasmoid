@@ -24,7 +24,7 @@ class CryptoError(RuntimeError):
 class _EvpSession:
     """Thread-local reusable EVP_CIPHER_CTX for decrypting multiple cookies in one store."""
 
-    def __init__(self, evp: "OpenSslEvp") -> None:
+    def __init__(self, evp: OpenSslEvp) -> None:
         self._evp = evp
         self._lib = evp.lib
         self._ctx = self._lib.EVP_CIPHER_CTX_new()
@@ -277,7 +277,7 @@ class KWalletClient:
                 pass
             self.handle = -1
 
-    def __enter__(self) -> "KWalletClient":
+    def __enter__(self) -> KWalletClient:
         return self
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
@@ -433,6 +433,7 @@ class KWalletClient:
             "chrome": [],
             "chromium": [],
             "brave": [],
+            "vivaldi": [],
             "antigravity": [],
             "electron": [],
             "generic": [],
@@ -441,6 +442,7 @@ class KWalletClient:
             "Chrome Keys": "chrome",
             "Chromium Keys": "chromium",
             "Brave Keys": "brave",
+            "Vivaldi Keys": "vivaldi",
             "Antigravity Keys": "antigravity",
             "ai-usage-monitor Keys": "antigravity",
             # The Antigravity Gemini browser profile (~/.gemini/antigravity-browser-profile)
