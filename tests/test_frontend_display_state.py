@@ -575,7 +575,7 @@ def test_compact_empty_state_prints_a_failed_refresh_once_and_keeps_the_status_h
 
 def test_cost_section_height_definition_subtracts_missing_week_line():
     src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    assert "readonly property int costWeekLineHeight: 21" in src
+    assert "readonly property int costWeekLineHeight: root.scaledPx(21)" in src
     body = re.search(r"function costSectionHeight\(\)\s*\{.*?\n    \}", src, re.S).group(0)
     assert "root.weekCostText(" in body and "root.costWeekLineHeight" in body
 
@@ -712,7 +712,7 @@ def test_empty_state_has_keyboard_accessible_retry_button_and_lockstep_height():
     assert "Accessible.role: Accessible.Button" in empty_qml
     assert "function emptyStateShowsRetry()" in full_qml
     assert "root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0" in full_qml
-    assert "root.emptyStateShowsAction() ? 174 : 130" in full_qml
+    assert "root.emptyStateShowsAction() ? root.scaledPx(174) : root.scaledPx(130)" in full_qml
     assert 'status === "cookie-decrypt-failed"' in full_qml
 
 
@@ -887,7 +887,7 @@ def test_empty_state_disables_unlock_button_while_loading():
     unlock = re.search(r"Rectangle\s*\{\s*id:\s*unlockButton\b.*?\n    \}", src, re.S)
     assert unlock, "unlockButton block not found"
     body = unlock.group(0)
-    assert "Layout.preferredHeight: 32" in body
+    assert "Layout.preferredHeight: emptyStateSection.sp(32)" in body
     assert "opacity: root.loading ?" in body
     assert "textFormat: Text.PlainText" in body
     assert 'text: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")' in body
