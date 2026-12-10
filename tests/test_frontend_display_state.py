@@ -695,6 +695,35 @@ def test_compact_empty_state_prints_a_failed_refresh_once_and_keeps_the_status_h
     assert mode == "full" and msg == err and strip == ""
 
 
+def test_empty_state_uses_activate_area_and_data_driven_recovery():
+    src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", src)
+    assert "ActivateArea {" in src
+    assert "root.emptyStateRecoveryActions()" in src
+    assert "root.emptyStateShowsHideTab()" in src
+    assert 'root.triggerRecoveryAction("hide-tab")' in src
+
+
+def test_degraded_banner_expands_inline_with_untruncated_error_and_actions():
+    src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    full_fn = re.search(r"function degradedFullText\(\)\s*\{(.*?)\n    \}", src, re.S)
+    assert full_fn and ".slice(0, 80)" not in full_fn.group(1)
+    assert "property bool degradedBannerExpanded: false" in src
+    assert "degradedBannerExpandedHeight" in src
+    assert "root.copyToClipboard(root.degradedFullText()" in src
+    assert "root.refreshRequested()" in src
+    assert "TextEdit {" in src and "id: clipboardHelper" in src
+
+
+def test_settings_popout_displays_config_error_and_diagnostics_copy():
+    src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert 'i18n("Save failed: %1", root.configError)' in src
+    assert 'root.copyToClipboard(root.configError, "config-error")' in src
+    assert 'i18n("DIAGNOSTICS")' in src
+    assert 'i18n("Copy diagnostics JSON")' in src
+    assert "root.copyDiagnosticsJson()" in src
+
+
 # ---- browser profile pinning & cookieHint ----------------------------------------------
 
 def test_cookie_hint_target_prefers_pinned_profile_with_display_name():
@@ -755,7 +784,8 @@ def test_empty_state_has_change_profile_button_that_opens_settings():
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     assert 'i18n("Change profile")' in empty_qml
     assert "root.openProfileSettings(" in empty_qml
-    assert "root.openExternalUrlSafe(root.providerLoginUrl(root.selectedProvider))" in empty_qml
+    assert "root.triggerRecoveryAction(" in empty_qml
+    assert "root.providerLoginUrl(root.selectedProvider)" in full_qml
     assert "function openProfileSettings(" in full_qml and "root.settingsDrawerOpen = true;" in full_qml
     assert "emptyStateShowsChangeProfile()" in full_qml
 
@@ -939,11 +969,10 @@ def test_degraded_banner_has_plain_tooltip_and_inline_action_chip():
 def test_empty_state_has_keyboard_accessible_retry_button_and_lockstep_height():
     empty_qml = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    assert "id: retryButton" in empty_qml
-    assert "visible: root.emptyStateShowsRetry()" in empty_qml
-    assert re.search(r"ActivateArea\s*\{\s*id:\s*retryMouse\b", empty_qml)
-    assert "busy: root.loading" in empty_qml
-    assert "onActivated: root.refreshRequested()" in empty_qml
+    assert "id: recoveryRow" in empty_qml
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*actionMouse\b", empty_qml)
+    assert "busy: actionButton.isBusy" in empty_qml
+    assert "onActivated: root.triggerRecoveryAction(actionButton.modelData)" in empty_qml
     assert "Accessible.role: Accessible.Button" in empty_qml
     assert "function emptyStateShowsRetry()" in full_qml
     assert "root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0" in full_qml
@@ -1119,18 +1148,18 @@ def test_action_footer_disables_only_refresh_while_loading():
 
 def test_empty_state_disables_unlock_button_while_loading():
     src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
-    unlock = re.search(r"Rectangle\s*\{\s*id:\s*unlockButton\b.*?\n    \}", src, re.S)
-    assert unlock, "unlockButton block not found"
-    body = unlock.group(0)
-    assert "Layout.preferredHeight: 32" in body
-    assert "opacity: root.loading ?" in body
+    action_btn = re.search(r"Rectangle\s*\{\s*id:\s*actionButton\b.*?\n            \}", src, re.S)
+    assert action_btn, "actionButton block not found"
+    body = action_btn.group(0)
+    assert "height: 32" in body
+    assert 'actionButton.modelData === "unlock"' in body
+    assert "opacity: actionButton.isBusy ?" in body
     assert "textFormat: Text.PlainText" in body
-    assert 'text: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")' in body
-    assert re.search(r"ActivateArea\s*\{\s*id:\s*unlockMouse\b", body)
-    assert "busy: root.loading" in body
-    assert "enabled: !root.loading" not in body
-    assert "activeFocusOnTab: !root.loading" not in body
-    assert 'Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")' in body
+    assert 'i18n("Refreshing…")' in body
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*actionMouse\b", body)
+    assert "busy: actionButton.isBusy" in body
+    assert "enabled: !actionButton.isBusy" not in body
+    assert "activeFocusOnTab: !actionButton.isBusy" not in body
 
 
 def test_degraded_banner_action_chip_disabled_while_loading():
@@ -1171,10 +1200,10 @@ def test_settings_error_reopen_is_guarded_and_surfaces_in_degraded_strip_and_pop
 
     popout = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", popout)
-    detail = re.search(r"AccessibleAlertText\s*\{\s*id:\s*configErrorDetail\b(.*?)\n            \}", popout, re.S)
+    detail = re.search(r"AccessibleAlertText\s*\{\s*id:\s*configErrorDetail\b(.*?)\n                    \}", popout, re.S)
     assert detail, "configErrorDetail AccessibleAlertText block not found"
     assert "textFormat: Text.PlainText" in detail.group(1)
-    assert "text: root.configError" in detail.group(1)
+    assert "root.configError" in detail.group(1)
     assert 'accessibleName: i18n("Save failed: %1", root.configError)' in detail.group(1)
     assert "PlainToolTip {" in popout and "HoverHandler {" in popout
 
