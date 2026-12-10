@@ -478,7 +478,7 @@ def test_oauth_clients_scans_modern_binary_and_dedupes_symlinks(monkeypatch):
     real_glob = agmod.glob.glob
     monkeypatch.setattr(agmod.glob, "glob", lambda p: [] if p.startswith("/opt/") else real_glob(p))
     monkeypatch.setattr("builtins.open", tracking_open)
-    pairs = agmod.antigravity_oauth_clients({})
+    pairs = list(agmod._iter_antigravity_oauth_clients({}))
     assert pairs == [(new_id, new_sec)]
     # Symlink deduplicated and older archive binary skipped once newest binary yielded pairs.
     assert len(opened) == 1

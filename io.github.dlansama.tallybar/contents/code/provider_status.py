@@ -443,7 +443,7 @@ async def _poll_single_feed(
             to_daemon_thread(_fetch_public_json, feed_url, timeout),
             timeout=timeout,
         )
-    except (asyncio.TimeoutError, TimeoutError):
+    except TimeoutError:
         return host, None, f"{host}: timed out"
     except urllib.error.HTTPError as exc:
         return host, None, f"{host}: HTTP {exc.code}"
