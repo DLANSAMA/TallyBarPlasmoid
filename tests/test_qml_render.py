@@ -403,7 +403,12 @@ def test_cost_section_collapses_hidden_week_line_spacing():
 
 def test_overview_provider_row_uses_provider_accent_and_emits_provider_requested():
     row = (UI / "components" / "OverviewProviderRow.qml").read_text(encoding="utf-8")
-    assert "root.tabAccentColor(row.providerKey)" in row
+    assert "UsageProgressBar {" in row
+    assert re.search(
+        r"fillColor:\s*\(root && root\.tabAccentColor\) \? root\.tabAccentColor\(row\.providerKey\) : \"#[0-9a-fA-F]+\"",
+        row,
+    )
+    assert "pulseEnabled: row.hasLimit && !row.muted" in row
     assert "root.providerRequested(row.providerKey)" in row
     assert "root.overviewRowHeight" in row
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
@@ -482,23 +487,27 @@ def test_warning_pulses_respect_reduced_motion_and_settings_toggle():
     # Static checks (run in CI as well as locally): both infinite pulse animations must gate
     # on Plasma's animation speed (Kirigami.Units.longDuration > 0) and warningPulseEnabled,
     # and reset opacity to 1.0 immediately when pulsing stops.
-    card = (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
-    assert "import org.kde.kirigami as Kirigami" in card
+    bar = (UI / "components" / "UsageProgressBar.qml").read_text(encoding="utf-8")
+    assert "import org.kde.kirigami as Kirigami" in bar
     assert re.search(
-        r"readonly property bool pulseActive:.*row\.warning.*Kirigami\.Units\.longDuration\s*>\s*0.*warningPulseEnabledValue",
-        card,
+        r"readonly property bool pulseActive:.*bar\.warning.*Kirigami\.Units\.longDuration\s*>\s*0.*warningPulseEnabledValue",
+        bar,
         re.S,
     )
     assert re.search(
-        r"id:\s*rowPulseAnim\b.*?running:\s*!!\(root && root\.visible && root\.hostExpanded && row\.pulseActive\)",
-        card,
+        r"id:\s*rowPulseAnim\b.*?running:\s*!!\(root && root\.visible && root\.hostExpanded && bar\.pulseActive\)",
+        bar,
         re.S,
     )
     assert re.search(
-        r"id:\s*rowPulseAnim\b.*?onRunningChanged:\s*\{\s*if\s*\(\s*!running\s*\)\s*row\.pulse\s*=\s*1\.0\s*;",
-        card,
+        r"id:\s*rowPulseAnim\b.*?onRunningChanged:\s*\{\s*if\s*\(\s*!running\s*\)\s*bar\.pulse\s*=\s*1\.0\s*;",
+        bar,
         re.S,
     )
+    for comp in ("UsageLimitCard.qml", "OverviewProviderRow.qml"):
+        src = (UI / "components" / comp).read_text(encoding="utf-8")
+        assert "UsageProgressBar {" in src, f"{comp} must use UsageProgressBar"
+        assert "rowPulseAnim" not in src, f"{comp} must not duplicate rowPulseAnim"
 
     compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
     assert "import org.kde.kirigami as Kirigami" in compact
@@ -530,13 +539,17 @@ def test_usage_limit_card_gates_pulse_animation_on_host_expanded():
     # Static, so it runs in CI (which has no QtQuick modules).
     # In Plasma 6, closing the popup leaves root.visible true while hostExpanded goes false;
     # gating rowPulseAnim on hostExpanded prevents 60 FPS background animation while closed.
-    card = (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
-    anim = re.search(r"SequentialAnimation\s*\{\s*id:\s*rowPulseAnim\b(.*?)\n    \}", card, re.S)
-    assert anim, "rowPulseAnim SequentialAnimation not found in UsageLimitCard.qml"
+    bar = (UI / "components" / "UsageProgressBar.qml").read_text(encoding="utf-8")
+    anim = re.search(r"SequentialAnimation\s*\{\s*id:\s*rowPulseAnim\b(.*?)\n    \}", bar, re.S)
+    assert anim, "rowPulseAnim SequentialAnimation not found in UsageProgressBar.qml"
     body = anim.group(1)
-    assert re.search(r"running\s*:[^\n]*root\.visible[^\n]*root\.hostExpanded[^\n]*row\.pulseActive", body), body
-    assert re.search(r"onRunningChanged\s*:\s*\{\s*if\s*\(\s*!running\s*\)\s*row\.pulse\s*=\s*1\.0\s*;", body, re.S), body
-    assert "rowPulseAnim.stop()" not in card
+    assert re.search(r"running\s*:[^\n]*root\.visible[^\n]*root\.hostExpanded[^\n]*bar\.pulseActive", body), body
+    assert re.search(r"onRunningChanged\s*:\s*\{\s*if\s*\(\s*!running\s*\)\s*bar\.pulse\s*=\s*1\.0\s*;", body, re.S), body
+    assert "rowPulseAnim.stop()" not in bar
+    for comp in ("UsageLimitCard.qml", "OverviewProviderRow.qml"):
+        src = (UI / "components" / comp).read_text(encoding="utf-8")
+        assert "UsageProgressBar {" in src, f"{comp} must use UsageProgressBar"
+        assert "rowPulseAnim" not in src, f"{comp} must not duplicate rowPulseAnim"
 
 
 def test_every_cost_popout_control_is_keyboard_reachable():
