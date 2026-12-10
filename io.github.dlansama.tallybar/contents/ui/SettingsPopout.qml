@@ -701,7 +701,7 @@ PlasmaCore.PopupPlasmaWindow {
                         fontFamily: root.uiFont
                         fontPixelSize: 12
                         placeholderText: i18n("0–1,000,000")
-                        placeholderColor: root.mutedTextColor(0.45)
+                        placeholderColor: root.mutedTextColor(0.55)
                         borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : Qt.rgba(1, 1, 1, 0.14)
                         accessibleName: i18n("Custom monthly budget")
                         accessibleDescription: i18n("Enter a monthly budget in US dollars between 0 and 1,000,000")
