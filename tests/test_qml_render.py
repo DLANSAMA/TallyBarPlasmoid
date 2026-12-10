@@ -304,6 +304,51 @@ def test_activate_area_takes_focus_on_press():
     assert "area.forceActiveFocus(Qt.MouseFocusReason)" in area
 
 
+def test_cost_popout_chart_views_share_bucket_mouse_and_hover_key_guard():
+    # Static, so it runs in CI without QtQuick: all three chart views (Week, Day, Month)
+    # must route hover/exit/focus/activate/copy through ChartBucketMouse (inheriting
+    # ActivateArea) and chartArea's shared helpers, keeping the hoverKey exit guard,
+    # split tip position/content updates, and non-empty baseText guards in one place.
+    src = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    inline_comp = re.search(r"component\s+ChartBucketMouse\s*:\s*ActivateArea\s*\{(.*?)\n    \}", src, re.S)
+    assert inline_comp, "ChartBucketMouse inline component not found in CostPopout.qml"
+    comp_body = inline_comp.group(1)
+    assert "chartHost.exitBucket(" in comp_body
+    assert "chartHost.enterBucket(" in comp_body
+    assert "chartHost.updateBucketTipPosition(" in comp_body
+    assert "chartHost.updateBucketTipContent(" in comp_body
+    assert "chartHost.focusBucket(" in comp_body
+    assert "chartHost.blurBucket(" in comp_body
+    assert "chartHost.activateBucket(" in comp_body
+    assert "chartHost.copyBucket(" in comp_body
+    assert "Accessible.role: bucketMouse.interactive ? Accessible.Button : Accessible.NoRole" in comp_body
+    assert "Accessible.name:" in comp_body
+
+    exit_fn = re.search(r"function\s+exitBucket\s*\(\s*(\w+)\s*\)\s*\{(.*?)\n                    \}", src, re.S)
+    assert exit_fn, "chartArea.exitBucket helper not found"
+    key_param, exit_body = exit_fn.group(1), exit_fn.group(2)
+    assert re.search(rf"if\s*\(\s*chartArea\.hoverKey\s*!==\s*{re.escape(key_param)}\s*\)\s*return\s*;", exit_body), (
+        "exitBucket must guard teardown on chartArea.hoverKey !== key"
+    )
+
+    activate_fn = re.search(r"function\s+activateBucket\s*\([^)]*\)\s*\{(.*?)\n                    \}", src, re.S)
+    assert activate_fn, "chartArea.activateBucket helper not found"
+    assert "base.length === 0" in activate_fn.group(1)
+
+    copy_fn = re.search(r"function\s+copyBucket\s*\([^)]*\)\s*\{(.*?)\n                    \}", src, re.S)
+    assert copy_fn, "chartArea.copyBucket helper not found"
+    assert "base.length > 0" in copy_fn.group(1)
+
+    for mouse_id in ("weekBarMouse", "hourBarMouse", "monthCellMouse"):
+        m = re.search(rf"ChartBucketMouse\s*\{{[^{{}}]*\bid\s*:\s*{mouse_id}\b([^{{}}]*)\}}", src, re.S)
+        assert m, f"{mouse_id} must be a ChartBucketMouse instance"
+        assert "chartHost: chartArea" in m.group(1), f"{mouse_id} must pass chartHost: chartArea"
+        if mouse_id == "monthCellMouse":
+            assert "inMonth === true" in m.group(1), "monthCellMouse must gate interactive on inMonth === true"
+            assert "interactive: inMonthCell" in m.group(1)
+
+
 def test_cost_popout_tooltip_wrapping_copy_feedback_and_baseline_rule():
     src = (UI / "CostPopout.qml").read_text(encoding="utf-8")
     # Tooltip caps width to chartArea.width + 20 without a chartTip <-> chartTipLabel width loop.
@@ -417,13 +462,18 @@ def test_accessible_tab_buttons_expose_page_tab_and_checked_state():
 
 def test_month_calendar_padding_cells_are_ignored_for_accessibility():
     cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
-    cell = re.search(r"ActivateArea\s*\{\s*id:\s*monthCellMouse\b(.*?)\n                                        \}", cost, re.S)
+    comp = re.search(r"component\s+ChartBucketMouse\s*:\s*ActivateArea\s*\{(.*?)\n    \}", cost, re.S)
+    assert comp, "ChartBucketMouse inline component not found"
+    comp_body = comp.group(1)
+    assert "enabled: bucketMouse.interactive" in comp_body
+    assert "Accessible.ignored: !bucketMouse.interactive" in comp_body
+    assert "Accessible.role: bucketMouse.interactive ? Accessible.Button : Accessible.NoRole" in comp_body
+
+    cell = re.search(r"ChartBucketMouse\s*\{\s*id:\s*monthCellMouse\b(.*?)\n                                        \}", cost, re.S)
     assert cell, "monthCellMouse block not found"
     body = cell.group(1)
     assert "monthCell.bucket.inMonth === true" in body
-    assert "enabled: inMonthCell" in body
-    assert "Accessible.ignored: !inMonthCell" in body
-    assert "Accessible.role: inMonthCell ? Accessible.Button : Accessible.NoRole" in body
+    assert "interactive: inMonthCell" in body
 
 
 def test_warning_pulses_respect_reduced_motion_and_settings_toggle():
@@ -498,8 +548,10 @@ def test_every_cost_popout_control_is_keyboard_reachable():
     assert "Qt.callLater(costPopout.focusSelectedTab)" in src
     assert "AccessibleTabButton {" in src
     assert "gridColumns: 7" in src
-    assert "Accessible.ignored: !inMonthCell" in src
-    assert src.count("onCopyRequested:") == 3
+    assert "Accessible.ignored: !bucketMouse.interactive" in src
+    assert "component ChartBucketMouse: ActivateArea" in src
+    assert "onCopyRequested:" in src
+    assert src.count("ChartBucketMouse {") == 3
     assert src.count("activeFocusOnTab:") == 3
 
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
