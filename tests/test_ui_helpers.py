@@ -444,3 +444,92 @@ def test_bad_status_provider_keys_and_any_status_bad_delegation():
     m = re.search(r"function anyStatusBad\([^)]*\)\s*\{(.*?)\n\}", src, re.S)
     assert m and "badStatusProviderKeys(" in m.group(1)
 
+
+def test_cost_history_lru_cache_eviction_and_current_period_bypass():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available; QML UI helpers test skipped")
+
+    script = """
+    const h = require(process.argv[1]);
+    const today = "2026-06-15";
+    const key = h.costHistoryCacheKey("claude", "month", "2026-05-01");
+
+    // 1. Capacity 32 with true LRU eviction (touching oldest promotes it to MRU).
+    const cache = h.createCostHistoryCache(32);
+    for (let i = 0; i < 32; ++i) {
+        const d = h.stepPeriodDate("2026-06-14", "day", -i);
+        const ok = h.costHistoryCacheSet(cache, {
+            ok: true, provider: "claude", mode: "day", date: d, buckets: [{ hour: 0, tokens: i }]
+        }, today);
+        if (!ok) throw new Error("expected insert to succeed for " + d);
+    }
+    const oldestDate = h.stepPeriodDate("2026-06-14", "day", 0);
+    const secondOldestDate = h.stepPeriodDate("2026-06-14", "day", -1);
+    const touched = h.costHistoryCacheGet(cache, "claude", "day", oldestDate, today);
+
+    // Insert 33rd and 34th entries -> should evict secondOldestDate and third oldest, NOT oldestDate.
+    const d33 = h.stepPeriodDate("2026-06-14", "day", -32);
+    const d34 = h.stepPeriodDate("2026-06-14", "day", -33);
+    h.costHistoryCacheSet(cache, { ok: true, provider: "claude", mode: "day", date: d33, buckets: [] }, today);
+    h.costHistoryCacheSet(cache, { ok: true, provider: "claude", mode: "day", date: d34, buckets: [] }, today);
+
+    const sizeAfter34 = cache.order.length;
+    const entryCountAfter34 = Object.keys(cache.entries).length;
+    const oldestStillPresent = h.costHistoryCacheGet(cache, "claude", "day", oldestDate, today) !== null;
+    const secondOldestEvicted = h.costHistoryCacheGet(cache, "claude", "day", secondOldestDate, today) === null;
+
+    // 2. Current-period bypass and eviction (day, week, month) + non-ok rejection.
+    const storedTodayDay = h.costHistoryCacheSet(cache, {
+        ok: true, provider: "claude", mode: "day", date: today, buckets: []
+    }, today);
+    const storedCurrentMonth = h.costHistoryCacheSet(cache, {
+        ok: true, provider: "claude", mode: "month", date: "2026-06-01", buckets: []
+    }, today);
+    const storedFutureWeek = h.costHistoryCacheSet(cache, {
+        ok: true, provider: "claude", mode: "week", date: "2026-06-20", buckets: []
+    }, today);
+    const storedNotOk = h.costHistoryCacheSet(cache, {
+        ok: false, provider: "claude", mode: "day", date: "2026-01-01", buckets: []
+    }, today);
+
+    // Simulate midnight rollover / stale entry already in cache for a now-current period:
+    // get() must bypass AND evict it.
+    const rolloverKey = h.costHistoryCacheKey("codex", "month", "2026-06-01");
+    cache.entries[rolloverKey] = { ok: true, provider: "codex", mode: "month", date: "2026-06-01", buckets: [] };
+    cache.order.push(rolloverKey);
+    const rolloverGet = h.costHistoryCacheGet(cache, "codex", "month", "2026-06-01", today);
+    const rolloverEvicted = !Object.prototype.hasOwnProperty.call(cache.entries, rolloverKey)
+        && cache.order.indexOf(rolloverKey) < 0;
+
+    console.log(JSON.stringify({
+        key,
+        touchedDate: touched && touched.date,
+        sizeAfter34,
+        entryCountAfter34,
+        oldestStillPresent,
+        secondOldestEvicted,
+        storedTodayDay,
+        storedCurrentMonth,
+        storedFutureWeek,
+        storedNotOk,
+        rolloverGet,
+        rolloverEvicted,
+    }));
+    """
+    proc = subprocess.run([node, "-e", script, str(UI_HELPERS_JS)], capture_output=True, text=True, check=True)
+    res = json.loads(proc.stdout.strip())
+    assert res["key"] == "claude|month|2026-05-01"
+    assert res["touchedDate"] == "2026-06-14"
+    assert res["sizeAfter34"] == 32
+    assert res["entryCountAfter34"] == 32
+    assert res["oldestStillPresent"] is True
+    assert res["secondOldestEvicted"] is True
+    assert res["storedTodayDay"] is False
+    assert res["storedCurrentMonth"] is False
+    assert res["storedFutureWeek"] is False
+    assert res["storedNotOk"] is False
+    assert res["rolloverGet"] is None
+    assert res["rolloverEvicted"] is True
+
+

@@ -79,6 +79,7 @@ Item {
     property bool costHistoryLoading: false
     property string costHistoryError: ""
     property var costHistoryData: null
+    property bool _historyStepPending: false
     readonly property real settingsWidth: 390
     // QML font.family takes a single family name (not a CSS fallback stack), so
     // resolve to the first installed family from an Apple-first preference list via Fmt.pickFont.
@@ -1453,8 +1454,10 @@ Item {
             root.resetCostPeriod();
             return;
         }
+        root._historyStepPending = true;
         root.costHistoryDate = nextDate;
         root.costHistoryRequested(root.selectedProvider, root.costGraphMode, nextDate);
+        root._historyStepPending = false;
     }
 
     function resetCostPeriod() {
@@ -1465,18 +1468,19 @@ Item {
 
     function costCsvForCurrentPeriod() {
         const mode = root.costGraphMode;
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            const buckets = (match && match.buckets) ? match.buckets : [];
+            const dateIso = match ? String(match.date || root.costHistoryDate) : root.costHistoryDate;
+            return UIHelpers.formatPeriodCsv(root.selectedProvider, mode, buckets, dateIso);
+        }
         const buckets = mode === "day"
             ? root.costHourHistory()
             : (mode === "month" ? root.costMonthHistory() : root.costWeekHistory());
-        const dateIso = root.isViewingHistory() ? root.costHistoryDate : root.todayIsoDate();
-        return UIHelpers.formatPeriodCsv(root.selectedProvider, mode, buckets, dateIso);
+        return UIHelpers.formatPeriodCsv(root.selectedProvider, mode, buckets, root.todayIsoDate());
     }
 
-    function costWeekHistory() {
-        if (root.isViewingHistory()) {
-            const match = root.activeHistoryMatch();
-            return (match && match.buckets) ? match.buckets : [];
-        }
+    function liveWeekHistory() {
         const cost = root.costSummary() || ({
         });
         if (cost.weeklyTokenUsage !== undefined && cost.weeklyTokenUsage !== null)
@@ -1487,11 +1491,7 @@ Item {
         return loaded.weeklyTokenUsage || [];
     }
 
-    function costMonthHistory() {
-        if (root.isViewingHistory()) {
-            const match = root.activeHistoryMatch();
-            return (match && match.buckets) ? match.buckets : [];
-        }
+    function liveMonthHistory() {
         const cost = root.costSummary() || ({
         });
         if (cost.monthlyTokenUsage !== undefined && cost.monthlyTokenUsage !== null)
@@ -1500,17 +1500,61 @@ Item {
         return loaded.monthlyTokenUsage || [];
     }
 
-    function costHourHistory() {
-        if (root.isViewingHistory()) {
-            const match = root.activeHistoryMatch();
-            return (match && match.buckets) ? match.buckets : [];
-        }
+    function liveHourHistory() {
         const cost = root.costSummary() || ({
         });
         if (cost.hourlyTokenUsage !== undefined && cost.hourlyTokenUsage !== null)
             return cost.hourlyTokenUsage;
         const loaded = root.providerChartHistory();
         return loaded.hourlyTokenUsage || [];
+    }
+
+    // Keep the active chart buckets during an in-flight history load so CostPopout
+    // Repeaters reuse their existing 7 / 24 / 42 delegates instead of tearing down to 0.
+    function retainedHistoryBuckets(mode, liveBuckets) {
+        const d = root.costHistoryData;
+        if (d && d.ok
+                && String(d.provider || "") === root.selectedProvider
+                && String(d.mode || "") === mode
+                && d.buckets && d.buckets.length > 0)
+            return d.buckets;
+        return liveBuckets;
+    }
+
+    function costWeekHistory() {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            if (match && match.buckets)
+                return match.buckets;
+            if (root.costHistoryLoading || root._historyStepPending)
+                return root.retainedHistoryBuckets("week", root.liveWeekHistory());
+            return [];
+        }
+        return root.liveWeekHistory();
+    }
+
+    function costMonthHistory() {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            if (match && match.buckets)
+                return match.buckets;
+            if (root.costHistoryLoading || root._historyStepPending)
+                return root.retainedHistoryBuckets("month", root.liveMonthHistory());
+            return [];
+        }
+        return root.liveMonthHistory();
+    }
+
+    function costHourHistory() {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            if (match && match.buckets)
+                return match.buckets;
+            if (root.costHistoryLoading || root._historyStepPending)
+                return root.retainedHistoryBuckets("day", root.liveHourHistory());
+            return [];
+        }
+        return root.liveHourHistory();
     }
 
     function maxCostTokens(history, monthOnly) {
@@ -2302,10 +2346,13 @@ Item {
     }
     onCostGraphModeChanged: {
         if (root.isViewingHistory()) {
-            if (UIHelpers.isPeriodCurrent(root.costHistoryDate, root.todayIsoDate(), root.costGraphMode))
+            if (UIHelpers.isPeriodCurrent(root.costHistoryDate, root.todayIsoDate(), root.costGraphMode)) {
                 root.resetCostPeriod();
-            else
+            } else {
+                root._historyStepPending = true;
                 root.costHistoryRequested(root.selectedProvider, root.costGraphMode, root.costHistoryDate);
+                root._historyStepPending = false;
+            }
         }
     }
     onVisibleChanged: {

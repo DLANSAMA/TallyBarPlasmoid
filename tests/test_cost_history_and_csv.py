@@ -385,3 +385,235 @@ def test_qml_history_datasource_controls_and_mode_persistence():
     assert 'i18n("Next period")' in cost_qml
     assert 'i18n("Copy CSV")' in cost_qml
     assert "tokenCard.copyBucketText(root.costCsvForCurrentPeriod())" in cost_qml
+
+
+def test_qml_history_debounce_lru_cache_and_loading_retention():
+    main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+
+    # 1. Single-shot debounce timer (150-180 ms) and bounded 32-entry LRU cache in main.qml.
+    debounce_ms = re.search(r"readonly\s+property\s+int\s+historyDebounceMs\s*:\s*(\d+)", main_qml)
+    assert debounce_ms is not None
+    assert 150 <= int(debounce_ms.group(1)) <= 180
+    assert "id: historyDebounceTimer" in main_qml
+    assert "UIHelpers.createCostHistoryCache(32)" in main_qml
+
+    # requestCostHistory checks cache first, restarts debounce on miss, and never spawns directly.
+    req_fn = re.search(r"function\s+requestCostHistory\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert req_fn is not None
+    req_body = req_fn.group(1)
+    assert "UIHelpers.costHistoryCacheGet(" in req_body
+    assert "historyDebounceTimer.stop()" in req_body
+    assert "historyDebounceTimer.restart()" in req_body
+    assert "historyExecutable.exec(" not in req_body
+    # On cache hit, data is assigned before loading flips to false.
+    assert req_body.index("root.costHistoryData = cached") < req_body.index("root.costHistoryLoading = false")
+
+    # clearCostHistory cancels debounce and pending fields while preserving costHistoryCache.
+    clear_fn = re.search(r"function\s+clearCostHistory\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert clear_fn is not None
+    clear_body = clear_fn.group(1)
+    assert "historyDebounceTimer.stop()" in clear_body
+    assert 'root.costHistoryPendingDate = ""' in clear_body
+    assert "costHistoryCache =" not in clear_body
+
+    # historyDebounceTimer.onTriggered dispatches historyExecutable.exec after bumping seq & watchdog.
+    debounce_block = re.search(r"Timer\s*\{\s*id:\s*historyDebounceTimer(.*?)\n    \}", main_qml, re.S)
+    assert debounce_block is not None
+    db_body = debounce_block.group(1)
+    assert "repeat: false" in db_body
+    assert "++root.costHistorySeq" in db_body
+    assert "historyWatchdog.restart()" in db_body
+    assert "historyExecutable.exec(cmd)" in db_body
+
+    # historyExecutable.onNewData caches only completed past periods and assigns data before clearing loading.
+    exec_block = re.search(r"id:\s*historyExecutable(.*?)\n    \}", main_qml, re.S)
+    assert exec_block is not None
+    exec_body = exec_block.group(1)
+    assert "!UIHelpers.isPeriodCurrent(" in exec_body
+    assert "UIHelpers.costHistoryCacheSet(" in exec_body
+    assert exec_body.index("root.costHistoryData = parsed") < exec_body.rindex("root.costHistoryLoading = false")
+
+    # 2. FullRepresentation.qml retains displayed buckets while costHistoryLoading is true.
+    for fn_name in ("costWeekHistory", "costMonthHistory", "costHourHistory"):
+        fn = re.search(rf"function\s+{fn_name}\s*\([^)]*\)\s*\{{(.*?)\n    \}}", full_qml, re.S)
+        assert fn is not None
+        assert "root.costHistoryLoading" in fn.group(1)
+        assert "root.retainedHistoryBuckets(" in fn.group(1)
+
+    # 3. costCsvForCurrentPeriod guards history export with activeHistoryMatch().
+    csv_fn = re.search(r"function\s+costCsvForCurrentPeriod\s*\([^)]*\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert csv_fn is not None
+    csv_body = csv_fn.group(1)
+    assert "if (root.isViewingHistory())" in csv_body
+    assert "root.activeHistoryMatch()" in csv_body
+
+
+def test_cost_history_debounce_coalescing_cache_revisit_and_cancel_via_node():
+    """Exercise the debounce, cache hit, and cancel state machine with real ui_helpers.js."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+
+    helpers_js = UI / "lib" / "ui_helpers.js"
+    script = """
+    const UIHelpers = require(process.argv[1]);
+    const today = "2026-06-15";
+    const execCalls = [];
+    const disconnected = [];
+    let debounceTimer = null;
+    let watchdogRunning = false;
+
+    const root = {
+        providerOrder: ["claude", "codex"],
+        costHistoryLoading: false,
+        costHistoryError: "",
+        costHistoryData: null,
+        costHistorySeq: 0,
+        costHistoryActiveSource: "",
+        costHistoryPendingProvider: "",
+        costHistoryPendingMode: "",
+        costHistoryPendingDate: "",
+        costHistoryCache: UIHelpers.createCostHistoryCache(32),
+    };
+
+    const historyDebounceTimer = {
+        running: false,
+        restart() {
+            this.running = true;
+            debounceTimer = () => {
+                this.running = false;
+                const provider = root.costHistoryPendingProvider;
+                const mode = root.costHistoryPendingMode;
+                const dateIso = root.costHistoryPendingDate;
+                root.costHistoryPendingProvider = "";
+                root.costHistoryPendingMode = "";
+                root.costHistoryPendingDate = "";
+                if (!provider || !mode || !dateIso) return;
+                if (root.costHistoryActiveSource) {
+                    disconnected.push(root.costHistoryActiveSource);
+                    root.costHistoryActiveSource = "";
+                }
+                const seq = ++root.costHistorySeq;
+                const cmd = `seq=${seq} ${provider} ${mode} ${dateIso}`;
+                root.costHistoryActiveSource = cmd;
+                watchdogRunning = true;
+                execCalls.push({ provider, mode, dateIso, cmd });
+            };
+        },
+        stop() {
+            this.running = false;
+            debounceTimer = null;
+        },
+        fire() {
+            if (debounceTimer) {
+                const fn = debounceTimer;
+                debounceTimer = null;
+                fn();
+            }
+        }
+    };
+
+    function requestCostHistory(provider, mode, dateIso) {
+        const cached = UIHelpers.costHistoryCacheGet(root.costHistoryCache, provider, mode, dateIso, today);
+        if (cached !== null) {
+            historyDebounceTimer.stop();
+            root.costHistoryPendingProvider = "";
+            root.costHistoryPendingMode = "";
+            root.costHistoryPendingDate = "";
+            watchdogRunning = false;
+            if (root.costHistoryActiveSource) {
+                disconnected.push(root.costHistoryActiveSource);
+                root.costHistoryActiveSource = "";
+            }
+            ++root.costHistorySeq;
+            root.costHistoryData = cached;
+            root.costHistoryError = "";
+            root.costHistoryLoading = false;
+            return;
+        }
+        root.costHistoryLoading = true;
+        root.costHistoryError = "";
+        root.costHistoryPendingProvider = provider;
+        root.costHistoryPendingMode = mode;
+        root.costHistoryPendingDate = dateIso;
+        historyDebounceTimer.restart();
+    }
+
+    function clearCostHistory() {
+        ++root.costHistorySeq;
+        historyDebounceTimer.stop();
+        root.costHistoryPendingProvider = "";
+        root.costHistoryPendingMode = "";
+        root.costHistoryPendingDate = "";
+        watchdogRunning = false;
+        if (root.costHistoryActiveSource) {
+            disconnected.push(root.costHistoryActiveSource);
+            root.costHistoryActiveSource = "";
+        }
+        root.costHistoryLoading = false;
+        root.costHistoryError = "";
+        root.costHistoryData = null;
+    }
+
+    function completeActive(payload) {
+        const src = root.costHistoryActiveSource;
+        watchdogRunning = false;
+        root.costHistoryActiveSource = "";
+        if (!UIHelpers.isPeriodCurrent(payload.date, today, payload.mode)) {
+            UIHelpers.costHistoryCacheSet(root.costHistoryCache, payload, today);
+        }
+        root.costHistoryData = payload;
+        root.costHistoryError = "";
+        root.costHistoryLoading = false;
+        return src;
+    }
+
+    // 1. Rapid 5-step backward navigation coalesces into 1 exec for the final period.
+    const dates = ["2026-05-01", "2026-04-01", "2026-03-01", "2026-02-01", "2026-01-01"];
+    for (const d of dates) requestCostHistory("claude", "month", d);
+    const loadingBeforeFire = root.costHistoryLoading;
+    const execCountBeforeFire = execCalls.length;
+    historyDebounceTimer.fire();
+    const execCountAfterBurst = execCalls.length;
+    const burstTarget = execCalls[0].dateIso;
+
+    completeActive({ ok: true, provider: "claude", mode: "month", date: "2026-01-01", buckets: [{ date: "2026-01-01", tokens: 42 }] });
+
+    // 2. Returning to Current (clearCostHistory) preserves cache; revisiting serves synchronously with 0 execs.
+    clearCostHistory();
+    requestCostHistory("claude", "month", "2026-01-01");
+    const revisitLoading = root.costHistoryLoading;
+    const revisitDate = root.costHistoryData && root.costHistoryData.date;
+    const execCountAfterRevisit = execCalls.length;
+
+    // 3. Stepping then clicking Current cancels pending debounce so 0 new subprocesses launch.
+    requestCostHistory("claude", "month", "2025-12-01");
+    clearCostHistory();
+    historyDebounceTimer.fire();
+    const execCountAfterCancel = execCalls.length;
+
+    console.log(JSON.stringify({
+        loadingBeforeFire,
+        execCountBeforeFire,
+        execCountAfterBurst,
+        burstTarget,
+        revisitLoading,
+        revisitDate,
+        execCountAfterRevisit,
+        execCountAfterCancel,
+        watchdogRunning,
+    }));
+    """
+    proc = subprocess.run([node, "-e", script, str(helpers_js)], capture_output=True, text=True, check=True)
+    res = json.loads(proc.stdout.strip())
+    assert res["loadingBeforeFire"] is True
+    assert res["execCountBeforeFire"] == 0
+    assert res["execCountAfterBurst"] == 1
+    assert res["burstTarget"] == "2026-01-01"
+    assert res["revisitLoading"] is False
+    assert res["revisitDate"] == "2026-01-01"
+    assert res["execCountAfterRevisit"] == 1
+    assert res["execCountAfterCancel"] == 1
+    assert res["watchdogRunning"] is False
+

@@ -57,7 +57,12 @@ PlasmoidItem {
     property var costHistoryData: null
     property int costHistorySeq: 0
     property string costHistoryActiveSource: ""
+    property string costHistoryPendingProvider: ""
+    property string costHistoryPendingMode: ""
+    property string costHistoryPendingDate: ""
+    readonly property int historyDebounceMs: 160
     readonly property int historyWatchdogMs: 10000
+    property var costHistoryCache: UIHelpers.createCostHistoryCache(32)
     // Monotonic counter bumped each time a config write (writeConfig/writeRefreshInterval)
     // successfully lands a new config (configExecutable.onNewData). refresh()/refreshForeground()
     // snapshot it into configSeqAtRefreshStart when a refresh begins; if the counter has moved
@@ -222,21 +227,38 @@ PlasmoidItem {
             return;
         if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateIso || "")))
             return;
-        if (root.costHistoryActiveSource.length > 0) {
-            historyExecutable.disconnectSource(root.costHistoryActiveSource);
-            root.costHistoryActiveSource = "";
+        const today = UIHelpers.localIsoDate();
+        const cached = UIHelpers.costHistoryCacheGet(root.costHistoryCache, provider, mode, dateIso, today);
+        if (cached !== null) {
+            historyDebounceTimer.stop();
+            root.costHistoryPendingProvider = "";
+            root.costHistoryPendingMode = "";
+            root.costHistoryPendingDate = "";
+            historyWatchdog.stop();
+            if (root.costHistoryActiveSource.length > 0) {
+                historyExecutable.disconnectSource(root.costHistoryActiveSource);
+                root.costHistoryActiveSource = "";
+            }
+            ++root.costHistorySeq;
+            root.costHistoryData = cached;
+            root.costHistoryError = "";
+            root.costHistoryLoading = false;
+            return;
         }
-        const seq = ++root.costHistorySeq;
-        const cmd = root.costHistoryCommand(provider, mode, dateIso, seq);
-        root.costHistoryActiveSource = cmd;
         root.costHistoryLoading = true;
         root.costHistoryError = "";
-        historyWatchdog.restart();
-        historyExecutable.exec(cmd);
+        root.costHistoryPendingProvider = provider;
+        root.costHistoryPendingMode = mode;
+        root.costHistoryPendingDate = dateIso;
+        historyDebounceTimer.restart();
     }
 
     function clearCostHistory() {
         ++root.costHistorySeq;
+        historyDebounceTimer.stop();
+        root.costHistoryPendingProvider = "";
+        root.costHistoryPendingMode = "";
+        root.costHistoryPendingDate = "";
         historyWatchdog.stop();
         if (root.costHistoryActiveSource.length > 0) {
             historyExecutable.disconnectSource(root.costHistoryActiveSource);
@@ -685,18 +707,45 @@ PlasmoidItem {
     }
 
     Timer {
+        id: historyDebounceTimer
+        interval: root.historyDebounceMs
+        repeat: false
+        onTriggered: () => {
+            const provider = root.costHistoryPendingProvider;
+            const mode = root.costHistoryPendingMode;
+            const dateIso = root.costHistoryPendingDate;
+            root.costHistoryPendingProvider = "";
+            root.costHistoryPendingMode = "";
+            root.costHistoryPendingDate = "";
+            if (provider.length === 0 || mode.length === 0 || dateIso.length === 0)
+                return;
+            if (root.costHistoryActiveSource.length > 0) {
+                historyExecutable.disconnectSource(root.costHistoryActiveSource);
+                root.costHistoryActiveSource = "";
+            }
+            const seq = ++root.costHistorySeq;
+            const cmd = root.costHistoryCommand(provider, mode, dateIso, seq);
+            root.costHistoryActiveSource = cmd;
+            historyWatchdog.restart();
+            historyExecutable.exec(cmd);
+        }
+    }
+
+    Timer {
         id: historyWatchdog
         interval: root.historyWatchdogMs
         repeat: false
         onTriggered: () => {
             if (root.costHistoryLoading) {
                 ++root.costHistorySeq;
-                root.costHistoryLoading = false;
                 root.costHistoryActiveSource = "";
-                root.costHistoryError = i18n("History query timed out");
                 const sources = historyExecutable.connectedSources.slice();
                 for (let i = 0; i < sources.length; ++i)
                     historyExecutable.disconnectSource(sources[i]);
+                if (!historyDebounceTimer.running) {
+                    root.costHistoryLoading = false;
+                    root.costHistoryError = i18n("History query timed out");
+                }
             }
         }
     }
@@ -1059,16 +1108,31 @@ PlasmoidItem {
                 return;
             historyWatchdog.stop();
             root.costHistoryActiveSource = "";
-            root.costHistoryLoading = false;
+            // If a newer debounced navigation is queued, keep loading state intact.
+            if (historyDebounceTimer.running) {
+                if (exitCode === 0) {
+                    try {
+                        const completed = JSON.parse(stdout);
+                        if (completed && completed.ok && !UIHelpers.isPeriodCurrent(completed.date, UIHelpers.localIsoDate(), completed.mode))
+                            UIHelpers.costHistoryCacheSet(root.costHistoryCache, completed, UIHelpers.localIsoDate());
+                    } catch (e) {
+                    }
+                }
+                return;
+            }
             if (exitCode !== 0) {
                 root.costHistoryError = stderr.length > 0
                     ? stderr.trim()
                     : i18n("History query failed (exit %1)", exitCode);
+                root.costHistoryLoading = false;
                 return;
             }
             try {
                 const parsed = JSON.parse(stdout);
                 if (parsed && parsed.ok) {
+                    const today = UIHelpers.localIsoDate();
+                    if (!UIHelpers.isPeriodCurrent(parsed.date, today, parsed.mode))
+                        UIHelpers.costHistoryCacheSet(root.costHistoryCache, parsed, today);
                     root.costHistoryData = parsed;
                     root.costHistoryError = "";
                 } else {
@@ -1077,6 +1141,7 @@ PlasmoidItem {
             } catch (e) {
                 root.costHistoryError = i18n("Invalid history JSON: %1", e.message);
             }
+            root.costHistoryLoading = false;
         }
     }
 
