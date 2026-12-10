@@ -497,14 +497,19 @@ def fold_grok_bot(grok: dict[str, Any], bot: Any) -> dict[str, Any]:
                 out["tier"] = bot["tier"]
         if bot.get("extraUsageText"):
             out["extraUsageText"] = bot["extraUsageText"]
+        if isinstance(bot.get("prepaidSpentCents"), (int, float)) and bot["prepaidSpentCents"] > 0:
+            out["prepaidSpentCents"] = bot["prepaidSpentCents"]
         return out
     if bot_ok and bot_limits:
+        out.pop("messageKey", None)
         out.update(status="ok", message="Grok usage", source=bot.get("source") or out.get("source"),
                    limits=bot_limits, fetchedAt=bot.get("fetchedAt") or out.get("fetchedAt"))
-        for key in ("tier", "extraUsageText"):
+        for key in ("tier", "extraUsageText", "prepaidSpentCents"):
             if bot.get(key):
                 out[key] = bot[key]
         return out
     if grok.get("status") == "not-running" and bot.get("status") in _GROK_BOT_REMEDIES:
         out.update(status=bot["status"], message=bot.get("message") or out.get("message"))
+        if bot.get("messageKey"):
+            out["messageKey"] = bot["messageKey"]
     return out
