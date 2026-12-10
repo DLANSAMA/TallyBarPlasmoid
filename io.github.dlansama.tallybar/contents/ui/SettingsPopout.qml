@@ -522,9 +522,8 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            // Reorder enabled providers left/right; flat Flow (4 providers / 8 buttons per row)
-            // so ActivateArea Left/Right arrow keys step across every move button while keeping
-            // each target >= 24 px wide (WCAG 2.2 SC 2.5.8).
+            // Reorder enabled providers left/right; flat Flow so ActivateArea Left/Right
+            // arrow keys step across every move button while matching the 4-provider Flow above.
             Flow {
                 Layout.fillWidth: true
                 Layout.topMargin: -5
@@ -537,6 +536,7 @@ PlasmaCore.PopupPlasmaWindow {
                     delegate: Rectangle {
                         required property var modelData
 
+                        // 4 providers (8 buttons) per row across the 300px settings card, matching SHOW PROVIDERS above.
                         readonly property int slotCount: Math.min(root.allProviderKeys.length, 4) * 2
                         width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
                         height: root.minPointerTargetSize

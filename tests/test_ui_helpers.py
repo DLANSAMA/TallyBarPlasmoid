@@ -421,3 +421,26 @@ def test_main_qml_single_parse_and_shallow_config_copy():
     assert "--chart-history" in code
     assert re.search(r"id:\s*chartLoader\b", code)
 
+
+def test_bad_status_provider_keys_and_any_status_bad_delegation():
+    providers = {
+        "claude": {"status": "ok", "limits": [{"label": "Session", "percent": 80}]},
+        "gemini": {"status": "unauthorized", "limits": []},
+        "grok": {"status": "timeout", "limits": []},
+        "codex": {"status": "wallet-locked", "limits": []},
+    }
+    assert _run_js_fn("badStatusProviderKeys", providers, ["claude", "grok", "gemini", "codex"], [], []) == [
+        "grok", "gemini", "codex",
+    ]
+    assert _run_js_fn("badStatusProviderKeys", providers, ["claude", "grok", "gemini", "codex"], ["grok"], ["codex"]) == [
+        "gemini",
+    ]
+    assert _run_js_fn("badStatusProviderKeys", providers, ["claude"], [], []) == []
+    assert _run_js_fn("badStatusProviderKeys", None, ["claude", "gemini"], [], []) == []
+    assert _run_js_fn("badStatusProviderKeys", providers, ["", "missing", "gemini"], [], []) == ["gemini"]
+
+    src = UI_HELPERS_JS.read_text(encoding="utf-8")
+    import re
+    m = re.search(r"function anyStatusBad\([^)]*\)\s*\{(.*?)\n\}", src, re.S)
+    assert m and "badStatusProviderKeys(" in m.group(1)
+
