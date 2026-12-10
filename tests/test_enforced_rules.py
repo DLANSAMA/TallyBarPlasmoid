@@ -255,8 +255,8 @@ def test_muted_text_color_floor_and_accent_text_bindings():
         "EmptyStateSection link must bind color to root.accentTextColor()"
     )
     cost_popout = _strip_qml_comments((UI / "CostPopout.qml").read_text())
-    assert "color: root.accentTextColor()" in cost_popout, (
-        "CostPopout burn rate must bind color to root.accentTextColor()"
+    assert "color: costPopout.visible ? root.accentTextColor()" in cost_popout, (
+        "CostPopout burn rate must bind color to root.accentTextColor() when visible"
     )
 
 
@@ -367,5 +367,146 @@ def test_contrast_text_color_meets_wcag_contrast():
     cost_popout = _strip_qml_comments((UI / "CostPopout.qml").read_text())
     assert "color: root.monthCellTextColor(monthCell.bucket, monthCell.fillOpacity)" in cost_popout, (
         "CostPopout monthCell Text must pass monthCell.fillOpacity to root.monthCellTextColor"
+    )
+
+
+def _qml_block_by_id(src: str, item_id: str) -> str:
+    m = re.search(rf"\bid\s*:\s*{re.escape(item_id)}\b", src)
+    assert m, f"id: {item_id} not found"
+    depth, open_brace = 0, m.start()
+    while open_brace >= 0:
+        ch = src[open_brace]
+        if ch == "}":
+            depth += 1
+        elif ch == "{":
+            if depth == 0:
+                break
+            depth -= 1
+        open_brace -= 1
+    assert open_brace >= 0, f"no enclosing block for id: {item_id}"
+    depth, i = 1, open_brace + 1
+    while i < len(src) and depth:
+        depth += {"{": 1, "}": -1}.get(src[i], 0)
+        i += 1
+    return src[open_brace + 1:i - 1]
+
+
+def test_control_borders_placeholders_and_banner_focus_rings_meet_wcag_contrast():
+    """Guard WCAG 2.2 SC 1.4.11 (>= 3.0:1) non-text contrast for control borders and amber
+    banner focus rings, and SC 1.4.3 (>= 4.5:1) placeholder contrast across dark surfaces."""
+    white = (255.0, 255.0, 255.0)
+    muted_rgb = (0.86 * 255.0, 0.9 * 255.0, 1.0 * 255.0)
+    knob_rgb = _hex_to_rgb("#f5f6f8")
+    incident_amber = (0.92 * 255.0, 0.6 * 255.0, 0.2 * 255.0)
+    action_amber = (0.98 * 255.0, 0.78 * 255.0, 0.36 * 255.0)
+
+    for surface_hex, bg in _DARK_SURFACES.items():
+        # 1. controlBorderColor(0.48) vs dark surface, ToggleSwitch unchecked fill, and TextField fill.
+        border_on_bg = _composite(white, bg, 0.48)
+        toggle_fill = _composite(white, bg, 0.12)
+        field_fill = _composite(white, bg, 0.06)
+
+        assert _contrast_ratio(border_on_bg, bg) >= 3.0, f"controlBorderColor(0.48) < 3.0 on {surface_hex}"
+        assert _contrast_ratio(border_on_bg, toggle_fill) >= 3.0, (
+            f"ToggleSwitch border vs unchecked fill < 3.0 on {surface_hex}"
+        )
+        assert _contrast_ratio(knob_rgb, toggle_fill) >= 3.0, (
+            f"ToggleSwitch knob vs unchecked fill < 3.0 on {surface_hex}"
+        )
+        assert _contrast_ratio(border_on_bg, field_fill) >= 3.0, (
+            f"AccessibleTextField border vs fillColor < 3.0 on {surface_hex}"
+        )
+
+        # 2. AccessibleTextField default placeholderColor (0.55 white) and budgetField (mutedTextColor 0.60).
+        default_ph = _composite(white, field_fill, 0.55)
+        budget_ph = _composite(muted_rgb, field_fill, 0.60)
+        assert _contrast_ratio(default_ph, field_fill) >= 4.5, (
+            f"AccessibleTextField default placeholderColor < 4.5 on {surface_hex}"
+        )
+        assert _contrast_ratio(budget_ph, field_fill) >= 4.5, (
+            f"budgetField placeholderColor < 4.5 on {surface_hex}"
+        )
+
+        # 3. ActivateArea 2px Qt.rgba(1, 1, 1, 0.9) focus ring on incidentBanner & degradedActionButton.
+        for label, alpha in (("idle", 0.16), ("hover", 0.24)):
+            incident_fill = _composite(incident_amber, bg, alpha)
+            ring_on_incident = _composite(white, incident_fill, 0.9)
+            assert _contrast_ratio(ring_on_incident, incident_fill) >= 3.0, (
+                f"incidentBanner {label} focus ring < 3.0 on {surface_hex}"
+            )
+
+        degraded_fill = _composite(incident_amber, bg, 0.16)
+        for label, alpha in (("idle", 0.20), ("hover", 0.30)):
+            action_fill = _composite(action_amber, degraded_fill, alpha)
+            ring_on_action = _composite(white, action_fill, 0.9)
+            assert _contrast_ratio(ring_on_action, action_fill) >= 3.0, (
+                f"degradedActionButton {label} focus ring vs pill fill < 3.0 on {surface_hex}"
+            )
+            assert _contrast_ratio(ring_on_action, degraded_fill) >= 3.0, (
+                f"degradedActionButton {label} focus ring vs degradedBanner fill < 3.0 on {surface_hex}"
+            )
+
+    # Source-scanning guards: controlBorderColor floor & call sites.
+    full = _strip_qml_comments((UI / "FullRepresentation.qml").read_text())
+    border_body = _function_body(full, "controlBorderColor")
+    assert "0.48" in border_body and "Math.max" in border_body, (
+        "controlBorderColor must enforce a 0.48 alpha floor"
+    )
+
+    sub_floor = []
+    for f in sorted(UI.rglob("*.qml")):
+        code = _strip_qml_comments(f.read_text())
+        for m in re.finditer(r"controlBorderColor\(\s*([0-9]*\.?[0-9]+)\s*\)", code):
+            if float(m.group(1)) < 0.48:
+                sub_floor.append(f"{f.relative_to(REPO)}:{m.group(0)}")
+    assert not sub_floor, "controlBorderColor() called below 0.48 alpha floor: " + ", ".join(sub_floor)
+
+    # Source-scanning guards: AccessibleTextField defaults.
+    text_field = _strip_qml_comments((UI / "components" / "AccessibleTextField.qml").read_text())
+    assert re.search(r"property\s+color\s+placeholderColor\s*:\s*Qt\.rgba\(\s*1\s*,\s*1\s*,\s*1\s*,\s*0\.55\s*\)", text_field), (
+        "AccessibleTextField default placeholderColor must be Qt.rgba(1, 1, 1, 0.55)"
+    )
+    assert re.search(r"property\s+color\s+borderColor\s*:\s*Qt\.rgba\(\s*1\s*,\s*1\s*,\s*1\s*,\s*0\.48\s*\)", text_field), (
+        "AccessibleTextField default borderColor must be Qt.rgba(1, 1, 1, 0.48)"
+    )
+
+    # Source-scanning guards: ToggleSwitch unchecked border & budgetField bindings.
+    settings = _strip_qml_comments((UI / "SettingsPopout.qml").read_text())
+    toggle_block = _qml_block_by_id(settings, "toggle")
+    assert "border.width: toggle.checked ? 0 : 1" in toggle_block, (
+        "ToggleSwitch must draw a 1px border when unchecked"
+    )
+    assert 'border.color: toggle.checked ? "transparent" : settingsPopout.root.controlBorderColor()' in toggle_block, (
+        "ToggleSwitch unchecked border must bind to settingsPopout.root.controlBorderColor()"
+    )
+
+    budget_block = _qml_block_by_id(settings, "budgetField")
+    assert "root.controlBorderColor()" in budget_block, (
+        "budgetField borderColor must bind to root.controlBorderColor()"
+    )
+    assert "Qt.rgba(1, 1, 1, 0.14)" not in budget_block, (
+        "budgetField must not use low-contrast 0.14 borderColor"
+    )
+    assert "placeholderColor: root.mutedTextColor(0.55)" not in budget_block, (
+        "budgetField must not use 0.55 mutedTextColor placeholderColor"
+    )
+
+    # Source-scanning guards: incidentBanner & degradedActionButton use ActivateArea, not accentColor().
+    incident_block = _qml_block_by_id(full, "incidentBanner")
+    assert "ActivateArea {" in incident_block, "incidentBanner must use ActivateArea"
+    assert "MouseArea {" not in incident_block, "incidentBanner must not use raw MouseArea"
+    assert "ringRadius: incidentBanner.radius" in incident_block
+    assert "stepWithArrows: false" in incident_block
+    assert "root.accentColor()" not in incident_block, (
+        "incidentBanner must not bind focus border to root.accentColor()"
+    )
+
+    degraded_btn_block = _qml_block_by_id(full, "degradedActionButton")
+    assert "ActivateArea {" in degraded_btn_block, "degradedActionButton must use ActivateArea"
+    assert "MouseArea {" not in degraded_btn_block, "degradedActionButton must not use raw MouseArea"
+    assert "ringRadius: degradedActionButton.radius" in degraded_btn_block
+    assert "stepWithArrows: false" in degraded_btn_block
+    assert "root.accentColor()" not in degraded_btn_block, (
+        "degradedActionButton must not bind focus ring to root.accentColor()"
     )
 

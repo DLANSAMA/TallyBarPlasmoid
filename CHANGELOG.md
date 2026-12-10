@@ -148,6 +148,10 @@ Notable changes to TallyBar. Format follows
   and kept aside as `.corrupt`.
 
 ### Fixed
+- Unchecked settings toggles, the unfocused custom monthly budget field, placeholder text, and
+  keyboard focus rings on amber incident and degraded banners now meet WCAG 2.2 AA contrast
+  requirements across dark surfaces by reusing `ActivateArea` and a shared `controlBorderColor`
+  helper.
 - A provider you have never set up no longer sends a desktop notification on the first
   refresh. Its tab says what is missing and that it can be hidden in Settings.
 - Codex and Antigravity say what to do when the tool is missing or signed out: install the

@@ -1083,7 +1083,7 @@ def test_action_footer_and_cost_popout_budget_wiring_and_height_mirrors():
     assert "root.allAiSectionHeight()" in footer
     assert "root.allAiHeaderHeight()" in footer
     assert "root.allAiBreakdownHeight()" in footer
-    assert "actionFooter.root.providerRequested(entryRow.modelData.key)" in footer
+    assert "actionFooter.root.providerRequested(entryRow.entry.key)" in footer
     assert "id: budgetTrack" in footer
     assert "triggerHovered: allAiMouse.containsMouse" in footer
 
@@ -1103,14 +1103,14 @@ def test_action_footer_and_cost_popout_budget_wiring_and_height_mirrors():
 
 def test_action_footer_disables_only_refresh_while_loading():
     src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
-    assert 'readonly property bool isBusy: root.loading && String(quickAction.modelData.command || "") === "refresh"' in src
+    assert 'readonly property bool isBusy: root.loading && String(quickAction.action.command || "") === "refresh"' in src
     assert "Layout.preferredHeight: 44" in src
-    assert 'text: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label' in src
+    assert 'text: quickAction.isBusy ? i18n("Refreshing…") : (quickAction.action.label || "")' in src
     assert re.search(r"ActivateArea\s*\{\s*id:\s*quickActionMouse\b", src)
     assert "busy: quickAction.isBusy" in src
     assert "enabled: !quickAction.isBusy" not in src
     assert "activeFocusOnTab: !quickAction.isBusy" not in src
-    assert 'Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : quickAction.modelData.label' in src
+    assert 'Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : (quickAction.action.label || "")' in src
 
 
 def test_empty_state_disables_unlock_button_while_loading():
