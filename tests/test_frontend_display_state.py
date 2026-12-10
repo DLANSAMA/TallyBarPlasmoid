@@ -979,3 +979,178 @@ def test_probe_config_error_never_reopens_settings_when_popup_closed(tmp_path):
     assert "Settings save failed" in res[0][1] and "<b>disk full</b>" in res[0][1]
     assert res[1] is False
 
+
+# ---- ExtraUsageSection remaining mode & credit-only label guard ------------------------
+
+_EXTRA_USAGE_STATE = (
+    "(function f(o){"
+    "if(o.hasBar!==undefined&&o.barPct!==undefined){"
+    "const track=o.children&&o.children[2];"
+    "const fill=track&&track.children&&track.children[0];"
+    "const pctText=o.children&&o.children[4];"
+    "return {"
+    "visible:Boolean(o.visible),"
+    "hasBar:Boolean(o.hasBar),"
+    "barPct:Number(o.barPct),"
+    "fillWidth:fill?Number(fill.width):-1,"
+    "percentVisible:pctText?Boolean(pctText.visible):null,"
+    "percentText:pctText?String(pctText.text):null"
+    "};}"
+    "for(let i=0;i<(o.children?o.children.length:0);++i){"
+    "const hit=f(o.children[i]);if(hit)return hit;"
+    "}return null;})(item)"
+)
+
+
+def test_extra_usage_section_inverts_bar_and_guards_percent_label():
+    extra = (UI / "components" / "ExtraUsageSection.qml").read_text(encoding="utf-8")
+    assert "readonly property real barPct:" in extra
+    assert "!hasBar" in extra and "extraLimit.idle" in extra
+    assert "root.showRemainingUsage()" in extra
+    assert "Math.max(0, 100 - pct)" in extra
+
+    track = re.search(r"Rectangle\s*\{\s*id:\s*extraTrack\b(.*?)\n    \}", extra, re.S)
+    assert track, "extraTrack block not found"
+    track_body = track.group(1)
+    assert "height: 5" in track_body
+    assert "visible: extraUsageSection.hasBar" in track_body
+    assert "extraUsageSection.barPct > 0" in track_body
+    assert "parent.width * extraUsageSection.barPct / 100" in track_body
+    assert "color: root.accentColor()" in track_body
+    assert "root.usageOpacityFromPercent(extraUsageSection.barPct, 0.72, 0.96)" in track_body
+    assert "extraUsageSection.pct" not in track_body
+
+    pct_label = re.search(r"Text\s*\{\s*id:\s*extraPercent\b(.*?)\n    \}", extra, re.S)
+    assert pct_label, "extraPercent block not found"
+    pct_body = pct_label.group(1)
+    assert "visible: extraUsageSection.hasBar" in pct_body
+    assert "textFormat: Text.PlainText" in pct_body
+    assert 'text: extraUsageSection.hasBar ? root.metricUsedText(extraUsageSection.extraLimit) : ""' in pct_body
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    metric_fn = re.search(r"function metricUsedText\(limit\)\s*\{.*?\n    \}", full, re.S)
+    assert metric_fn, "metricUsedText function not found"
+    fn_body = metric_fn.group(0)
+    assert "UIHelpers.displayQuotaPercent" in fn_body
+    assert "isFinite(Number(limit.percent))" in fn_body
+
+
+def test_metric_used_text_rejects_empty_limits_and_preserves_zero_percent_and_idle():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    metric_fn = re.search(r"function metricUsedText\(limit\)\s*\{.*?\n    \}", full, re.S)
+    assert metric_fn, "metricUsedText function not found"
+    cases = [
+        (True, None, ""),
+        (True, {}, ""),
+        (True, {"percent": ""}, ""),
+        (True, {"percent": None}, ""),
+        (True, {"percent": "invalid"}, ""),
+        (True, {"percent": 0}, "100% left"),
+        (True, {"percent": 25}, "75% left"),
+        (True, {"idle": True}, "Not started"),
+        (True, {"formattedRemainingText": "42% left", "percent": 58}, "42% left"),
+        (True, {"formattedUsedText": "40% used"}, ""),
+        (False, {}, ""),
+        (False, {"formattedUsedText": "25% used", "percent": 25}, "25% used"),
+        (False, {"idle": True, "formattedUsedText": "Not started"}, "Not started"),
+    ]
+    script = (
+        "const UIHelpers = m;"
+        "const i18n = (fmt, ...vals) => vals.reduce((s, v, idx) => s.replace('%' + (idx + 1), String(v)), fmt);"
+        "let remainingMode = false;"
+        "const root = { showRemainingUsage: () => remainingMode };"
+        + metric_fn.group(0)
+        + "const cases = JSON.parse(process.argv[2]);"
+        "const out = cases.map(([rem, lim]) => { remainingMode = rem; return metricUsedText(lim); });"
+        "console.log(JSON.stringify(out));"
+    )
+    got = _node(UI_HELPERS_JS, script, [[rem, lim] for rem, lim, _ in cases])
+    assert got == [expected for _, _, expected in cases]
+
+
+def test_probe_extra_usage_section_remaining_mode_idle_and_credit_only(tmp_path):
+    extra_limit = {
+        "label": "Extra usage",
+        "percent": 25.0,
+        "unit": "usd",
+        "isExtraUsage": True,
+        "formattedUsedText": "25% used",
+        "formattedRemainingText": "75% left",
+    }
+    snap_rem = _snapshot(claude={
+        "limits": [
+            {"label": "Session", "percent": 40.0, "isExtraUsage": False,
+             "formattedUsedText": "40% used", "formattedRemainingText": "60% left"},
+            extra_limit,
+        ],
+        "formattedExtraUsageDetail": "$5.00 / $20.00 spent",
+    })
+    snap_rem["config"]["usageDisplayMode"] = "remaining"
+    rem_state, empty_txt, zero_txt, idle_txt = _probe(
+        tmp_path,
+        snap_rem,
+        [
+            _EXTRA_USAGE_STATE,
+            "item.metricUsedText({})",
+            "item.metricUsedText({percent: 0})",
+            "item.metricUsedText({idle: true})",
+        ],
+        provider="claude",
+    )
+    assert rem_state is not None
+    assert rem_state["visible"] is True
+    assert rem_state["hasBar"] is True
+    assert rem_state["barPct"] == pytest.approx(75.0)
+    assert rem_state["fillWidth"] > 0
+    assert rem_state["percentVisible"] is True
+    assert rem_state["percentText"] == "75% left"
+    assert empty_txt == ""
+    assert zero_txt == "100% left"
+    assert idle_txt == "Not started"
+
+    snap_used = copy.deepcopy(snap_rem)
+    snap_used["config"]["usageDisplayMode"] = "used"
+    used_state = _probe(tmp_path, snap_used, [_EXTRA_USAGE_STATE], provider="claude")[0]
+    assert used_state is not None
+    assert used_state["barPct"] == pytest.approx(25.0)
+    assert 0 < used_state["fillWidth"] < rem_state["fillWidth"]
+    assert used_state["percentVisible"] is True
+    assert used_state["percentText"] == "25% used"
+
+    snap_idle = _snapshot(claude={
+        "limits": [
+            {"label": "Extra usage", "percent": 0.0, "idle": True, "unit": "usd",
+             "isExtraUsage": True, "formattedUsedText": "Not started",
+             "formattedRemainingText": "Not started"},
+        ],
+        "formattedExtraUsageDetail": "$0.00 / $20.00 spent",
+    })
+    snap_idle["config"]["usageDisplayMode"] = "remaining"
+    idle_state = _probe(tmp_path, snap_idle, [_EXTRA_USAGE_STATE], provider="claude")[0]
+    assert idle_state is not None
+    assert idle_state["hasBar"] is True
+    assert idle_state["barPct"] == 0
+    assert idle_state["fillWidth"] == 0
+    assert idle_state["percentVisible"] is True
+    assert idle_state["percentText"] == "Not started"
+
+    snap_credit = _snapshot(claude={
+        "limits": [
+            {"label": "Session", "percent": 30.0, "isExtraUsage": False,
+             "formattedUsedText": "30% used", "formattedRemainingText": "70% left"},
+        ],
+        "formattedExtraUsageDetail": "$12.50 credits remaining",
+    })
+    snap_credit["config"]["usageDisplayMode"] = "remaining"
+    credit_state, scroller = _probe(
+        tmp_path, snap_credit, [_EXTRA_USAGE_STATE, _SCROLLER], provider="claude"
+    )
+    assert credit_state is not None
+    assert credit_state["visible"] is True
+    assert credit_state["hasBar"] is False
+    assert credit_state["barPct"] == 0
+    assert credit_state["percentVisible"] is False
+    assert credit_state["percentText"] == ""
+    assert scroller is not None and scroller[0] is False, scroller
+
+

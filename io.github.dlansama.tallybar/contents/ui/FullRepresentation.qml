@@ -482,15 +482,23 @@ Item {
     function metricUsedText(limit) {
         if (!limit)
             return "";
+        const formattedRemaining = String(limit.formattedRemainingText || "").trim();
+        const formattedUsed = String(limit.formattedUsedText || "").trim();
+        const hasPercent = (typeof limit.percent === "number"
+            || (typeof limit.percent === "string" && limit.percent.trim().length > 0))
+            && isFinite(Number(limit.percent));
+        if (!limit.idle && formattedRemaining.length === 0 && formattedUsed.length === 0 && !hasPercent)
+            return "";
         if (root.showRemainingUsage()) {
             if (limit.idle)
                 return i18n("Not started");
-            const formatted = String(limit.formattedRemainingText || "").trim();
-            if (formatted.length > 0)
-                return formatted;
-            return i18n("%1% left", UIHelpers.displayQuotaPercent(limit.percent || 0, true));
+            if (formattedRemaining.length > 0)
+                return formattedRemaining;
+            if (!hasPercent)
+                return "";
+            return i18n("%1% left", UIHelpers.displayQuotaPercent(limit.percent, true));
         }
-        return String(limit.formattedUsedText || "").trim();
+        return formattedUsed;
     }
 
     function metricDetailLeftText(limit) {
