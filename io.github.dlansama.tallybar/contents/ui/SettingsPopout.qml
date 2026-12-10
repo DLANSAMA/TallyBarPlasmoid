@@ -356,6 +356,7 @@ PlasmaCore.PopupPlasmaWindow {
         id: toggle
 
         property bool checked: false
+        property bool controlEnabled: true
         property bool busy: settingsPopout.root.configSaving
         property string accessibleName: ""
 
@@ -389,8 +390,10 @@ PlasmaCore.PopupPlasmaWindow {
 
         ActivateArea {
             anchors.fill: parent
+            enabled: toggle.controlEnabled
             ringRadius: 12
             busy: toggle.busy
+            idleCursorShape: toggle.controlEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
             onActivated: toggle.activated()
             Accessible.role: Accessible.CheckBox
             Accessible.name: toggle.accessibleName
@@ -403,6 +406,7 @@ PlasmaCore.PopupPlasmaWindow {
 
         property string label: ""
         property bool checked: false
+        property bool controlEnabled: true
         property string accessibleName: toggleRow.label
         default property alias trailingContent: extraSlot.data
 
@@ -436,6 +440,7 @@ PlasmaCore.PopupPlasmaWindow {
             Layout.preferredWidth: 40
             Layout.preferredHeight: 24
             checked: toggleRow.checked
+            controlEnabled: toggleRow.controlEnabled
             accessibleName: toggleRow.accessibleName
             onActivated: toggleRow.activated()
         }
@@ -975,6 +980,19 @@ PlasmaCore.PopupPlasmaWindow {
                         onActivated: root.toggleThreshold(modelData)
                     }
                 }
+            }
+
+            // --- Quota reset alerts on/off -------------------------------------
+            ToggleRow {
+                id: resetAlertsToggle
+
+                opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
+                label: i18n("Quota reset alerts")
+                checked: root.resetAlertsEnabledValue()
+                controlEnabled: root.notificationsEnabledValue()
+                onActivated: root.configChangeRequested({
+                    "resetAlertsEnabled": !resetAlertsToggle.checked
+                })
             }
 
             // --- Warning pulse animation on/off --------------------------------

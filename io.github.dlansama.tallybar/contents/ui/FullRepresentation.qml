@@ -2128,6 +2128,9 @@ Item {
     function notificationsEnabledValue() {
         return root.configValue("notificationsEnabled", true) !== false;
     }
+    function resetAlertsEnabledValue() {
+        return root.configValue("resetAlertsEnabled", true) !== false;
+    }
     function warningPulseEnabledValue() {
         return root.configValue("warningPulseEnabled", true) !== false;
     }

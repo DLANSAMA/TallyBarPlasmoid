@@ -877,14 +877,14 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
     assert re.search(r"\bLayout\.minimumHeight\s*:\s*settingsPopout\.root\.minPointerTargetSize\b", toggle_comp)
 
     # SettingsPopout toggles: ToggleRow must size its ToggleSwitch to at least 24x24 px,
-    # and notifToggle, pulseToggle, and signInToggle must all use ToggleRow without shrinking below 24 px.
+    # and notifToggle, resetAlertsToggle, pulseToggle, and signInToggle must all use ToggleRow without shrinking below 24 px.
     _, _, toggle_row_body = _inline_component_block(settings, "ToggleRow")
     switch_block = _qml_block(toggle_row_body, r"ToggleSwitch\s*\{")
     assert _layout_int(toggle_row_body, "preferredHeight") >= min_target, f"ToggleRow height < {min_target}"
     assert _layout_int(switch_block, "preferredWidth") >= min_target, f"ToggleRow ToggleSwitch width < {min_target}"
     assert _layout_int(switch_block, "preferredHeight") >= min_target, f"ToggleRow ToggleSwitch height < {min_target}"
 
-    for toggle_id in ("notifToggle", "pulseToggle", "signInToggle"):
+    for toggle_id in ("notifToggle", "resetAlertsToggle", "pulseToggle", "signInToggle"):
         block = _qml_block(settings, rf"ToggleRow\s*\{{\s*id:\s*{re.escape(toggle_id)}\b")
         for height in re.findall(r"\b(?:Layout\.preferredHeight|implicitHeight|height)\s*:\s*(\d+)\b", block):
             assert int(height) >= min_target, f"{toggle_id} shrinks height to {height} (< {min_target})"
@@ -1290,6 +1290,36 @@ Window {{
     assert "linkFocus ring=true underline=true role=true" in err, err
     assert err.count("openExternalUrlSafe https://example.com/signin") == 2, err
     assert "noLink tab=false visible=false staticRole=true" in err, err
+
+
+def test_quota_reset_alerts_toggle_and_notification_formatter():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert re.search(
+        r'function resetAlertsEnabledValue\(\)\s*\{\s*return root\.configValue\("resetAlertsEnabled",\s*true\)\s*!==\s*false;',
+        full,
+        re.S,
+    )
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    toggle_comp = _inline_component_block(settings, "ToggleSwitch")[2]
+    assert "property bool controlEnabled: true" in toggle_comp
+    assert "enabled: toggle.controlEnabled" in toggle_comp
+
+    toggle_row_comp = _inline_component_block(settings, "ToggleRow")[2]
+    assert "property bool controlEnabled: true" in toggle_row_comp
+    assert "controlEnabled: toggleRow.controlEnabled" in toggle_row_comp
+
+    toggle = _qml_block(settings, r"ToggleRow\s*\{\s*id:\s*resetAlertsToggle\b")
+    assert "opacity: root.notificationsEnabledValue() ? 1.0 : 0.4" in toggle
+    assert 'label: i18n("Quota reset alerts")' in toggle
+    assert "checked: root.resetAlertsEnabledValue()" in toggle
+    assert "controlEnabled: root.notificationsEnabledValue()" in toggle
+    assert '"resetAlertsEnabled": !resetAlertsToggle.checked' in toggle
+
+    main = (UI / "main.qml").read_text(encoding="utf-8")
+    assert 'if (kind === "quota-reset")' in main
+    assert 'i18n("%1: %2 quota reset", plabel, label)' in main
+    assert 'i18n("%1 usage reset (%2% used) — ready to resume.", label, pct)' in main
 
 
 def test_popout_keyboard_modality_propagation_and_pointer_open_ring_suppression():
