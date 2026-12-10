@@ -108,7 +108,19 @@ Item {
         const muted = cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
         return muted.indexOf(root.selectedProvider) >= 0;
     }
-    readonly property bool statusBad: root.statusIsBad(root.providerStatus()) && !root.isMuted()
+    // A provider that has never returned a live reading on this machine does not raise
+    // the panel bad-status badge on first run (matching backend.compute_notifications).
+    function isNeverWorked() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const list = d && d.neverWorked;
+        if (!list)
+            return false;
+        for (let i = 0; i < list.length; ++i)
+            if (list[i] === root.selectedProvider)
+                return true;
+        return false;
+    }
+    readonly property bool statusBad: root.statusIsBad(root.providerStatus()) && !root.isMuted() && !root.isNeverWorked()
     // The shown reading is a carried-forward / logged one, not a fresh fetch: a hollow amber
     // ring in the badge's corner, so an old number never reads as live.
     readonly property bool readingStale: root.providerData().stale === true && !root.statusBad
@@ -141,6 +153,10 @@ Item {
 
     function accentColor() {
         return root.providerData().accentColor || Fmt.providerAccent(root.selectedProvider);
+    }
+
+    function accentTextColor() {
+        return Fmt.accentTextColor(root.accentColor());
     }
 
     function compactFillColor() {
@@ -264,9 +280,9 @@ Item {
         anchors.centerIn: parent
         textFormat: Text.PlainText
         text: root.panelText()
-        color: root.compactFillColor()
-        // Dim (not recolour) on a bad status.
-        opacity: (root.warning ? root.warningPulse : 0.95) * (root.statusBad ? 0.5 : 1.0)
+        color: root.accentTextColor()
+        // Dim (not recolour) on a bad status; bounded to [0.82, 1.0] for WCAG AA contrast.
+        opacity: root.statusBad ? 0.82 : (root.warning ? (0.82 + (root.warningPulse - 0.62) / 0.38 * 0.18) : 1.0)
         font.pixelSize: root.vertical ? 11 : 12
         font.weight: Font.DemiBold
         font.family: root.uiFont

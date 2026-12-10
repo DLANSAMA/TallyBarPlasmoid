@@ -150,19 +150,25 @@ def test_budget_overrun(mtd, budget, expected):
     assert _run_js_fn("budgetOverrun", mtd, budget) is expected
 
 
-@pytest.mark.parametrize("provider, muted, expected", [
-    ({"status": "ok", "limits": [{"percent": 95}]}, False, True),                         # capacity window
-    ({"status": "ok", "limits": [{"percent": 50}, {"percent": 97, "isExtraUsage": True}]}, False, False),  # overage row ignored
-    ({"status": "ok", "limits": [{"percent": 89.9}]}, False, False),
-    ({"status": "unauthorized", "limits": []}, False, True),                             # actionable status
-    ({"status": "wallet-state-unknown", "limits": []}, False, True),
-    ({"status": "missing-dependency", "limits": []}, False, True),
-    ({"status": "timeout", "limits": []}, False, False),                                 # transient: no flap
-    ({"status": "unauthorized", "limits": [{"percent": 99}]}, True, False),              # muted never
-    (None, False, False),
+@pytest.mark.parametrize("provider, muted, never_worked, expected", [
+    ({"status": "ok", "limits": [{"percent": 95}]}, False, False, True),                        # capacity window
+    ({"status": "ok", "limits": [{"percent": 50}, {"percent": 97, "isExtraUsage": True}]}, False, False, False),  # overage row ignored
+    ({"status": "ok", "limits": [{"percent": 89.9}]}, False, False, False),
+    ({"status": "unauthorized", "limits": []}, False, False, True),                             # actionable status
+    ({"status": "wallet-state-unknown", "limits": []}, False, False, True),
+    ({"status": "missing-dependency", "limits": []}, False, False, True),
+    ({"status": "timeout", "limits": []}, False, False, False),                                 # transient: no flap
+    ({"status": "unauthorized", "limits": [{"percent": 99}]}, True, False, False),              # muted never
+    ({"status": "unauthorized", "limits": []}, False, True, False),                             # never-worked suppressed
+    ({"status": "missing-cookies", "limits": []}, False, True, False),
+    ({"status": "wallet-locked", "limits": []}, False, True, False),
+    ({"status": "ok", "limits": [{"percent": 95}]}, False, True, True),                         # live capacity >= 90% still alerts
+    (None, False, False, False),
 ])
-def test_needs_attention(provider, muted, expected):
-    assert _run_js_fn("needsAttention", provider, muted) is expected
+def test_needs_attention(provider, muted, never_worked, expected):
+    assert _run_js_fn("needsAttention", provider, muted, False, never_worked) is expected
+    if not never_worked:
+        assert _run_js_fn("needsAttention", provider, muted) is expected
 
 
 @pytest.mark.parametrize("provider, muted, mtd, budget, expected", [
