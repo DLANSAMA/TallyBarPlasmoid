@@ -903,6 +903,10 @@ epsilon: 0.01
                                         readonly property var bucket: chartArea.monthHistory[index] || ({})
                                         readonly property string baseTip: index < chartArea.monthHistory.length ? root.monthCellTooltipText(bucket) : ""
                                         readonly property bool isToday: root.monthCellIsToday(bucket)
+                                        // Hover lift: brighten the in-month cell a touch so it reads
+                                        // as clickable. Out-of-month padding cells stay at 0 opacity
+                                        // (transparent colour) — the bump can't reveal them.
+                                        readonly property real fillOpacity: Math.min(1, root.monthCellOpacity(bucket, chartArea.monthMaxTokens) + (monthCellMouse.containsMouse && monthCell.bucket.inMonth === true ? 0.12 : 0))
                                         onBaseTipChanged: {
                                             if (chartArea.hoverKey === monthCellMouse.tipKey() || chartArea.focusKey === monthCellMouse.tipKey())
                                                 monthCellMouse.updateTipContent();
@@ -915,16 +919,13 @@ epsilon: 0.01
                                             anchors.fill: parent
                                             radius: 3
                                             color: root.monthCellColor(monthCell.bucket)
-                                            // Hover lift: brighten the in-month cell a touch so it reads
-                                            // as clickable. Out-of-month padding cells stay at 0 opacity
-                                            // (transparent colour) — the bump can't reveal them.
-                                            opacity: Math.min(1, root.monthCellOpacity(bucket, chartArea.monthMaxTokens) + (monthCellMouse.containsMouse && monthCell.bucket.inMonth === true ? 0.12 : 0))
+                                            opacity: monthCell.fillOpacity
                                         }
 
                                         Text {
                                             anchors.centerIn: parent
                                             visible: monthCell.bucket.inMonth === true
-                                            color: root.monthCellTextColor(monthCell.bucket)
+                                            color: root.monthCellTextColor(monthCell.bucket, monthCell.fillOpacity)
                                             font.family: root.uiFont
                                             font.pixelSize: 10
                                             font.weight: monthCell.isToday ? Font.Medium : Font.Normal

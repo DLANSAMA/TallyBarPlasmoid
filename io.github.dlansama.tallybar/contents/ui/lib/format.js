@@ -184,8 +184,26 @@ function accentTextColor(hexColor, minContrast) {
     );
 }
 
+// Pick #ffffff or #000000 for higher WCAG contrast against fillHex alpha-composited
+// over surfaceHex (default #1c1c1e). → tests/test_enforced_rules.py::test_contrast_text_color_meets_wcag_contrast
+function contrastTextColor(fillHex, fillAlpha, surfaceHex) {
+    const fillRgb = _parseHexRgb(fillHex);
+    if (!fillRgb) return "#ffffff";
+    const surfaceRgb = _parseHexRgb(surfaceHex) || [0x1c, 0x1c, 0x1e];
+    const rawAlpha = Number(fillAlpha);
+    const alpha = (fillAlpha === undefined || fillAlpha === null || fillAlpha === "" || !isFinite(rawAlpha))
+        ? 1.0
+        : Math.max(0.0, Math.min(1.0, rawAlpha));
+    const r = fillRgb[0] * alpha + surfaceRgb[0] * (1.0 - alpha);
+    const g = fillRgb[1] * alpha + surfaceRgb[1] * (1.0 - alpha);
+    const b = fillRgb[2] * alpha + surfaceRgb[2] * (1.0 - alpha);
+    const bgLum = _relativeLuminance(r, g, b);
+    return _contrastRatio(1.0, bgLum) >= _contrastRatio(0.0, bgLum) ? "#ffffff" : "#000000";
+}
+
 if (typeof module !== 'undefined') {
     module.exports = { compactCount: compactCount, trimDecimals: trimDecimals,
                        providerAccent: providerAccent, pickFont: pickFont,
-                       accentTextColor: accentTextColor };
+                       accentTextColor: accentTextColor,
+                       contrastTextColor: contrastTextColor };
 }
