@@ -17,6 +17,7 @@ from . import pricing as _pricing
 from .formatting import parse_timestamp
 from .pricing import (
     DEFAULT_MODEL_FOR_PROVIDER,
+    UsageSplit,
     has_catalog_price,
     slim_usage,
     usage_split,
@@ -55,13 +56,13 @@ _CLAUDE_STATE_VERSION = 1
 # one-shot backend). A checkpoint writes one file: a 45 MB cache saves in ~0.2 s, and
 # 1.5 s leaves room for a larger one and for GIL contention with the provider fetches.
 _CHECKPOINT_MARGIN_SECONDS = 1.5
-# The Claude store (_ClaudeLogStore): a session's transcripts hash to one of this many
-# cold shards, and the hot file is folded into them once it passes _CLAUDE_HOT_LIMIT. Each
-# atomic write costs two fsyncs (~25 ms per 1 MB shard on an NVMe disk), so fewer, larger
-# shards keep a full rewrite (first run, a version bump) near 1.5 s, while the limit keeps
-# the per-refresh write to the hot file small.
+# The Claude store (_ClaudeLogStore): cold entries are partitioned by UTC calendar month
+# of state["hi"] (claude_logs.mYYYY-MM.json, m0000-00 for hi is None) with a compact
+# metadata index (claude_logs.idx.json), and the hot file is folded into them once it
+# passes _CLAUDE_HOT_LIMIT. _CLAUDE_SHARDS is kept for migrating pre-index hash shards.
 _CLAUDE_SHARDS = 64
 _CLAUDE_HOT_LIMIT = 256 * 1024
+_BUCKET_RE = re.compile(r"^m\d{4}-\d{2}$")
 
 
 class LogScanIncomplete(TimeoutError):
@@ -236,7 +237,7 @@ def _cached_log_records(root: Path, pattern: str, cache_path: Path | None,
 # changed (_ClaudeLogStore). Both stay pure functions of file bytes: the state holds token
 # counts and timestamps, never a price.
 
-_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
 def _epoch_seconds(value: Any) -> int | None:
@@ -349,36 +350,64 @@ def _valid_claude_entry(entry: Any) -> bool:
             and isinstance(state.get("k"), list) and "lo" in state and "hi" in state)
 
 
-class _ClaudeLogStore:
-    """Where the Claude parse cache lives, laid out so a refresh writes about as much as
-    changed instead of the whole history.
+def _bucket_for_hi(hi: int | None) -> str:
+    if hi is None:
+        return "m0000-00"
+    try:
+        day = dt.datetime.fromtimestamp(hi, tz=dt.timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return "m0000-00"
+    return f"m{day.year:04d}-{day.month:02d}"
 
-    ``claude_logs.sNN.json`` (cold shards): full entries ``{mtime, size, off, fp, s}``,
-    a session's transcripts (the main JSONL and its ``subagents/``) all in one shard.
+
+def _valid_index_row(row: Any) -> bool:
+    return (isinstance(row, list) and len(row) == 4
+            and isinstance(row[0], str) and bool(_BUCKET_RE.match(row[0]))
+            and type(row[1]) is int and type(row[2]) is int
+            and (row[3] is None or type(row[3]) is int))
+
+
+class _ClaudeLogStore:
+    """Where the Claude parse cache lives, laid out so a refresh reads and writes only
+    what is in the active window or changed instead of the whole history.
+
+    ``claude_logs.mYYYY-MM.json`` (cold shards, ``m0000-00`` for ``hi is None``): full
+    entries ``{mtime, size, off, fp, s}``, partitioned by the UTC calendar month of
+    ``s["hi"]``.
+    ``claude_logs.idx.json`` (metadata index): maps each cold file path key to
+    ``[bucket, mtime, size, hi]`` so unchanged out-of-window transcripts are skipped
+    without opening their monthly shard.
     ``claude_logs.hot.json``: the entries that changed since the shards were last
     written — a whole entry for a new or reparsed file, or, for a file that only grew, a
     DELTA: the state of the bytes appended since its cold entry, tagged with that entry's
     ``off`` and ``fp`` (``base``/``bfp``). An active session therefore costs one rewrite
-    of the hot file per refresh, sized by its new lines. Once the hot file passes
-    _CLAUDE_HOT_LIMIT, a complete walk folds it into the shards its entries belong to.
+    of the hot file per refresh, leaving ``idx`` untouched because ``hot`` always
+    overrides ``idx`` on load. Once the hot file passes _CLAUDE_HOT_LIMIT, a complete
+    walk folds it into the target monthly shards.
 
-    Every file goes through atomic_write_text. Shards are written before the hot file,
-    and a delta whose base no longer matches its cold entry is dropped on load (that
-    file's tail is simply parsed again), so a crash between any two writes leaves a cache
-    whose every entry still describes its file. Unreadable or other-version files read as
-    empty. A cache in the single-file format (``claude_logs.json``, records not states) is
-    folded in entry by entry as the walk reaches each file, and deleted once a complete
-    walk has taken it all in."""
+    Every file goes through atomic_write_text. Dirty monthly shards are written before
+    ``claude_logs.hot.json``, and ``claude_logs.idx.json`` is written last; a delta whose
+    base no longer matches its cold entry is dropped on load, and ``idx`` self-heals on
+    mismatch, so a crash between any two writes loses nothing. Unreadable or
+    other-version files read as empty. Existing 64 hash shards (``claude_logs.sNN.json``)
+    are migrated into monthly shards when ``idx`` is absent and unlinked after a complete
+    walk; a single-file cache (``claude_logs.json``, records not states) is folded in
+    entry by entry and deleted once a complete walk has taken it all in."""
 
     def __init__(self, legacy_path: Path | None, root: Path, extra_roots: tuple[Path, ...] = ()):
         self.legacy_path = legacy_path
         self.root = root
         self.roots = (root, *extra_roots)
-        self.cold: list[dict[str, dict[str, Any]]] = [{} for _ in range(_CLAUDE_SHARDS)]
-        self.found_in: dict[str, int] = {}
+        self.cold: dict[str, dict[str, dict[str, Any]]] = {}
+        self.loaded_buckets: set[str] = set()
+        self.bad_buckets: set[str] = set()
+        self.index: dict[str, list[Any]] = {}
+        self.index_dirty = False
+        self.hot_raw: dict[str, dict[str, Any]] = {}
         self.hot_keys: set[str] = set()
         self.hot_dirty = False
-        self.bad_shards: set[int] = set()
+        self.migrated_hash_shards: list[Path] = []
+        self.migrated_buckets: set[str] = set()
         self.legacy: dict[str, dict[str, Any]] = {}
 
     def _path(self, label: str) -> Path:
@@ -414,46 +443,142 @@ class _ClaudeLogStore:
         session = "/".join(parts[:2]).removesuffix(".jsonl")
         return zlib.crc32(session.encode("utf-8", "surrogateescape")) % _CLAUDE_SHARDS
 
-    def load(self) -> dict[str, dict[str, Any]]:
-        """Every stored entry, resolved: ``{mtime, size, off, fp, s, cold, delta, hot}``,
-        where ``s`` is the file's whole state, ``cold`` the shard entry it builds on (if
-        any), ``delta`` the hot state on top of it, and ``hot`` marks a whole entry that
-        lives in the hot file."""
-        if self.legacy_path is None:
-            return {}
+    def _load_bucket(self, bucket: str) -> dict[str, dict[str, Any]]:
+        if bucket in self.loaded_buckets:
+            return self.cold.setdefault(bucket, {})
+        self.loaded_buckets.add(bucket)
+        files, bad = self._read(self._path(bucket))
+        if bad:
+            self.bad_buckets.add(bucket)
+        shard = self.cold.setdefault(bucket, {})
+        for key, entry in files.items():
+            if _valid_claude_entry(entry):
+                shard[key] = entry
+            else:
+                self.bad_buckets.add(bucket)
+        return shard
+
+    def _rebuild_index_from_shards(self) -> None:
+        assert self.legacy_path is not None
+        parent = self.legacy_path.parent
+        prefix = f"{self.legacy_path.stem}."
+        if parent.is_dir():
+            for path in sorted(parent.glob(f"{prefix}m*.json")):
+                bucket = path.name[len(prefix):-len(".json")]
+                if not _BUCKET_RE.match(bucket):
+                    continue
+                shard = self._load_bucket(bucket)
+                self.index_dirty = True
+                for key, entry in shard.items():
+                    self.index[key] = [bucket, entry["mtime"], entry["size"], entry["s"]["hi"]]
         for index in range(_CLAUDE_SHARDS):
-            files, bad = self._read(self._path(f"s{index:02d}"))
-            if bad:
-                self.bad_shards.add(index)
+            old_path = self._path(f"s{index:02d}")
+            if not old_path.exists():
+                continue
+            self.migrated_hash_shards.append(old_path)
+            self.index_dirty = True
+            files, _bad = self._read(old_path)
             for key, entry in files.items():
-                if _valid_claude_entry(entry):
-                    self.cold[index][key] = entry
-                    self.found_in[key] = index
-        resolved: dict[str, dict[str, Any]] = {}
+                if not _valid_claude_entry(entry) or key in self.index:
+                    continue
+                bucket = _bucket_for_hi(entry["s"]["hi"])
+                shard = self._load_bucket(bucket)
+                shard[key] = entry
+                self.migrated_buckets.add(bucket)
+                self.index[key] = [bucket, entry["mtime"], entry["size"], entry["s"]["hi"]]
+
+    def load(self) -> None:
+        """Load only ``claude_logs.hot.json`` and ``claude_logs.idx.json`` upfront.
+        Monthly shards are decoded lazily on demand via ``resolve()``."""
+        if self.legacy_path is None:
+            return
+        idx_path = self._path("idx")
+        idx_exists = idx_path.exists()
+        idx_files, idx_bad = self._read(idx_path)
+        if idx_exists and not idx_bad:
+            for key, row in idx_files.items():
+                if _valid_index_row(row):
+                    self.index[key] = row
+                else:
+                    self.index_dirty = True
+        else:
+            if idx_bad:
+                self.index_dirty = True
+            self._rebuild_index_from_shards()
         hot, self.hot_dirty = self._read(self._path("hot"))
         self.hot_keys = set(hot)
         for key, entry in hot.items():
             if not _valid_claude_entry(entry):
                 self.hot_dirty = True
                 continue
-            meta = {k: entry[k] for k in ("mtime", "size", "off", "fp")}
-            if "base" not in entry:
-                resolved[key] = {**meta, "s": entry["s"], "cold": None, "delta": None, "hot": True}
-                continue
-            cold = self.cold[self.found_in[key]].get(key) if key in self.found_in else None
-            if cold is None or cold["off"] != entry.get("base") or cold["fp"] != entry.get("bfp"):
-                self.hot_dirty = True
-                continue
-            resolved[key] = {**meta, "s": _merge_claude_state(cold["s"], entry["s"]),
-                             "cold": cold, "delta": entry["s"], "hot": False}
-        for shard in self.cold:
-            for key, cold in shard.items():
-                if key not in resolved:
-                    resolved[key] = {**{k: cold[k] for k in ("mtime", "size", "off", "fp")},
-                                     "s": cold["s"], "cold": cold, "delta": None, "hot": False}
+            self.hot_raw[key] = entry
         if self.legacy_path.is_file():
             self.legacy = _load_parse_cache(self.legacy_path, _CLAUDE_PARSE_VERSION)
-        return resolved
+
+    def peek(self, key: str) -> tuple[int, int, int | None] | None:
+        """Lightweight ``(mtime, size, hi)`` for ``key`` without opening any monthly shard."""
+        hot_entry = self.hot_raw.get(key)
+        if hot_entry is not None:
+            if "base" not in hot_entry:
+                return (hot_entry["mtime"], hot_entry["size"], hot_entry["s"]["hi"])
+            idx_row = self.index.get(key)
+            if idx_row is None:
+                return None
+            cold_hi = idx_row[3]
+            delta_hi = hot_entry["s"]["hi"]
+            if cold_hi is None:
+                hi = delta_hi
+            elif delta_hi is None:
+                hi = cold_hi
+            else:
+                hi = max(cold_hi, delta_hi)
+            return (hot_entry["mtime"], hot_entry["size"], hi)
+        idx_row = self.index.get(key)
+        if idx_row is not None:
+            return (idx_row[1], idx_row[2], idx_row[3])
+        return None
+
+    def _cold_entry(self, key: str) -> dict[str, Any] | None:
+        row = self.index.get(key)
+        if row is None:
+            return None
+        bucket = row[0]
+        shard = self._load_bucket(bucket)
+        cold = shard.get(key)
+        if cold is None:
+            del self.index[key]
+            self.index_dirty = True
+            return None
+        expected = [bucket, cold["mtime"], cold["size"], cold["s"]["hi"]]
+        if row != expected:
+            self.index[key] = expected
+            self.index_dirty = True
+        return cold
+
+    def resolve(self, key: str) -> dict[str, Any] | None:
+        """Resolve ``key`` to ``{mtime, size, off, fp, s, cold, delta, hot}``, lazily
+        loading its monthly shard only if needed."""
+        hot_entry = self.hot_raw.get(key)
+        if hot_entry is not None:
+            meta = {k: hot_entry[k] for k in ("mtime", "size", "off", "fp")}
+            if "base" not in hot_entry:
+                return {**meta, "s": hot_entry["s"], "cold": None, "delta": None, "hot": True}
+            cold = self._cold_entry(key)
+            if (cold is not None and cold["off"] == hot_entry.get("base")
+                    and cold["fp"] == hot_entry.get("bfp")):
+                return {**meta, "s": _merge_claude_state(cold["s"], hot_entry["s"]),
+                        "cold": cold, "delta": hot_entry["s"], "hot": False}
+            del self.hot_raw[key]
+            self.hot_dirty = True
+            if cold is None:
+                return None
+            return {**{k: cold[k] for k in ("mtime", "size", "off", "fp")},
+                    "s": cold["s"], "cold": cold, "delta": None, "hot": False}
+        cold = self._cold_entry(key)
+        if cold is None:
+            return None
+        return {**{k: cold[k] for k in ("mtime", "size", "off", "fp")},
+                "s": cold["s"], "cold": cold, "delta": None, "hot": False}
 
     def from_legacy(self, key: str) -> dict[str, Any] | None:
         """The single-file cache's entry for ``key``, folded into a whole hot entry."""
@@ -467,50 +592,95 @@ class _ClaudeLogStore:
         return {"mtime": old.get("mtime"), "size": old.get("size"), "off": off, "fp": fp,
                 "s": _claude_state(records), "cold": None, "delta": None, "hot": True}
 
-    def save(self, entries: dict[str, dict[str, Any]], complete: bool, changed: bool) -> None:
-        """Persist ``entries`` (every live file after a complete walk; visited plus carried
-        ones after a cut walk). Writes only the shards whose entries moved, then the hot
-        file if anything in it changed."""
+    def save(self, live_keys: set[str], updated: dict[str, dict[str, Any]],
+             complete: bool, changed: bool) -> None:
+        """Persist changes. Skips all work on unchanged refreshes; otherwise writes dirty
+        monthly shards first, then ``claude_logs.hot.json``, then ``claude_logs.idx.json``."""
         if self.legacy_path is None:
             return
-        dirty: set[int] = set()
+        dirty: set[str] = set()
         hot_dirty = self.hot_dirty or changed
+        index_dirty = self.index_dirty
         if complete:
-            dirty |= self.bad_shards
-            for key, index in self.found_in.items():
-                if key not in entries:
-                    del self.cold[index][key]
-                    dirty.add(index)
-            hot_dirty = hot_dirty or not self.hot_keys.issubset(entries)
-        hot: dict[str, dict[str, Any]] = {}
-        for key, entry in entries.items():
-            meta = {k: entry[k] for k in ("mtime", "size", "off", "fp")}
-            if entry["hot"]:
-                hot[key] = {**meta, "s": entry["s"]}
-            elif entry["delta"] is not None:
-                hot[key] = {**meta, "s": entry["delta"], "base": entry["cold"]["off"],
-                            "bfp": entry["cold"]["fp"]}
-        body = self._dump(hot) if hot_dirty else None
-        if complete and body is not None and len(body) > _CLAUDE_HOT_LIMIT:
-            for key in hot:
-                entry = entries[key]
-                index = self.found_in.get(key, self._shard_of(key))
-                self.cold[index][key] = {**{k: entry[k] for k in ("mtime", "size", "off", "fp")},
-                                         "s": entry["s"]}
-                dirty.add(index)
-            body = self._dump({})
+            dirty |= self.bad_buckets | self.migrated_buckets
+            removed = [k for k in self.index if k not in live_keys]
+            for key in removed:
+                old_bucket = self.index.pop(key)[0]
+                shard = self._load_bucket(old_bucket)
+                if key in shard:
+                    del shard[key]
+                    dirty.add(old_bucket)
+                index_dirty = True
+            if self.bad_buckets:
+                for key in [k for k, row in self.index.items()
+                            if row[0] in self.bad_buckets
+                            and k not in self.cold.get(row[0], {})]:
+                    del self.index[key]
+                    index_dirty = True
+            if not self.hot_keys.issubset(live_keys):
+                hot_dirty = True
+        if (not hot_dirty and not dirty and not index_dirty
+                and not (complete and (self.migrated_hash_shards or self.legacy_path.exists()))):
+            return
+        body: str | None = None
+        if hot_dirty:
+            hot: dict[str, dict[str, Any]] = {}
+            for key, raw in self.hot_raw.items():
+                if complete and key not in live_keys:
+                    continue
+                if key not in updated:
+                    hot[key] = raw
+            for key, entry in updated.items():
+                meta = {k: entry[k] for k in ("mtime", "size", "off", "fp")}
+                if entry["hot"]:
+                    hot[key] = {**meta, "s": entry["s"]}
+                elif entry["delta"] is not None:
+                    hot[key] = {**meta, "s": entry["delta"], "base": entry["cold"]["off"],
+                                "bfp": entry["cold"]["fp"]}
+            body = self._dump(hot)
+            if complete and len(body) > _CLAUDE_HOT_LIMIT:
+                for key in hot:
+                    folded = updated.get(key)
+                    if folded is None:
+                        folded = self.resolve(key)
+                    if folded is None:
+                        continue
+                    new_bucket = _bucket_for_hi(folded["s"]["hi"])
+                    old_row = self.index.get(key)
+                    if old_row is not None and old_row[0] != new_bucket:
+                        old_bucket = old_row[0]
+                        old_shard = self._load_bucket(old_bucket)
+                        if key in old_shard:
+                            del old_shard[key]
+                            dirty.add(old_bucket)
+                    new_shard = self._load_bucket(new_bucket)
+                    new_shard[key] = {**{k: folded[k] for k in ("mtime", "size", "off", "fp")},
+                                      "s": folded["s"]}
+                    dirty.add(new_bucket)
+                    self.index[key] = [new_bucket, folded["mtime"], folded["size"],
+                                       folded["s"]["hi"]]
+                    index_dirty = True
+                body = self._dump({})
         try:
-            for index in sorted(dirty):
-                atomic_write_text(self._path(f"s{index:02d}"), self._dump(self.cold[index]))
+            for bucket in sorted(dirty):
+                atomic_write_text(self._path(bucket), self._dump(self.cold.get(bucket, {})))
             if body is not None:
                 atomic_write_text(self._path("hot"), body)
-            if complete and self.legacy_path.exists():
-                self.legacy_path.unlink()
+            if complete and index_dirty:
+                atomic_write_text(self._path("idx"), self._dump(self.index))
+            if complete:
+                for old_path in self.migrated_hash_shards:
+                    try:
+                        old_path.unlink()
+                    except FileNotFoundError:
+                        pass
+                if self.legacy_path.exists():
+                    self.legacy_path.unlink()
         except OSError:
             pass
 
     @staticmethod
-    def _dump(files: dict[str, dict[str, Any]]) -> str:
+    def _dump(files: dict[str, Any]) -> str:
         return json.dumps({"schema": _CACHE_SCHEMA_VERSION, "version": _CLAUDE_PARSE_VERSION,
                            "state": _CLAUDE_STATE_VERSION, "files": files},
                           separators=(",", ":"))
@@ -518,13 +688,15 @@ class _ClaudeLogStore:
 
 def _cached_claude_states(root: Path, legacy_path: Path | None,
                           deadline: float | None = None,
-                          extra_roots: tuple[Path, ...] = ()) -> list[tuple[Path, int, dict[str, Any]]]:
-    """``(path, off, state)`` for every Claude transcript under ``root`` and
+                          extra_roots: tuple[Path, ...] = (),
+                          window_start: int | None = None) -> list[tuple[Path, int, dict[str, Any]]]:
+    """``(path, off, state)`` for every in-window Claude transcript under ``root`` and
     ``extra_roots``, in walk order (a file's key is its absolute path, so roots share one
     store without colliding),
     where ``state`` is _claude_state of the parse of bytes ``[0, off)``. Files whose mtime
-    and size match their stored entry are not read; a file that grew is extended from
-    ``off`` (tail-incremental) and anything else is parsed whole.
+    and size match their stored entry are not read; unchanged files whose ``hi`` precedes
+    ``window_start`` are skipped without opening their monthly shard. A file that grew is
+    extended from ``off`` (tail-incremental) and anything else is parsed whole.
 
     The window END is fixed before reading: ``end = _safe_resume_offset(path)`` first, and
     the parse is bounded to it, so a line the agent appends meanwhile is left for the next
@@ -533,8 +705,9 @@ def _cached_claude_states(root: Path, legacy_path: Path | None,
     A walk cut by ``deadline`` checkpoints and raises LogScanIncomplete, as
     _cached_log_records does."""
     store = _ClaudeLogStore(legacy_path, root, extra_roots)
-    stored = store.load()
-    visited: dict[str, dict[str, Any]] = {}
+    store.load()
+    live_keys: set[str] = set()
+    updated: dict[str, dict[str, Any]] = {}
     out: list[tuple[Path, int, dict[str, Any]]] = []
     changed = False
     complete = True
@@ -550,16 +723,28 @@ def _cached_claude_states(root: Path, legacy_path: Path | None,
         if not stat.S_ISREG(st.st_mode):
             continue
         key = str(path)
-        if key in visited:
+        if key in live_keys:
             continue
-        prev = stored.get(key)
+        live_keys.add(key)
+        meta = store.peek(key)
+        if (meta is not None
+                and meta[0] == st.st_mtime_ns
+                and meta[1] == st.st_size
+                and window_start is not None
+                and (meta[2] is None or meta[2] < window_start)):
+            continue
+        prev = store.resolve(key)
+        from_legacy = False
         if prev is None and store.legacy:
             prev = store.from_legacy(key)
             if prev is not None:
+                from_legacy = True
                 changed = True
         if (prev is not None and prev["mtime"] == st.st_mtime_ns
                 and prev["size"] == st.st_size):
             entry = prev
+            if from_legacy:
+                updated[key] = entry
         else:
             # The window end is fixed before any read.
             # → tests/test_accounting.py::test_append_during_the_parse_is_neither_lost_nor_doubled
@@ -580,10 +765,10 @@ def _cached_claude_states(root: Path, legacy_path: Path | None,
                 entry = {"s": _claude_state(records), "cold": None, "delta": None, "hot": True}
             entry.update(mtime=st.st_mtime_ns, size=st.st_size, off=end,
                          fp=_offset_fingerprint(path, end))
+            updated[key] = entry
             changed = True
-        visited[key] = entry
         out.append((path, entry["off"], entry["s"]))
-    store.save(visited if complete else {**stored, **visited}, complete, changed)
+    store.save(live_keys, updated, complete, changed)
     if not complete:
         raise LogScanIncomplete(f"log scan of {root.name or root} ran out of time; progress saved")
     return out
@@ -758,6 +943,8 @@ def _parse_claude_file(path: Path, start: int = 0,
                 remaining -= len(line)
                 if remaining < 0:
                     break
+            if (b'"assistant"' not in line or b'"usage"' not in line) and b"\\u" not in line:
+                continue
             try:
                 record = json.loads(line)
             except (json.JSONDecodeError, UnicodeDecodeError):
@@ -1041,10 +1228,135 @@ def _with_unpriced(summary: dict[str, Any] | None, models: Any) -> dict[str, Any
     return summary
 
 
+class _SummaryAccumulator:
+    """Shared 30-day window setup, bucket/type-split accumulation, and summary assembly
+    for the four local-log token summarizers."""
+
+    def __init__(self, now: dt.datetime | None) -> None:
+        self.current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
+        self.today = self.current.date()
+        # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
+        # subtracting a timedelta from now keeps it 30 across a DST change.
+        # → tests/test_log_windows.py
+        self.thirty_days_ago = dt.datetime.combine(self.today - dt.timedelta(days=29), dt.time.min).astimezone()
+        self.current_month_start = self.current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        self.history_start = min(self.thirty_days_ago, self.current_month_start)
+        self.first_day = self.thirty_days_ago.date()
+        self.window_start = int(self.history_start.timestamp())
+        self.month_window_start = int(self.thirty_days_ago.timestamp())
+
+        self.today_tokens = 0
+        self.month_tokens = 0
+        self.today_cost = 0.0
+        self.month_cost = 0.0
+        self.split_today = empty_type_split()
+        self.split_week = empty_type_split()
+        self.split_month = empty_type_split()
+        self.model_costs: dict[str, dict[str, Any]] = {}
+        self.daily = empty_weekly_token_buckets(self.current)
+        self.monthly_buckets = empty_monthly_token_buckets(self.current)
+        self.hourly = empty_hourly_token_buckets(self.current)
+
+    def add_hourly(self, hour: int, split: UsageSplit, model: str) -> None:
+        bucket_add(self.hourly[hour], split.tokens, split.cost, model)
+
+    def add_split(
+        self,
+        split: UsageSplit,
+        model: str,
+        day_key: str,
+        hour: int,
+        *,
+        in_30d: bool,
+        is_today: bool,
+        include_hourly: bool = True,
+    ) -> None:
+        tokens, cost = split.tokens, split.cost
+        if in_30d:
+            self.month_tokens += tokens
+            self.month_cost += cost
+            type_split_add(self.split_month, split)
+            slot = self.model_costs.setdefault(str(model), {"cost": 0.0, "tokens": 0})
+            slot["cost"] += cost
+            slot["tokens"] += tokens
+        if day_key in self.daily:
+            bucket_add(self.daily[day_key], tokens, cost, model)
+            type_split_add(self.split_week, split)
+        if day_key in self.monthly_buckets and self.monthly_buckets[day_key].get("inMonth"):
+            bucket_add(self.monthly_buckets[day_key], tokens, cost, model)
+        if is_today:
+            self.today_tokens += tokens
+            self.today_cost += cost
+            type_split_add(self.split_today, split)
+            if include_hourly:
+                bucket_add(self.hourly[hour], tokens, cost, model)
+
+    def add_archived_day(
+        self,
+        day: str,
+        dday: dt.date,
+        tokens: int,
+        cost: float,
+        day_split: dict[str, dict[str, Any]],
+        models: dict[str, Any],
+        default_model: str = "Grok Build",
+    ) -> None:
+        if dday >= self.first_day:
+            self.month_tokens += tokens
+            self.month_cost += cost
+            type_split_merge(self.split_month, day_split)
+            for mname, mrec in models.items():
+                slot = self.model_costs.setdefault(str(mname), {"cost": 0.0, "tokens": 0})
+                slot["cost"] += float(mrec.get("cost") or 0.0)
+                slot["tokens"] += int(mrec.get("tokens") or 0)
+        if day in self.daily:
+            type_split_merge(self.split_week, day_split)
+        if dday == self.today:
+            self.today_tokens += tokens
+            self.today_cost += cost
+            type_split_merge(self.split_today, day_split)
+        for bucket_map in (self.daily, self.monthly_buckets):
+            if day not in bucket_map:
+                continue
+            if bucket_map is self.monthly_buckets and not bucket_map[day].get("inMonth"):
+                continue
+            for mname, mrec in (models or {default_model: {"cost": cost, "tokens": tokens}}).items():
+                bucket_add(
+                    bucket_map[day],
+                    int(mrec.get("tokens") or 0),
+                    float(mrec.get("cost") or 0.0),
+                    str(mname),
+                )
+
+    def build(
+        self,
+        source: str,
+        *,
+        estimated_output_tokens: int = 0,
+        unpriced_models: Any = None,
+    ) -> dict[str, Any] | None:
+        summary = token_summary(
+            self.today_tokens,
+            self.month_tokens,
+            source,
+            self.today_cost,
+            self.month_cost,
+            now=self.current,
+            type_split={"today": self.split_today, "7d": self.split_week, "30d": self.split_month},
+            daily=weekly_token_usage(self.daily),
+            monthly=monthly_token_usage(self.monthly_buckets),
+            hourly=hourly_token_usage(self.hourly),
+            model_costs=self.model_costs,
+            model_costs_7d=buckets_model_costs(self.daily),
+            model_costs_1d=self.daily.get(self.today.isoformat(), {}).get("models"),
+            estimated_output_tokens=estimated_output_tokens,
+        )
+        return _with_unpriced(summary, self.model_costs if unpriced_models is None else unpriced_models)
+
+
 def local_claude_token_summary(
     projects_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
 ) -> dict[str, str] | None:
@@ -1054,25 +1366,7 @@ def local_claude_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, projects_dir, "claude_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
-    today = current.date()
-    # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
-    # subtracting a timedelta from now keeps it 30 across a DST change.
-    # → tests/test_log_windows.py
-    thirty_days_ago = dt.datetime.combine(today - dt.timedelta(days=29), dt.time.min).astimezone()
-    current_month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    history_start = min(thirty_days_ago, current_month_start)
-    today_tokens = 0
-    month_tokens = 0
-    today_cost = 0.0
-    month_cost = 0.0
-    split_today, split_week, split_month = empty_type_split(), empty_type_split(), empty_type_split()
-    model_costs: dict[str, dict[str, Any]] = {}
-    daily = empty_weekly_token_buckets(current)
-    monthly_buckets = empty_monthly_token_buckets(current)
-    hourly = empty_hourly_token_buckets(current)
-    window_start = int(history_start.timestamp())
-    month_window_start = int(thirty_days_ago.timestamp())
+    acc = _SummaryAccumulator(now)
     default_model = DEFAULT_MODEL_FOR_PROVIDER["claude"]
     # Each request kept as [usage, model, epoch second, output tokens].
     best: dict[str, list[Any]] = {}
@@ -1085,13 +1379,14 @@ def local_claude_token_summary(
     estimated_output = 0
 
     for path, off, state in _cached_claude_states(root, cache_path, deadline=deadline,
-                                                    extra_roots=extra_roots):
-        if state["hi"] is None or state["hi"] < window_start:
+                                                    extra_roots=extra_roots,
+                                                    window_start=acc.window_start):
+        if state["hi"] is None or state["hi"] < acc.window_start:
             continue
-        if state["lo"] < window_start:
-            state = _claude_state_in_window(path, off, state, window_start)
+        if state["lo"] < acc.window_start:
+            state = _claude_state_in_window(path, off, state, acc.window_start)
         for request_key, (t, model, usage, _lo, hi, final, visible) in state["g"].items():
-            if hi < window_start:
+            if hi < acc.window_start:
                 continue
             if final:
                 final_requests.add(request_key)
@@ -1102,7 +1397,7 @@ def local_claude_token_summary(
             if prev is None or out > prev[3]:
                 best[request_key] = [usage, model or default_model, t, out]
         for t, model, usage in state["k"]:
-            if t >= window_start:
+            if t >= acc.window_start:
                 keyless.append([usage, model or default_model, t, _out_tokens(usage)])
 
     # A subagent request with no final-usage line bills max(logged output, visible
@@ -1115,7 +1410,7 @@ def local_claude_token_summary(
         estimate = sum(chars.values()) // 4
         if estimate <= entry[3]:
             continue
-        if entry[2] >= month_window_start:
+        if entry[2] >= acc.month_window_start:
             estimated_output += estimate - entry[3]
         entry[0] = {**entry[0], "output_tokens": estimate}
         entry[3] = estimate
@@ -1128,7 +1423,7 @@ def local_claude_token_summary(
         if slot is None:
             local = dt.datetime.fromtimestamp(t // 60 * 60)
             slot = local_slots[t // 60] = (local.date().isoformat(), local.hour,
-                                           local.date() == today)
+                                           local.date() == acc.today)
         day_key, hour, is_today = slot
         # The request itself, then each advisor sub-inference it carried: every part is
         # one inference, priced alone (its own prompt picks its own tier) under its own
@@ -1136,44 +1431,17 @@ def local_claude_token_summary(
         parts = [(usage, model)]
         if type(usage) is dict and "advisor" in usage:
             parts += _advisor_parts(usage, model)
+        in_30d = t >= acc.month_window_start
         for part_usage, part_model in parts:
             split = usage_split(part_usage, part_model, day_key)
-            tokens, cost = split.tokens, split.cost
-            if t >= month_window_start:
-                month_tokens += tokens
-                month_cost += cost
-                type_split_add(split_month, split)
-                model_slot = model_costs.setdefault(str(part_model), {"cost": 0.0, "tokens": 0})
-                model_slot["cost"] += cost
-                model_slot["tokens"] += tokens
-            if day_key in daily:
-                bucket_add(daily[day_key], tokens, cost, part_model)
-                type_split_add(split_week, split)
-            if day_key in monthly_buckets and monthly_buckets[day_key].get("inMonth"):
-                bucket_add(monthly_buckets[day_key], tokens, cost, part_model)
-            if is_today:
-                today_tokens += tokens
-                today_cost += cost
-                type_split_add(split_today, split)
-                bucket_add(hourly[hour], tokens, cost, part_model)
+            acc.add_split(split, part_model, day_key, hour, in_30d=in_30d, is_today=is_today)
 
-    summary = token_summary(today_tokens, month_tokens, "local-claude-logs", today_cost, month_cost, tier,
-                            now=current,
-                            type_split={"today": split_today, "7d": split_week, "30d": split_month},
-                            daily=weekly_token_usage(daily),
-                            monthly=monthly_token_usage(monthly_buckets),
-                            hourly=hourly_token_usage(hourly),
-                            model_costs=model_costs,
-                            model_costs_7d=buckets_model_costs(daily),
-                            model_costs_1d=daily.get(today.isoformat(), {}).get("models"),
-                            estimated_output_tokens=estimated_output)
-    return _with_unpriced(summary, model_costs)
+    return acc.build("local-claude-logs", estimated_output_tokens=estimated_output)
 
 
 def local_codex_token_summary(
     sessions_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
 ) -> dict[str, str] | None:
@@ -1182,64 +1450,29 @@ def local_codex_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, sessions_dir, "codex_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
-    today = current.date()
-    # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
-    # subtracting a timedelta from now keeps it 30 across a DST change.
-    # → tests/test_log_windows.py
-    thirty_days_ago = dt.datetime.combine(today - dt.timedelta(days=29), dt.time.min).astimezone()
-    current_month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    history_start = min(thirty_days_ago, current_month_start)
-    today_tokens = 0
-    month_tokens = 0
-    today_cost = 0.0
-    month_cost = 0.0
-    split_today, split_week, split_month = empty_type_split(), empty_type_split(), empty_type_split()
-    model_costs: dict[str, dict[str, Any]] = {}
-    daily = empty_weekly_token_buckets(current)
-    monthly_buckets = empty_monthly_token_buckets(current)
-    hourly = empty_hourly_token_buckets(current)
+    acc = _SummaryAccumulator(now)
 
     for record in _cached_log_records(root, "*.jsonl", cache_path,
                                        _parse_codex_file, _CODEX_PARSE_VERSION,
                                        deadline=deadline):
         timestamp = parse_timestamp(record["t"])
-        if timestamp is None or timestamp < history_start:
+        if timestamp is None or timestamp < acc.history_start:
             continue
         model = record["m"] or DEFAULT_MODEL_FOR_PROVIDER["codex"]
         day_key = timestamp.date().isoformat()
         split = usage_split(record["u"], model, day_key)
         if split.tokens <= 0:
             continue
-        tokens, cost = split.tokens, split.cost
-        if timestamp >= thirty_days_ago:
-            month_tokens += tokens
-            month_cost += cost
-            type_split_add(split_month, split)
-            slot = model_costs.setdefault(str(model), {"cost": 0.0, "tokens": 0})
-            slot["cost"] += cost
-            slot["tokens"] += tokens
-        if day_key in daily:
-            bucket_add(daily[day_key], tokens, cost, model)
-            type_split_add(split_week, split)
-        if day_key in monthly_buckets and monthly_buckets[day_key].get("inMonth"):
-            bucket_add(monthly_buckets[day_key], tokens, cost, model)
-        if timestamp.date() == today:
-            today_tokens += tokens
-            today_cost += cost
-            type_split_add(split_today, split)
-            bucket_add(hourly[timestamp.hour], tokens, cost, model)
+        acc.add_split(
+            split,
+            model,
+            day_key,
+            timestamp.hour,
+            in_30d=timestamp >= acc.thirty_days_ago,
+            is_today=timestamp.date() == acc.today,
+        )
 
-    summary = token_summary(today_tokens, month_tokens, "local-codex-logs", today_cost, month_cost, tier,
-                            now=current,
-                            type_split={"today": split_today, "7d": split_week, "30d": split_month},
-                            daily=weekly_token_usage(daily),
-                            monthly=monthly_token_usage(monthly_buckets),
-                            hourly=hourly_token_usage(hourly),
-                            model_costs=model_costs,
-                            model_costs_7d=buckets_model_costs(daily),
-                            model_costs_1d=daily.get(today.isoformat(), {}).get("models"))
-    return _with_unpriced(summary, model_costs)
+    return acc.build("local-codex-logs")
 
 
 def _load_grok_session_models(sessions_dir: Path | None = None) -> dict[str, str]:
@@ -1275,7 +1508,6 @@ def local_grok_token_summary(
     logs_dir: Path | None = None,
     sessions_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
     week_start: dt.datetime | None = None,
@@ -1286,24 +1518,7 @@ def local_grok_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, logs_dir, "grok_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
-    today = current.date()
-    # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
-    # subtracting a timedelta from now keeps it 30 across a DST change.
-    # → tests/test_log_windows.py
-    thirty_days_ago = dt.datetime.combine(today - dt.timedelta(days=29), dt.time.min).astimezone()
-    current_month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    history_start = min(thirty_days_ago, current_month_start)
-    first_day = thirty_days_ago.date()
-    today_tokens = 0
-    month_tokens = 0
-    today_cost = 0.0
-    month_cost = 0.0
-    split_today, split_week, split_month = empty_type_split(), empty_type_split(), empty_type_split()
-    model_costs: dict[str, dict[str, Any]] = {}
-    daily = empty_weekly_token_buckets(current)
-    monthly_buckets = empty_monthly_token_buckets(current)
-    hourly = empty_hourly_token_buckets(current)
+    acc = _SummaryAccumulator(now)
     week_tokens_billing = 0
     week_cost_billing = 0.0
     grok_priced: set[str] = set()
@@ -1325,7 +1540,7 @@ def local_grok_token_summary(
                                        _parse_grok_file, _GROK_PARSE_VERSION,
                                        deadline=deadline):
         timestamp = parse_timestamp(record["t"])
-        if timestamp is None or timestamp < history_start:
+        if timestamp is None or timestamp < acc.history_start:
             continue
         request_key = str(record.get("r") or "")
         if request_key:
@@ -1344,24 +1559,34 @@ def local_grok_token_summary(
             continue
         tokens, cost = split.tokens, split.cost
         rows.append((timestamp, day_key, split, display_model, pricing_model))
-        lrec = live_days.setdefault(day_key, {"tokens": 0, "cost": 0.0, "in": 0, "out": 0,
-                                              "cached": 0, "types": empty_type_split(),
-                                              "models": {}})
+        lrec = live_days.get(day_key)
+        if lrec is None:
+            lrec = {"tokens": 0, "cost": 0.0, "in": 0, "out": 0,
+                    "cached": 0, "types": empty_type_split(), "models": {}}
+            live_days[day_key] = lrec
         lrec["tokens"] += tokens
         lrec["cost"] += cost
         lrec["in"] += split.type_tokens[0]
         lrec["out"] += split.type_tokens[1]
         lrec["cached"] += split.type_tokens[2] + split.type_tokens[3]
         type_split_add(lrec["types"], split)
-        lslot = lrec["models"].setdefault(str(display_model), {"cost": 0.0, "tokens": 0})
-        lslot["cost"] += cost
-        lslot["tokens"] += tokens
+        lmodels = lrec["models"]
+        dm_key = display_model if type(display_model) is str else str(display_model)
+        lslot = lmodels.get(dm_key)
+        if lslot is None:
+            lmodels[dm_key] = {"cost": 0.0 + cost, "tokens": tokens}
+        else:
+            lslot["cost"] += cost
+            lslot["tokens"] += tokens
         if week_start is not None and timestamp >= week_start and (week_end is None or timestamp < week_end):
             week_tokens_billing += tokens
             week_cost_billing += cost
-            wk = live_week.setdefault(day_key, [0, 0.0])
-            wk[0] += tokens
-            wk[1] += cost
+            wk = live_week.get(day_key)
+            if wk is None:
+                live_week[day_key] = [tokens, 0.0 + cost]
+            else:
+                wk[0] += tokens
+                wk[1] += cost
 
     # unified.jsonl rotates, so a day can sit in both the log and the archive with the
     # log holding only its tail. Per day the larger figure wins, tokens and cost together
@@ -1373,7 +1598,7 @@ def local_grok_token_summary(
     fixture_driven = logs_dir is not None or cache_dir is not _UNSET
     if not fixture_driven:
         try:
-            for day, rec in merge_grok_archive(live_days, today.isoformat()).items():
+            for day, rec in merge_grok_archive(live_days, acc.today.isoformat()).items():
                 if rec is not live_days.get(day):
                     archived[day] = rec
         except Exception:
@@ -1381,28 +1606,23 @@ def local_grok_token_summary(
     archive_wins = {day for day in archived if day in live_days}
 
     for timestamp, day_key, split, display_model, pricing_model in rows:
-        tokens, cost = split.tokens, split.cost
-        if timestamp.date() == today:
-            bucket_add(hourly[timestamp.hour], tokens, cost, display_model)
+        is_today = timestamp.date() == acc.today
+        if is_today:
+            acc.add_hourly(timestamp.hour, split, display_model)
         if day_key in archive_wins:
             continue
-        if timestamp.date() >= first_day:
+        in_30d = timestamp.date() >= acc.first_day
+        if in_30d:
             grok_priced.add(pricing_model)
-            month_tokens += tokens
-            month_cost += cost
-            type_split_add(split_month, split)
-            slot = model_costs.setdefault(str(display_model), {"cost": 0.0, "tokens": 0})
-            slot["cost"] += cost
-            slot["tokens"] += tokens
-        if day_key in daily:
-            bucket_add(daily[day_key], tokens, cost, display_model)
-            type_split_add(split_week, split)
-        if day_key in monthly_buckets and monthly_buckets[day_key].get("inMonth"):
-            bucket_add(monthly_buckets[day_key], tokens, cost, display_model)
-        if timestamp.date() == today:
-            today_tokens += tokens
-            today_cost += cost
-            type_split_add(split_today, split)
+        acc.add_split(
+            split,
+            display_model,
+            day_key,
+            timestamp.hour,
+            in_30d=in_30d,
+            is_today=is_today,
+            include_hourly=False,
+        )
 
     try:
         for day, rec in archived.items():
@@ -1416,29 +1636,7 @@ def local_grok_token_summary(
                 continue
             models = as_dict(rec.get("models"))
             day_split = _grok_archive_split(rec, d_tokens, d_cost, day)
-            if dday >= first_day:
-                month_tokens += d_tokens
-                month_cost += d_cost
-                type_split_merge(split_month, day_split)
-                for mname, mrec in models.items():
-                    slot = model_costs.setdefault(str(mname), {"cost": 0.0, "tokens": 0})
-                    slot["cost"] += float(mrec.get("cost") or 0.0)
-                    slot["tokens"] += int(mrec.get("tokens") or 0)
-            if day in daily:
-                type_split_merge(split_week, day_split)
-            if dday == today:
-                today_tokens += d_tokens
-                today_cost += d_cost
-                type_split_merge(split_today, day_split)
-            for bucket_map in (daily, monthly_buckets):
-                if day not in bucket_map:
-                    continue
-                if bucket_map is monthly_buckets and not bucket_map[day].get("inMonth"):
-                    continue
-                for mname, mrec in (models or {"Grok Build": {"cost": d_cost,
-                                                              "tokens": d_tokens}}).items():
-                    bucket_add(bucket_map[day], int(mrec.get("tokens") or 0),
-                               float(mrec.get("cost") or 0.0), str(mname))
+            acc.add_archived_day(day, dday, d_tokens, d_cost, day_split, models)
             if week_start is not None:
                 # A whole local day inside the billing week is replaced by the archived
                 # figure; a day the week starts or ends in can't be split from a total.
@@ -1451,17 +1649,8 @@ def local_grok_token_summary(
     except Exception:
         pass
 
-    summary = token_summary(today_tokens, month_tokens, "local-grok-logs", today_cost, month_cost, tier,
-                            now=current,
-                            type_split={"today": split_today, "7d": split_week, "30d": split_month},
-                            daily=weekly_token_usage(daily),
-                            monthly=monthly_token_usage(monthly_buckets),
-                            hourly=hourly_token_usage(hourly),
-                            model_costs=model_costs,
-                            model_costs_7d=buckets_model_costs(daily),
-                            model_costs_1d=daily.get(today.isoformat(), {}).get("models"))
     # Priced by the CLI's pricing model, not the display name the breakdown groups under.
-    _with_unpriced(summary, grok_priced)
+    summary = acc.build("local-grok-logs", unpriced_models=grok_priced)
     if summary is not None and week_start is not None:
         summary["billingWeekTokens"] = int(week_tokens_billing)
         summary["billingWeekCost"] = round(float(week_cost_billing), 6)
@@ -1624,7 +1813,6 @@ def _parse_gemini_file(path: Path) -> list[dict[str, Any]] | None:
 def local_gemini_token_summary(
     gemini_dir: Path | None = None,
     now: dt.datetime | None = None,
-    tier: str | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
 ) -> dict[str, str] | None:
@@ -1633,30 +1821,14 @@ def local_gemini_token_summary(
         return None
     cache_path = _resolve_cache_path(cache_dir, gemini_dir, "gemini_logs.json")
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.timezone.utc).astimezone()
-    today = current.date()
-    # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
-    # subtracting a timedelta from now keeps it 30 across a DST change.
-    # → tests/test_log_windows.py
-    thirty_days_ago = dt.datetime.combine(today - dt.timedelta(days=29), dt.time.min).astimezone()
-    current_month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    history_start = min(thirty_days_ago, current_month_start)
-    today_tokens = 0
-    month_tokens = 0
-    today_cost = 0.0
-    month_cost = 0.0
-    split_today, split_week, split_month = empty_type_split(), empty_type_split(), empty_type_split()
-    model_costs: dict[str, dict[str, Any]] = {}
-    daily = empty_weekly_token_buckets(current)
-    monthly_buckets = empty_monthly_token_buckets(current)
-    hourly = empty_hourly_token_buckets(current)
+    acc = _SummaryAccumulator(now)
 
     seen_ids: set[str] = set()
     for record in _cached_log_records(root, "session-*.json", cache_path,
                                        _parse_gemini_file, _GEMINI_PARSE_VERSION,
                                        walker=_gemini_session_files, deadline=deadline):
         timestamp = parse_timestamp(record.get("t") or "")
-        if timestamp is None or timestamp < history_start:
+        if timestamp is None or timestamp < acc.history_start:
             continue
         msg_id = record.get("r")
         if msg_id:
@@ -1671,32 +1843,13 @@ def local_gemini_token_summary(
         split = usage_split(tokens_data, model, day_key)
         if split.tokens <= 0:
             continue
-        tokens, cost = split.tokens, split.cost
-        if timestamp >= thirty_days_ago:
-            month_tokens += tokens
-            month_cost += cost
-            type_split_add(split_month, split)
-            slot = model_costs.setdefault(str(model), {"cost": 0.0, "tokens": 0})
-            slot["cost"] += cost
-            slot["tokens"] += tokens
-        if day_key in daily:
-            bucket_add(daily[day_key], tokens, cost, model)
-            type_split_add(split_week, split)
-        if day_key in monthly_buckets and monthly_buckets[day_key].get("inMonth"):
-            bucket_add(monthly_buckets[day_key], tokens, cost, model)
-        if timestamp.date() == today:
-            today_tokens += tokens
-            today_cost += cost
-            type_split_add(split_today, split)
-            bucket_add(hourly[timestamp.hour], tokens, cost, model)
+        acc.add_split(
+            split,
+            model,
+            day_key,
+            timestamp.hour,
+            in_30d=timestamp >= acc.thirty_days_ago,
+            is_today=timestamp.date() == acc.today,
+        )
 
-    summary = token_summary(today_tokens, month_tokens, "local-gemini-logs", today_cost, month_cost, tier,
-                            now=current,
-                            type_split={"today": split_today, "7d": split_week, "30d": split_month},
-                            daily=weekly_token_usage(daily),
-                            monthly=monthly_token_usage(monthly_buckets),
-                            hourly=hourly_token_usage(hourly),
-                            model_costs=model_costs,
-                            model_costs_7d=buckets_model_costs(daily),
-                            model_costs_1d=daily.get(today.isoformat(), {}).get("models"))
-    return _with_unpriced(summary, model_costs)
+    return acc.build("local-gemini-logs")

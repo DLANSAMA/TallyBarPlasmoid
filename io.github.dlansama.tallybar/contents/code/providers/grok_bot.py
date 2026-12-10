@@ -23,7 +23,6 @@ import datetime as dt
 import json
 import math
 import re
-import socket
 import time
 import urllib.error
 from http.cookiejar import CookieJar
@@ -274,21 +273,21 @@ def _timestamp_iso(value: Any) -> str:
     stamp: dt.datetime | None = None
     try:
         if isinstance(value, str) and value.strip():
-            stamp = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            stamp = dt.datetime.fromisoformat(value.strip())
             if stamp.tzinfo is None:
-                stamp = stamp.replace(tzinfo=dt.timezone.utc)
+                stamp = stamp.replace(tzinfo=dt.UTC)
         elif isinstance(value, dict):
             seconds = float(value.get("seconds") or 0)
             nanos = float(value.get("nanos") or 0)
             if seconds > 0:
-                stamp = dt.datetime.fromtimestamp(seconds + nanos / 1e9, dt.timezone.utc)
+                stamp = dt.datetime.fromtimestamp(seconds + nanos / 1e9, dt.UTC)
         else:
             number = _finite(value)
             if number is not None and number > 0:
-                stamp = dt.datetime.fromtimestamp(number / 1000.0 if number > 1e12 else number, dt.timezone.utc)
+                stamp = dt.datetime.fromtimestamp(number / 1000.0 if number > 1e12 else number, dt.UTC)
     except (TypeError, ValueError, OverflowError, OSError):
         return ""
-    return stamp.astimezone(dt.timezone.utc).isoformat() if stamp is not None else ""
+    return stamp.astimezone(dt.UTC).isoformat() if stamp is not None else ""
 
 
 def map_grok_bot_weekly(usage: Any) -> dict[str, Any] | None:
@@ -390,9 +389,9 @@ def grok_bot_prepaid_text(billing: Any) -> str:
 
 
 def _is_timeout(exc: BaseException) -> bool:
-    if isinstance(exc, (TimeoutError, socket.timeout)):
+    if isinstance(exc, TimeoutError):
         return True
-    return isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, (TimeoutError, socket.timeout))
+    return isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError)
 
 
 def _connect_error_code(body: str) -> str:
@@ -494,18 +493,15 @@ def run_grok_bot(
         status, body = post(GROK_BOT_USAGE_URL, max(0.5, deadline - time.monotonic()))
     except Exception as exc:  # never str(exc) → tests/test_providers.py::test_grok_bot_timeout_and_network_errors
         if _is_timeout(exc):
-            return fail("timeout", f"{GROK_BOT_LABEL} telemetry timed out")
-        if isinstance(exc, urllib.error.URLError):
-            return fail("api-error", "Couldn't reach the Grok Bot usage service")
-        return fail("api-error", f"Grok Bot usage request failed ({exc.__class__.__name__})")
+            return fail("timeout", f"{GROK_BOT_LABEL} request timed out")
+        return fail("api-error", "Couldn't reach the Grok Bot usage service")
 
     if status == 401:
         return fail("unauthorized", _SIGN_IN_AGAIN)
     if status == 415:
-        return fail("api-error", "Grok Bot's usage service refused the JSON request (HTTP 415)")
+        return fail("api-error", "Grok Bot usage service rejected the request")
     if status != 200:
-        code = _connect_error_code(body)
-        return fail("api-error", f"Grok Bot usage request failed (HTTP {status}{', ' + code if code else ''})")
+        return fail("api-error", "Grok Bot usage service is temporarily unavailable")
     usage = _json_object(body) if isinstance(body, str) else None
     if usage is None:
         return fail("api-error", "Grok Bot returned an unreadable usage response")

@@ -225,11 +225,15 @@ def test_read_firefox_cookies_quoting(tmp_path):
 
 def test_post_local_json_ssl_relaxed():
     import ssl
-    with patch("urllib.request.urlopen") as mock_urlopen:
+    import urllib.request
+    import http_helpers
+    with patch("urllib.request.build_opener") as mock_build_opener:
         mock_response = MagicMock()
         mock_response.read.return_value = b'{"status": "ok"}'
         mock_response.status = 200
-        mock_urlopen.return_value.__enter__.return_value = mock_response
+        mock_opener = MagicMock()
+        mock_opener.open.return_value.__enter__.return_value = mock_response
+        mock_build_opener.return_value = mock_opener
 
         status, data = providers.antigravity.post_local_json(
             "https://localhost:12345/api",
@@ -239,21 +243,28 @@ def test_post_local_json_ssl_relaxed():
         assert status == 200
         assert data == {"status": "ok"}
 
-        args, kwargs = mock_urlopen.call_args
-        context = kwargs["context"]
+        handlers = mock_build_opener.call_args.args
+        assert any(isinstance(h, http_helpers._RefuseRedirects) for h in handlers)
+        https_handler = next(h for h in handlers if isinstance(h, urllib.request.HTTPSHandler))
+        context = https_handler._context
         assert context.check_hostname is False
         assert context.verify_mode == ssl.CERT_NONE
+        assert mock_opener.open.call_args.kwargs["timeout"] == 1.0
 
-        mock_urlopen.reset_mock()
+        mock_build_opener.reset_mock()
+        mock_opener.reset_mock()
         status, data = providers.antigravity.post_local_json(
             "https://example.com/api",
             "token123",
             timeout=1.0
         )
-        args, kwargs = mock_urlopen.call_args
-        context = kwargs["context"]
+        handlers = mock_build_opener.call_args.args
+        assert any(isinstance(h, http_helpers._RefuseRedirects) for h in handlers)
+        https_handler = next(h for h in handlers if isinstance(h, urllib.request.HTTPSHandler))
+        context = https_handler._context
         assert context.check_hostname is True
         assert context.verify_mode == ssl.CERT_REQUIRED
+        assert mock_opener.open.call_args.kwargs["timeout"] == 1.0
 
 
 # --- Orchestrator provider-selection logic (CLAUDE.md "provider quirks") ---
@@ -659,19 +670,68 @@ async def test_missing_pygobject_relabels_gemini_only_for_google_hosts(no_networ
 
 
 @pytest.mark.asyncio
-async def test_missing_pygobject_needs_the_dependency_to_be_missing():
-    """Undecryptable hosts with gi present (a locked or wrong key) keep the sign-in status."""
+async def test_missing_pygobject_needs_the_dependency_to_be_missing(tmp_path, monkeypatch):
+    """Undecryptable hosts with gi present relabel to cookie-decrypt-failed (not missing-dependency
+    or missing-cookies) and stay quiet in desktop notifications."""
     browser = _pygobject_missing_browser(missing=False)
     res = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", browser_stats=browser)
-    assert res["providers"]["claude"]["status"] == "missing-cookies"
+    assert res["providers"]["claude"]["status"] == "cookie-decrypt-failed"
+    assert "decrypted" in res["providers"]["claude"]["message"].lower()
+    # Gemini had no undecrypted hosts, so it stays missing-cookies.
+    assert res["providers"]["gemini"]["status"] == "missing-cookies"
+
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    (tmp_path / "n.json").write_text(json.dumps({"fired": [], "everOk": ["claude"]}))
+    out = backend.compute_notifications({"claude": res["providers"]["claude"]},
+                                        {"notificationsEnabled": True})
+    assert out == []
 
 
 def test_pygobject_blocks_cookies_is_per_domain():
-    from cookies import pygobject_blocks_cookies
+    from cookies import has_undecrypted_cookies, pygobject_blocks_cookies
     browser = _pygobject_missing_browser(".claude.ai")
     assert pygobject_blocks_cookies(browser, ("claude.ai",))
     assert not pygobject_blocks_cookies(browser, ("gemini.google.com", "google.com"))
     assert not pygobject_blocks_cookies(None, ("claude.ai",))
+    browser_no_missing = _pygobject_missing_browser(".claude.ai", missing=False)
+    assert not pygobject_blocks_cookies(browser_no_missing, ("claude.ai",))
+    assert has_undecrypted_cookies(browser_no_missing, ("claude.ai",))
+    assert not has_undecrypted_cookies(browser_no_missing, ("gemini.google.com", "google.com"))
+    assert not has_undecrypted_cookies(None, ("claude.ai",))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cookie_status", ["missing-cookies", "unauthorized"])
+async def test_codex_missing_cli_surfaces_browser_sign_in_from_cookie_fallback(cookie_status):
+    """When codex CLI is absent and the browser cookie check finds no valid session, surface
+    the browser sign-in status instead of stranding the user on missing-cli."""
+    args = MagicMock()
+    args.no_network = False
+    args.timeout = 0.5
+
+    async def fake_codex_rpc(timeout):
+        return {"label": "Codex", "status": "missing-cli", "source": "json-rpc",
+                "message": "Codex CLI not installed", "limits": []}
+
+    async def fake_codex_cookie(cookies, timeout):
+        return {"label": "Codex", "status": cookie_status, "source": "browser-api",
+                "message": "Sign in to chatgpt.com", "limits": []}
+
+    async def fast_threaded(func, *a, **k):
+        return {"label": "X", "status": "ok", "limits": []}
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value=None), \
+         patch("backend.collect_browser_sessions", return_value=([], {"kwallet": {"status": "ok"}})), \
+         patch("backend.run_threaded_provider", side_effect=fast_threaded), \
+         patch("backend.run_claude_api", return_value={"label": "Claude", "status": "ok", "limits": []}), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex_rpc), \
+         patch("backend.run_openai_cookie_api", side_effect=fake_codex_cookie), \
+         patch("backend.compute_local_cost_summaries", return_value={}):
+        res = await backend.build_snapshot(args)
+
+    assert res["providers"]["codex"]["status"] == cookie_status
+    assert res["providers"]["codex"]["source"] == "browser-api"
 
 
 # --- D1/D2: carry-forward wired end-to-end through build_snapshot + persistence ---
@@ -1117,6 +1177,211 @@ def test_cost_flag_reraises_keyboard_interrupt(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["backend.py", "--cost"])
     with pytest.raises(KeyboardInterrupt):
         backend.main()
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_cost_only_skips_non_cost_fetches(monkeypatch):
+    """--cost runs only the bounded local cost scan: no KWallet/cookies, no local/remote
+    provider fetchers, no pricing refresh, no UI formatting, and no grokbot entry."""
+    import argparse
+    import pricing_data
+
+    def _forbid(name):
+        def _boom(*a, **k):
+            raise AssertionError(f"{name} must not run for --cost")
+        return _boom
+
+    async def _forbid_async(name):
+        raise AssertionError(f"{name} must not run for --cost")
+
+    for attr in (
+        "run_antigravity_local",
+        "run_antigravity_remote",
+        "run_gemini_web",
+        "run_grok_local",
+        "run_grok_bot",
+        "run_google_one_credits",
+        "load_claude_statusline",
+        "enrich_ui_formatting",
+    ):
+        monkeypatch.setattr(backend, attr, _forbid(attr))
+    for attr in (
+        "collect_browser_sessions",
+        "run_codex_rpc",
+        "run_openai_cookie_api",
+        "run_claude_api",
+        "run_claude_oauth",
+    ):
+        monkeypatch.setattr(backend, attr, lambda *a, _n=attr, **k: _forbid_async(_n))
+    monkeypatch.setattr(pricing_data, "refresh_pricing", lambda *a, **k: _forbid_async("refresh_pricing"))
+
+    summaries = {
+        "antigravity": {"cost30d": 1.25, "burnRatePerDay": 0.1},
+        "gemini": {"cost30d": 2.5, "burnRatePerDay": 0.2},
+        "codex": {"cost30d": 3.75, "burnRatePerDay": 0.3},
+        "claude": {"cost30d": 4.0, "burnRatePerDay": 0.4},
+        "grok": {"cost30d": 0.5, "burnRatePerDay": 0.05},
+    }
+    monkeypatch.setattr(backend, "compute_local_cost_summaries", lambda deadline=None: summaries)
+
+    args = argparse.Namespace(cost=True, timeout=2.0, no_network=False, background=False)
+    snap = await backend.build_snapshot(args)
+
+    assert set(snap["providers"]) == {"antigravity", "gemini", "codex", "claude", "grok"}
+    assert "grokbot" not in snap["providers"]
+    for name, expected in summaries.items():
+        assert snap["providers"][name]["costSummary"] == expected
+
+    timings = snap["diagnostics"]["timings"]
+    assert "cost_scan" in timings and "total" in timings
+    assert "cookies" not in timings and "providers" not in timings
+
+    exported = backend.cost_export(snap)
+    assert set(exported["providers"]) == set(summaries)
+    assert exported["providers"]["antigravity"]["cost30d"] == 1.25
+    assert exported["totals"]["cost30d"] == 12.0
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_cost_only_honors_cost_worker_and_cannot_lock_fallback(monkeypatch):
+    """With COST_SCAN_IN_PROCESS=False, --cost still uses cost_worker (and falls back to
+    in-process scan on cannot_lock) while skipping all non-cost fetches."""
+    import argparse
+    import cost_worker
+
+    async def _no_cookies(*a, **k):
+        raise AssertionError("collect_browser_sessions must not run for --cost")
+
+    monkeypatch.setattr(backend, "COST_SCAN_IN_PROCESS", False)
+    monkeypatch.setattr(backend, "collect_browser_sessions", _no_cookies)
+
+    fake_handle = cost_worker.ScanHandle(MagicMock(), None, None)
+    worker_summaries = {
+        "antigravity": {"cost30d": 2.0, "burnRatePerDay": 0.1},
+        "claude": {"cost30d": 5.0, "burnRatePerDay": 0.2},
+    }
+    worker_outcome = cost_worker.ScanOutcome(
+        {"runId": "r1", "finishedAt": 1.0, "summaries": worker_summaries},
+        finished=True,
+    )
+
+    started = []
+    settled = []
+
+    def _start_scan():
+        started.append(True)
+        return fake_handle
+
+    async def _await_scan(handle, deadline):
+        assert handle is fake_handle
+        return worker_outcome
+
+    def _settle_scan(handle, outcome):
+        settled.append(True)
+        return outcome
+
+    monkeypatch.setattr(cost_worker, "start_scan", _start_scan)
+    monkeypatch.setattr(cost_worker, "await_scan", _await_scan)
+    monkeypatch.setattr(cost_worker, "settle_scan", _settle_scan)
+
+    args = argparse.Namespace(cost=True, timeout=2.0, no_network=False, background=True)
+    snap = await backend.build_snapshot(args)
+    assert started == [True] and settled == [True]
+    assert snap["providers"]["antigravity"]["costSummary"] == worker_summaries["antigravity"]
+    assert snap["providers"]["claude"]["costSummary"] == worker_summaries["claude"]
+
+    # cannot_lock fallback: runs compute_local_cost_summaries in-process.
+    cannot_lock_outcome = cost_worker.ScanOutcome(
+        None, worker_error="cost scan lock unavailable on this filesystem", cannot_lock=True
+    )
+
+    async def _await_cannot_lock(handle, deadline):
+        return cannot_lock_outcome
+
+    fallback_summaries = {"antigravity": {"cost30d": 0.75, "burnRatePerDay": 0.05}}
+    monkeypatch.setattr(cost_worker, "await_scan", _await_cannot_lock)
+    monkeypatch.setattr(backend, "compute_local_cost_summaries", lambda deadline=None: fallback_summaries)
+
+    snap_fb = await backend.build_snapshot(args)
+    assert snap_fb["diagnostics"]["cost_scan_worker_error"] == "cost scan lock unavailable on this filesystem"
+    assert snap_fb["providers"]["antigravity"]["costSummary"] == fallback_summaries["antigravity"]
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_cost_only_timeout_preserves_stale_carry_forward(monkeypatch):
+    """A timed-out cost scan under --cost carries forward cached costSummary with stale=True
+    and surfaces degraded/cost_summary_timeout via cost_export."""
+    import argparse
+    import threading
+
+    release = threading.Event()
+    finished = threading.Event()
+
+    def _slow_scan(deadline=None):
+        try:
+            release.wait(2.0)
+            return {}
+        finally:
+            finished.set()
+
+    async def _no_cookies(*a, **k):
+        raise AssertionError("collect_browser_sessions must not run for --cost")
+
+    cached_ts = _iso(60.0)
+    cached = {
+        "ok": True,
+        "timestamp": cached_ts,
+        "providers": {
+            "antigravity": {"costSummary": {"cost30d": 3.5, "burnRatePerDay": 0.2}},
+            "claude": {"costSummary": {"cost30d": 9.0, "burnRatePerDay": 0.5}},
+        },
+    }
+    monkeypatch.setattr(backend, "collect_browser_sessions", _no_cookies)
+    monkeypatch.setattr(backend, "load_snapshot", lambda: cached)
+    monkeypatch.setattr(backend, "compute_local_cost_summaries", _slow_scan)
+
+    args = argparse.Namespace(cost=True, timeout=0.05, no_network=False, background=False)
+    try:
+        snap = await backend.build_snapshot(args)
+    finally:
+        release.set()
+        finished.wait(2.0)
+
+    assert snap["diagnostics"]["cost_summary_timeout"] is True
+    assert snap["providers"]["antigravity"]["costSummary"]["stale"] is True
+    assert snap["providers"]["antigravity"]["costSummary"]["staleAsOf"] == cached_ts
+    assert snap["providers"]["claude"]["costSummary"]["stale"] is True
+
+    exported = backend.cost_export(snap)
+    assert exported["degraded"] is True
+    assert exported["degradedReason"] == "cost_summary_timeout"
+    assert exported["providers"]["antigravity"]["stale"] is True
+    assert exported["providers"]["claude"]["cost30d"] == 9.0
+
+
+def test_cost_cli_fast_path_never_writes_last_snapshot(monkeypatch, capsys):
+    """End-to-end --cost runs build_snapshot's fast path, never writes last_snapshot.json,
+    and prints strict JSON with exit code 0."""
+    async def _no_cookies(*a, **k):
+        raise AssertionError("collect_browser_sessions must not run for --cost")
+
+    def _no_save(*a, **k):
+        raise AssertionError("save_snapshot must not run for --cost")
+
+    monkeypatch.setattr(backend, "collect_browser_sessions", _no_cookies)
+    monkeypatch.setattr(backend, "save_snapshot", _no_save)
+    monkeypatch.setattr(
+        backend,
+        "compute_local_cost_summaries",
+        lambda deadline=None: {"antigravity": {"cost30d": 4.2, "burnRatePerDay": 0.14}},
+    )
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--cost"])
+
+    assert backend.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["providers"]["antigravity"]["cost30d"] == 4.2
+    assert "degraded" not in out
+    assert not backend.SNAPSHOT_PATH.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -1633,6 +1898,56 @@ def test_public_config_without_a_saved_list_enables_every_provider():
     assert "grokbot" not in backend.PROVIDER_ORDER
 
 
+def test_public_config_auto_detects_active_providers_in_canonical_order():
+    providers = {
+        "codex": {"status": "ok", "limits": [{"label": "Session", "percent": 12}]},
+        "claude": {"status": "missing-cookies", "limits": []},
+        "gemini": {"status": "not-running", "limits": [], "costSummary": {"cost30d": 4.2}},
+        "antigravity": {"status": "ok", "stale": True, "limits": [{"label": "Session", "percent": 5}]},
+        "grok": {"status": "not-running", "limits": []},
+    }
+    assert backend.public_config({}, providers)["providers"] == ["codex", "gemini"]
+
+
+def test_public_config_auto_detect_falls_back_to_all_when_zero_active():
+    providers = {
+        "codex": {"status": "missing-cli", "limits": []},
+        "claude": {"status": "missing-cookies", "limits": []},
+        "gemini": {"status": "missing-cookies", "limits": []},
+        "antigravity": {"status": "not-running", "limits": []},
+        "grok": {"status": "not-running", "limits": []},
+    }
+    assert backend.public_config({}, providers)["providers"] == list(backend.PROVIDER_ORDER)
+
+
+def test_public_config_auto_detect_respects_saved_list_and_keeps_config_untouched(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "CONFIG_PATH", tmp_path / ".tallybar" / "config.json")
+    providers_day1 = {
+        "codex": {"status": "ok", "limits": [{"label": "Session", "percent": 10}]},
+        "claude": {"status": "missing-cookies", "limits": []},
+        "gemini": {"status": "missing-cookies", "limits": []},
+    }
+    # Auto-detection never writes config.json.
+    assert backend.public_config(backend.load_config(), providers_day1)["providers"] == ["codex"]
+    assert not backend.CONFIG_PATH.exists()
+
+    # An unrelated settings write does not freeze providers into config.json.
+    out = backend.update_config_values({"notificationsEnabled": False})
+    assert "providers" not in out
+    assert "providers" not in backend.load_config()
+
+    # Adopting Gemini later surfaces it automatically on the next refresh.
+    providers_day2 = {
+        **providers_day1,
+        "gemini": {"status": "ok", "limits": [{"label": "Daily", "percent": 5}]},
+    }
+    assert backend.public_config(backend.load_config(), providers_day2)["providers"] == ["codex", "gemini"]
+
+    # Once the user explicitly saves a providers list, auto-detection yields to it.
+    saved = backend.update_config_values({"providers": ["codex", "claude"]})
+    assert backend.public_config(saved, providers_day2)["providers"] == ["codex", "claude"]
+
+
 def test_public_config_pre_catalog_list_gains_a_provider_added_since_but_keeps_removals(monkeypatch):
     monkeypatch.setattr(backend, "PROVIDER_ORDER", (*backend.PROVIDER_ORDER, "newprov"))
     # Saved before the catalog existed, with Grok switched off by the user.
@@ -2070,3 +2385,294 @@ async def test_snapshot_reports_old_cache_after_the_cost_scan_loaded_it():
     diag = snap["diagnostics"]
     assert diag["pricing_catalog_old"] is True and diag["pricing_catalog_age_days"] > 9000
     pricing_data.invalidate_cache()
+
+
+# --- Two-branch concurrent orchestration -------------------------------------------
+
+@pytest.mark.asyncio
+async def test_non_cookie_providers_start_before_cookies_resolve():
+    """All six non-cookie tasks must start without waiting for collect_browser_sessions;
+    cookie-dependent tasks start only after cookies resolve."""
+    args = MagicMock()
+    args.no_network = False
+    args.background = False
+    args.timeout = 1.0
+
+    cookies_released = asyncio.Event()
+    started_before_cookies: set[str] = set()
+    cookie_tasks_after_release: set[str] = set()
+    expected_non_cookie = {
+        "run_antigravity_local",
+        "run_codex_rpc",
+        "_run_grok",
+        "run_antigravity_remote",
+        "_run_grok_bot",
+        "refresh_pricing",
+    }
+
+    def _record_non_cookie(name: str) -> None:
+        if not cookies_released.is_set():
+            started_before_cookies.add(name)
+            if started_before_cookies == expected_non_cookie:
+                cookies_released.set()
+
+    async def gated_cookies(timeout, background=False):
+        await asyncio.wait_for(cookies_released.wait(), timeout=2.0)
+        return [], {"kwallet": {"status": "ok"}}
+
+    async def fake_threaded(func, *a, **k):
+        name = func.__name__
+        if name in expected_non_cookie:
+            _record_non_cookie(name)
+            return {"label": name, "status": "ok", "limits": []}
+        assert cookies_released.is_set(), f"{name} started before cookies resolved"
+        cookie_tasks_after_release.add(name)
+        if name == "run_google_one_credits":
+            return {"label": "Google One", "status": "ok", "creditBalance": {"remaining": 100}}
+        return {"label": name, "status": "ok", "limits": []}
+
+    async def fake_codex(timeout):
+        _record_non_cookie("run_codex_rpc")
+        return {"label": "Codex", "status": "ok", "limits": []}
+
+    async def fake_claude(cookies, timeout, prev=None):
+        assert cookies_released.is_set(), "run_claude_api started before cookies resolved"
+        cookie_tasks_after_release.add("run_claude_api")
+        return {"label": "Claude", "status": "ok", "limits": []}
+
+    async def fake_pricing(timeout):
+        _record_non_cookie("refresh_pricing")
+        return True
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", side_effect=gated_cookies), \
+         patch("backend.run_threaded_provider", side_effect=fake_threaded), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex), \
+         patch("backend.run_claude_api", side_effect=fake_claude), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}), \
+         patch("pricing_data.cache_is_current", return_value=False), \
+         patch("pricing_data.refresh_pricing", side_effect=fake_pricing):
+        snap = await backend.build_snapshot(args)
+
+    assert snap["ok"] is True
+    assert started_before_cookies == expected_non_cookie
+    assert cookie_tasks_after_release == {"run_gemini_web", "run_claude_api", "run_google_one_credits"}
+
+
+@pytest.mark.asyncio
+async def test_cookie_timeout_isolates_non_cookie_providers():
+    """A stalled cookie collection must not delay non-cookie providers; cookie providers
+    still run with an empty cookie list and relabel missing-cookies to timeout."""
+    import time as _time
+
+    args = MagicMock()
+    args.no_network = False
+    args.background = True
+    args.timeout = 0.25
+
+    t0 = _time.monotonic()
+    non_cookie_done_at: dict[str, float] = {}
+    received_cookies: dict[str, list] = {}
+
+    async def stalled_cookies(timeout, background=False):
+        await asyncio.sleep(30)
+
+    async def fake_threaded(func, *a, **k):
+        name = func.__name__
+        if name == "run_gemini_web":
+            received_cookies["gemini"] = list(a[0])
+            return {"label": "Gemini", "status": "missing-cookies", "limits": []}
+        if name == "run_google_one_credits":
+            received_cookies["google_one"] = list(a[0])
+            return {"label": "Google One", "status": "error", "creditBalance": None}
+        non_cookie_done_at[name] = _time.monotonic() - t0
+        return {"label": name, "status": "ok", "limits": [{"label": "Session", "percent": 10}]}
+
+    async def fake_codex(timeout):
+        non_cookie_done_at["run_codex_rpc"] = _time.monotonic() - t0
+        return {"label": "Codex", "status": "ok", "limits": [{"label": "5h", "percent": 5}]}
+
+    async def fake_claude(cookies, timeout, prev=None):
+        received_cookies["claude"] = list(cookies)
+        return {"label": "Claude", "status": "missing-cookies", "limits": []}
+
+    async def noop_pricing(*a, **k):
+        return True
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", side_effect=stalled_cookies), \
+         patch("backend.run_threaded_provider", side_effect=fake_threaded), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex), \
+         patch("backend.run_claude_api", side_effect=fake_claude), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}), \
+         patch("pricing_data.refresh_pricing", side_effect=noop_pricing):
+        snap = await backend.build_snapshot(args)
+
+    assert snap["diagnostics"]["browser"]["status"] == "timeout"
+    assert set(non_cookie_done_at) == {
+        "run_antigravity_local", "run_antigravity_remote", "_run_grok", "_run_grok_bot", "run_codex_rpc",
+    }
+    for name, elapsed in non_cookie_done_at.items():
+        assert elapsed < args.timeout, f"{name} waited {elapsed:.3f}s (expected < {args.timeout}s)"
+    assert snap["providers"]["antigravity"]["status"] == "ok"
+    assert snap["providers"]["codex"]["status"] == "ok"
+    assert snap["providers"]["grok"]["status"] == "ok"
+    assert received_cookies == {"gemini": [], "claude": [], "google_one": []}
+    assert snap["providers"]["gemini"]["status"] == "timeout"
+    assert snap["providers"]["claude"]["status"] == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_cookie_providers_retain_full_timeout_budget_after_slow_cookies():
+    """After a slow-but-successful cookie extraction, cookie-dependent providers still get
+    their own full args.timeout budget in the cookie branch TaskGroup."""
+    args = MagicMock()
+    args.no_network = False
+    args.background = False
+    args.timeout = 0.35
+
+    async def slow_but_ok_cookies(timeout, background=False):
+        await asyncio.sleep(0.25)
+        return [], {"kwallet": {"status": "ok"}}
+
+    async def fake_threaded(func, *a, **k):
+        name = func.__name__
+        if name == "run_gemini_web":
+            await asyncio.sleep(0.25)
+            return {"label": "Gemini", "status": "ok", "limits": [{"label": "Pro", "percent": 20}]}
+        if name == "run_google_one_credits":
+            await asyncio.sleep(0.25)
+            return {"label": "Google One", "status": "ok", "creditBalance": {"remaining": 420, "source": "google-one"}}
+        return {"label": name, "status": "ok", "limits": []}
+
+    async def fake_codex(timeout):
+        return {"label": "Codex", "status": "ok", "limits": []}
+
+    async def fake_claude(cookies, timeout, prev=None):
+        await asyncio.sleep(0.25)
+        return {"label": "Claude", "status": "ok", "limits": [{"label": "Session", "percent": 15}]}
+
+    async def noop_pricing(*a, **k):
+        return True
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", side_effect=slow_but_ok_cookies), \
+         patch("backend.run_threaded_provider", side_effect=fake_threaded), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex), \
+         patch("backend.run_claude_api", side_effect=fake_claude), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}), \
+         patch("pricing_data.refresh_pricing", side_effect=noop_pricing):
+        snap = await backend.build_snapshot(args)
+
+    assert snap["providers"]["gemini"]["status"] == "ok"
+    assert snap["providers"]["claude"]["status"] == "ok"
+    assert snap["providers"]["antigravity"]["creditBalance"]["remaining"] == 420
+
+
+@pytest.mark.asyncio
+async def test_no_network_overlaps_local_providers_with_cookie_extraction():
+    """In --no-network mode, local providers start before cookies resolve, and Gemini/Claude
+    still report accurate offline cookie counts afterward."""
+    from cookies import BrowserCookie
+
+    args = MagicMock()
+    args.no_network = True
+    args.background = False
+    args.timeout = 1.0
+
+    cookies_released = asyncio.Event()
+    started_before_cookies: set[str] = set()
+    expected_local = {"run_antigravity_local", "run_codex_rpc", "_run_grok"}
+
+    def _mark_local(name: str) -> None:
+        if not cookies_released.is_set():
+            started_before_cookies.add(name)
+            if started_before_cookies == expected_local:
+                cookies_released.set()
+
+    sample_cookies = [
+        BrowserCookie(
+            browser="chromium",
+            profile="Default",
+            host=".gemini.google.com",
+            name="SID",
+            value="tok",
+            path="/",
+            secure=True,
+            expires_unix=None,
+            last_used_unix=100.0,
+        ),
+    ]
+
+    async def gated_cookies(timeout, background=False):
+        await asyncio.wait_for(cookies_released.wait(), timeout=2.0)
+        return sample_cookies, {"kwallet": {"status": "ok"}}
+
+    async def fake_threaded(func, *a, **k):
+        _mark_local(func.__name__)
+        return {"label": func.__name__, "status": "ok", "limits": []}
+
+    async def fake_codex(timeout):
+        _mark_local("run_codex_rpc")
+        return {"label": "Codex", "status": "ok", "limits": []}
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", side_effect=gated_cookies), \
+         patch("backend.run_threaded_provider", side_effect=fake_threaded), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}):
+        snap = await backend.build_snapshot(args)
+
+    assert started_before_cookies == expected_local
+    assert snap["providers"]["gemini"]["status"] == "cookies-ready"
+    assert "1 matching cookies decrypted" in snap["providers"]["gemini"]["message"]
+    assert snap["providers"]["claude"]["status"] == "missing-cookies"
+    assert snap["providers"]["grok"]["grokBotReading"]["status"] == "idle"
+
+
+@pytest.mark.asyncio
+async def test_branch_base_exception_propagates_while_exception_leaves_record():
+    """BaseException leaves raised inside a branch TaskGroup must re-raise rather than
+    being swallowed into orchestrator_error."""
+    class _StopSignal(BaseException):
+        pass
+
+    args = MagicMock()
+    args.no_network = False
+    args.background = False
+    args.timeout = 1.0
+
+    async def boom_threaded(func, *a, **k):
+        if func.__name__ == "run_gemini_web":
+            raise _StopSignal("stop")
+        return {"label": func.__name__, "status": "ok", "limits": []}
+
+    async def ok_codex(timeout):
+        return {"label": "Codex", "status": "ok", "limits": []}
+
+    async def ok_claude(cookies, timeout, prev=None):
+        return {"label": "Claude", "status": "ok", "limits": []}
+
+    async def noop_pricing(*a, **k):
+        return True
+
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", return_value=([], {})), \
+         patch("backend.run_threaded_provider", side_effect=boom_threaded), \
+         patch("backend.run_codex_rpc", side_effect=ok_codex), \
+         patch("backend.run_claude_api", side_effect=ok_claude), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}), \
+         patch("pricing_data.refresh_pricing", side_effect=noop_pricing):
+        with pytest.raises((_StopSignal, BaseExceptionGroup)) as exc_info:
+            await backend.build_snapshot(args)
+
+    if isinstance(exc_info.value, BaseExceptionGroup):
+        _, rest = exc_info.value.split(_StopSignal)
+        assert rest is None
+
+

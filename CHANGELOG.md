@@ -7,6 +7,27 @@ Notable changes to TallyBar. Format follows
 ## [Unreleased]
 
 ### Added
+- First-run provider auto-detection: when no provider list is saved in `config.json`,
+  TallyBar shows only providers with live readings or local cost data (falling back to all
+  five when none are active) and opens directly on the first active tab. Newly adopted
+  tools appear automatically until you customize **SHOW PROVIDERS** in Settings.
+- A compact `+` button at the right edge of the provider tab bar whenever fewer than all
+  five providers are visible, opening Settings to show or hide tabs.
+- An inline **Hide \<Provider\>** button on unconfigured first-run empty states (when more
+  than one tab is visible), replacing the passive Settings hint.
+- Providers that have never returned a live reading no longer show amber tab warning
+  triangles, panel bad-status badges, or `NeedsAttention` status on first run; previously
+  working providers still alert normally if they later hit `unauthorized` or `wallet-locked`.
+- A new **Quota display** setting (**Used** / **Remaining**) switches usage cards, provider
+  tab preview bars, panel bars/pace text, and tooltips between consumed usage (`% used`) and
+  remaining capacity (`% left`), inverting bar fills and pace markers while keeping warning
+  pulses and desktop alerts keyed off consumed usage.
+- Inline recovery actions and plain-language error messages: the degraded banner now shows a
+  right-aligned **Unlock** or **Retry** chip with a full-message hover tooltip, the empty state
+  offers a keyboard-accessible **Retry** button for recoverable errors, expired Claude Code
+  OAuth hides the contradictory browser sign-in button, missing Codex CLI falls back to browser
+  sign-in, Chromium cookie decryption failures report `cookie-decrypt-failed` instead of signed
+  out, and provider errors avoid raw exceptions, `lsof` output, HTTP codes, and RPC jargon.
 - Settings works from the keyboard: Tab and Shift+Tab move through every control, Space
   or Enter activates it, the arrow keys step along a row, and a focus ring shows where you
   are. The panel's right-click menu has a **Settings** entry that opens it directly.
