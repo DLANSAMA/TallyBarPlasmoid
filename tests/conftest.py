@@ -186,3 +186,15 @@ def _restore_sigpipe():
         yield
     finally:
         signal.signal(signal.SIGPIPE, prev)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_provider_status(monkeypatch):
+    """Keep existing build_snapshot tests offline from public status feeds; status-poller
+    tests invoke ``provider_status.poll_provider_statuses`` directly or restore it."""
+    import backend
+
+    async def _noop_poll(timeout: float = 3.0, *, no_network: bool = False):
+        return {}, None
+
+    monkeypatch.setattr(backend, "poll_provider_statuses", _noop_poll)

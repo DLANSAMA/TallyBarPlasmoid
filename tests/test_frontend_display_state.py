@@ -501,6 +501,49 @@ def test_compact_empty_state_prints_a_failed_refresh_once_and_keeps_the_status_h
     assert mode == "full" and msg == err and strip == ""
 
 
+def test_incident_strip_mirrors_height_and_marks_tabs(tmp_path):
+    incident = {
+        "level": "major",
+        "title": "Elevated API errors on Claude",
+        "updatedAt": "2026-12-09T12:00:00Z",
+        "url": "https://status.claude.com/",
+    }
+    plain = _snapshot()
+    plain_chrome = _probe(tmp_path, plain, ["item.popupChromeHeight"], provider="claude")[0]
+
+    snap = _snapshot(
+        claude={"status": "ok", "stale": True, "incident": incident},
+        gemini={"status": "ok", "incident": {
+            "level": "minor",
+            "title": "Gemini API degraded",
+            "updatedAt": "2026-12-09T12:00:00Z",
+            "url": "https://www.google.com/appsstatus/dashboard/incidents/gem1",
+        }},
+    )
+    snap["config"]["mutedProviders"] = ["gemini"]
+
+    text, url, chrome, scroller, claude_bad, claude_msg, gemini_bad = _probe(
+        tmp_path, snap,
+        [
+            "item.incidentBannerText()",
+            "item.incidentBannerUrl()",
+            "item.popupChromeHeight",
+            _SCROLLER,
+            "item.tabStatusBad('claude')",
+            "item.tabStatusMessage('claude')",
+            "item.tabStatusBad('gemini')",
+        ],
+        provider="claude",
+    )
+    assert text == "Elevated API errors on Claude"
+    assert url == "https://status.claude.com/"
+    assert chrome == plain_chrome + 36
+    assert scroller is not None and scroller[0] is False, scroller
+    assert claude_bad is True
+    assert claude_msg == "Elevated API errors on Claude"
+    assert gemini_bad is False
+
+
 _WARNING_PULSE_STATE = (
     "(function f(o){"
     "if(o.warning!==undefined&&o.pulse!==undefined&&o.resources){"
@@ -521,6 +564,7 @@ def test_warning_pulse_stops_when_host_collapsed_and_runs_when_expanded(tmp_path
     expanded = _probe(tmp_path, snap, [_WARNING_PULSE_STATE], provider="codex", hostExpanded=1)[0]
     assert collapsed == [True, False, 1.0], collapsed
     assert expanded is not None and expanded[0] is True and expanded[1] is True, expanded
+
 
 def test_degraded_banner_has_plain_tooltip_and_inline_action_chip():
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")

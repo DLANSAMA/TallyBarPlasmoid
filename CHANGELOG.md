@@ -18,6 +18,12 @@ Notable changes to TallyBar. Format follows
 - Providers that have never returned a live reading no longer show amber tab warning
   triangles, panel bad-status badges, or `NeedsAttention` status on first run; previously
   working providers still alert normally if they later hit `unauthorized` or `wallet-locked`.
+- Active provider service outages now appear inline as a clickable amber incident strip below
+  the provider header (opening the provider's status page) and as a warning glyph with
+  incident tooltip on affected non-muted tabs, even while cached limits are carried forward.
+  Public status feeds (`status.claude.com`, `status.openai.com`, `status.x.ai`, and Google
+  Apps Status for Gemini/Antigravity) are polled concurrently with zero credentials and cached
+  for 5 minutes in `~/.tallybar/provider_status_cache.json`.
 - A new **Quota display** setting (**Used** / **Remaining**) switches usage cards, provider
   tab preview bars, panel bars/pace text, and tooltips between consumed usage (`% used`) and
   remaining capacity (`% left`), inverting bar fills and pace markers while keeping warning
