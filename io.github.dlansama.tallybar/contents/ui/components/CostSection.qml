@@ -153,6 +153,8 @@ Item {
         Accessible.description: costSection.tipText.length > 0
             ? i18n("Toggle the cost graph drawer. %1", costSection.tipText.replace(/\n+/g, ". "))
             : i18n("Toggle the cost graph drawer")
+        Accessible.checkable: true
+        Accessible.checked: root.costDrawerOpen
 
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor

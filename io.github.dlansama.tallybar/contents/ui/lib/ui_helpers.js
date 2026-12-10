@@ -9,6 +9,8 @@ function tabLabel(provider) {
     if (provider === "codex") return "Codex";
     if (provider === "claude") return "Claude";
     if (provider === "grok") return "Grok";
+    if (provider === "copilot") return "Copilot";
+    if (provider === "cursor") return "Cursor";
     return "Codex";
 }
 
@@ -19,6 +21,8 @@ function providerShortLabel(key) {
     if (key === "gemini") return "Gemini";
     if (key === "antigravity") return "Antigr.";
     if (key === "grok") return "Grok";
+    if (key === "copilot") return "Copilot";
+    if (key === "cursor") return "Cursor";
     return key;
 }
 
@@ -28,6 +32,8 @@ function providerLoginSite(providerKey) {
     case "codex": return "chatgpt.com";
     case "gemini": return "gemini.google.com";
     case "antigravity": return "antigravity";
+    case "copilot": return "github.com";
+    case "cursor": return "cursor.com";
     default: return providerKey;
     }
 }
@@ -52,6 +58,10 @@ function dashboardUrl(providerKey) {
         return "https://claude.ai/settings/usage";
     if (providerKey === "grok")
         return "https://grok.com/?_s=usage";
+    if (providerKey === "copilot")
+        return "https://github.com/settings/copilot";
+    if (providerKey === "cursor")
+        return "https://www.cursor.com/settings";
     return "https://chatgpt.com/codex/settings/usage";
 }
 
@@ -64,6 +74,10 @@ function statusUrl(providerKey) {
         return "https://status.claude.com/";
     if (providerKey === "grok")
         return "https://status.x.ai/";
+    if (providerKey === "copilot")
+        return "https://www.githubstatus.com/";
+    if (providerKey === "cursor")
+        return "https://status.cursor.com/";
     return "https://status.openai.com/";
 }
 
@@ -362,6 +376,52 @@ function relativeReset(resetAt, nowMs, fallback) {
     return "Resets in " + minutes + "m";
 }
 
+// Structured reset countdown parts for QML i18n() formatting, mirroring ageParts.
+// kind is one of: "empty", "raw", "due", "dh", "hm", "m".
+function resetParts(limit, nowMs) {
+    if (!limit)
+        return { "kind": "empty", "days": 0, "hours": 0, "minutes": 0, "text": "" };
+    const baked = String(limit.reset || "");
+    if (!limit.resetAt)
+        return baked.length > 0
+            ? { "kind": "raw", "days": 0, "hours": 0, "minutes": 0, "text": baked }
+            : { "kind": "empty", "days": 0, "hours": 0, "minutes": 0, "text": "" };
+    if (baked.length > 0 && !/^(Resets in |Reset due$)/.test(baked))
+        return { "kind": "raw", "days": 0, "hours": 0, "minutes": 0, "text": baked };
+    const at = parseIsoMs(limit.resetAt);
+    if (isNaN(at))
+        return baked.length > 0
+            ? { "kind": "raw", "days": 0, "hours": 0, "minutes": 0, "text": baked }
+            : { "kind": "empty", "days": 0, "hours": 0, "minutes": 0, "text": "" };
+    const diff = (at - nowMs) / 1000;
+    const seconds = diff < 0 ? Math.ceil(diff) : Math.floor(diff);
+    if (seconds <= 0)
+        return { "kind": "due", "days": 0, "hours": 0, "minutes": 0, "text": "" };
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    if (days > 0)
+        return { "kind": "dh", "days": days, "hours": hours, "minutes": minutes, "text": "" };
+    if (hours > 0)
+        return { "kind": "hm", "days": 0, "hours": hours, "minutes": minutes, "text": "" };
+    return { "kind": "m", "days": 0, "hours": 0, "minutes": minutes, "text": "" };
+}
+
+// Structured short duration parts matching parsers.short_duration for QML i18n() formatting.
+function durationParts(seconds) {
+    const total = Math.max(0, Math.floor(Number(seconds || 0)));
+    if (total < 60)
+        return { "kind": "now", "days": 0, "hours": 0, "minutes": 0 };
+    const days = Math.floor(total / 86400);
+    const hours = Math.floor((total % 86400) / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    if (days > 0)
+        return { "kind": "dh", "days": days, "hours": hours, "minutes": minutes };
+    if (hours > 0)
+        return { "kind": "hm", "days": 0, "hours": hours, "minutes": minutes };
+    return { "kind": "m", "days": 0, "hours": 0, "minutes": minutes };
+}
+
 // A limit row's reset text, counted down live from `resetAt` when the row's baked `reset` is a
 // countdown ("Resets in ..." / "Reset due") or empty; any other text ("Monthly credit pool")
 // is the backend's own and stays.
@@ -460,6 +520,124 @@ function prettyModelName(name) {
     s = s.replace(/-(\d)/g, " $1").replace(/-/g, " ");
     s = s.replace(/(\d) (\d)/g, "$1.$2");
     return s.replace(/\b\w/g, function(c) { return c.toUpperCase(); });
+}
+
+function cookieSourceForProvider(telemetry, providerKey) {
+    const cfg = telemetry && telemetry.config ? telemetry.config : null;
+    const sources = cfg && cfg.cookieSources ? cfg.cookieSources : null;
+    const entry = sources ? sources[providerKey] : null;
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+        const browser = String(entry.browser || "").trim();
+        const profile = String(entry.profile || "").trim();
+        if (browser.length > 0 && profile.length > 0)
+            return { "browser": browser, "profile": profile };
+    }
+    return "auto";
+}
+
+function availableBrowserStores(telemetry) {
+    const d = telemetry && telemetry.diagnostics ? telemetry.diagnostics : null;
+    const browser = d && d.browser ? d.browser : null;
+    const primary = browser && browser.availableStores && browser.availableStores.length > 0
+        ? browser.availableStores
+        : (browser && browser.stores ? browser.stores : []);
+    const out = [];
+    const seen = {};
+    for (let i = 0; i < primary.length; ++i) {
+        const s = primary[i];
+        if (!s || !s.browser)
+            continue;
+        const b = String(s.browser).trim();
+        const p = String(s.profile || "").trim();
+        if (b.length === 0 || p.length === 0)
+            continue;
+        const key = b + "\0" + p;
+        if (seen[key])
+            continue;
+        seen[key] = true;
+        out.push({
+            "browser": b,
+            "profile": p,
+            "displayName": String(s.displayName || p).trim() || p,
+            "family": String(s.family || "")
+        });
+    }
+    return out;
+}
+
+function formatBrowserProfile(browser, profile, displayName) {
+    const b = String(browser || "").trim();
+    const p = String(displayName || profile || "").trim();
+    return p.length > 0 ? (b + " (" + p + ")") : b;
+}
+
+function formatBrowserChipLabel(browser, profile, displayName) {
+    const b = String(browser || "").trim();
+    const p = String(displayName || profile || "").trim();
+    return p.length > 0 ? (b + " · " + p) : b;
+}
+
+function mostRecentlyActiveStore(stores) {
+    if (!stores || stores.length === 0)
+        return null;
+    let best = null;
+    let bestLast = -1;
+    let bestDec = -1;
+    let bestRows = -1;
+    for (let i = 0; i < stores.length; ++i) {
+        const s = stores[i];
+        if (!s || !s.browser)
+            continue;
+        const last = Number(s.lastUsedUnix || 0);
+        const dec = Number(s.decrypted || 0);
+        const rows = Number(s.rows || 0);
+        if (best === null
+                || last > bestLast
+                || (last === bestLast && dec > bestDec)
+                || (last === bestLast && dec === bestDec && rows > bestRows)) {
+            best = s;
+            bestLast = last;
+            bestDec = dec;
+            bestRows = rows;
+        }
+    }
+    return best;
+}
+
+function resolveCookieHintTarget(telemetry, providerKey) {
+    const d = telemetry && telemetry.diagnostics ? telemetry.diagnostics : null;
+    const browser = d && d.browser ? d.browser : null;
+    const scanned = browser && browser.stores ? browser.stores : [];
+    const available = availableBrowserStores(telemetry);
+    const pin = cookieSourceForProvider(telemetry, providerKey);
+    if (pin !== "auto") {
+        let displayName = pin.profile;
+        for (let i = 0; i < available.length; ++i) {
+            if (available[i].browser === pin.browser && available[i].profile === pin.profile) {
+                displayName = available[i].displayName || pin.profile;
+                break;
+            }
+        }
+        return {
+            "pinned": true,
+            "browser": pin.browser,
+            "profile": pin.profile,
+            "displayName": displayName,
+            "label": formatBrowserProfile(pin.browser, pin.profile, displayName)
+        };
+    }
+    const candidates = scanned.length > 0 ? scanned : available;
+    const best = mostRecentlyActiveStore(candidates);
+    if (!best)
+        return null;
+    const bestName = String(best.displayName || best.profile || "").trim();
+    return {
+        "pinned": false,
+        "browser": String(best.browser),
+        "profile": String(best.profile || ""),
+        "displayName": bestName,
+        "label": formatBrowserProfile(best.browser, best.profile, bestName)
+    };
 }
 
 // Local calendar YYYY-MM-DD for a JS epoch ms (defaults to now), matching the backend's
@@ -589,6 +767,80 @@ function allAiProjectedMonthCost(mtd, nowDate) {
     return val / dayOfMonth * daysInMonth;
 }
 
+// Step an ISO date ("YYYY-MM-DD") by `delta` periods in day, week, or month mode.
+// Month steps anchor to day 1 so stepping from Jan 31 never skips February.
+function stepPeriodDate(baseIso, mode, delta) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(baseIso || ""));
+    if (!m)
+        return "";
+    const step = Number(delta || 0);
+    const y = Number(m[1]);
+    const mo = Number(m[2]) - 1;
+    const d = Number(m[3]);
+    let target;
+    if (mode === "month")
+        target = new Date(y, mo + step, 1);
+    else if (mode === "week")
+        target = new Date(y, mo, d + step * 7);
+    else
+        target = new Date(y, mo, d + step);
+    const pad = function(n) { return n < 10 ? "0" + n : String(n); };
+    return target.getFullYear() + "-" + pad(target.getMonth() + 1) + "-" + pad(target.getDate());
+}
+
+// True when `targetIso` is empty or represents the current (or a future) period relative
+// to `todayIso` in the given mode.
+function isPeriodCurrent(targetIso, todayIso, mode) {
+    const t = String(targetIso || "").slice(0, 10);
+    const today = String(todayIso || "").slice(0, 10);
+    if (t.length === 0 || today.length === 0)
+        return true;
+    if (mode === "month")
+        return t.slice(0, 7) >= today.slice(0, 7);
+    return t >= today;
+}
+
+function csvEscapeField(value) {
+    const s = String(value === undefined || value === null ? "" : value);
+    if (s.indexOf(",") >= 0 || s.indexOf("\"") >= 0 || s.indexOf("\n") >= 0 || s.indexOf("\r") >= 0)
+        return "\"" + s.replace(/\"/g, "\"\"") + "\"";
+    return s;
+}
+
+// Serialize the displayed CostPopout period buckets as RFC 4180 CSV with header
+// `date,provider,tokens,cost_usd`.
+function formatPeriodCsv(providerKey, mode, buckets, dateIso) {
+    const prov = String(providerKey || "");
+    const list = buckets || [];
+    const lines = ["date,provider,tokens,cost_usd"];
+    const dayPrefix = String(dateIso || "").slice(0, 10);
+    const pad = function(n) { return n < 10 ? "0" + n : String(n); };
+    for (let i = 0; i < list.length; ++i) {
+        const b = list[i];
+        if (!b)
+            continue;
+        if (mode === "month" && b.inMonth !== true)
+            continue;
+        let dateVal = "";
+        if (mode === "day") {
+            const h = Math.max(0, Math.min(23, Number(b.hour || 0)));
+            dateVal = (dayPrefix.length === 10 ? dayPrefix + "T" : "") + pad(h) + ":00";
+        } else {
+            dateVal = String(b.date || "");
+        }
+        const tokens = Math.round(Number(b.tokens || 0));
+        const cost = Number(b.cost || 0);
+        const costText = isFinite(cost) ? cost.toFixed(6) : "0.000000";
+        lines.push([
+            csvEscapeField(dateVal),
+            csvEscapeField(prov),
+            String(isFinite(tokens) ? tokens : 0),
+            costText
+        ].join(","));
+    }
+    return lines.join("\r\n") + "\r\n";
+}
+
 if (typeof module !== 'undefined') {
     module.exports = {
         tabLabel: tabLabel,
@@ -614,6 +866,8 @@ if (typeof module !== 'undefined') {
         displayQuotaPercent: displayQuotaPercent,
         parseIsoMs: parseIsoMs,
         relativeReset: relativeReset,
+        resetParts: resetParts,
+        durationParts: durationParts,
         resetText: resetText,
         staleAsOfMs: staleAsOfMs,
         readingAgeSeconds: readingAgeSeconds,
@@ -621,12 +875,22 @@ if (typeof module !== 'undefined') {
         unpricedModels: unpricedModels,
         parseLocaleAmount: parseLocaleAmount,
         prettyModelName: prettyModelName,
+        cookieSourceForProvider: cookieSourceForProvider,
+        availableBrowserStores: availableBrowserStores,
+        formatBrowserProfile: formatBrowserProfile,
+        formatBrowserChipLabel: formatBrowserChipLabel,
+        mostRecentlyActiveStore: mostRecentlyActiveStore,
+        resolveCookieHintTarget: resolveCookieHintTarget,
         localIsoDate: localIsoDate,
         isoDayNumber: isoDayNumber,
         monthCellTemporalState: monthCellTemporalState,
         providerInBudgetScope: providerInBudgetScope,
         allAiTotals: allAiTotals,
         allAiBudgetStatus: allAiBudgetStatus,
-        allAiProjectedMonthCost: allAiProjectedMonthCost
+        allAiProjectedMonthCost: allAiProjectedMonthCost,
+        stepPeriodDate: stepPeriodDate,
+        isPeriodCurrent: isPeriodCurrent,
+        csvEscapeField: csvEscapeField,
+        formatPeriodCsv: formatPeriodCsv
     };
 }

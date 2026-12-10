@@ -167,6 +167,8 @@ ColumnLayout {
                 Accessible.description: root.allAiExpanded
                     ? i18n("Collapse per-provider spend breakdown")
                     : i18n("Expand per-provider spend breakdown")
+                Accessible.checkable: true
+                Accessible.checked: root.allAiExpanded
 
                 anchors.fill: parent
                 anchors.topMargin: 2
@@ -174,6 +176,8 @@ ColumnLayout {
                 anchors.rightMargin: -4
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                focusOnPress: false
+                keyboardOnlyRing: true
                 onActivated: root.allAiExpanded = !root.allAiExpanded
                 Keys.onPressed: (event) => {
                     if (event.key === Qt.Key_Escape && (allAiTip.visible || allAiTip.shouldShow)) {
@@ -266,6 +270,8 @@ ColumnLayout {
                         anchors.rightMargin: -4
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
+                        focusOnPress: false
+                        keyboardOnlyRing: true
                         onActivated: {
                             actionFooter.root.costDrawerOpen = false;
                             actionFooter.root.providerRequested(entryRow.modelData.key);
@@ -354,12 +360,17 @@ ColumnLayout {
                         Accessible.description: quickAction.isBusy
                             ? i18n("A refresh is already in progress")
                             : i18n("Execute quick action: %1", quickAction.modelData.label)
+                        Accessible.checkable: quickAction.modelData.command === "settings"
+                        Accessible.checked: quickAction.modelData.command === "settings" && root.settingsDrawerOpen
 
                         anchors.fill: parent
                         enabled: !quickAction.isBusy
                         cursorShape: quickAction.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
                         hoverEnabled: true
                         activeFocusOnTab: !quickAction.isBusy
+                        stepWithArrows: false
+                        focusOnPress: false
+                        keyboardOnlyRing: true
                         onActivated: {
                             if (quickAction.isBusy)
                                 return;
@@ -454,6 +465,9 @@ ColumnLayout {
                 anchors.rightMargin: -2
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                stepWithArrows: false
+                focusOnPress: false
+                keyboardOnlyRing: true
                 onActivated: root.triggerAction(actionRow.modelData)
             }
         }

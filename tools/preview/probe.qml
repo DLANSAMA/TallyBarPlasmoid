@@ -21,6 +21,7 @@
 
 import QtQuick
 import QtQuick.Window
+import org.kde.plasma.core as PlasmaCore
 
 Window {
     id: probe
@@ -51,6 +52,10 @@ Window {
         console.error("probe: " + message);
         Qt.exit(3);
     }
+
+    // A Plasma window brings up KLocalizedContext, which defines `i18n()` for the engine;
+    // CompactRepresentation has no flyout of its own to do it.
+    PlasmaCore.PopupPlasmaWindow { visible: false }
 
     Loader {
         id: loader

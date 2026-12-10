@@ -95,6 +95,9 @@ MouseArea {
     }
 
     activeFocusOnTab: true
+    Accessible.checkable: Accessible.role === Accessible.CheckBox
+                          || Accessible.role === Accessible.RadioButton
+                          || Accessible.role === Accessible.PageTab
     onActiveFocusChanged: {
         if (!area.activeFocus)
             area.pointerFocused = false;
