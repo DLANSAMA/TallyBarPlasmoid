@@ -22,6 +22,9 @@ Item {
     property bool statusBad: (root && root.tabStatusBad) ? root.tabStatusBad(providerKey) : false
     property bool warning: hasLimit && !muted && (pct >= 72 || severity === "warning" || severity === "critical")
     property bool critical: hasLimit && !muted && (pct >= 90 || severity === "critical")
+    readonly property bool pulseActive: row.warning
+        && Kirigami.Units.longDuration > 0
+        && (!root || !root.warningPulseEnabledValue || root.warningPulseEnabledValue())
     property real pulse: 1.0
     property string providerLabel: String(provider.label || ((root && root.tabLabel) ? root.tabLabel(providerKey) : providerKey))
     property string statusCue: (root && root.overviewStatusCue) ? root.overviewStatusCue(providerKey) : ""
@@ -46,7 +49,7 @@ Item {
     SequentialAnimation {
         id: rowPulseAnim
 
-        running: !!(root && root.visible && root.hostExpanded && row.warning)
+        running: !!(root && root.visible && root.hostExpanded && row.pulseActive)
         loops: Animation.Infinite
 
         onRunningChanged: {

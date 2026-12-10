@@ -427,26 +427,27 @@ def test_month_calendar_padding_cells_are_ignored_for_accessibility():
 
 
 def test_warning_pulses_respect_reduced_motion_and_settings_toggle():
-    # Static checks (run in CI as well as locally): both infinite pulse animations must gate
+    # Static checks (run in CI as well as locally): all infinite pulse animations must gate
     # on Plasma's animation speed (Kirigami.Units.longDuration > 0) and warningPulseEnabled,
     # and reset opacity to 1.0 immediately when pulsing stops.
-    card = (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
-    assert "import org.kde.kirigami as Kirigami" in card
-    assert re.search(
-        r"readonly property bool pulseActive:.*row\.warning.*Kirigami\.Units\.longDuration\s*>\s*0.*warningPulseEnabledValue",
-        card,
-        re.S,
-    )
-    assert re.search(
-        r"id:\s*rowPulseAnim\b.*?running:\s*!!\(root && root\.visible && root\.hostExpanded && row\.pulseActive\)",
-        card,
-        re.S,
-    )
-    assert re.search(
-        r"id:\s*rowPulseAnim\b.*?onRunningChanged:\s*\{\s*if\s*\(\s*!running\s*\)\s*row\.pulse\s*=\s*1\.0\s*;",
-        card,
-        re.S,
-    )
+    for component in ("UsageLimitCard.qml", "OverviewProviderRow.qml"):
+        src = (UI / "components" / component).read_text(encoding="utf-8")
+        assert "import org.kde.kirigami as Kirigami" in src
+        assert re.search(
+            r"readonly property bool pulseActive:.*row\.warning.*Kirigami\.Units\.longDuration\s*>\s*0.*warningPulseEnabledValue",
+            src,
+            re.S,
+        )
+        assert re.search(
+            r"id:\s*rowPulseAnim\b.*?running:\s*!!\(root && root\.visible && root\.hostExpanded && row\.pulseActive\)",
+            src,
+            re.S,
+        )
+        assert re.search(
+            r"id:\s*rowPulseAnim\b.*?onRunningChanged:\s*\{\s*if\s*\(\s*!running\s*\)\s*row\.pulse\s*=\s*1\.0\s*;",
+            src,
+            re.S,
+        )
 
     compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
     assert "import org.kde.kirigami as Kirigami" in compact
