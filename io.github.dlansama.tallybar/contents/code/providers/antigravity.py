@@ -657,8 +657,6 @@ def _rpc_local_date(iso: str) -> str:
     s = (iso or "").strip()
     if not s:
         return ""
-    if s.endswith("Z"):
-        s = s[:-1] + "+00:00"
     s = re.sub(r"(\.\d{6})\d+", r"\1", s)  # trim ns -> us so fromisoformat accepts it
     try:
         return dt.datetime.fromisoformat(s).astimezone().date().isoformat()
@@ -676,8 +674,6 @@ def _rpc_local_hour(iso: str) -> int | None:
     s = (iso or "").strip()
     if not s:
         return None
-    if s.endswith("Z"):
-        s = s[:-1] + "+00:00"
     s = re.sub(r"(\.\d{6})\d+", r"\1", s)
     try:
         return dt.datetime.fromisoformat(s).astimezone().hour
@@ -1076,9 +1072,7 @@ def antigravity_token_expiry_seconds(credentials: dict[str, Any]) -> float | Non
         text = str(value).strip()
         if not text:
             return None
-        if text.endswith("Z"):
-            text = text[:-1] + "+00:00"
-        match = re.match(r"^(.*\.\d{6})\d+([+-]\d\d:\d\d)$", text)
+        match = re.match(r"^(.*\.\d{6})\d+(Z|[+-]\d\d:\d\d)$", text)
         if match:
             text = match.group(1) + match.group(2)
         try:
@@ -1467,7 +1461,7 @@ def _gemini_quota_is_five_hour(models: Any) -> bool:
         return False
     reset = min(gemini, key=lambda e: e[2])[3]
     try:
-        ts = dt.datetime.fromisoformat(reset.replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(reset)
     except ValueError:
         return False
     if ts.tzinfo is None:

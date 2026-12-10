@@ -167,7 +167,7 @@ def _parse_period_ts(s: Any) -> dt.datetime | None:
     if not isinstance(s, str) or not s:
         return None
     try:
-        ts = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(s)
     except ValueError:
         return None
     return ts if ts.tzinfo is not None else ts.replace(tzinfo=dt.timezone.utc)

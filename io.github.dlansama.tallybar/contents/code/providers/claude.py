@@ -91,7 +91,7 @@ def _usage_summary_skip_since(prev: Any) -> str | None:
     if not isinstance(since, str) or not since:
         return None
     try:
-        ts = dt.datetime.fromisoformat(since.replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(since)
     except ValueError:
         return None
     if ts.tzinfo is None:
@@ -115,7 +115,7 @@ def _rate_limited_until(prev: Any, key: str = "rateLimitedUntil") -> dt.datetime
     if not isinstance(until, str) or not until:
         return None
     try:
-        ts = dt.datetime.fromisoformat(until.replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(until)
     except ValueError:
         return None
     if ts.tzinfo is None:
@@ -180,7 +180,7 @@ def _parse_iso_utc(value: Any) -> dt.datetime | None:
     if not isinstance(value, str) or not value:
         return None
     try:
-        ts = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(value)
     except ValueError:
         return None
     return ts if ts.tzinfo is not None else ts.replace(tzinfo=dt.timezone.utc)

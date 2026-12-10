@@ -32,7 +32,7 @@ def relative_reset(value: str) -> str:
     if not value:
         return ""
     try:
-        reset = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        reset = dt.datetime.fromisoformat(value)
     except Exception:
         return value
     now = dt.datetime.now(dt.timezone.utc)
@@ -179,7 +179,7 @@ def normalize_reset_iso(value: Any) -> str:
     if not value:
         return ""
     try:
-        reset = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        reset = dt.datetime.fromisoformat(str(value))
     except Exception:
         return ""
     if reset.tzinfo is None:
@@ -223,7 +223,7 @@ def usage_pace_detail(percent: float, reset_iso: str, window_minutes: int) -> di
     if not reset_iso or window_minutes <= 0:
         return {}
     try:
-        reset = dt.datetime.fromisoformat(reset_iso.replace("Z", "+00:00"))
+        reset = dt.datetime.fromisoformat(reset_iso)
     except Exception:
         return {}
     if reset.tzinfo is None:
@@ -1210,7 +1210,7 @@ def fresh_credit_balance(
     if not isinstance(fetched, str) or not fetched:
         return None
     try:
-        ts = dt.datetime.fromisoformat(fetched.replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(fetched)
     except Exception:
         return None
     if ts.tzinfo is None:

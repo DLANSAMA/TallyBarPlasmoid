@@ -702,7 +702,7 @@ def _snapshot_has_live_data(snapshot: Any) -> bool:
 
 def _parse_iso_utc(value: Any) -> dt.datetime | None:
     try:
-        ts = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(str(value))
     except Exception:
         return None
     return ts if ts.tzinfo is not None else ts.replace(tzinfo=dt.timezone.utc)
@@ -900,7 +900,7 @@ def carry_forward_provider_last_good(provider: dict[str, Any], cached: Any, key:
 
     cached_ts = cached.get("timestamp")
     try:
-        ts = dt.datetime.fromisoformat(str(cached_ts).replace("Z", "+00:00"))
+        ts = dt.datetime.fromisoformat(str(cached_ts))
     except Exception:
         return provider
     if ts.tzinfo is None:
@@ -912,7 +912,7 @@ def carry_forward_provider_last_good(provider: dict[str, Any], cached: Any, key:
     prior_stale_as_of = cached_entry.get("staleAsOf")
     if isinstance(prior_stale_as_of, str) and prior_stale_as_of:
         try:
-            origin = dt.datetime.fromisoformat(prior_stale_as_of.replace("Z", "+00:00"))
+            origin = dt.datetime.fromisoformat(prior_stale_as_of)
             if origin.tzinfo is None:
                 origin = origin.replace(tzinfo=dt.timezone.utc)
             age = (dt.datetime.now(dt.timezone.utc) - origin).total_seconds()
