@@ -534,7 +534,7 @@ Window {
         const walk = (it) => {
             if (!it.visible)
                 return;
-            const d = it.modelData;
+            const d = it.bucket !== undefined ? it.bucket : it.modelData;
             if (d && d.tokens !== undefined && d.inMonth !== false) {
                 found.push(it);
                 return;
@@ -555,9 +555,10 @@ Window {
             Qt.exit(6);
             return Qt.point(0, 0);
         }
+        const bucketData = (it) => it.bucket !== undefined ? it.bucket : it.modelData;
         let best = 0;
         for (let k = 1; k < buckets.length; ++k)
-            if (Number(buckets[k].modelData.tokens || 0) > Number(buckets[best].modelData.tokens || 0))
+            if (Number(bucketData(buckets[k]).tokens || 0) > Number(bucketData(buckets[best]).tokens || 0))
                 best = k;
         let at = best + offset;
         if (at < 0 || at >= buckets.length)  // no neighbour that side: take the other one
