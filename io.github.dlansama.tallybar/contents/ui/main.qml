@@ -418,6 +418,10 @@ PlasmoidItem {
             return ;
 
         const key = String(provider || "");
+        if (key === "all") {
+            root.refresh();
+            return ;
+        }
         if (root.providerOrder.indexOf(key) < 0)
             return ;
 
