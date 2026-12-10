@@ -106,6 +106,246 @@ def test_query_cost_history_reads_codex_parse_cache_without_network(monkeypatch,
     assert day_bucket["models"][0]["model"] == "gpt-5"
 
 
+def test_query_cost_history_claude_live_cache_advisor_and_subagent(monkeypatch, tmp_path):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache_dir)
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
+
+    t1 = int(dt.datetime(2026, 2, 10, 10, 15, tzinfo=dt.timezone.utc).astimezone().timestamp())
+    t2 = int(dt.datetime(2026, 2, 10, 11, 20, tzinfo=dt.timezone.utc).astimezone().timestamp())
+    t3 = int(dt.datetime(2026, 2, 10, 12, 5, tzinfo=dt.timezone.utc).astimezone().timestamp())
+    day_target = dt.datetime.fromtimestamp(t1).date()
+
+    # Two files in Claude's hot cache:
+    # - req-dup appears in both files; higher output_tokens (300) wins over lower (100),
+    #   and carries an advisor sub-inference on claude-opus-4-6.
+    # - req-sub is a non-final subagent request with visible_chars = 2000 -> estimate 500 > logged 50.
+    # - keyless entry adds 400 tokens.
+    hot_payload = {
+        "schema": lpmod._CACHE_SCHEMA_VERSION,
+        "version": lpmod._CLAUDE_PARSE_VERSION,
+        "state": lpmod._CLAUDE_STATE_VERSION,
+        "files": {
+            "/fake/proj/a.jsonl": {
+                "mtime": 1,
+                "size": 100,
+                "off": 100,
+                "fp": 1,
+                "s": {
+                    "lo": t1,
+                    "hi": t2,
+                    "g": {
+                        "req-dup": [
+                            t1,
+                            "claude-sonnet-4-6",
+                            {"input_tokens": 1000, "output_tokens": 100},
+                            t1,
+                            t1,
+                            False,
+                            {},
+                        ],
+                        "req-sub": [
+                            t2,
+                            "claude-haiku-4-5",
+                            {"input_tokens": 500, "output_tokens": 50},
+                            t2,
+                            t2,
+                            False,
+                            {"uuid-1": 1200, "uuid-2": 800},
+                        ],
+                    },
+                    "k": [
+                        [t3, "claude-sonnet-4-6", {"input_tokens": 300, "output_tokens": 100}],
+                    ],
+                },
+            },
+            "/fake/proj/b.jsonl": {
+                "mtime": 2,
+                "size": 100,
+                "off": 100,
+                "fp": 2,
+                "s": {
+                    "lo": t1,
+                    "hi": t1,
+                    "g": {
+                        "req-dup": [
+                            t1,
+                            "claude-sonnet-4-6",
+                            {
+                                "input_tokens": 1000,
+                                "output_tokens": 300,
+                                "advisor": [
+                                    ["claude-opus-4-6", {"input_tokens": 200, "output_tokens": 100}],
+                                ],
+                            },
+                            t1,
+                            t1,
+                            True,
+                            {},
+                        ],
+                    },
+                    "k": [],
+                },
+            },
+        },
+    }
+    hot_path = cache_dir / "claude_logs.hot.json"
+    hot_path.write_text(json.dumps(hot_payload))
+    before_files = sorted(p.name for p in cache_dir.iterdir())
+
+    res = chmod.query_cost_history("claude", "day", day_target)
+    assert res["ok"] is True
+    assert res["fromArchive"] is False
+    # req-dup (1000+300=1300) + advisor (200+100=300) + req-sub (500+500=1000) + keyless (300+100=400) = 3000
+    assert res["totalTokens"] == 3000
+    assert res["totalCost"] > 0
+    model_tokens = {m["model"]: m["tokens"] for m in res["models"]}
+    assert model_tokens == {
+        "claude-sonnet-4-6": 1700,
+        "claude-haiku-4-5": 1000,
+        "claude-opus-4-6": 300,
+    }
+    # Strictly read-only: no shards or index files created.
+    assert sorted(p.name for p in cache_dir.iterdir()) == before_files
+
+
+def test_query_cost_history_gemini_live_cache_dedupes_before_date_filter(monkeypatch, tmp_path):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache_dir)
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
+
+    ts_prev = dt.datetime(2026, 2, 9, 22, 0, tzinfo=dt.timezone.utc).astimezone()
+    ts_in = dt.datetime(2026, 2, 10, 10, 0, tzinfo=dt.timezone.utc).astimezone()
+    target_day = ts_in.date()
+
+    cache_payload = {
+        "schema": lpmod._CACHE_SCHEMA_VERSION,
+        "version": lpmod._GEMINI_PARSE_VERSION,
+        "files": {
+            "/fake/session-1.jsonl": {
+                "mtime": 1,
+                "size": 100,
+                "r": [
+                    # Seen outside the target date range first; must still suppress the duplicate on target_day.
+                    {"t": ts_prev.isoformat(), "r": "msg-dup", "m": "gemini-2.5-pro", "u": {"input": 900, "output": 100}},
+                ],
+            },
+            "/fake/session-2.jsonl": {
+                "mtime": 2,
+                "size": 100,
+                "r": [
+                    {"t": ts_in.isoformat(), "r": "msg-dup", "m": "gemini-2.5-pro", "u": {"input": 900, "output": 100}},
+                    {"t": ts_in.isoformat(), "r": "msg-bad-u", "m": "gemini-2.5-pro", "u": "not-a-dict"},
+                    {"t": ts_in.isoformat(), "r": "msg-ok", "m": "gemini-2.5-pro", "u": {"input": 1500, "output": 500}},
+                ],
+            },
+        },
+    }
+    (cache_dir / "gemini_logs.json").write_text(json.dumps(cache_payload))
+
+    res = chmod.query_cost_history("gemini", "day", target_day)
+    assert res["ok"] is True
+    assert res["fromArchive"] is False
+    assert res["totalTokens"] == 2000
+    assert res["totalCost"] > 0
+    assert res["models"][0]["model"] == "gemini-2.5-pro"
+
+
+def test_query_cost_history_grok_live_cache_dedupes_and_merges_archive(monkeypatch, tmp_path):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache_dir)
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
+    monkeypatch.setattr(lpmod, "_load_grok_session_models", lambda: {"sess1": "grok-4"})
+    monkeypatch.setattr(
+        lpmod,
+        "_load_grok_archive",
+        lambda: {
+            "version": 1,
+            "days": {
+                "2026-02-09": {
+                    "tokens": 5000,
+                    "cost": 0.25,
+                    "models": {"Grok 4": {"tokens": 5000, "cost": 0.25}},
+                }
+            },
+        },
+    )
+
+    ts_early = dt.datetime(2026, 2, 8, 12, 0, tzinfo=dt.timezone.utc).astimezone()
+    ts_live = dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.timezone.utc).astimezone()
+    target_day = ts_live.date()
+
+    cache_payload = {
+        "schema": lpmod._CACHE_SCHEMA_VERSION,
+        "version": lpmod._GROK_PARSE_VERSION,
+        "files": {
+            "/fake/unified.jsonl": {
+                "mtime": 1,
+                "size": 100,
+                "r": [
+                    # Outside week-end filter or earlier day; dedupes before date filter.
+                    {"t": ts_early.isoformat(), "r": "sess1:req-dup", "m": "", "u": {"input_tokens": 500, "output_tokens": 100}},
+                    {"t": ts_live.isoformat(), "r": "sess1:req-dup", "m": "", "u": {"input_tokens": 500, "output_tokens": 100}},
+                    {"t": ts_live.isoformat(), "r": "sess1:req-ok", "m": "", "u": {"input_tokens": 1000, "output_tokens": 200}},
+                ],
+            }
+        },
+    }
+    (cache_dir / "grok_logs.json").write_text(json.dumps(cache_payload))
+
+    res = chmod.query_cost_history("grok", "week", target_day)
+    assert res["ok"] is True
+    assert res["fromArchive"] is False
+    # 2026-02-09 from grok_archive (5000) + 2026-02-10 live non-dup (1200) + 2026-02-08 live (600)
+    by_date = {b["date"]: b["tokens"] for b in res["buckets"]}
+    assert by_date["2026-02-09"] == 5000
+    assert by_date[target_day.isoformat()] == 1200
+    # Day query for target_day excludes ts_early from buckets while still suppressing sess1:req-dup.
+    res_day = chmod.query_cost_history("grok", "day", target_day)
+    assert res_day["totalTokens"] == 1200
+    assert res_day["models"][0]["model"] == "Grok 4"
+
+
+def test_query_cost_history_antigravity_live_ledger_and_cli_dedup(monkeypatch, tmp_path):
+    ledger_path = tmp_path / "antigravity_token_ledger.json"
+    cli_path = tmp_path / "antigravity_cli_usage.json"
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_LEDGER_PATH", ledger_path)
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_CLI_USAGE_PATH", cli_path)
+
+    ledger_payload = {
+        "learnedModelNames": {"1999": "Gemini 3.1 Pro (High)"},
+        "entries": {
+            # Covered stem "stem-covered": supersedes cli:stem-covered.
+            "stem-covered:0": {"d": "2026-02-10", "h": 9, "u": 1000, "c": 500, "o": 200, "me": 1999},
+        },
+    }
+    cli_payload = {
+        "entries": {
+            # Must be dropped because stem-covered is already in the ledger.
+            "cli:stem-covered": {"d": "2026-02-10", "u": 9999, "c": 0, "o": 1},
+            # Uncovered CLI stem must be retained and billed at base rates.
+            "cli:stem-only": {"d": "2026-02-10", "u": 250_000, "c": 0, "o": 1000, "model": "Gemini 3.1 Pro (High)"},
+        },
+    }
+    ledger_path.write_text(json.dumps(ledger_payload))
+    cli_path.write_text(json.dumps(cli_payload))
+    before_files = sorted(p.name for p in tmp_path.iterdir())
+
+    res = chmod.query_cost_history("antigravity", "day", dt.date(2026, 2, 10))
+    assert res["ok"] is True
+    assert res["fromArchive"] is False
+    # stem-covered:0 (1700) + cli:stem-only (251000) = 252700; cli:stem-covered (10000) dropped.
+    assert res["totalTokens"] == 252_700
+    assert res["totalCost"] > 0
+    assert res["models"][0]["model"] == "Gemini 3.1 Pro"
+    # Strictly read-only: no .bak or extra files written.
+    assert sorted(p.name for p in tmp_path.iterdir()) == before_files
+
+
 def test_query_cost_history_antigravity_past_35d_reads_v2_archive_and_partial(monkeypatch, tmp_path):
     arc_path = tmp_path / "cost_archive.json"
     monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", arc_path)

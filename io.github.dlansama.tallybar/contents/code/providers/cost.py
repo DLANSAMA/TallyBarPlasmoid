@@ -1164,8 +1164,10 @@ def _model_family(name: Any) -> str:
     return s
 
 
-def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: float | None = None) -> dict[str, str] | None:
-    ledger = update_antigravity_token_ledger(now, deadline)
+def _merge_antigravity_entries(
+    ledger: dict[str, Any],
+) -> tuple[dict[str, Any], dict[int, str]]:
+    """Extract learned model names and merge ledger entries with non-overlapping CLI entries."""
     # Live-learned model names (see update_antigravity_token_ledger) — keys are the enum-as-str
     # form persisted to JSON; convert back to int to match _MODEL_ENUM_NAMES / entry["me"].
     # Malformed keys (should never happen — we write them ourselves) are skipped, not fatal.
@@ -1181,40 +1183,49 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
     # ("<db_stem>:<idx>" vs "cli:<session>"). A statusLine entry is the session's CUMULATIVE
     # total, so ledger coverage of the same stem supersedes it (else the session counts twice);
     # it stays the only record for the encrypted .pb era and sessions whose DB never appears.
-    ledger_entries = ledger.get("entries", {})
-    covered_stems = {k.rsplit(sep, 1)[0] for k in ledger_entries
-                     for sep in ("#", "@", ":") if sep in k}
+    raw_ledger_entries = ledger.get("entries")
+    ledger_entries: dict[str, Any] = raw_ledger_entries if isinstance(raw_ledger_entries, dict) else {}
+    covered_stems = {
+        k.rsplit(sep, 1)[0]
+        for k in ledger_entries
+        for sep in ("#", "@", ":")
+        if sep in k
+    }
     cli = _load_usage_file(ANTIGRAVITY_CLI_USAGE_PATH)
-    cli_entries = {k: v for k, v in cli.get("entries", {}).items()
-                   if not (k.startswith("cli:") and k[4:] in covered_stems)}
-    entries = {**ledger_entries, **cli_entries}
-    if not entries:
-        return None
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
-    today_iso = current.date().isoformat()
-    # "Last 30 days" = 30 local calendar dates including today, counted on dates (not a
-    # timedelta from now, which spans 31 dates and shifts an hour across DST).
-    # → tests/test_antigravity_ledger_integrity.py::test_last_30_days_is_thirty_calendar_dates
-    m30_iso = (current.date() - dt.timedelta(days=29)).isoformat()
-    # Per-entry pricing: entries carry a model enum ("me") and/or a "model" display name;
-    # the Gemini 3.1 Pro default applies only when nothing resolves.
-    # An entry bills the rate of its own day (``d``); an entry with no date bills today's.
-    _default_cache: dict[str | None, dict[str, Any]] = {}
-    _price_cache: dict[tuple[str, str | None], dict[str, Any]] = {}
-    # Resolved model names billed at an estimate rather than a catalog row of their own.
-    _estimated: dict[str, bool] = {}
-    unpriced: set[str] = set()
+    raw_cli_entries = cli.get("entries")
+    cli_raw: dict[str, Any] = raw_cli_entries if isinstance(raw_cli_entries, dict) else {}
+    cli_entries = {
+        k: v
+        for k, v in cli_raw.items()
+        if not (k.startswith("cli:") and k[4:] in covered_stems)
+    }
+    return {**ledger_entries, **cli_entries}, learned_names
 
-    def _prices_for(e: dict[str, Any]) -> dict[str, Any]:
+
+class _AntigravityEntryPricer:
+    """Call-local per-entry pricing helper for Antigravity ledger and CLI entries.
+
+    Instantiate fresh per summary/query so ``learned_names`` and catalog lookups
+    never leak stale values across refreshes.
+    """
+
+    def __init__(self, learned_names: dict[int, str], *, track_estimated: bool = False) -> None:
+        self._learned_names = learned_names
+        self._default_cache: dict[str | None, dict[str, Any]] = {}
+        self._price_cache: dict[tuple[str, str | None], dict[str, Any]] = {}
+        # Resolved model names billed at an estimate rather than a catalog row of their own.
+        self.estimated: dict[str, bool] | None = {} if track_estimated else None
+
+    def prices_for(self, e: dict[str, Any]) -> dict[str, Any]:
         day = e.get("d") or None
-        default_prices = _default_cache.get(day)
+        default_prices = self._default_cache.get(day)
         if default_prices is None:
-            default_prices = _default_cache[day] = model_pricing("gemini-3.1-pro", day)
-        m = _resolve_model_key(e, learned_names)
+            default_prices = self._default_cache[day] = model_pricing("gemini-3.1-pro", day)
+        m = _resolve_model_key(e, self._learned_names)
         if not m:
             return default_prices
         key = _normalize_model_name(m)
-        if (key, day) not in _price_cache:
+        if (key, day) not in self._price_cache:
             # Try the family's own version spelling first: Gemini keeps the dot
             # ("gemini-3.5-flash") while Claude uses hyphens ("claude-opus-5-5"). The catalog
             # also matches substrings, so the other spelling would land on an older row
@@ -1225,26 +1236,31 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
             if "claude" in key:
                 spellings.reverse()
             chosen = default_prices
-            _estimated[key] = True
+            if self.estimated is not None:
+                self.estimated[key] = True
             for cand in spellings:
                 p = model_pricing(cand, day)
                 if p.get("input"):
                     chosen = p
-                    _estimated[key] = not has_catalog_price(cand)
+                    if self.estimated is not None:
+                        self.estimated[key] = not has_catalog_price(cand)
                     break
                 if cand in _EXTRA_MODEL_PRICES:  # catalog miss -> our estimate (e.g. gpt-oss)
                     chosen = _EXTRA_MODEL_PRICES[cand]
                     break
-            _price_cache[(key, day)] = chosen
-        return _price_cache[(key, day)]
+            self._price_cache[(key, day)] = chosen
+        return self._price_cache[(key, day)]
 
-    def cost_of(e: dict[str, int], per_call: bool = True) -> tuple[float, tuple[float, float, float]]:
-        p = _prices_for(e)
+    def cost_of(self, e: dict[str, Any], *, per_call: bool = True) -> tuple[float, tuple[float, float, float]]:
+        p = self.prices_for(e)
+        u = int(e.get("u") or 0)
+        c_tok = int(e.get("c") or 0)
+        o = int(e.get("o") or 0)
         if per_call:
             # Prompt-length tier (Gemini 3.1 Pro bills prompts over 200K higher): one call's
             # prompt is its uncached input + cache reads ("o" is output). Only a per-call
             # entry can pick one — see the caller for the cumulative "cli:" entries.
-            p = prompt_tier_prices(p, e.get("u", 0) + e.get("c", 0))
+            p = prompt_tier_prices(p, u + c_tok)
         in_rate = p.get("input", 0.0) or 0.0
         cache_rate = p.get("cache_read", 0.0) or 0.0
         out_rate = p.get("output", 0.0) or 0.0
@@ -1263,11 +1279,29 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
         #
         # Returns the cost and its (input, output, cache-read) parts; the ledger records
         # no cache writes.
-        u_cost = e.get("u", 0) * in_rate
-        c_cost = e.get("c", 0) * cache_rate
-        o_cost = e.get("o", 0) * out_rate
+        u_cost = u * in_rate
+        c_cost = c_tok * cache_rate
+        o_cost = o * out_rate
         return ((u_cost + c_cost + o_cost) / 1_000_000.0,
                 (u_cost / 1_000_000.0, o_cost / 1_000_000.0, c_cost / 1_000_000.0))
+
+
+def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: float | None = None) -> dict[str, str] | None:
+    ledger = update_antigravity_token_ledger(now, deadline)
+    entries, learned_names = _merge_antigravity_entries(ledger)
+    if not entries:
+        return None
+    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
+    today_iso = current.date().isoformat()
+    # "Last 30 days" = 30 local calendar dates including today, counted on dates (not a
+    # timedelta from now, which spans 31 dates and shifts an hour across DST).
+    # → tests/test_antigravity_ledger_integrity.py::test_last_30_days_is_thirty_calendar_dates
+    m30_iso = (current.date() - dt.timedelta(days=29)).isoformat()
+    # Per-entry pricing: entries carry a model enum ("me") and/or a "model" display name;
+    # the Gemini 3.1 Pro default applies only when nothing resolves.
+    # An entry bills the rate of its own day (``d``); an entry with no date bills today's.
+    pricer = _AntigravityEntryPricer(learned_names, track_estimated=True)
+    unpriced: set[str] = set()
 
     today_cost = month_cost = 0.0
     today_tok = month_tok = 0
@@ -1295,7 +1329,7 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
         # A "cli:" entry is the statusLine's CUMULATIVE session total: its u + c adds up
         # every call's prompt and says nothing about any one call's size, and the capture
         # keeps no per-call record to tier from — so it bills at the base rates.
-        c, (u_cost, o_cost, c_cost) = cost_of(e, per_call=not key.startswith("cli:") and e.get("n", 1) == 1)
+        c, (u_cost, o_cost, c_cost) = pricer.cost_of(e, per_call=not key.startswith("cli:") and e.get("n", 1) == 1)
         # Token VOLUME = total tokens processed = uncached input + cached re-read + output
         # (industry standard: volume includes cache reads; cost bills them discounted).
         tok = e.get("u", 0) + cached + e.get("o", 0)  # o = total output (see cost_of)
@@ -1311,7 +1345,7 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
             family_cache[fk] = mname
         if d >= m30_iso:
             resolved = _resolve_model_key(e, learned_names)
-            if resolved and _estimated.get(_normalize_model_name(resolved)):
+            if resolved and pricer.estimated and pricer.estimated.get(_normalize_model_name(resolved)):
                 unpriced.add(_normalize_model_name(resolved))
             month_cost += c
             month_tok += tok

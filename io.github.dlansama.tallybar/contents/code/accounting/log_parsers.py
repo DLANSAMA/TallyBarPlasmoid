@@ -8,6 +8,7 @@ import re
 import stat
 import time
 import zlib
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -1389,6 +1390,94 @@ class _SummaryAccumulator:
         return _with_unpriced(summary, self.model_costs if unpriced_models is None else unpriced_models)
 
 
+def _fold_claude_states(
+    states: Iterable[dict[str, Any]],
+    *,
+    window_start: int | None = None,
+    estimate_since: int | None = None,
+) -> tuple[list[list[Any]], int]:
+    """Fold per-file Claude states across files, applying subagent visible_chars estimation.
+
+    Returns ``(records, estimated_output)`` where each record is
+    ``[usage, model, epoch_second, output_tokens]``.
+    """
+    default_model = DEFAULT_MODEL_FOR_PROVIDER["claude"]
+    # Each request kept as [usage, model, epoch second, output tokens].
+    best: dict[str, list[Any]] = {}
+    keyless: list[list[Any]] = []
+    # Subagent output estimate (see _parse_claude_file): requests that have a final-usage
+    # line, and the visible output of the others' non-final lines keyed by line uuid, so a
+    # line seen twice is counted once — the same idempotence the max-output fold has.
+    final_requests: set[str] = set()
+    visible_chars: dict[str, dict[str, int]] = {}
+    estimated_output = 0
+
+    for state in states:
+        if window_start is not None and (state.get("hi") is None or state["hi"] < window_start):
+            continue
+        for request_key, (t, model, usage, _lo, hi, final, visible) in state.get("g", {}).items():
+            if window_start is not None and hi < window_start:
+                continue
+            if final:
+                final_requests.add(request_key)
+            if visible:
+                visible_chars.setdefault(request_key, {}).update(visible)
+            out = _out_tokens(usage)
+            prev = best.get(request_key)
+            if prev is None or out > prev[3]:
+                best[request_key] = [usage, model or default_model, t, out]
+        for t, model, usage in state.get("k", []):
+            if window_start is None or t >= window_start:
+                keyless.append([usage, model or default_model, t, _out_tokens(usage)])
+
+    # A subagent request with no final-usage line bills max(logged output, visible
+    # characters // 4): a lower bound, since thinking tokens are not visible. Main-session
+    # requests never reach here (they carry no "v"); a final request keeps its logged output.
+    for request_key, chars in visible_chars.items():
+        if request_key in final_requests or request_key not in best:
+            continue
+        entry = best[request_key]
+        estimate = sum(chars.values()) // 4
+        if estimate <= entry[3]:
+            continue
+        if estimate_since is not None and entry[2] >= estimate_since:
+            estimated_output += estimate - entry[3]
+        entry[0] = {**entry[0], "output_tokens": estimate}
+        entry[3] = estimate
+
+    return [*best.values(), *keyless], estimated_output
+
+
+def _iter_claude_priced_parts(
+    records: Iterable[list[Any]],
+    *,
+    start_iso: str | None = None,
+    end_iso: str | None = None,
+) -> Iterator[tuple[int, str, int, str, UsageSplit]]:
+    """Yield ``(epoch_sec, day_key, hour, model, split)`` for folded Claude records and advisor parts."""
+    # Local day and hour per epoch MINUTE: every zone's offset is a whole number of
+    # minutes, so all seconds of a minute share them.
+    local_slots: dict[int, tuple[str, int]] = {}
+    for usage, model, t, _out in records:
+        slot = local_slots.get(t // 60)
+        if slot is None:
+            local = dt.datetime.fromtimestamp(t // 60 * 60)
+            slot = local_slots[t // 60] = (local.date().isoformat(), local.hour)
+        day_key, hour = slot
+        if start_iso is not None and day_key < start_iso:
+            continue
+        if end_iso is not None and day_key > end_iso:
+            continue
+        # The request itself, then each advisor sub-inference it carried: every part is
+        # one inference, priced alone (its own prompt picks its own tier) under its own
+        # model. → tests/test_claude_advisor.py
+        parts = [(usage, model)]
+        if type(usage) is dict and "advisor" in usage:
+            parts += _advisor_parts(usage, model)
+        for part_usage, part_model in parts:
+            yield t, day_key, hour, part_model, usage_split(part_usage, part_model, day_key)
+
+
 def local_claude_token_summary(
     projects_dir: Path | None = None,
     now: dt.datetime | None = None,
@@ -1402,74 +1491,32 @@ def local_claude_token_summary(
     cache_path = _resolve_cache_path(cache_dir, projects_dir, "claude_logs.json")
 
     acc = _SummaryAccumulator(now)
-    default_model = DEFAULT_MODEL_FOR_PROVIDER["claude"]
-    # Each request kept as [usage, model, epoch second, output tokens].
-    best: dict[str, list[Any]] = {}
-    keyless: list[list[Any]] = []
-    # Subagent output estimate (see _parse_claude_file): requests that have a final-usage
-    # line, and the visible output of the others' non-final lines keyed by line uuid, so a
-    # line seen twice is counted once — the same idempotence the max-output fold has.
-    final_requests: set[str] = set()
-    visible_chars: dict[str, dict[str, int]] = {}
-    estimated_output = 0
 
-    for path, off, state in _cached_claude_states(root, cache_path, deadline=deadline,
-                                                    extra_roots=extra_roots,
-                                                    window_start=acc.window_start):
-        if state["hi"] is None or state["hi"] < acc.window_start:
-            continue
-        if state["lo"] < acc.window_start:
-            state = _claude_state_in_window(path, off, state, acc.window_start)
-        for request_key, (t, model, usage, _lo, hi, final, visible) in state["g"].items():
-            if hi < acc.window_start:
+    def _windowed_states() -> Iterator[dict[str, Any]]:
+        for path, off, state in _cached_claude_states(
+            root, cache_path, deadline=deadline, extra_roots=extra_roots, window_start=acc.window_start
+        ):
+            if state["hi"] is None or state["hi"] < acc.window_start:
                 continue
-            if final:
-                final_requests.add(request_key)
-            if visible:
-                visible_chars.setdefault(request_key, {}).update(visible)
-            out = _out_tokens(usage)
-            prev = best.get(request_key)
-            if prev is None or out > prev[3]:
-                best[request_key] = [usage, model or default_model, t, out]
-        for t, model, usage in state["k"]:
-            if t >= acc.window_start:
-                keyless.append([usage, model or default_model, t, _out_tokens(usage)])
+            if state["lo"] < acc.window_start:
+                state = _claude_state_in_window(path, off, state, acc.window_start)
+            yield state
 
-    # A subagent request with no final-usage line bills max(logged output, visible
-    # characters // 4): a lower bound, since thinking tokens are not visible. Main-session
-    # requests never reach here (they carry no "v"); a final request keeps its logged output.
-    for request_key, chars in visible_chars.items():
-        if request_key in final_requests:
-            continue
-        entry = best[request_key]
-        estimate = sum(chars.values()) // 4
-        if estimate <= entry[3]:
-            continue
-        if entry[2] >= acc.month_window_start:
-            estimated_output += estimate - entry[3]
-        entry[0] = {**entry[0], "output_tokens": estimate}
-        entry[3] = estimate
-
-    # Local day and hour per epoch MINUTE: every zone's offset is a whole number of
-    # minutes, so all seconds of a minute share them.
-    local_slots: dict[int, tuple[str, int, bool]] = {}
-    for usage, model, t, _out in (*best.values(), *keyless):
-        slot = local_slots.get(t // 60)
-        if slot is None:
-            local = dt.datetime.fromtimestamp(t // 60 * 60)
-            slot = local_slots[t // 60] = (local.date().isoformat(), local.hour,
-                                           local.date() == acc.today)
-        day_key, hour, is_today = slot
-        # The request itself, then each advisor sub-inference it carried: every part is
-        # one inference, priced alone (its own prompt picks its own tier) under its own
-        # model. → tests/test_claude_advisor.py
-        parts = [(usage, model)]
-        if type(usage) is dict and "advisor" in usage:
-            parts += _advisor_parts(usage, model)
-        in_30d = t >= acc.month_window_start
-        for part_usage, part_model in parts:
-            split = usage_split(part_usage, part_model, day_key)
-            acc.add_split(split, part_model, day_key, hour, in_30d=in_30d, is_today=is_today)
+    records, estimated_output = _fold_claude_states(
+        _windowed_states(),
+        window_start=acc.window_start,
+        estimate_since=acc.month_window_start,
+    )
+    today_iso = acc.today.isoformat()
+    for t, day_key, hour, part_model, split in _iter_claude_priced_parts(records):
+        acc.add_split(
+            split,
+            part_model,
+            day_key,
+            hour,
+            in_30d=t >= acc.month_window_start,
+            is_today=day_key == today_iso,
+        )
 
     return acc.build("local-claude-logs", estimated_output_tokens=estimated_output)
 
