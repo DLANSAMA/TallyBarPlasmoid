@@ -2695,6 +2695,45 @@ Window {{
     assert "LEFT_SCROLL contentX=0" in err, err
 
 
+def test_cost_popout_empty_chart_states_and_budget_pace_alignment():
+    """Empty Day/Week/Month charts render centered plain-text copy and Budget pace matches sibling rows."""
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    # chartArea computes isEmptyChart across all three modes, mutually exclusive with inline history states.
+    assert re.search(
+        r'readonly\s+property\s+bool\s+isEmptyChart\s*:\s*!hasInlineState\s*&&\s*\(.*root\.costGraphMode === "day" && hourHistory\.length === 0'
+        r'.*root\.costGraphMode === "week" && weekHistory\.length === 0'
+        r'.*root\.costGraphMode === "month" && monthHistory\.length === 0',
+        cost,
+        re.S,
+    )
+
+    # Baseline rule and month weekday header hide when the active chart is empty or showing an inline state.
+    assert 'visible: !chartArea.hasInlineState && root.costGraphMode !== "month" && !chartArea.isEmptyChart' in cost
+    month_hdr = _object_block_for_id(cost, "monthWeekdayHeader")
+    assert "visible: !chartArea.isEmptyChart" in month_hdr
+
+    # Centered plain-text empty-state label with mode-specific i18n() copy.
+    empty_txt = _object_block_for_id(cost, "emptyChartText")
+    assert "visible: chartArea.isEmptyChart" in empty_txt
+    assert "anchors.centerIn: parent" in empty_txt
+    assert "horizontalAlignment: Text.AlignHCenter" in empty_txt
+    assert "textFormat: Text.PlainText" in empty_txt
+    assert 'i18n("No hourly usage recorded yet")' in empty_txt
+    assert 'i18n("No usage recorded in the last 7 days")' in empty_txt
+    assert 'i18n("No usage recorded this month")' in empty_txt
+
+    # Budget pace row aligns with sibling footer rows (Today / Last 7 days / Last 30 days / Burn rate).
+    pace = _object_block_for_id(cost, "budgetPaceRow")
+    assert "Layout.minimumWidth: 64" in pace
+    assert "Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))" in pace
+    assert "Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)" in pace
+    assert "Layout.minimumWidth: 80" in pace
+    assert "font.pixelSize: 13" in pace
+    assert "font.pixelSize: 12" not in pace
+    assert "textFormat: Text.PlainText" in pace
+
+
 def test_cost_popout_history_scoping_subtitle_footer_header_and_height_mirror():
     """Static contract for history-scoped subtitle, footer summary/provenance, TOP MODELS header, and height mirror."""
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")

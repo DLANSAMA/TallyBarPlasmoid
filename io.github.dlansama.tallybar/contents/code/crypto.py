@@ -1,9 +1,12 @@
-"""OpenSSL EVP crypto primitives, KDE KWallet, and Freedesktop Secret Service D-Bus clients."""
+"""OpenSSL EVP crypto primitives, KDE KWallet, and Freedesktop Secret Service D-Bus / CLI clients."""
 from __future__ import annotations
 
 import contextlib
 import ctypes
 import ctypes.util
+import shutil
+import subprocess
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -471,27 +474,98 @@ class KWalletClient:
         return found
 
 
+_SAFE_STORAGE_BUCKETS = ("chrome", "chromium", "brave", "vivaldi", "opera", "antigravity", "electron", "generic")
+
 _SECRET_SERVICE_BUS = "org.freedesktop.secrets"
 _SECRET_SERVICE_PATH = "/org/freedesktop/secrets"
+_DEFAULT_COLLECTION_PATH = "/org/freedesktop/secrets/aliases/default"
+_SECRET_DEFAULT_COLLECTION = _DEFAULT_COLLECTION_PATH
 _SECRET_SERVICE_IFACE = "org.freedesktop.Secret.Service"
-_SECRET_SESSION_IFACE = "org.freedesktop.Secret.Session"
 _SECRET_COLLECTION_IFACE = "org.freedesktop.Secret.Collection"
 _SECRET_ITEM_IFACE = "org.freedesktop.Secret.Item"
+_SECRET_SESSION_IFACE = "org.freedesktop.Secret.Session"
 _SECRET_PROMPT_IFACE = "org.freedesktop.Secret.Prompt"
 _DBUS_PROPERTIES_IFACE = "org.freedesktop.DBus.Properties"
-_DEFAULT_COLLECTION_PATH = "/org/freedesktop/secrets/aliases/default"
 _CHROME_LIBSECRET_SCHEMA = "chrome_libsecret_os_crypt_password_v2"
+
+_SECRET_SERVICE_APP_QUERIES: tuple[tuple[str, str], ...] = (
+    ("chrome", "chrome"),
+    ("chromium", "chromium"),
+    ("brave", "brave"),
+    ("antigravity", "Antigravity"),
+    ("antigravity", "antigravity"),
+    ("antigravity", "ai-usage-monitor"),
+    ("electron", "Electron"),
+    ("electron", "electron"),
+)
+
+_CLI_APP_QUERIES: tuple[tuple[str, str], ...] = (
+    ("chrome", "chrome"),
+    ("chromium", "chromium"),
+    ("brave", "brave"),
+    ("antigravity", "Antigravity"),
+    ("antigravity", "ai-usage-monitor"),
+    ("electron", "Electron"),
+)
+
+_BUSCTL_DAEMON_ABSENT_MARKERS = (
+    "failed to connect to bus",
+    "not provided by any .service",
+    "is not owned",
+    "unknown object",
+    "unknown interface",
+    "no such file",
+)
+
+
+def _empty_safe_storage() -> dict[str, list[bytes]]:
+    return {bucket: [] for bucket in _SAFE_STORAGE_BUCKETS}
 
 
 def _empty_password_buckets() -> dict[str, list[bytes]]:
-    return {
-        "chrome": [],
-        "chromium": [],
-        "brave": [],
-        "antigravity": [],
-        "electron": [],
-        "generic": [],
-    }
+    return _empty_safe_storage()
+
+
+def _add_safe_storage_password(
+    found: dict[str, list[bytes]],
+    bucket: str,
+    secret: bytes,
+) -> None:
+    if not secret:
+        return
+    target = bucket if bucket in found else "generic"
+    if secret not in found[target]:
+        found[target].append(secret)
+    if secret not in found["generic"]:
+        found["generic"].append(secret)
+
+
+def _merge_safe_storage(
+    *sources: dict[str, list[bytes]],
+) -> dict[str, list[bytes]]:
+    merged = _empty_safe_storage()
+    for src in sources:
+        for bucket in _SAFE_STORAGE_BUCKETS:
+            for secret in src.get(bucket, []):
+                _add_safe_storage_password(merged, bucket, secret)
+    return merged
+
+
+def _classify_secret_service_bucket(attributes: dict[str, str] | None, label: str = "") -> str:
+    attrs = {str(k).lower(): str(v).lower() for k, v in (attributes or {}).items()}
+    app = attrs.get("application", "")
+    lbl = label.lower()
+    for token, bucket in (
+        ("brave", "brave"),
+        ("antigravity", "antigravity"),
+        ("ai-usage-monitor", "antigravity"),
+        ("electron", "electron"),
+        ("chromium", "chromium"),
+        ("chrome", "chrome"),
+    ):
+        if token in app or token in lbl:
+            return bucket
+    return "generic"
 
 
 def _classify_secret_service_family(attributes: dict[str, str], label: str) -> str:
@@ -509,6 +583,21 @@ def _classify_secret_service_family(attributes: dict[str, str], label: str) -> s
     if "chrome" in combined or "edge" in combined:
         return "chrome"
     return "generic"
+
+
+def _normalize_secret_bytes(raw: Any) -> bytes:
+    if isinstance(raw, (bytes, bytearray)):
+        data = bytes(raw)
+    elif isinstance(raw, (list, tuple)):
+        try:
+            data = bytes(int(b) & 0xFF for b in raw)
+        except Exception:
+            return b""
+    elif isinstance(raw, str):
+        data = raw.encode("utf-8")
+    else:
+        return b""
+    return data.rstrip(b"\x00")
 
 
 def _secret_value_to_bytes(secret: Any) -> bytes:
@@ -846,3 +935,696 @@ class SecretServiceClient:
                 found["generic"].append(secret_bytes)
 
         return found
+
+
+class _SecretServiceGioClient:
+    """Freedesktop Secret Service (org.freedesktop.secrets) client over Gio D-Bus."""
+
+    def __init__(self, timeout_ms: int = 3000, background: bool = False) -> None:
+        self.timeout_ms = max(200, int(timeout_ms))
+        self.background = background
+        self.service = ""
+        self.wallet = ""
+        self.status = "unavailable"
+        self.message = "Secret Service unavailable"
+        self.locked = False
+        self.missing_dependency = ""
+        self._bus: Any = None
+        self._gio: Any = None
+        self._glib: Any = None
+        self._session_path: str = ""
+        self._default_locked: bool | None = None
+        self._deadline = time.monotonic() + (self.timeout_ms / 1000.0)
+        self._connect()
+
+    @property
+    def available(self) -> bool:
+        return bool(self._session_path) and self.status == "ok"
+
+    def close(self) -> None:
+        if self._session_path and self._bus is not None and self._gio is not None and self._glib is not None:
+            try:
+                self._dbus_call(
+                    self._session_path,
+                    _SECRET_SESSION_IFACE,
+                    "Close",
+                    None,
+                    "()",
+                    timeout_ms=min(500, self.timeout_ms),
+                )
+            except Exception:
+                pass
+        self._session_path = ""
+
+    def __enter__(self) -> "_SecretServiceGioClient":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()
+
+    def _remaining_ms(self) -> int:
+        return max(100, int((self._deadline - time.monotonic()) * 1000))
+
+    def _dbus_call(
+        self,
+        path: str,
+        interface: str,
+        method: str,
+        args: Any,
+        result_type: str,
+        timeout_ms: int | None = None,
+    ) -> tuple[Any, ...]:
+        assert self._bus is not None
+        assert self._gio is not None
+        assert self._glib is not None
+        budget = self._remaining_ms() if timeout_ms is None else max(50, int(timeout_ms))
+        return self._bus.call_sync(
+            _SECRET_SERVICE_BUS,
+            path,
+            interface,
+            method,
+            args,
+            self._glib.VariantType.new(result_type),
+            self._gio.DBusCallFlags.NONE,
+            budget,
+            None,
+        ).unpack()
+
+    def _connect(self) -> None:
+        try:
+            import gi
+
+            gi.require_version("Gio", "2.0")
+            from gi.repository import Gio, GLib
+        except Exception:
+            self.status = "unavailable"
+            self.message = "PyGObject Gio bindings unavailable"
+            self.missing_dependency = "PyGObject"
+            return
+
+        self._gio = Gio
+        self._glib = GLib
+        try:
+            self._bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        except Exception:
+            self.status = "unavailable"
+            self.message = "Session D-Bus unavailable"
+            return
+
+        try:
+            _out, session_path = self._dbus_call(
+                _SECRET_SERVICE_PATH,
+                _SECRET_SERVICE_IFACE,
+                "OpenSession",
+                GLib.Variant("(sv)", ("plain", GLib.Variant("s", ""))),
+                "(vo)",
+            )
+            self._session_path = str(session_path or "")
+        except Exception:
+            self.status = "unavailable"
+            self.message = "No Secret Service daemon responded"
+            return
+
+        if not self._session_path:
+            self.status = "unavailable"
+            self.message = "Secret Service did not return a session"
+            return
+
+        self.service = _SECRET_SERVICE_BUS
+        self.wallet = "default"
+        self._default_locked = self._check_default_locked()
+        if self._default_locked is None and self.background:
+            self.status = "wallet-state-unknown"
+            self.locked = True
+            self.message = "Secret Service lock state could not be checked during background refresh"
+            return
+        if self._default_locked is True and self.background:
+            self.status = "wallet-locked"
+            self.locked = True
+            self.message = "Secret Service keyring is locked; background refresh skipped credential access"
+            return
+        self.status = "ok"
+        self.locked = bool(self._default_locked)
+        self.message = "Secret Service session opened"
+
+    def _check_default_locked(self) -> bool | None:
+        assert self._glib is not None
+        try:
+            val = self._dbus_call(
+                _SECRET_DEFAULT_COLLECTION,
+                _DBUS_PROPERTIES_IFACE,
+                "Get",
+                self._glib.Variant("(ss)", (_SECRET_COLLECTION_IFACE, "Locked")),
+                "(v)",
+            )[0]
+            return bool(val)
+        except Exception:
+            return None
+
+    def _search_items(self, attributes: dict[str, str]) -> tuple[list[str], list[str]]:
+        assert self._glib is not None
+        unlocked, locked = self._dbus_call(
+            _SECRET_SERVICE_PATH,
+            _SECRET_SERVICE_IFACE,
+            "SearchItems",
+            self._glib.Variant("(a{ss})", (attributes,)),
+            "(aoao)",
+        )
+        return [str(p) for p in (unlocked or [])], [str(p) for p in (locked or [])]
+
+    def _item_bucket(self, item_path: str, hint_bucket: str) -> str:
+        if hint_bucket and hint_bucket != "generic":
+            return hint_bucket
+        assert self._glib is not None
+        attrs: dict[str, str] = {}
+        label = ""
+        try:
+            raw_attrs = self._dbus_call(
+                item_path,
+                _DBUS_PROPERTIES_IFACE,
+                "Get",
+                self._glib.Variant("(ss)", (_SECRET_ITEM_IFACE, "Attributes")),
+                "(v)",
+            )[0]
+            if isinstance(raw_attrs, dict):
+                attrs = {str(k): str(v) for k, v in raw_attrs.items()}
+        except Exception:
+            pass
+        try:
+            raw_label = self._dbus_call(
+                item_path,
+                _DBUS_PROPERTIES_IFACE,
+                "Get",
+                self._glib.Variant("(ss)", (_SECRET_ITEM_IFACE, "Label")),
+                "(v)",
+            )[0]
+            if isinstance(raw_label, str):
+                label = raw_label
+        except Exception:
+            pass
+        return _classify_secret_service_bucket(attrs, label)
+
+    def _unlock_foreground(self, paths: list[str]) -> bool:
+        """Unlock locked Secret Service objects during a foreground run, bounded by timeout_ms."""
+        if self.background or not paths or self._bus is None or self._glib is None:
+            return False
+        if time.monotonic() >= self._deadline:
+            return False
+        try:
+            unlocked_now, prompt_path = self._dbus_call(
+                _SECRET_SERVICE_PATH,
+                _SECRET_SERVICE_IFACE,
+                "Unlock",
+                self._glib.Variant("(ao)", (paths,)),
+                "(aoo)",
+            )
+        except Exception:
+            return False
+
+        prompt_str = str(prompt_path or "")
+        if not prompt_str or prompt_str == "/":
+            return bool(unlocked_now)
+
+        remaining_ms = self._remaining_ms()
+        if remaining_ms <= 0:
+            return False
+
+        # Subscribe to Completed BEFORE calling Prompt() so a fast unlock cannot race ahead.
+        completed = {"done": False, "dismissed": True}
+        loop = self._glib.MainLoop()
+
+        def _on_completed(
+            _conn: Any,
+            _sender: Any,
+            _obj_path: Any,
+            _iface: Any,
+            _signal: Any,
+            params: Any,
+        ) -> None:
+            try:
+                unpacked = params.unpack()
+                completed["dismissed"] = bool(unpacked[0])
+            except Exception:
+                completed["dismissed"] = True
+            completed["done"] = True
+            loop.quit()
+
+        def _on_timeout() -> bool:
+            loop.quit()
+            return False
+
+        sub_id = self._bus.signal_subscribe(
+            _SECRET_SERVICE_BUS,
+            _SECRET_PROMPT_IFACE,
+            "Completed",
+            prompt_str,
+            None,
+            self._gio.DBusSignalFlags.NONE,
+            _on_completed,
+        )
+        timeout_id = self._glib.timeout_add(remaining_ms, _on_timeout)
+        try:
+            self._dbus_call(
+                prompt_str,
+                _SECRET_PROMPT_IFACE,
+                "Prompt",
+                self._glib.Variant("(s)", ("",)),
+                "()",
+                timeout_ms=remaining_ms,
+            )
+            if not completed["done"]:
+                loop.run()
+        except Exception:
+            return False
+        finally:
+            try:
+                self._bus.signal_unsubscribe(sub_id)
+            except Exception:
+                pass
+            try:
+                self._glib.source_remove(timeout_id)
+            except Exception:
+                pass
+        return completed["done"] and not completed["dismissed"]
+
+    def safe_storage_passwords(self) -> dict[str, list[bytes]]:
+        found = _empty_safe_storage()
+        if not self._session_path or self._glib is None:
+            return found
+        if self.background and self.status in ("wallet-locked", "wallet-state-unknown"):
+            return found
+
+        unlocked_buckets: dict[str, str] = {}
+        locked_buckets: dict[str, str] = {}
+
+        def _collect_search() -> None:
+            queries: list[tuple[str, dict[str, str]]] = [
+                ("generic", {"xdg:schema": _CHROME_LIBSECRET_SCHEMA}),
+                *[(bucket, {"application": app}) for bucket, app in _SECRET_SERVICE_APP_QUERIES],
+            ]
+            for hint_bucket, attrs in queries:
+                if time.monotonic() >= self._deadline:
+                    break
+                try:
+                    unlocked, locked = self._search_items(attrs)
+                except Exception:
+                    continue
+                for path in unlocked:
+                    if path not in unlocked_buckets or unlocked_buckets[path] == "generic":
+                        unlocked_buckets[path] = hint_bucket
+                for path in locked:
+                    if path not in locked_buckets or locked_buckets[path] == "generic":
+                        locked_buckets[path] = hint_bucket
+
+        _collect_search()
+
+        if not self.background and (locked_buckets or (self._default_locked is True and not unlocked_buckets)):
+            targets = list(locked_buckets.keys()) if locked_buckets else [_SECRET_DEFAULT_COLLECTION]
+            if self._unlock_foreground(targets):
+                unlocked_buckets.clear()
+                locked_buckets.clear()
+                _collect_search()
+                self._default_locked = False
+                self.locked = False
+                self.status = "ok"
+            elif not unlocked_buckets:
+                self.status = "wallet-locked"
+                self.locked = True
+                self.message = "Secret Service keyring remained locked"
+                return found
+
+        if not unlocked_buckets:
+            if locked_buckets and self.background:
+                self.status = "wallet-locked"
+                self.locked = True
+                self.message = "Secret Service keyring is locked; background refresh skipped credential access"
+            return found
+
+        item_paths = list(unlocked_buckets.keys())
+        try:
+            secrets_map = self._dbus_call(
+                _SECRET_SERVICE_PATH,
+                _SECRET_SERVICE_IFACE,
+                "GetSecrets",
+                self._glib.Variant("(aoo)", (item_paths, self._session_path)),
+                "(a{o(oayays)})",
+            )[0]
+        except Exception:
+            return found
+
+        if not isinstance(secrets_map, dict):
+            return found
+
+        for item_path, secret_tuple in secrets_map.items():
+            if not isinstance(secret_tuple, (tuple, list)) or len(secret_tuple) < 3:
+                continue
+            secret_bytes = _normalize_secret_bytes(secret_tuple[2])
+            if not secret_bytes:
+                continue
+            bucket = self._item_bucket(str(item_path), unlocked_buckets.get(str(item_path), "generic"))
+            _add_safe_storage_password(found, bucket, secret_bytes)
+
+        return found
+
+    def diagnostics(self, passwords: dict[str, list[bytes]] | None = None) -> dict[str, Any]:
+        return {
+            "available": self.available,
+            "service": self.service,
+            "wallet": self.wallet,
+            "status": self.status,
+            "locked": self.locked,
+            "background": self.background,
+            "message": scrub_credentials(self.message),
+            "missingDependency": self.missing_dependency,
+            "safeStorageKeys": {key: len(value) for key, value in (passwords or {}).items()},
+        }
+
+
+class _SecretServiceCliClient:
+    """busctl-gated secret-tool CLI fallback when PyGObject is unavailable."""
+
+    def __init__(self, timeout_ms: int = 3000, background: bool = False) -> None:
+        self.timeout_ms = max(200, int(timeout_ms))
+        self.background = background
+        self.service = ""
+        self.wallet = ""
+        self.status = "unavailable"
+        self.message = "Secret Service CLI fallback unavailable"
+        self.locked = False
+        self.missing_dependency = ""
+        self._busctl = shutil.which("busctl")
+        self._secret_tool = shutil.which("secret-tool")
+        self._deadline = time.monotonic() + (self.timeout_ms / 1000.0)
+        self._connect()
+
+    @property
+    def available(self) -> bool:
+        return self.status == "ok" and bool(self._secret_tool)
+
+    def close(self) -> None:
+        return None
+
+    def __enter__(self) -> "_SecretServiceCliClient":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.close()
+
+    def _remaining_seconds(self) -> float:
+        return max(0.0, self._deadline - time.monotonic())
+
+    def _check_locked_via_busctl(self) -> str:
+        """Returns 'unlocked', 'locked', 'absent', or 'unknown'."""
+        if not self._busctl:
+            return "unknown"
+        remaining = self._remaining_seconds()
+        if remaining <= 0.05:
+            return "unknown"
+        busctl_timeout = max(1, int(min(remaining, 2.0)))
+        try:
+            proc = subprocess.run(
+                [
+                    self._busctl,
+                    "--user",
+                    f"--timeout={busctl_timeout}",
+                    "get-property",
+                    _SECRET_SERVICE_BUS,
+                    _SECRET_DEFAULT_COLLECTION,
+                    _SECRET_COLLECTION_IFACE,
+                    "Locked",
+                ],
+                capture_output=True,
+                timeout=max(0.2, min(remaining, 3.0)),
+            )
+        except Exception:
+            return "unknown"
+
+        if proc.returncode != 0:
+            err_lower = proc.stderr.decode("utf-8", "replace").lower()
+            if any(marker in err_lower for marker in _BUSCTL_DAEMON_ABSENT_MARKERS):
+                return "absent"
+            return "unknown"
+
+        tokens = proc.stdout.decode("utf-8", "replace").strip().split()
+        if tokens == ["b", "false"]:
+            return "unlocked"
+        if tokens == ["b", "true"]:
+            return "locked"
+        return "unknown"
+
+    def _connect(self) -> None:
+        if not self._secret_tool:
+            self.status = "unavailable"
+            self.message = "PyGObject and secret-tool are unavailable"
+            self.missing_dependency = "PyGObject"
+            return
+
+        if self.background:
+            # Never invoke secret-tool in background unless busctl proves the collection is unlocked.
+            state = self._check_locked_via_busctl()
+            if state == "absent":
+                self.status = "unavailable"
+                self.message = "No Secret Service daemon responded"
+                self.missing_dependency = "PyGObject"
+                return
+            if state == "locked":
+                self.service = _SECRET_SERVICE_BUS
+                self.wallet = "default"
+                self.status = "wallet-locked"
+                self.locked = True
+                self.message = "Desktop keyring is locked; background refresh skipped credential access"
+                return
+            if state != "unlocked":
+                self.service = _SECRET_SERVICE_BUS
+                self.wallet = "default"
+                self.status = "wallet-state-unknown"
+                self.locked = True
+                self.message = "Desktop keyring lock state could not be checked during background refresh"
+                return
+        elif self._busctl:
+            state = self._check_locked_via_busctl()
+            if state == "absent":
+                self.status = "unavailable"
+                self.message = "No Secret Service daemon responded"
+                self.missing_dependency = "PyGObject"
+                return
+
+        self.service = _SECRET_SERVICE_BUS
+        self.wallet = "default"
+        self.status = "ok"
+        self.locked = False
+        self.message = "Secret Service CLI ready"
+
+    def safe_storage_passwords(self) -> dict[str, list[bytes]]:
+        found = _empty_safe_storage()
+        if not self.available or not self._secret_tool:
+            return found
+        for bucket, app in _CLI_APP_QUERIES:
+            remaining = self._remaining_seconds()
+            if remaining <= 0.05:
+                break
+            try:
+                proc = subprocess.run(
+                    [self._secret_tool, "lookup", "application", app],
+                    capture_output=True,
+                    timeout=remaining,
+                )
+            except Exception:
+                continue
+            if proc.returncode != 0 or not proc.stdout:
+                continue
+            secret_bytes = proc.stdout.strip(b"\r\n").rstrip(b"\x00")
+            _add_safe_storage_password(found, bucket, secret_bytes)
+        return found
+
+    def diagnostics(self, passwords: dict[str, list[bytes]] | None = None) -> dict[str, Any]:
+        return {
+            "available": self.available,
+            "service": self.service,
+            "wallet": self.wallet,
+            "status": self.status,
+            "locked": self.locked,
+            "background": self.background,
+            "message": scrub_credentials(self.message),
+            "missingDependency": self.missing_dependency,
+            "safeStorageKeys": {key: len(value) for key, value in (passwords or {}).items()},
+        }
+
+
+class KeyringClient:
+    """Unified Linux keyring facade over KWallet, Gio Secret Service, and busctl-gated CLI fallback."""
+
+    def __init__(self, timeout_ms: int = 3000, background: bool = False) -> None:
+        self.timeout_ms = max(200, int(timeout_ms))
+        self.background = background
+        self.service = ""
+        self.path = ""
+        self.wallet = ""
+        self.status = "unavailable"
+        self.message = "No desktop keyring available"
+        self.locked = False
+        self.missing_dependency = ""
+        self.backend = ""
+        self._kwallet: KWalletClient | None = None
+        self._secret_service: _SecretServiceGioClient | None = None
+        self._cli: _SecretServiceCliClient | None = None
+        self._connect()
+
+    @property
+    def available(self) -> bool:
+        return (
+            (self._kwallet is not None and self._kwallet.available)
+            or (self._secret_service is not None and self._secret_service.available)
+            or (self._cli is not None and self._cli.available)
+        )
+
+    def close(self) -> None:
+        for client in (self._kwallet, self._secret_service, self._cli):
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+    def __enter__(self) -> "KeyringClient":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()
+
+    def _connect(self) -> None:
+        kwallet = KWalletClient(timeout_ms=self.timeout_ms, background=self.background)
+        self._kwallet = kwallet
+
+        if kwallet.missing_dependency == "PyGObject":
+            # PyGObject is absent: fall back to the busctl-gated secret-tool CLI path.
+            cli = _SecretServiceCliClient(timeout_ms=self.timeout_ms, background=self.background)
+            self._cli = cli
+            self.service = cli.service
+            self.wallet = cli.wallet
+            self.status = cli.status
+            self.locked = cli.locked
+            self.message = cli.message
+            self.missing_dependency = cli.missing_dependency
+            self.backend = "secret-service-cli" if cli.status != "unavailable" else ""
+            return
+
+        secret_service = _SecretServiceGioClient(timeout_ms=self.timeout_ms, background=self.background)
+        self._secret_service = secret_service
+        self._sync_status()
+
+    def _sync_status(self) -> None:
+        kw = self._kwallet
+        ss = self._secret_service
+
+        kw_ok = kw is not None and kw.available
+        ss_ok = ss is not None and ss.available
+
+        if kw_ok and ss_ok:
+            assert kw is not None
+            self.backend = "kwallet+secret-service"
+            self.service = kw.service
+            self.path = kw.path
+            self.wallet = kw.wallet
+            self.status = "ok"
+            self.locked = False
+            self.missing_dependency = ""
+            self.message = "KWallet and Secret Service opened"
+            return
+
+        if kw_ok:
+            assert kw is not None
+            self.backend = "kwallet"
+            self.service = kw.service
+            self.path = kw.path
+            self.wallet = kw.wallet
+            self.status = "ok"
+            self.locked = False
+            self.missing_dependency = ""
+            self.message = kw.message
+            return
+
+        if ss_ok:
+            assert ss is not None
+            self.backend = "secret-service"
+            self.service = ss.service
+            self.path = _SECRET_SERVICE_PATH
+            self.wallet = ss.wallet
+            self.status = "ok"
+            self.locked = False
+            self.missing_dependency = ""
+            self.message = ss.message
+            return
+
+        # Neither backend opened cleanly — surface locked / unknown states with priority.
+        for candidate_status in ("wallet-locked", "wallet-state-unknown"):
+            if kw is not None and kw.status == candidate_status:
+                self.backend = "kwallet"
+                self.service = kw.service
+                self.path = kw.path
+                self.wallet = kw.wallet
+                self.status = kw.status
+                self.locked = True
+                self.missing_dependency = ""
+                self.message = kw.message
+                return
+            if ss is not None and ss.status == candidate_status:
+                self.backend = "secret-service"
+                self.service = ss.service
+                self.path = _SECRET_SERVICE_PATH
+                self.wallet = ss.wallet
+                self.status = ss.status
+                self.locked = True
+                self.missing_dependency = ""
+                self.message = ss.message
+                return
+
+        self.backend = ""
+        self.service = ""
+        self.path = ""
+        self.wallet = ""
+        self.status = "unavailable"
+        self.locked = False
+        self.missing_dependency = ""
+        self.message = "No enabled KWallet or Secret Service responded"
+
+    def safe_storage_passwords(self) -> dict[str, list[bytes]]:
+        if self._cli is not None:
+            return self._cli.safe_storage_passwords()
+
+        parts: list[dict[str, list[bytes]]] = []
+        if self._kwallet is not None and self._kwallet.available:
+            parts.append(self._kwallet.safe_storage_passwords())
+        if self._secret_service is not None and self._secret_service.available:
+            parts.append(self._secret_service.safe_storage_passwords())
+            # Secret Service may discover locked items during SearchItems in background/foreground.
+            self._sync_status()
+        return _merge_safe_storage(*parts)
+
+    def diagnostics(self, passwords: dict[str, list[bytes]] | None = None) -> dict[str, Any]:
+        backends: dict[str, Any] = {}
+        if self._kwallet is not None:
+            backends["kwallet"] = self._kwallet.diagnostics()
+        if self._secret_service is not None:
+            backends["secretService"] = self._secret_service.diagnostics()
+        elif self._cli is not None:
+            backends["secretServiceCli"] = self._cli.diagnostics()
+        return {
+            "available": self.available,
+            "service": self.service,
+            "wallet": self.wallet,
+            "status": self.status,
+            "locked": self.locked,
+            "background": self.background,
+            "message": scrub_credentials(self.message),
+            "missingDependency": self.missing_dependency,
+            "backend": self.backend,
+            "backends": backends,
+            "safeStorageKeys": {key: len(value) for key, value in (passwords or {}).items()},
+        }

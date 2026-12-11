@@ -287,6 +287,337 @@ def test_kwallet_opera_folder_maps_to_opera_bucket():
     assert b"opera-key" in passwords["generic"]
 
 
+# --- KeyringClient: Gio Secret Service + KWallet aggregation + CLI fallback ---
+
+def _make_fake_gio_and_glib(call_handler, signal_subscribe_handler=None):
+    mock_gio = MagicMock()
+    mock_glib = MagicMock()
+    mock_bus = MagicMock()
+    mock_gio.bus_get_sync.return_value = mock_bus
+
+    def _variant(sig, val):
+        return (sig, val)
+
+    mock_glib.Variant.side_effect = _variant
+    mock_glib.VariantType.new.side_effect = lambda t: t
+    mock_bus.call_sync.side_effect = call_handler
+    if signal_subscribe_handler is not None:
+        mock_bus.signal_subscribe.side_effect = signal_subscribe_handler
+    else:
+        mock_bus.signal_subscribe.return_value = 1
+    mock_glib.timeout_add.return_value = 2
+    return mock_gio, mock_glib, mock_bus
+
+
+def test_keyring_client_retrieves_all_safe_storage_buckets_from_secret_service():
+    from crypto import KeyringClient
+
+    session_path = "/org/freedesktop/secrets/session/s1"
+    item_secrets = {
+        "/org/freedesktop/secrets/collection/login/1": (session_path, b"", b"chrome-ss-key", "text/plain"),
+        "/org/freedesktop/secrets/collection/login/2": (session_path, b"", b"chromium-ss-key", "text/plain"),
+        "/org/freedesktop/secrets/collection/login/3": (session_path, b"", b"brave-ss-key", "text/plain"),
+        "/org/freedesktop/secrets/collection/login/4": (session_path, b"", b"antigravity-ss-key", "text/plain"),
+        "/org/freedesktop/secrets/collection/login/5": (session_path, b"", b"electron-ss-key", "text/plain"),
+    }
+    app_items = {
+        "chrome": ["/org/freedesktop/secrets/collection/login/1"],
+        "chromium": ["/org/freedesktop/secrets/collection/login/2"],
+        "brave": ["/org/freedesktop/secrets/collection/login/3"],
+        "Antigravity": ["/org/freedesktop/secrets/collection/login/4"],
+        "Electron": ["/org/freedesktop/secrets/collection/login/5"],
+    }
+
+    def call_sync(bus_name, path, iface, method, args, *_rest):
+        if bus_name.startswith("org.kde.kwallet"):
+            raise RuntimeError("KWallet disabled")
+        if method == "OpenSession":
+            return MagicMock(unpack=lambda: ("", session_path))
+        if method == "Get" and args == ("(ss)", ("org.freedesktop.Secret.Collection", "Locked")):
+            return MagicMock(unpack=lambda: (False,))
+        if method == "SearchItems":
+            attrs = args[1][0]
+            app = attrs.get("application", "")
+            return MagicMock(unpack=lambda: (app_items.get(app, []), []))
+        if method == "GetSecrets":
+            req_paths = args[1][0]
+            return MagicMock(unpack=lambda: ({p: item_secrets[p] for p in req_paths if p in item_secrets},))
+        if method == "Close":
+            return MagicMock(unpack=lambda: ())
+        raise RuntimeError(f"Unexpected call {bus_name}.{iface}.{method}")
+
+    mock_gio, mock_glib, _mock_bus = _make_fake_gio_and_glib(call_sync)
+    with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=mock_gio, GLib=mock_glib)}):
+        with KeyringClient(background=True) as client:
+            assert client.available is True
+            assert client.status == "ok"
+            assert client.backend == "secret-service"
+            passwords = client.safe_storage_passwords()
+            diag = client.diagnostics(passwords)
+
+    assert passwords["chrome"] == [b"chrome-ss-key"]
+    assert passwords["chromium"] == [b"chromium-ss-key"]
+    assert passwords["brave"] == [b"brave-ss-key"]
+    assert passwords["antigravity"] == [b"antigravity-ss-key"]
+    assert passwords["electron"] == [b"electron-ss-key"]
+    for key in (b"chrome-ss-key", b"chromium-ss-key", b"brave-ss-key", b"antigravity-ss-key", b"electron-ss-key"):
+        assert key in passwords["generic"]
+    assert diag["available"] is True
+    assert diag["backend"] == "secret-service"
+    # Secrets never leak into diagnostics
+    assert "chrome-ss-key" not in str(diag)
+
+
+def test_keyring_client_merges_kwallet_and_secret_service_keys():
+    from crypto import KeyringClient
+
+    session_path = "/org/freedesktop/secrets/session/s1"
+
+    def call_sync(bus_name, path, iface, method, args, *_rest):
+        if bus_name == "org.kde.kwalletd6":
+            if method == "isEnabled":
+                return MagicMock(unpack=lambda: (True,))
+            if method == "localWallet":
+                return MagicMock(unpack=lambda: ("kdewallet",))
+            if method == "isOpen":
+                return MagicMock(unpack=lambda: (True,))
+            if method == "open":
+                return MagicMock(unpack=lambda: (11,))
+            if method == "folderList":
+                return MagicMock(unpack=lambda: (["Chrome Keys"],))
+            if method == "entryList":
+                return MagicMock(unpack=lambda: (["Chrome Safe Storage"],))
+            if method == "readPassword":
+                return MagicMock(unpack=lambda: ("kwallet-chrome-pw",))
+            if method == "close":
+                return MagicMock(unpack=lambda: (0,))
+        if bus_name == "org.freedesktop.secrets":
+            if method == "OpenSession":
+                return MagicMock(unpack=lambda: ("", session_path))
+            if method == "Get" and args == ("(ss)", ("org.freedesktop.Secret.Collection", "Locked")):
+                return MagicMock(unpack=lambda: (False,))
+            if method == "SearchItems":
+                attrs = args[1][0]
+                if attrs.get("application") == "Electron":
+                    return MagicMock(unpack=lambda: (["/org/freedesktop/secrets/collection/login/9"], []))
+                return MagicMock(unpack=lambda: ([], []))
+            if method == "GetSecrets":
+                return MagicMock(unpack=lambda: ({
+                    "/org/freedesktop/secrets/collection/login/9": (session_path, b"", b"ss-electron-pw", "text/plain"),
+                },))
+            if method == "Close":
+                return MagicMock(unpack=lambda: ())
+        raise RuntimeError(f"Unexpected {bus_name}.{method}")
+
+    mock_gio, mock_glib, _ = _make_fake_gio_and_glib(call_sync)
+    with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=mock_gio, GLib=mock_glib)}):
+        with KeyringClient(background=True) as client:
+            assert client.backend == "kwallet+secret-service"
+            passwords = client.safe_storage_passwords()
+
+    assert b"kwallet-chrome-pw" in passwords["chrome"]
+    assert b"ss-electron-pw" in passwords["electron"]
+    assert b"kwallet-chrome-pw" in passwords["generic"]
+    assert b"ss-electron-pw" in passwords["generic"]
+
+
+def test_secret_service_background_locked_never_calls_unlock_or_prompt():
+    from crypto import KeyringClient
+
+    session_path = "/org/freedesktop/secrets/session/s1"
+    called_methods: list[str] = []
+
+    def call_sync(bus_name, path, iface, method, args, *_rest):
+        if bus_name.startswith("org.kde.kwallet"):
+            raise RuntimeError("KWallet disabled")
+        called_methods.append(method)
+        if method == "OpenSession":
+            return MagicMock(unpack=lambda: ("", session_path))
+        if method == "Get" and args == ("(ss)", ("org.freedesktop.Secret.Collection", "Locked")):
+            return MagicMock(unpack=lambda: (True,))
+        if method == "Close":
+            return MagicMock(unpack=lambda: ())
+        raise AssertionError(f"Must not call {method} when locked in background")
+
+    mock_gio, mock_glib, _ = _make_fake_gio_and_glib(call_sync)
+    with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=mock_gio, GLib=mock_glib)}):
+        with KeyringClient(background=True) as client:
+            assert client.status == "wallet-locked"
+            assert client.locked is True
+            assert client.available is False
+            assert client.backend == "secret-service"
+            assert client.safe_storage_passwords()["generic"] == []
+
+    assert "Unlock" not in called_methods
+    assert "Prompt" not in called_methods
+
+
+def test_secret_service_background_unknown_lock_state_fails_closed():
+    from crypto import KeyringClient
+
+    session_path = "/org/freedesktop/secrets/session/s1"
+
+    def call_sync(bus_name, path, iface, method, args, *_rest):
+        if bus_name.startswith("org.kde.kwallet"):
+            raise RuntimeError("KWallet disabled")
+        if method == "OpenSession":
+            return MagicMock(unpack=lambda: ("", session_path))
+        if method == "Get":
+            raise RuntimeError("Properties.Get failed")
+        if method == "Close":
+            return MagicMock(unpack=lambda: ())
+        raise AssertionError(f"Must not call {method} when lock state unknown in background")
+
+    mock_gio, mock_glib, _ = _make_fake_gio_and_glib(call_sync)
+    with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=mock_gio, GLib=mock_glib)}):
+        with KeyringClient(background=True) as client:
+            assert client.status == "wallet-state-unknown"
+            assert client.locked is True
+            assert client.available is False
+            assert client.backend == "secret-service"
+
+
+def test_secret_service_foreground_unlock_prompts_and_reads_secret():
+    from crypto import KeyringClient
+
+    session_path = "/org/freedesktop/secrets/session/s1"
+    prompt_path = "/org/freedesktop/secrets/prompt/p1"
+    state = {"unlocked": False, "callback": None}
+
+    def signal_subscribe(_sender, _iface, _signal, _obj_path, _arg0, _flags, cb):
+        state["callback"] = cb
+        return 99
+
+    def call_sync(bus_name, path, iface, method, args, *_rest):
+        if bus_name.startswith("org.kde.kwallet"):
+            raise RuntimeError("KWallet disabled")
+        if method == "OpenSession":
+            return MagicMock(unpack=lambda: ("", session_path))
+        if method == "Get" and args == ("(ss)", ("org.freedesktop.Secret.Collection", "Locked")):
+            return MagicMock(unpack=lambda: (not state["unlocked"],))
+        if method == "SearchItems":
+            attrs = args[1][0]
+            if attrs.get("application") == "chrome":
+                if state["unlocked"]:
+                    return MagicMock(unpack=lambda: (["/org/freedesktop/secrets/collection/login/1"], []))
+                return MagicMock(unpack=lambda: ([], ["/org/freedesktop/secrets/collection/login/1"]))
+            return MagicMock(unpack=lambda: ([], []))
+        if method == "Unlock":
+            return MagicMock(unpack=lambda: ([], prompt_path))
+        if method == "Prompt":
+            state["unlocked"] = True
+            cb = state["callback"]
+            assert cb is not None
+            cb(None, None, prompt_path, iface, "Completed", MagicMock(unpack=lambda: (False, [])))
+            return MagicMock(unpack=lambda: ())
+        if method == "GetSecrets":
+            return MagicMock(unpack=lambda: ({
+                "/org/freedesktop/secrets/collection/login/1": (session_path, b"", b"unlocked-chrome-pw", "text/plain"),
+            },))
+        if method == "Close":
+            return MagicMock(unpack=lambda: ())
+        raise RuntimeError(f"Unexpected {method}")
+
+    mock_gio, mock_glib, _ = _make_fake_gio_and_glib(call_sync, signal_subscribe_handler=signal_subscribe)
+    with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=mock_gio, GLib=mock_glib)}):
+        with KeyringClient(background=False) as client:
+            passwords = client.safe_storage_passwords()
+            assert client.status == "ok"
+            assert client.locked is False
+
+    assert passwords["chrome"] == [b"unlocked-chrome-pw"]
+
+
+@pytest.mark.parametrize(
+    "busctl_rc,busctl_out,busctl_err,expected_status",
+    [
+        (0, b"b true\n", b"", "wallet-locked"),
+        (0, b"unexpected\n", b"", "wallet-state-unknown"),
+        (1, b"", b"timed out", "wallet-state-unknown"),
+    ],
+)
+def test_cli_fallback_background_locked_or_unreadable_skips_secret_tool(
+    busctl_rc, busctl_out, busctl_err, expected_status
+):
+    from crypto import KeyringClient
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(cmd)
+        if "busctl" in cmd[0]:
+            return MagicMock(returncode=busctl_rc, stdout=busctl_out, stderr=busctl_err)
+        raise AssertionError("secret-tool must NOT be called when locked/unknown in background")
+
+    with patch.dict("sys.modules", {"gi": None}), \
+         patch("crypto.shutil.which", side_effect=lambda name: f"/usr/bin/{name}"), \
+         patch("crypto.subprocess.run", side_effect=fake_run):
+        with KeyringClient(background=True) as client:
+            assert client.status == expected_status
+            assert client.locked is True
+            assert client.available is False
+            assert client.backend == "secret-service-cli"
+            assert client.safe_storage_passwords()["generic"] == []
+
+    assert len(calls) == 1
+    assert "busctl" in calls[0][0]
+
+
+def test_cli_fallback_background_missing_busctl_fails_closed_without_secret_tool():
+    from crypto import KeyringClient
+
+    with patch.dict("sys.modules", {"gi": None}), \
+         patch("crypto.shutil.which", side_effect=lambda name: "/usr/bin/secret-tool" if name == "secret-tool" else None), \
+         patch("crypto.subprocess.run", side_effect=AssertionError("secret-tool must not run without busctl")):
+        with KeyringClient(background=True) as client:
+            assert client.status == "wallet-state-unknown"
+            assert client.locked is True
+            assert client.available is False
+
+
+def test_cli_fallback_background_unlocked_reads_secret_tool():
+    from crypto import KeyringClient
+
+    def fake_run(cmd, **_kwargs):
+        if "busctl" in cmd[0]:
+            return MagicMock(returncode=0, stdout=b"b false\n", stderr=b"")
+        if "secret-tool" in cmd[0]:
+            app = cmd[-1]
+            if app == "chrome":
+                return MagicMock(returncode=0, stdout=b"cli-chrome-secret\n", stderr=b"")
+            if app == "Electron":
+                return MagicMock(returncode=0, stdout=b"cli-electron-secret", stderr=b"")
+            return MagicMock(returncode=1, stdout=b"", stderr=b"")
+        raise AssertionError(f"Unexpected cmd {cmd}")
+
+    with patch.dict("sys.modules", {"gi": None}), \
+         patch("crypto.shutil.which", side_effect=lambda name: f"/usr/bin/{name}"), \
+         patch("crypto.subprocess.run", side_effect=fake_run):
+        with KeyringClient(background=True) as client:
+            assert client.status == "ok"
+            assert client.available is True
+            assert client.backend == "secret-service-cli"
+            passwords = client.safe_storage_passwords()
+            diag = client.diagnostics(passwords)
+
+    assert passwords["chrome"] == [b"cli-chrome-secret"]
+    assert passwords["electron"] == [b"cli-electron-secret"]
+    assert "cli-chrome-secret" not in str(diag)
+    assert "cli-electron-secret" not in str(diag)
+
+
+def test_cli_fallback_no_tools_reports_missing_dependency():
+    from crypto import KeyringClient
+
+    with patch.dict("sys.modules", {"gi": None}), \
+         patch("crypto.shutil.which", return_value=None):
+        with KeyringClient(background=True) as client:
+            assert client.status == "unavailable"
+            assert client.available is False
+            assert client.missing_dependency == "PyGObject"
+            assert client.diagnostics()["missingDependency"] == "PyGObject"
+
+
 def _make_mock_glib():
     mock_glib = MagicMock()
     mock_glib.Variant.side_effect = lambda sig, val: (sig, val)

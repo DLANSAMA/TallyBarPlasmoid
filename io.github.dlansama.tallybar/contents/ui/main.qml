@@ -23,7 +23,7 @@ PlasmoidItem {
             }
         },
         PlasmaCore.Action {
-            text: i18n("Unlock KWallet")
+            text: root.isSecretServiceKeyring() ? i18n("Unlock Keyring") : i18n("Unlock KWallet")
             icon.name: "kwalletmanager"
             visible: root.anyWalletBlocked()
             enabled: !root.loading
@@ -696,6 +696,13 @@ PlasmoidItem {
         return lines.join("\n");
     }
 
+    function isSecretServiceKeyring() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const k = d && d.browser && (d.browser.keyring || d.browser.kwallet) ? (d.browser.keyring || d.browser.kwallet) : null;
+        const b = k ? String(k.backend || "") : "";
+        return b === "secret-service" || b === "secret-service-cli";
+    }
+
     function anyWalletBlocked() {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         for (const key in providers) {
@@ -1126,15 +1133,25 @@ PlasmoidItem {
             const status = String(n.status || "");
             const keyMsg = root.localizedStatusKey(String(n.provider || ""), n.messageKey, plabel);
             if (status === "wallet-locked")
-                return {
-                    "title": i18n("%1: KWallet locked", plabel),
-                    "body": i18n("Unlock KWallet so TallyBar can read %1's session usage.", plabel)
-                };
+                return root.isSecretServiceKeyring()
+                    ? {
+                        "title": i18n("%1: keyring locked", plabel),
+                        "body": i18n("Unlock your desktop keyring so TallyBar can read %1's session usage.", plabel)
+                    }
+                    : {
+                        "title": i18n("%1: KWallet locked", plabel),
+                        "body": i18n("Unlock KWallet so TallyBar can read %1's session usage.", plabel)
+                    };
             if (status === "wallet-state-unknown")
-                return {
-                    "title": i18n("%1: KWallet unavailable", plabel),
-                    "body": i18n("TallyBar couldn't check KWallet, so %1's session usage is unavailable.", plabel)
-                };
+                return root.isSecretServiceKeyring()
+                    ? {
+                        "title": i18n("%1: keyring unavailable", plabel),
+                        "body": i18n("TallyBar couldn't check your desktop keyring, so %1's session usage is unavailable.", plabel)
+                    }
+                    : {
+                        "title": i18n("%1: KWallet unavailable", plabel),
+                        "body": i18n("TallyBar couldn't check KWallet, so %1's session usage is unavailable.", plabel)
+                    };
             if (status === "missing-cookies")
                 return {
                     "title": i18n("%1: sign-in needed", plabel),
