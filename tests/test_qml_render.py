@@ -2373,7 +2373,7 @@ def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
     assert "anchors.leftMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()" in flick
     assert "anchors.rightMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()" in flick
 
-    # Both scroll chevrons meet the 24px minPointerTargetSize floor and expose PlainToolTip + Escape dismissal.
+    # Both scroll chevrons meet the 24px minPointerTargetSize floor and expose PlainToolTip registered with root.
     for chevron_id, tip_id, mouse_id, label in [
         ("leftChevron", "leftChevronTip", "leftChevronMouse", "Scroll provider tabs left"),
         ("rightChevron", "rightChevronTip", "rightChevronMouse", "Scroll provider tabs right"),
@@ -2383,10 +2383,9 @@ def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
         assert "PlainToolTip {" in block
         assert f"id: {tip_id}" in block
         assert f'i18n("{label}")' in block
+        assert "coordinator: root" in block
         assert f"triggerHovered: {mouse_id}.containsMouse" in block
         assert f"triggerFocused: {mouse_id}.keyboardFocused" in block
-        assert "Qt.Key_Escape" in block
-        assert f"{tip_id}.dismiss()" in block
 
     # Horizontal focus-reveal helper in ProviderTabBar.qml wired to tabMouse and addMouse.
     ensure_fn = _qml_block(tab_bar, r"function\s+ensureItemVisible\s*\(\s*item\s*\)")
