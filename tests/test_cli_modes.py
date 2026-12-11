@@ -651,3 +651,241 @@ def test_backend_last_snapshot_no_color_strips_ansi_sequences(tmp_path):
             _assert_no_terminal_controls(wb["tooltip"], allow_newlines=True)
             assert "INERT_LABEL" in wb["tooltip"]
 
+
+# ---------------------------------------------------------------------------
+# Format-gated notification opt-out & targeted CLI hardening tests
+# ---------------------------------------------------------------------------
+
+
+def test_non_json_formats_do_not_mutate_notify_state(monkeypatch, capsys):
+    snap = {
+        "ok": True,
+        "timestamp": "2026-03-15T14:22:08-04:00",
+        "providers": {
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "tier": "Max",
+                "limits": [{"label": "Session", "percent": 95.0, "reset": "Resets in 1h"}],
+            },
+            "gemini": {
+                "label": "Gemini",
+                "status": "unauthorized",
+                "message": "Sign in required",
+                "limits": [],
+            },
+        },
+        "diagnostics": {},
+        "config": {"notificationsEnabled": True, "notificationThresholds": [90, 100]},
+    }
+
+    async def _fake_build(args):
+        return json.loads(json.dumps(snap))
+
+    monkeypatch.setattr(backend, "build_snapshot", _fake_build)
+    monkeypatch.setattr(backend, "_screen_locked", lambda: False)
+
+    assert not backend.NOTIFY_STATE_PATH.exists()
+
+    # Non-JSON --once formats must not create notify_state.json
+    for fmt in ("table", "statusline", "waybar"):
+        monkeypatch.setattr(sys, "argv", ["backend.py", "--once", "--format", fmt])
+        assert backend.main() == 0
+        capsys.readouterr()
+        assert not backend.NOTIFY_STATE_PATH.exists(), f"{fmt} unexpectedly wrote notify_state.json"
+
+    # --watch in table mode must not create notify_state.json
+    def _stop_on_sleep(secs: float) -> None:
+        os.kill(os.getpid(), signal.SIGINT)
+
+    monkeypatch.setattr(backend.time, "sleep", _stop_on_sleep)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--watch", "15", "--format", "table", "--no-color"])
+    assert backend.main() == 0
+    capsys.readouterr()
+    assert not backend.NOTIFY_STATE_PATH.exists()
+
+    # Direct _collect_once_snapshot check: notifications empty, neverWorked still computed
+    class _Args:
+        format = "table"
+        background = False
+        provider = None
+
+    collected = backend._collect_once_snapshot(_Args())
+    assert collected["notifications"] == []
+    assert "gemini" in collected["diagnostics"]["neverWorked"]
+    assert not backend.NOTIFY_STATE_PATH.exists()
+
+    # Pre-existing notify_state.json must also remain untouched by non-JSON runs
+    initial_state = json.dumps({"fired": ["codex|Session|90"], "everWorked": ["codex"]})
+    backend.NOTIFY_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    backend.NOTIFY_STATE_PATH.write_text(initial_state, encoding="utf-8")
+
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--once", "--format", "waybar"])
+    assert backend.main() == 0
+    capsys.readouterr()
+    assert backend.NOTIFY_STATE_PATH.read_text(encoding="utf-8") == initial_state
+
+    # JSON --once (Plasma path) still computes notifications and updates notify_state.json
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--once"])
+    assert backend.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert any(n.get("provider") == "claude" and n.get("threshold") == 90 for n in out["notifications"])
+    updated_state = json.loads(backend.NOTIFY_STATE_PATH.read_text(encoding="utf-8"))
+    assert any(k.startswith("claude|Session|90") for k in updated_state["fired"])
+
+
+def test_format_stale_indicators_across_table_statusline_and_waybar():
+    snap = {
+        "ok": True,
+        "timestamp": "2026-03-15T14:22:08-04:00",
+        "providers": {
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "stale": True,
+                "staleAsOf": "2026-03-15T14:10:00-04:00",
+                "tier": "Max",
+                "limits": [{"label": "Session", "percent": 42.0, "reset": "Resets in 2h"}],
+            },
+            "codex": {
+                "label": "Codex",
+                "status": "ok",
+                "stale": True,
+                "tier": "Plus",
+                "limits": [],
+            },
+        },
+        "diagnostics": {},
+    }
+
+    plain_table = cli_format.format_table(snap, color=False)
+    assert "ok (stale)" in plain_table
+    colored_table = cli_format.format_table(snap, color=True)
+    assert "\x1b[33mok (stale)\x1b[0m" in colored_table
+    assert "\x1b[32mok (stale)\x1b[0m" not in colored_table
+
+    plain_status = cli_format.format_statusline(snap, color=False)
+    assert "Claude 42% (stale)" in plain_status
+    assert "Codex ok (stale)" in plain_status
+    colored_status = cli_format.format_statusline(snap, color=True)
+    assert "\x1b[33m42% (stale)\x1b[0m" in colored_status
+    assert "\x1b[33mok (stale)\x1b[0m" in colored_status
+
+    wb = json.loads(cli_format.format_waybar(snap))
+    assert wb["class"] == "warning"
+    assert "Claude 42% (stale)" in wb["text"]
+    assert "ok (stale)" in wb["tooltip"]
+
+
+def test_format_waybar_escapes_pango_markup_and_wraps_monospace_tooltip():
+    import xml.etree.ElementTree as ET
+
+    snap = {
+        "ok": True,
+        "timestamp": "2026-03-15T14:22:08-04:00",
+        "providers": {
+            "claude": {
+                "label": "Claude & <Beta>",
+                "status": "api-error",
+                "message": "upstream <502> & 'retry' > 0",
+                "tier": "Pro & Max",
+                "limits": [],
+            },
+        },
+        "diagnostics": {},
+    }
+
+    raw = cli_format.format_waybar(snap)
+    assert "\n" not in raw
+    wb = json.loads(raw)
+
+    assert "Claude &amp; &lt;Beta&gt;" in wb["text"]
+    assert "<Beta>" not in wb["text"]
+    assert wb["tooltip"].startswith("<tt>") and wb["tooltip"].endswith("</tt>")
+    assert "&amp;" in wb["tooltip"]
+    assert "&lt;502&gt;" in wb["tooltip"]
+    assert "&gt; 0" in wb["tooltip"]
+    assert "'retry'" in wb["tooltip"]
+    assert "&#x27;" not in wb["tooltip"]
+    # Valid Pango/XML fragment when parsed as XML
+    parsed = ET.fromstring(wb["tooltip"])
+    assert parsed.tag == "tt"
+
+
+def test_short_status_labels_cover_all_six_additional_statuses():
+    expected = {
+        "missing-cli": "nocli",
+        "missing-oauth": "auth",
+        "missing-dependency": "deps",
+        "cookie-decrypt-failed": "decrypt",
+        "partial": "partial",
+        "cookies-ready": "ready",
+    }
+    for status, short in expected.items():
+        assert cli_format._SHORT_STATUS_LABELS.get(status) == short
+        snap = {
+            "ok": True,
+            "timestamp": "2026-03-15T14:22:08-04:00",
+            "providers": {
+                "claude": {
+                    "label": "Claude",
+                    "status": status,
+                    "limits": [],
+                }
+            },
+            "diagnostics": {},
+        }
+        line = cli_format.format_statusline(snap, color=False)
+        wb = json.loads(cli_format.format_waybar(snap))
+        assert f"Claude {short}" in line
+        assert f"Claude {short}" in wb["text"]
+        if "-" in status:
+            assert status not in line
+            assert status not in wb["text"]
+
+
+def test_conflicting_mode_flags_exit_with_code_2(monkeypatch, capsys, tmp_path):
+    for argv in (
+        ["backend.py", "--cached", "--cost"],
+        ["backend.py", "--cached", "--watch"],
+        ["backend.py", "--cached", "--once"],
+        ["backend.py", "--last-snapshot", "--cost"],
+        ["backend.py", "--cost", "--watch"],
+    ):
+        monkeypatch.setattr(sys, "argv", argv)
+        assert backend.main() == 2
+        err = capsys.readouterr().err
+        assert "conflicting mode flags" in err
+
+    home = tmp_path / "home"
+    home.mkdir()
+    env = _isolated_env(home)
+    for cli_args in (["--cached", "--cost"], ["--cached", "--watch"]):
+        proc = subprocess.run(
+            [str(TOOLS_TALLYBAR), *cli_args],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=15,
+        )
+        assert proc.returncode == 2, f"expected exit 2 for {cli_args}, got {proc.returncode}"
+        assert "conflicting mode flags" in proc.stderr
+
+
+def test_tools_tallybar_help_shows_prog_and_interactive(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    env = _isolated_env(home)
+
+    proc = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--help"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.startswith("usage: tallybar")
+    assert "--interactive" in proc.stdout
+    assert "credential prompts" in proc.stdout
+

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: plasma_applet_io.github.dlansama.tallybar\n"
 "Report-Msgid-Bugs-To: https://github.com/DLANSAMA/TallyBarPlasmoid/issues\n"
-"POT-Creation-Date: 2026-12-11 01:37+0000\n"
+"POT-Creation-Date: 2026-12-11 01:48+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -90,23 +90,23 @@ msgid "%1m"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/CompactRepresentation.qml:336
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:922
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1050
 msgid "Reset"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/CompactRepresentation.qml:338
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1712
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:924
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1052
 msgid "Cost"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/CompactRepresentation.qml:340
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:926
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1054
 msgid "Percent"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/CompactRepresentation.qml:342
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:920
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1048
 msgid "Bars"
 msgstr ""
 
@@ -246,7 +246,7 @@ msgstr ""
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:3602
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:3719
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:3732
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:848
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:891
 msgid "Retry"
 msgstr ""
 
@@ -389,10 +389,10 @@ msgstr ""
 #: io.github.dlansama.tallybar/contents/ui/CostPopout.qml:2246
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1321
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:3752
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:815
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1590
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2140
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2193
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:858
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1752
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2303
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2356
 msgid "Copied"
 msgstr ""
 
@@ -615,8 +615,8 @@ msgid "Unavailable"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:527
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:967
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1167
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1095
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1295
 msgid "All"
 msgstr ""
 
@@ -639,7 +639,7 @@ msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:727
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:884
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1025
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1153
 msgctxt "short minutes"
 msgid "%1m"
 msgstr ""
@@ -989,7 +989,7 @@ msgid "Hide Tab"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1452
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:65
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:66
 msgid "Not configured"
 msgstr ""
 
@@ -1248,7 +1248,7 @@ msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2661
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2662
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:694
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:737
 #: io.github.dlansama.tallybar/contents/ui/main.qml:18
 msgid "Settings"
 msgstr ""
@@ -1531,8 +1531,8 @@ msgid "Unlock"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:3602
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:884
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1304
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:927
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1403
 msgid "Dismiss"
 msgstr ""
 
@@ -1541,12 +1541,12 @@ msgid "Unlock keyring"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:3642
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:862
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:905
 msgid "Retry saving settings"
 msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:3644
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1322
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1421
 msgid "Dismiss notification error"
 msgstr ""
 
@@ -1586,8 +1586,8 @@ msgstr ""
 
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:3752
 #: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:3764
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:815
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:826
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:858
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:869
 msgid "Copy error"
 msgstr ""
 
@@ -1595,400 +1595,418 @@ msgstr ""
 msgid "Usage metrics"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:60
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:61
 msgid "Active"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:62
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:63
 msgid "Stale"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:64
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:65
 msgid "Waiting"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:111
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:966
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1763
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1814
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1855
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:112
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1094
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1925
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1976
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2017
 msgid "Auto"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:704
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:747
 msgid "Saving…"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:725
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:768
 msgid "Close settings"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:771
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:814
 msgid "Save failed"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:785
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:828
 msgid "Save failed: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:902
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:945
 msgid "Dismiss save error"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:911
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:973
+msgid "Display"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:976
+msgid "Alerts & Budget"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:979
+msgid "Advanced"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1039
 msgid "PANEL ICON SHOWS"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:936
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1064
 msgid "Panel icon shows %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:946
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1074
 msgid "PANEL PROVIDER"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:970
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1098
 msgid "Panel provider %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:980
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1108
 msgid "QUOTA DISPLAY"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:989
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1117
 msgid "Used"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:991
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1119
 msgid "Remaining"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1001
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1129
 msgid "Quota display %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1011
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1139
 msgid "REFRESH EVERY"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1028
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1156
 msgid "Refresh every %1 minute"
 msgid_plural "Refresh every %1 minutes"
 msgstr[0] ""
 msgstr[1] ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1036
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1164
 msgid "SHOW PROVIDERS"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1095
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1223
 msgid "Show %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1115
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1243
 msgid "Move %1 left"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1132
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1260
 msgid "Move %1 right"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1146
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1274
 msgid "OPENS ON"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1171
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1299
 msgid "Open on All"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1172
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1300
 msgid "Open on %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1183
-msgid "MUTE ALERTS"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1206
-msgid "Mute %1 alerts"
-msgstr ""
-
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1223
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1322
 msgid "Usage notifications"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1251
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1350
 msgid "Test"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1265
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1364
 msgid "Send a test notification"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1330
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1429
 msgid "ALERT WHEN USAGE PASSES"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1354
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1453
 msgid "Alert at %1 percent usage"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1365
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1464
 msgid "Quota reset alerts"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1377
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1474
+msgid "MUTE ALERTS"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1500
+msgid "Mute %1 alerts"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1516
+msgid ""
+"Silences alerts and panel badges; spend still counts in All-AI totals and "
+"monthly budgets."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1523
 msgid "Warning pulse animation"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1386
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1539
 msgid "MONTHLY BUDGET"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1394
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1547
 msgid "Off"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1405
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1558
 msgid "No monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1405
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1558
 msgid "Monthly budget %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1428
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1581
 msgid "Custom…"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1432
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1585
 msgid "Custom monthly budget %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1433
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1586
 msgid "Set a custom monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1436
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1589
 msgid "Open the custom monthly budget editor"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1466
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1619
 msgid "0–1,000,000"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1469
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1622
 msgid "Custom monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1470
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1623
 msgid "Enter a monthly budget in US dollars between 0 and 1,000,000"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1481
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1634
 msgid "Enter a number between 0 and 1,000,000"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1511
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1664
 msgid "Apply custom monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1512
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1665
 msgid "Save the entered monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1524
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1677
 msgid "Cancel custom monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1525
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1678
 msgid "Discard changes and keep the current monthly budget"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1553
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1715
 msgid "CLAUDE CODE STATUSLINE"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1576
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1738
 msgid "Official fallback"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1590
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1752
 msgid "Copy JSON"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1593
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1755
 msgid "Copy Claude Code statusLine JSON snippet"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1594
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1756
 msgid "Copy a ready-to-paste statusLine snippet for ~/.claude/settings.json"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1606
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1768
 msgid "Remove hook…"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1607
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1769
 msgid "Configure Claude Code…"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1612
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1774
 msgid "Remove Claude Code statusLine hook"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1613
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1775
 msgid "Configure Claude Code statusLine"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1615
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1777
 msgid ""
 "Review and remove TallyBar's statusLine hook from ~/.claude/settings.json"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1616
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1778
 msgid "Review and apply TallyBar's statusLine hook to ~/.claude/settings.json"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1667
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1829
 msgid ""
 "Updates ~/.claude/settings.json and saves a .bak backup. Restores your "
 "previous statusLine command (%1)."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1668
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1830
 msgid ""
 "Removes statusLine from ~/.claude/settings.json and saves a .bak backup."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1671
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1833
 msgid ""
 "Updates ~/.claude/settings.json and saves a .bak backup. Chains your "
 "existing statusLine command (%1) via --chain."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1672
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1834
 msgid ""
 "Updates ~/.claude/settings.json and saves a .bak backup. Chains any existing "
 "statusLine command."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1686
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1848
 msgid "Apply"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1691
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1853
 msgid "Apply removal of Claude Code statusLine hook"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1692
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1854
 msgid "Apply Claude Code statusLine configuration"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1693
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1855
 msgid "Write the updated configuration to ~/.claude/settings.json"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1710
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1872
 msgid "Cancel"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1712
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1874
 msgid "Cancel Claude Code statusLine setup"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1713
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1875
 msgid "Close the confirmation without modifying ~/.claude/settings.json"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1735
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1897
 msgid "DATA SOURCES"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1753
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1915
 msgid "Claude"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1764
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1816
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1926
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1978
 msgid "Browser"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1765
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1927
 msgid "OAuth"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1766
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1928
 msgid "StatusLine"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1778
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1940
 msgid "Claude data source: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1790
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1952
 msgid ""
 "OAuth uses Claude Code's local sign-in token. Anthropic's terms limit plan "
 "sign-in to its own apps, so OAuth is an explicit opt-in."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1804
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1966
 msgid "Codex"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1815
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1977
 msgid "CLI"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1828
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1990
 msgid "Codex data source: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1845
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2007
 msgid "Grok"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1856
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2018
 msgid "Billing"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1857
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2019
 msgid "Local log"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1858
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2020
 msgid "Grok Bot"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1870
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2032
 msgid "Grok data source: %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1888
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2050
 msgid "BROWSER PROFILES"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:1926
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2088
 msgid "Browser profile for %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2007
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2169
 msgid "Auto browser profile for %1"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2008
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2170
 msgid "Use %1 for %2"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2021
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2183
 msgid "Pinned per provider. Never switches silently."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2034
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2197
 msgid "Claude Code sign-in fallback"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2047
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2210
 msgid ""
 "When Claude is on Auto and the browser route has no reading, ask Anthropic's "
 "usage endpoint with the access token Claude Code keeps on this computer. "
@@ -1996,38 +2014,38 @@ msgid ""
 "you turn it on."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2059
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2222
 msgid "INTEGRATIONS"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2069
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2232
 msgid "Claude Code statusLine"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2070
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2233
 msgid "Antigravity CLI statusLine"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2141
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2304
 msgid "Copy snippet"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2144
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2307
 msgid "Copy %1 setup snippet"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2162
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2325
 msgid ""
 "Read-only status. Paste the copied JSON into the external settings file; "
 "TallyBar never edits files outside ~/.tallybar."
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2175
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2338
 msgid "DIAGNOSTICS"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2193
-#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2204
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2356
+#: io.github.dlansama.tallybar/contents/ui/SettingsPopout.qml:2367
 msgid "Copy diagnostics JSON"
 msgstr ""
 
