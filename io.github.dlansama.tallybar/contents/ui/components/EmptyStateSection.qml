@@ -74,7 +74,7 @@ ColumnLayout {
         id: recoveryRow
         Layout.alignment: Qt.AlignHCenter
         Layout.preferredHeight: visible ? emptyStateSection.sp(32) : 0
-        Layout.bottomMargin: (emptyStateSection.compact || emptyStateSection.showHideTab) ? 0 : 8
+        Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsStatusLineSetup() || emptyStateSection.showHideTab) ? 0 : 8
         visible: emptyStateSection.recoveryActions.length > 0
             || (emptyStateSection.compact && emptyStateSection.showHideTab)
         spacing: 8
@@ -253,6 +253,50 @@ ColumnLayout {
                 Accessible.role: Accessible.Button
                 Accessible.name: i18n("Hide Tab")
             }
+        }
+    }
+
+    // Secondary button on Claude api-error/unauthorized empty states to open Settings at statusLine setup.
+    Rectangle {
+        id: statusLineSetupButton
+        Layout.alignment: Qt.AlignHCenter
+        Layout.preferredHeight: emptyStateSection.sp(32)
+        Layout.preferredWidth: statusLineSetupLabel.implicitWidth + 32
+        Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
+        visible: root.emptyStateShowsStatusLineSetup()
+        radius: 8
+        color: statusLineSetupMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.05)
+        border.width: 1
+        border.color: statusLineSetupMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.12)
+
+        Behavior on color {
+            ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
+        }
+
+        Text {
+            id: statusLineSetupLabel
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: i18n("Set up statusLine fallback")
+            color: statusLineSetupMouse.containsMouse ? root.primaryTextColor(0.92) : root.mutedTextColor(0.84)
+            font.family: root.uiFont
+            font.pixelSize: emptyStateSection.sp(12)
+            font.weight: Font.Medium
+        }
+
+        ActivateArea {
+            id: statusLineSetupMouse
+            keyNavHost: root
+            Accessible.role: Accessible.Button
+            Accessible.name: i18n("Set up statusLine fallback")
+            Accessible.description: i18n("Open Settings to configure Claude Code's official statusLine fallback")
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            hoverEnabled: true
+            stepWithArrows: false
+            ringRadius: 8
+            ringColor: root.accentColor()
+            onActivated: root.openSettingsToStatusLine()
         }
     }
 }

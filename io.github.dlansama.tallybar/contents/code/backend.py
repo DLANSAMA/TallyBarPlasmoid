@@ -34,7 +34,13 @@ if TYPE_CHECKING:
     import subprocess
     import cost_worker
     import pricing_data
+    import providers.claude as _claude_provider
     from accounting import default_provider, enrich_ui_formatting, now_iso
+    from claude_statusline import (
+        inspect_claude_statusline,
+        install_claude_statusline,
+        remove_claude_statusline,
+    )
     from cookies import (
         collect_browser_sessions,
         has_undecrypted_cookies,
@@ -92,9 +98,13 @@ _LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
     "subprocess": ("subprocess", None),
     "cost_worker": ("cost_worker", None),
     "pricing_data": ("pricing_data", None),
+    "_claude_provider": ("providers.claude", None),
     "default_provider": ("accounting", "default_provider"),
     "enrich_ui_formatting": ("accounting", "enrich_ui_formatting"),
     "now_iso": ("accounting", "now_iso"),
+    "inspect_claude_statusline": ("claude_statusline", "inspect_claude_statusline"),
+    "install_claude_statusline": ("claude_statusline", "install_claude_statusline"),
+    "remove_claude_statusline": ("claude_statusline", "remove_claude_statusline"),
     "collect_browser_sessions": ("cookies", "collect_browser_sessions"),
     "has_undecrypted_cookies": ("cookies", "has_undecrypted_cookies"),
     "host_matches_any": ("cookies", "host_matches_any"),
@@ -206,6 +216,8 @@ __all__ = [
     "format_cost_csv",
     "google_one_credit_fresh",
     "host_matches_any",
+    "inspect_claude_statusline",
+    "install_claude_statusline",
     "load_claude_statusline",
     "load_config",
     "load_snapshot",
@@ -217,6 +229,7 @@ __all__ = [
     "query_cost_history",
     "read_claude_statusline_provider",
     "refresh_worst_case_seconds",
+    "remove_claude_statusline",
     "run_antigravity_local",
     "run_antigravity_remote",
     "claude_needs_oauth",
@@ -2498,6 +2511,9 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
 
     mark("total", phase_start)
     diagnostics["timings"] = timings
+    diagnostics["claudeStatusLine"] = inspect_claude_statusline(
+        state_path=_claude_provider.CLAUDE_STATUSLINE_PATH,
+    )
     build = read_build_info()
     if build:
         diagnostics["build"] = build
@@ -2996,10 +3012,34 @@ def main() -> int:
     parser.add_argument("--group-by", dest="group_by", choices=("provider", "project", "session"), default="provider", help="group --cost output by provider (default), project, or session")
     parser.add_argument("--project", type=str, default=None, help="filter --cost output to a project name or path substring (case-insensitive)")
     parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, resetAlertsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, panelProvider, claudeSignInFallback, providerSources, refreshIntervalMinutes) and exit")
+    parser.add_argument("--install-claude-statusline", action="store_true", help="explicitly configure ~/.claude/settings.json to run TallyBar's packaged Claude Code statusLine script (creates .bak backup) and exit")
+    parser.add_argument("--remove-claude-statusline", action="store_true", help="explicitly remove TallyBar's Claude Code statusLine hook from ~/.claude/settings.json (restoring any chained command) and exit")
     args = parser.parse_args()
 
     if args.version:
         print(version_line())
+        return 0
+
+    if args.install_claude_statusline:
+        _load_lazy_symbol("install_claude_statusline")
+        _load_lazy_symbol("_claude_provider")
+        try:
+            status = install_claude_statusline(state_path=_claude_provider.CLAUDE_STATUSLINE_PATH)
+        except (ValueError, OSError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps({"ok": True, "claudeStatusLine": status}, indent=2 if args.pretty else None))
+        return 0
+
+    if args.remove_claude_statusline:
+        _load_lazy_symbol("remove_claude_statusline")
+        _load_lazy_symbol("_claude_provider")
+        try:
+            status = remove_claude_statusline(state_path=_claude_provider.CLAUDE_STATUSLINE_PATH)
+        except (ValueError, OSError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps({"ok": True, "claudeStatusLine": status}, indent=2 if args.pretty else None))
         return 0
 
     if args.chart_history:
