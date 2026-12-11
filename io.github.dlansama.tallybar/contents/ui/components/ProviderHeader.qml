@@ -77,6 +77,7 @@ Item {
             text: root.isSelectedProviderRefreshing()
                 ? i18n("Refreshing %1", root.providerData().label)
                 : i18n("Refresh %1", root.providerData().label)
+            coordinator: root
             triggerHovered: refreshProviderMouse.containsMouse
             triggerFocused: refreshProviderMouse.activeFocus
         }
@@ -121,12 +122,6 @@ Item {
             ringColor: root.accentColor()
             onActivated: {
                 refreshProviderButton.requestRefresh();
-            }
-            Keys.onPressed: (event) => {
-                if (event.key === Qt.Key_Escape && refreshProviderTip.visible) {
-                    event.accepted = true;
-                    refreshProviderTip.dismiss();
-                }
             }
         }
     }
