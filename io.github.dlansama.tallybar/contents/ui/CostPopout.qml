@@ -32,6 +32,31 @@ PlasmaCore.PopupPlasmaWindow {
     // False until a key is used in this window: ActivateArea hides its focus ring until then,
     // so the tab focused on open doesn't show a focus ring to a mouse user.
     property bool keyNavigating: false
+    property var _tooltips: []
+
+    function registerTooltip(tip) {
+        if (tip && costPopout._tooltips.indexOf(tip) < 0)
+            costPopout._tooltips.push(tip);
+    }
+
+    function unregisterTooltip(tip) {
+        const idx = costPopout._tooltips.indexOf(tip);
+        if (idx >= 0)
+            costPopout._tooltips.splice(idx, 1);
+    }
+
+    function dismissActiveTooltips() {
+        let dismissedAny = false;
+        const list = costPopout._tooltips.slice();
+        for (let i = 0; i < list.length; ++i) {
+            const tip = list[i];
+            if (tip && (tip.visible || tip.shouldShow)) {
+                tip.dismiss();
+                dismissedAny = true;
+            }
+        }
+        return dismissedAny;
+    }
 
     // Close when the popout loses focus (click on the body/elsewhere) so it
     // behaves like a normal flyout. costDrawerOpen is the single source of truth.
@@ -268,6 +293,10 @@ PlasmaCore.PopupPlasmaWindow {
                 event.accepted = true;
                 return;
             }
+            if (costPopout.dismissActiveTooltips()) {
+                event.accepted = true;
+                return;
+            }
             root.costDrawerOpen = false;
             event.accepted = true;
         }
@@ -329,15 +358,19 @@ PlasmaCore.PopupPlasmaWindow {
 	                            text: i18n("Token usage")
 	                        }
 
-                    Text {
+                    AccessibleAlertText {
+                        id: costSubtitleLabel
+
                         Layout.fillWidth: true
                         color: root.mutedTextColor(0.64)
-	                            elide: Text.ElideRight
-	                            font.family: root.uiFont
-	                            font.pixelSize: 11
-	                            textFormat: Text.PlainText
-	                            text: costPopout.visible ? root.costGraphSubtitle() : ""
-	                        }
+                        elide: Text.ElideRight
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        textFormat: Text.PlainText
+                        text: costPopout.visible ? root.costGraphSubtitle() : ""
+                        hideWhenInactive: false
+                        active: root.drawerExpanded
+                    }
 
                 }
 
@@ -1959,10 +1992,13 @@ PlasmaCore.PopupPlasmaWindow {
 
                         PlainToolTip {
                             id: breakdownRowTip
+                            parent: modelRow
+                            delay: 300
                             text: modelRow.tipText
+                            coordinator: costPopout
+                            enabledCondition: modelRow.tipText.length > 0
                             triggerHovered: breakdownRowHover.hovered
                             triggerFocused: false
-                            uiFont: root.uiFont
                         }
 
                         Text {
