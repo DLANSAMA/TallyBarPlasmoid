@@ -114,3 +114,13 @@ def test_incident_and_degraded_banners_use_plain_tooltip_contract_without_visibl
     assert "degradedTip.dismiss()" in deg
     assert not re.search(r"PlainToolTip\s*\{[^}]*\bvisible\s*:", deg, re.S)
 
+
+def test_settings_browser_profile_chips_bind_tooltip_to_hover_focus_and_escape():
+    src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert "id: bpChipTip" in src
+    assert "enabledCondition: !modelData.auto" in src
+    assert "triggerHovered: bpChipMouse.containsMouse" in src
+    assert "triggerFocused: bpChipMouse.activeFocus" in src
+    assert "bpChipTip.dismiss()" in src
+    assert "gridColumns: 2" in src
+
