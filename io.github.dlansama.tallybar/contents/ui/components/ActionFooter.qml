@@ -94,14 +94,14 @@ ColumnLayout {
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.topMargin: 1
-                height: allAiRow.hasBudget ? 22 : root.allAiRowBaseHeight - 1
+                height: allAiRow.hasBudget ? root.scaledPx(22) : root.allAiRowBaseHeight - 1
                 spacing: 6
 
                 Text {
                     Layout.alignment: Qt.AlignVCenter
                     color: root.mutedTextColor(0.72)
                     font.family: root.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: root.scaledPx(11)
                     font.weight: Font.DemiBold
                     text: i18n("All AI")
                 }
@@ -110,7 +110,7 @@ ColumnLayout {
                     Layout.alignment: Qt.AlignVCenter
                     color: allAiMouse.containsMouse ? root.primaryTextColor(0.9) : root.mutedTextColor(0.6)
                     font.family: root.uiFont
-                    font.pixelSize: 10
+                    font.pixelSize: root.scaledPx(10)
                     textFormat: Text.PlainText
                     text: root.allAiExpanded ? "▾" : "▸"
                 }
@@ -122,7 +122,7 @@ ColumnLayout {
                     color: allAiRow.isOverrun ? "#ff665d" : (allAiRow.isWarning ? "#e0a23c" : root.primaryTextColor(0.9))
                     elide: Text.ElideRight
                     font.family: root.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: root.scaledPx(11)
                     horizontalAlignment: Text.AlignRight
                     textFormat: Text.PlainText
                     text: allAiRow.spendText
@@ -238,7 +238,7 @@ ColumnLayout {
                             color: actionFooter.root.primaryTextColor(0.9)
                             elide: Text.ElideRight
                             font.family: actionFooter.root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: actionFooter.root.scaledPx(11)
                             textFormat: Text.PlainText
                             text: entryRow.entry.label || ""
                         }
@@ -247,7 +247,7 @@ ColumnLayout {
                             Layout.alignment: Qt.AlignVCenter
                             color: actionFooter.root.mutedTextColor(0.72)
                             font.family: actionFooter.root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: actionFooter.root.scaledPx(11)
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
                             text: i18n("%1 · %2%",
@@ -314,6 +314,12 @@ ColumnLayout {
                     required property int index
                     readonly property var action: quickActionStrip.actionRows[index] || ({})
                     readonly property bool isBusy: root.loading && String(quickAction.action.command || "") === "refresh"
+                    readonly property string shortcutText: String(quickAction.action.shortcut || "")
+                    readonly property string tooltipText: quickAction.isBusy
+                        ? i18n("Refreshing…")
+                        : (quickAction.shortcutText.length > 0
+                            ? i18n("%1 (%2)", quickAction.action.label || "", quickAction.shortcutText)
+                            : (quickAction.action.label || ""))
 
                     width: 38
                     height: parent.height
@@ -322,7 +328,7 @@ ColumnLayout {
                         id: quickActionTip
                         parent: quickAction
                         delay: 450
-                        text: quickAction.isBusy ? i18n("Refreshing…") : (quickAction.action.label || "")
+                        text: quickAction.tooltipText
                         coordinator: root
                         triggerHovered: quickActionMouse.containsMouse
                         triggerFocused: quickActionMouse.keyboardFocused
@@ -360,7 +366,9 @@ ColumnLayout {
                         Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : (quickAction.action.label || "")
                         Accessible.description: quickAction.isBusy
                             ? i18n("A refresh is already in progress")
-                            : i18n("Execute quick action: %1", quickAction.action.label || "")
+                            : (quickAction.shortcutText.length > 0
+                                ? i18n("Execute quick action: %1. Shortcut: %2", quickAction.action.label || "", quickAction.shortcutText)
+                                : i18n("Execute quick action: %1", quickAction.action.label || ""))
                         Accessible.checkable: quickAction.action.command === "settings"
                         Accessible.checked: quickAction.action.command === "settings" && root.settingsDrawerOpen
 
@@ -432,7 +440,7 @@ ColumnLayout {
                     color: root.primaryTextColor()
                     elide: Text.ElideRight
                     font.family: root.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: root.scaledPx(13)
                     textFormat: Text.PlainText
                     text: actionRow.modelData.label
                 }

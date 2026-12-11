@@ -5,6 +5,9 @@ ColumnLayout {
     id: emptyStateSection
 
     property var root
+    function sp(px) {
+        return (root && root.scaledPx) ? root.scaledPx(px) : px;
+    }
     // Height of the VIEWPORT (the host's metricsScroller), passed in by the host. NOT
     // `parent.height`: the parent is the scroller's content column, whose height derives from
     // its children, so that collapses to the 120 floor and the message + action button bunch
@@ -32,7 +35,7 @@ ColumnLayout {
         color: isLink ? root.accentTextColor() : root.mutedTextColor(0.68)
         elide: emptyStateSection.compact ? Text.ElideRight : Text.ElideNone
         font.family: root.uiFont
-        font.pixelSize: emptyStateSection.compact ? 12 : 13
+        font.pixelSize: emptyStateSection.sp(emptyStateSection.compact ? 12 : 13)
         maximumLineCount: emptyStateSection.compact ? 3 : 100
         font.underline: isLink && (emptyStateLinkArea.containsMouse || emptyStateLinkArea.keyboardFocused)
         horizontalAlignment: Text.AlignHCenter
@@ -70,7 +73,7 @@ ColumnLayout {
     Row {
         id: recoveryRow
         Layout.alignment: Qt.AlignHCenter
-        Layout.preferredHeight: visible ? 32 : 0
+        Layout.preferredHeight: visible ? emptyStateSection.sp(32) : 0
         Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsStatusLineSetup() || emptyStateSection.showHideTab) ? 0 : 8
         visible: emptyStateSection.recoveryActions.length > 0
             || (emptyStateSection.compact && emptyStateSection.showHideTab)
@@ -87,7 +90,7 @@ ColumnLayout {
                 readonly property bool isBusy: root.loading
                     && (actionButton.modelData === "unlock" || actionButton.modelData === "retry")
 
-                height: 32
+                height: emptyStateSection.sp(32)
                 width: actionLabel.implicitWidth + (emptyStateSection.compact ? 22 : 28)
                 radius: 16
                 opacity: actionButton.isBusy ? 0.5 : 1.0
@@ -110,7 +113,7 @@ ColumnLayout {
                         : root.emptyStateActionLabel(actionButton.modelData, emptyStateSection.compact)
                     color: root.primaryTextColor(actionButton.index === 0 ? 0.94 : 0.84)
                     font.family: root.uiFont
-                    font.pixelSize: emptyStateSection.compact ? 11 : 12
+                    font.pixelSize: emptyStateSection.sp(emptyStateSection.compact ? 11 : 12)
                     font.weight: actionButton.index === 0 ? Font.DemiBold : Font.Medium
                 }
 
@@ -136,7 +139,7 @@ ColumnLayout {
         Rectangle {
             id: compactHideTabButton
             visible: emptyStateSection.compact && emptyStateSection.showHideTab
-            height: 32
+            height: emptyStateSection.sp(32)
             width: compactHideTabLabel.implicitWidth + 18
             radius: 16
             color: compactHideTabMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
@@ -150,7 +153,7 @@ ColumnLayout {
                 text: i18n("Hide Tab")
                 color: root.mutedTextColor(0.75)
                 font.family: root.uiFont
-                font.pixelSize: 11
+                font.pixelSize: emptyStateSection.sp(11)
                 font.weight: Font.Medium
             }
 
@@ -178,7 +181,7 @@ ColumnLayout {
     Row {
         id: secondaryActionsRow
         Layout.alignment: Qt.AlignHCenter
-        Layout.preferredHeight: visible ? root.minPointerTargetSize : 0
+        Layout.preferredHeight: visible ? emptyStateSection.sp(root.minPointerTargetSize) : 0
         Layout.bottomMargin: 4
         visible: !emptyStateSection.compact && (root.emptyStateShowsChangeProfile() || emptyStateSection.showHideTab)
         spacing: 12
@@ -186,7 +189,7 @@ ColumnLayout {
         Item {
             id: changeProfileButton
             width: changeProfileLabel.implicitWidth + 16
-            height: root.minPointerTargetSize
+            height: emptyStateSection.sp(root.minPointerTargetSize)
             visible: root.emptyStateShowsChangeProfile()
 
             Text {
@@ -196,7 +199,7 @@ ColumnLayout {
                 text: i18n("Change profile")
                 color: changeProfileMouse.containsMouse ? root.primaryTextColor(0.9) : root.mutedTextColor(0.75)
                 font.family: root.uiFont
-                font.pixelSize: 12
+                font.pixelSize: emptyStateSection.sp(12)
                 font.weight: Font.Medium
             }
 
@@ -219,7 +222,7 @@ ColumnLayout {
         Item {
             id: fullHideTabButton
             width: fullHideTabLabel.implicitWidth + 16
-            height: root.minPointerTargetSize
+            height: emptyStateSection.sp(root.minPointerTargetSize)
             visible: emptyStateSection.showHideTab
 
             Text {
@@ -229,7 +232,7 @@ ColumnLayout {
                 text: i18n("Hide Tab")
                 color: fullHideTabMouse.containsMouse ? root.primaryTextColor(0.9) : root.mutedTextColor(0.68)
                 font.family: root.uiFont
-                font.pixelSize: 12
+                font.pixelSize: emptyStateSection.sp(12)
                 font.weight: Font.Medium
             }
 
@@ -257,7 +260,7 @@ ColumnLayout {
     Rectangle {
         id: statusLineSetupButton
         Layout.alignment: Qt.AlignHCenter
-        Layout.preferredHeight: 32
+        Layout.preferredHeight: emptyStateSection.sp(32)
         Layout.preferredWidth: statusLineSetupLabel.implicitWidth + 32
         Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
         visible: root.emptyStateShowsStatusLineSetup()
@@ -277,7 +280,7 @@ ColumnLayout {
             text: i18n("Set up statusLine fallback")
             color: statusLineSetupMouse.containsMouse ? root.primaryTextColor(0.92) : root.mutedTextColor(0.84)
             font.family: root.uiFont
-            font.pixelSize: 12
+            font.pixelSize: emptyStateSection.sp(12)
             font.weight: Font.Medium
         }
 

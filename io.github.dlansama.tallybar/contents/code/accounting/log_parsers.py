@@ -24,8 +24,8 @@ from .pricing import (
     _split_from_lanes,
     _usage_counts,
     has_catalog_price,
+    slim_claude_usage_if_nonzero,
     slim_usage,
-    slim_usage_if_nonzero,
     usage_split,
     usage_token_total,
 )
@@ -1086,6 +1086,7 @@ def _cached_sharded_states(
     stateful: bool = False,
     valid_ps: Callable[[Any], bool] | None = None,
     copy_ps: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    fold_file: Callable[[Path, int, int | None], dict[str, Any] | None] | None = None,
 ) -> list[tuple[Path, int, dict[str, Any]]]:
     """``(path, off, state)`` for every in-window log file in ``paths``, using ``store``
     to skip unchanged out-of-window files via ``idx`` and tail-parse append-only JSONL
@@ -1164,6 +1165,11 @@ def _cached_sharded_states(
                         continue
                     entry = {"s": fold_records(records), "cold": None, "delta": None,
                              "hot": True, "ps": fresh_ps}
+                elif fold_file is not None:
+                    folded = fold_file(path, 0, end)
+                    if folded is None:
+                        continue
+                    entry = {"s": folded, "cold": None, "delta": None, "hot": True}
                 else:
                     records = parser(path, 0, end)
                     if records is None:
@@ -1201,10 +1207,17 @@ def _cached_claude_states(root: Path, legacy_path: Path | None,
     extended from ``off`` (tail-incremental) and anything else is parsed whole."""
     store = _ClaudeLogStore(legacy_path, root, extra_roots)
     paths = (p for r in (root, *extra_roots) if r.is_dir() for p in r.rglob("*.jsonl"))
+    direct_fold = (
+        _parse_claude_file_to_state
+        if (_parse_claude_file is _DEFAULT_PARSE_CLAUDE_FILE
+            and _claude_state is _DEFAULT_CLAUDE_STATE)
+        else None
+    )
     return _cached_sharded_states(
         paths, store, _parse_claude_file, _claude_state, _merge_claude_state,
         _EMPTY_CLAUDE_STATE, root_name=root.name or str(root),
         deadline=deadline, window_start=window_start,
+        fold_file=direct_fold,
     )
 
 
@@ -1310,7 +1323,7 @@ def _advisor_usages(usage: Any) -> list[list[Any]]:
     for entry in iterations:
         if not isinstance(entry, dict) or entry.get("type") != "advisor_message":
             continue
-        slim = slim_usage_if_nonzero(entry)
+        slim = slim_claude_usage_if_nonzero(entry)
         if slim is None:
             continue
         model = entry.get("model")
@@ -1326,6 +1339,347 @@ def _advisor_parts(usage: Any, model: Any) -> list[tuple[Any, Any]]:
         return []
     return [(entry[1], entry[0] or model) for entry in advisor
             if isinstance(entry, (list, tuple)) and len(entry) == 2 and isinstance(entry[1], dict)]
+
+
+_CLAUDE_SKIP = object()
+_CLAUDE_FALLBACK = object()
+_CLAUDE_READ_BUFFER = 256 * 1024
+_CLAUDE_KEY_BOUNDARY = frozenset((44, 32, 9, 10, 13, 123))  # , \s {
+
+
+def _extract_claude_plain_str(
+    key_token: bytes,
+    compact_prefix: bytes,
+    spaced_prefix: bytes,
+    null_compact: bytes,
+    null_spaced: bytes,
+    a: bytes,
+    b: bytes,
+) -> tuple[bool, str | None]:
+    """Extract a plain unescaped JSON string (or ``null``) for ``key_token`` from two flat
+    framing slices using ``bytes.find``. Returns ``(False, None)`` if the key is present
+    with escapes, non-string values, or invalid UTF-8 so the caller falls back to full
+    ``json.loads``."""
+    for part in (a, b):
+        if not part:
+            continue
+        i = part.find(compact_prefix)
+        plen = len(compact_prefix)
+        if i == -1:
+            if key_token not in part:
+                continue
+            i = part.find(spaced_prefix)
+            plen = len(spaced_prefix)
+            if i == -1:
+                ni = part.find(null_compact)
+                nlen = len(null_compact)
+                if ni == -1:
+                    ni = part.find(null_spaced)
+                    nlen = len(null_spaced)
+                if ni != -1 and (ni == 0 or part[ni - 1] in _CLAUDE_KEY_BOUNDARY):
+                    after = ni + nlen
+                    if after == len(part) or part[after] in (44, 32, 9, 10, 13, 125):
+                        return True, None
+                return False, None
+        if i > 0 and part[i - 1] not in _CLAUDE_KEY_BOUNDARY:
+            return False, None
+        j = part.find(b'"', i + plen)
+        if j == -1:
+            return False, None
+        raw = part[i + plen : j]
+        if b"\\" in raw:
+            return False, None
+        try:
+            return True, raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return False, None
+    return True, None
+
+
+def _extract_claude_main_bytes(
+    line: bytes,
+    u_pos: int,
+    loads: Callable[[str], Any] = json.loads,
+) -> tuple[Any, Any, dict[str, Any], str] | object:
+    """Fast bytes-level metadata extractor for main-session Claude assistant lines.
+
+    Extracts ``(timestamp, model, slim_usage, request_key)`` by parsing only the bounded
+    ``"usage":{...}`` JSON slice without decoding or scanning ``message.content``. Returns
+    ``_CLAUDE_SKIP`` when the line is definitively not a kept assistant usage record, or
+    ``_CLAUDE_FALLBACK`` whenever escapes, ambiguous nested ``"usage"`` keys, top-level
+    ``usage``/``model`` layouts, or unexpected framing require full-line ``json.loads``."""
+    if u_pos > 0 and line[u_pos - 1] == 92:
+        return _CLAUDE_FALLBACK
+
+    n = len(line)
+    if n < 2:
+        return _CLAUDE_FALLBACK
+    if line[n - 1] == 10 and line[n - 2] == 125:
+        end_idx = n - 1
+    elif line[n - 1] == 125:
+        end_idx = n
+    else:
+        end_idx = n
+        while end_idx > 0 and line[end_idx - 1] in (10, 13, 32, 9):
+            end_idx -= 1
+        if end_idx < 2 or line[end_idx - 1] != 125:
+            return _CLAUDE_FALLBACK
+
+    start_idx = 0
+    if line[0] != 123:
+        while start_idx < end_idx and line[start_idx] in (32, 9):
+            start_idx += 1
+        if start_idx >= end_idx or line[start_idx] != 123:
+            return _CLAUDE_FALLBACK
+
+    # Locate "message":{ (compact or single-space) before u_pos.
+    m_pos = line.find(b'"message":{', start_idx + 1, u_pos)
+    if m_pos != -1:
+        m_open = m_pos + 10
+    else:
+        m_pos = line.find(b'"message": {', start_idx + 1, u_pos)
+        if m_pos == -1:
+            return _CLAUDE_FALLBACK
+        m_open = m_pos + 11
+
+    # Locate "usage":{ (compact or single-space).
+    u_colon = u_pos + 7
+    if u_colon + 1 >= end_idx or line[u_colon] != 58:  # ':'
+        return _CLAUDE_FALLBACK
+    u_start = u_colon + 1
+    if line[u_start] != 123:  # '{'
+        if u_start + 1 < end_idx and line[u_start] == 32 and line[u_start + 1] == 123:
+            u_start += 1
+        else:
+            return _CLAUDE_FALLBACK
+
+    # Bound the "usage":{...} JSON object via C-speed brace search.
+    depth = 1
+    pos = u_start + 1
+    while depth:
+        nxt_close = line.find(b"}", pos, end_idx)
+        if nxt_close == -1:
+            return _CLAUDE_FALLBACK
+        nxt_open = line.find(b"{", pos, nxt_close)
+        if nxt_open != -1:
+            depth += 1
+            pos = nxt_open + 1
+        else:
+            depth -= 1
+            pos = nxt_close + 1
+    u_end = pos
+    if u_end >= end_idx - 1:
+        return _CLAUDE_FALLBACK
+
+    # Locate closing '}' of "message" (almost always immediately at u_end).
+    tt_hi = end_idx - 1
+    if line[u_end] == 125:
+        m_close = u_end
+    else:
+        m_close = line.find(b"}", u_end, tt_hi)
+        if m_close == -1:
+            return _CLAUDE_FALLBACK
+
+    th_lo = start_idx + 1
+    mh_lo = m_open + 1
+    c_pos = line.find(b'"content":', mh_lo, u_pos)
+    if c_pos != -1:
+        mh_end = c_pos
+        has_content = True
+    else:
+        mh_end = u_pos
+        has_content = False
+    tt_lo = m_close + 1
+
+    # Reject nested objects, closing array brackets after usage (indicating a fake
+    # "usage" inside message.content), duplicate top-level "usage", or Unicode escapes.
+    if (
+        line.find(b"{", th_lo, m_pos) != -1
+        or line.find(b"}", th_lo, m_pos) != -1
+        or line.find(b"\\u", th_lo, m_pos) != -1
+        or line.find(b'"usage"', th_lo, m_pos) != -1
+        or line.find(b"{", mh_lo, mh_end) != -1
+        or line.find(b"}", mh_lo, mh_end) != -1
+        or line.find(b"\\u", mh_lo, mh_end) != -1
+        or line.find(b"{", tt_lo, tt_hi) != -1
+        or line.find(b"}", tt_lo, tt_hi) != -1
+        or line.find(b"]", tt_lo, tt_hi) != -1
+        or line.find(b"\\u", tt_lo, tt_hi) != -1
+    ):
+        return _CLAUDE_FALLBACK
+    if u_end != m_close and (
+        line.find(b"{", u_end, m_close) != -1
+        or line.find(b"}", u_end, m_close) != -1
+        or line.find(b"]", u_end, m_close) != -1
+        or line.find(b"\\u", u_end, m_close) != -1
+        or line.find(b'"content"', u_end, m_close) != -1
+    ):
+        return _CLAUDE_FALLBACK
+
+    # Verify top-level "type" == "assistant" without allocating slices on the common path.
+    if (
+        line.find(b'"type":"assistant"', th_lo, m_pos) == -1
+        and line.find(b'"type":"assistant"', tt_lo, tt_hi) == -1
+        and line.find(b'"type": "assistant"', th_lo, m_pos) == -1
+        and line.find(b'"type": "assistant"', tt_lo, tt_hi) == -1
+    ):
+        ok, rec_type = _extract_claude_plain_str(
+            b'"type"', b'"type":"', b'"type": "', b'"type":null', b'"type": null',
+            line[th_lo:m_pos], line[tt_lo:tt_hi],
+        )
+        if not ok:
+            return _CLAUDE_FALLBACK
+        if rec_type != "assistant":
+            return _CLAUDE_SKIP
+
+    # Fast inline extraction for compact JSON ("key":"val"), falling back to spaced/null helper.
+    i = line.find(b'"model":"', mh_lo, mh_end)
+    if i != -1 and (i == mh_lo or line[i - 1] in _CLAUDE_KEY_BOUNDARY):
+        j = line.find(b'"', i + 9, mh_end)
+        if j == -1:
+            return _CLAUDE_FALLBACK
+        if line.find(b"\\", i + 9, j) != -1:
+            return _CLAUDE_FALLBACK
+        try:
+            msg_model: str | None = line[i + 9 : j].decode("utf-8")
+        except UnicodeDecodeError:
+            return _CLAUDE_FALLBACK
+    else:
+        ok, msg_model = _extract_claude_plain_str(
+            b'"model"', b'"model":"', b'"model": "', b'"model":null', b'"model": null',
+            line[mh_lo:mh_end], line[u_end:m_close] if u_end != m_close else b"",
+        )
+        if not ok:
+            return _CLAUDE_FALLBACK
+
+    i = line.find(b'"id":"', mh_lo, mh_end)
+    if i != -1 and (i == mh_lo or line[i - 1] in _CLAUDE_KEY_BOUNDARY):
+        j = line.find(b'"', i + 6, mh_end)
+        if j == -1:
+            return _CLAUDE_FALLBACK
+        if line.find(b"\\", i + 6, j) != -1:
+            return _CLAUDE_FALLBACK
+        try:
+            msg_id: str | None = line[i + 6 : j].decode("utf-8")
+        except UnicodeDecodeError:
+            return _CLAUDE_FALLBACK
+    else:
+        ok, msg_id = _extract_claude_plain_str(
+            b'"id"', b'"id":"', b'"id": "', b'"id":null', b'"id": null',
+            line[mh_lo:mh_end], line[u_end:m_close] if u_end != m_close else b"",
+        )
+        if not ok:
+            return _CLAUDE_FALLBACK
+
+    if has_content and (msg_id is None or msg_model is None):
+        return _CLAUDE_FALLBACK
+
+    if msg_model:
+        model: Any = msg_model
+    else:
+        ok, top_model = _extract_claude_plain_str(
+            b'"model"', b'"model":"', b'"model": "', b'"model":null', b'"model": null',
+            line[th_lo:m_pos], line[tt_lo:tt_hi],
+        )
+        if not ok:
+            return _CLAUDE_FALLBACK
+        model = top_model
+
+    i = line.find(b'"timestamp":"', tt_lo, tt_hi)
+    if i != -1 and (i == tt_lo or line[i - 1] in _CLAUDE_KEY_BOUNDARY):
+        j = line.find(b'"', i + 13, tt_hi)
+        if j == -1:
+            return _CLAUDE_FALLBACK
+        if line.find(b"\\", i + 13, j) != -1:
+            return _CLAUDE_FALLBACK
+        try:
+            ts: str | None = line[i + 13 : j].decode("utf-8")
+        except UnicodeDecodeError:
+            return _CLAUDE_FALLBACK
+    else:
+        ok, ts = _extract_claude_plain_str(
+            b'"timestamp"', b'"timestamp":"', b'"timestamp": "',
+            b'"timestamp":null', b'"timestamp": null',
+            line[tt_lo:tt_hi], line[th_lo:m_pos],
+        )
+        if not ok:
+            return _CLAUDE_FALLBACK
+
+    if msg_id:
+        req_key = msg_id
+    else:
+        top_tail = line[tt_lo:tt_hi]
+        top_head = line[th_lo:m_pos]
+        ok, request_id = _extract_claude_plain_str(
+            b'"requestId"', b'"requestId":"', b'"requestId": "',
+            b'"requestId":null', b'"requestId": null',
+            top_tail, top_head,
+        )
+        if not ok:
+            return _CLAUDE_FALLBACK
+        if request_id:
+            req_key = request_id
+        else:
+            ok, line_uuid = _extract_claude_plain_str(
+                b'"uuid"', b'"uuid":"', b'"uuid": "',
+                b'"uuid":null', b'"uuid": null',
+                top_tail, top_head,
+            )
+            if not ok:
+                return _CLAUDE_FALLBACK
+            req_key = line_uuid or ""
+
+    if line.find(b"\\u", u_start, u_end) != -1:
+        return _CLAUDE_FALLBACK
+    try:
+        usage = loads(line[u_start:u_end].decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return _CLAUDE_FALLBACK
+    if type(usage) is not dict:
+        return _CLAUDE_FALLBACK
+
+    slim = slim_claude_usage_if_nonzero(usage)
+    if slim is None:
+        return _CLAUDE_SKIP
+    if "iterations" in usage:
+        advisor = _advisor_usages(usage)
+        if advisor:
+            slim["advisor"] = advisor
+    return (ts, model, slim, req_key)
+
+
+def _parse_claude_line_full(
+    line: bytes,
+    subagent: bool,
+) -> tuple[Any, Any, dict[str, Any], str, int, int, str] | None:
+    """Full-line UTF-8 decode + ``json.loads`` fallback for Claude transcript lines."""
+    try:
+        record = json.loads(line.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    if record.get("type") != "assistant":
+        return None
+    message = as_dict(record.get("message"))
+    usage = message.get("usage") or record.get("usage")
+    slim = slim_claude_usage_if_nonzero(usage)
+    if slim is None:
+        return None
+    advisor = _advisor_usages(usage)
+    if advisor:
+        slim["advisor"] = advisor
+    ts = record.get("timestamp")
+    model = message.get("model") or record.get("model")
+    req_key = str(message.get("id") or record.get("requestId") or record.get("uuid") or "")
+    if subagent:
+        if (message.get("stop_reason") is not None
+                or (isinstance(usage, dict) and "output_tokens_details" in usage)):
+            return (ts, model, slim, req_key, 1, 0, "")
+        visible = _visible_output_chars(message.get("content"))
+        if visible > 0:
+            return (ts, model, slim, req_key, 0, visible, str(record.get("uuid") or ""))
+    return (ts, model, slim, req_key, 0, 0, "")
 
 
 def _parse_claude_file(path: Path, start: int = 0,
@@ -1365,11 +1719,14 @@ def _parse_claude_file(path: Path, start: int = 0,
     copy of it in another transcript, repeats the same list.
     """
     try:
-        handle = path.open("rb")
+        handle = path.open("rb", buffering=_CLAUDE_READ_BUFFER)
     except OSError:
         return None
     subagent = "subagents" in path.parts
     out: list[dict[str, Any]] = []
+    loads = json.loads
+    extract = _extract_claude_main_bytes
+    skip = _CLAUDE_SKIP
     with handle:
         if start > 0:
             handle.seek(start)
@@ -1379,47 +1736,173 @@ def _parse_claude_file(path: Path, start: int = 0,
                 remaining -= len(line)
                 if remaining < 0:
                     break
-            if (
-                (b'"assistant"' not in line or b'"usage"' not in line)
-                and b"\\u006" not in line
-                and b"\\u007" not in line
-            ):
+            if b'"assistant"' not in line:
+                if b"\\u00" not in line or (b"\\u006" not in line and b"\\u007" not in line):
+                    continue
+                if line.startswith(b"\xef\xbb\xbf"):
+                    line = line[3:]
+                parsed = _parse_claude_line_full(line, subagent)
+                if parsed is None:
+                    continue
+                ts, model, slim, req_key, final, visible, line_uuid = parsed
+                rec: dict[str, Any] = {"t": ts, "m": model, "u": slim, "r": req_key}
+                if final:
+                    rec["f"] = 1
+                elif visible > 0:
+                    rec["v"] = visible
+                    rec["i"] = line_uuid
+                out.append(rec)
+                continue
+            u_pos = line.rfind(b'"usage"')
+            if u_pos == -1:
+                if b"\\u00" not in line or (b"\\u006" not in line and b"\\u007" not in line):
+                    continue
+                if line.startswith(b"\xef\xbb\xbf"):
+                    line = line[3:]
+                parsed = _parse_claude_line_full(line, subagent)
+                if parsed is None:
+                    continue
+                ts, model, slim, req_key, final, visible, line_uuid = parsed
+                rec = {"t": ts, "m": model, "u": slim, "r": req_key}
+                if final:
+                    rec["f"] = 1
+                elif visible > 0:
+                    rec["v"] = visible
+                    rec["i"] = line_uuid
+                out.append(rec)
                 continue
             if line.startswith(b"\xef\xbb\xbf"):
                 line = line[3:]
-            try:
-                record = json.loads(line.decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError):
+                u_pos -= 3
+            if not subagent:
+                extracted = extract(line, u_pos, loads)
+                if extracted is skip:
+                    continue
+                if isinstance(extracted, tuple):
+                    ts, model, slim, req_key = extracted
+                    out.append({"t": ts, "m": model, "u": slim, "r": req_key})
+                    continue
+            parsed = _parse_claude_line_full(line, subagent)
+            if parsed is None:
                 continue
-            if not isinstance(record, dict):
-                continue
-            if record.get("type") != "assistant":
-                continue
-            message = as_dict(record.get("message"))
-            usage = message.get("usage") or record.get("usage")
-            slim = slim_usage_if_nonzero(usage)
-            if slim is None:
-                continue
-            advisor = _advisor_usages(usage)
-            if advisor:
-                slim["advisor"] = advisor
-            rec: dict[str, Any] = {
-                "t": record.get("timestamp"),
-                "m": message.get("model") or record.get("model"),
-                "u": slim,
-                "r": str(message.get("id") or record.get("requestId") or record.get("uuid") or ""),
-            }
-            if subagent:
-                if (message.get("stop_reason") is not None
-                        or (isinstance(usage, dict) and "output_tokens_details" in usage)):
-                    rec["f"] = 1
-                else:
-                    visible = _visible_output_chars(message.get("content"))
-                    if visible > 0:
-                        rec["v"] = visible
-                        rec["i"] = str(record.get("uuid") or "")
+            ts, model, slim, req_key, final, visible, line_uuid = parsed
+            rec = {"t": ts, "m": model, "u": slim, "r": req_key}
+            if final:
+                rec["f"] = 1
+            elif visible > 0:
+                rec["v"] = visible
+                rec["i"] = line_uuid
             out.append(rec)
     return out
+
+
+def _parse_claude_file_to_state(
+    path: Path,
+    start: int = 0,
+    end: int | None = None,
+    *,
+    window_start: int | None = None,
+) -> dict[str, Any] | None:
+    """Parse bytes ``[start, end)`` of a Claude transcript directly into a folded
+    ``_claude_state`` dict without allocating intermediate per-line record dicts."""
+    try:
+        handle = path.open("rb", buffering=_CLAUDE_READ_BUFFER)
+    except OSError:
+        return None
+    subagent = "subagents" in path.parts
+    groups: dict[str, list[Any]] = {}
+    keyless: list[list[Any]] = []
+    lo: int | None = None
+    hi: int | None = None
+    loads = json.loads
+    extract = _extract_claude_main_bytes
+    skip = _CLAUDE_SKIP
+    epoch = _epoch_seconds
+    out_tokens = _out_tokens
+    with handle:
+        if start > 0:
+            handle.seek(start)
+        remaining = None if end is None else end - start
+        for line in handle:
+            if remaining is not None:
+                remaining -= len(line)
+                if remaining < 0:
+                    break
+            if b'"assistant"' not in line:
+                if b"\\u00" not in line or (b"\\u006" not in line and b"\\u007" not in line):
+                    continue
+                if line.startswith(b"\xef\xbb\xbf"):
+                    line = line[3:]
+                parsed = _parse_claude_line_full(line, subagent)
+                if parsed is None:
+                    continue
+                ts, model, slim, req_key, final, visible, line_uuid = parsed
+            else:
+                u_pos = line.rfind(b'"usage"')
+                if u_pos == -1:
+                    if b"\\u00" not in line or (b"\\u006" not in line and b"\\u007" not in line):
+                        continue
+                    if line.startswith(b"\xef\xbb\xbf"):
+                        line = line[3:]
+                    parsed = _parse_claude_line_full(line, subagent)
+                    if parsed is None:
+                        continue
+                    ts, model, slim, req_key, final, visible, line_uuid = parsed
+                else:
+                    if line.startswith(b"\xef\xbb\xbf"):
+                        line = line[3:]
+                        u_pos -= 3
+                    if not subagent:
+                        extracted = extract(line, u_pos, loads)
+                        if extracted is skip:
+                            continue
+                        if isinstance(extracted, tuple):
+                            ts, model, slim, req_key = extracted
+                            final, visible, line_uuid = 0, 0, ""
+                        else:
+                            parsed = _parse_claude_line_full(line, subagent)
+                            if parsed is None:
+                                continue
+                            ts, model, slim, req_key, final, visible, line_uuid = parsed
+                    else:
+                        parsed = _parse_claude_line_full(line, subagent)
+                        if parsed is None:
+                            continue
+                        ts, model, slim, req_key, final, visible, line_uuid = parsed
+
+            t = epoch(ts)
+            if t is None:
+                continue
+            if window_start is not None and t < window_start:
+                continue
+            if lo is None or t < lo:
+                lo = t
+            if hi is None or t > hi:
+                hi = t
+            if not req_key:
+                keyless.append([t, model, slim])
+                continue
+            group = groups.get(req_key)
+            if group is None:
+                group = groups[req_key] = [t, model, slim, t, t, 0, None]
+            else:
+                if out_tokens(slim) > out_tokens(group[2]):
+                    group[0], group[1], group[2] = t, model, slim
+                if t < group[3]:
+                    group[3] = t
+                if t > group[4]:
+                    group[4] = t
+            if final:
+                group[5], group[6] = 1, None
+            elif not group[5] and visible:
+                if group[6] is None:
+                    group[6] = {}
+                group[6][line_uuid] = visible
+    return {"g": groups, "k": keyless, "lo": lo, "hi": hi}
+
+
+_DEFAULT_PARSE_CLAUDE_FILE = _parse_claude_file
+_DEFAULT_CLAUDE_STATE = _claude_state
 
 
 def _usage_delta(total: dict[str, Any], prev: dict[str, Any] | None) -> dict[str, Any]:
@@ -1700,6 +2183,10 @@ def _claude_state_in_window(path: Path, off: int, state: dict[str, Any],
     lines are seconds apart."""
     if not any(row[3] < window_start <= row[4] for row in state["g"].values()):
         return state
+    if (_parse_claude_file is _DEFAULT_PARSE_CLAUDE_FILE
+            and _claude_state is _DEFAULT_CLAUDE_STATE):
+        folded = _parse_claude_file_to_state(path, 0, off, window_start=window_start)
+        return state if folded is None else folded
     records = _parse_claude_file(path, 0, off)
     if records is None:
         return state
