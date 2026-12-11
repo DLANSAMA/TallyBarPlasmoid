@@ -119,13 +119,13 @@ def test_full_representation_centralizes_tooltip_dismissal_and_degraded_banner_a
     assert "root.dismissActiveTooltips()" in esc.group(1)
     assert "event.accepted = true" in esc.group(1)
 
-    assert "readonly property int degradedBannerHeight: root.degradedBannerStripHeight + 8" in src
-    assert "id: degradedBannerTrigger" in src
-    assert "activeFocusOnTab: degradedBanner.visible" in src
-    assert "Accessible.role: Accessible.StaticText" in src
+    assert "readonly property int degradedBannerHeight: (root.degradedBannerExpanded ? root.degradedBannerExpandedHeight : root.degradedBannerStripHeight) + 8" in src
+    assert "id: degradedBannerToggle" in src
+    assert "Accessible.role: Accessible.Button" in src
     assert "Accessible.name: root.degradedText()" in src
+    assert "enabledCondition: degradedBanner.visible && !root.degradedBannerExpanded && root.degradedText().length > 0" in src
     assert "triggerHovered: degradedBannerHover.hovered" in src
-    assert "triggerFocused: degradedBannerTrigger.activeFocus" in src
+    assert "triggerFocused: degradedBannerToggle.keyboardFocused" in src
     assert "coordinator: root" in src
 
 

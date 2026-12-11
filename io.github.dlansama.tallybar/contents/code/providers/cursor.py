@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 import tempfile
 import urllib.parse
@@ -21,39 +22,67 @@ CURSOR_PERIOD_URL = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurr
 # Module-level Path so tests/conftest.py isolates it under the per-test home.
 CURSOR_STATE_DB = Path.home() / ".config" / "Cursor" / "User" / "globalStorage" / "state.vscdb"
 
+_CURSOR_COPY_FALLBACK_CODES = frozenset({
+    sqlite3.SQLITE_BUSY,
+    sqlite3.SQLITE_LOCKED,
+    sqlite3.SQLITE_READONLY,
+})
 
-def discover_cursor_token(db_path: Path | None = None) -> str | None:
-    """Copy Cursor's live state.vscdb into a 0700 temp directory, open it read-only with
-    ``PRAGMA busy_timeout = 3000``, and return ``cursorAuth/accessToken`` (or None)."""
-    db = CURSOR_STATE_DB if db_path is None else db_path
-    if not db.is_file():
-        return None
+
+def _query_cursor_token_row(db: Path) -> Any:
+    """Open ``db`` directly in read-only mode, fetch the token row, and close before decoding."""
+    con = sqlite3.connect(f"file:{urllib.parse.quote(str(db))}?mode=ro", uri=True)
+    try:
+        con.execute("PRAGMA busy_timeout = 3000")
+        return con.execute(
+            "SELECT value FROM ItemTable WHERE key = ?",
+            ("cursorAuth/accessToken",),
+        ).fetchone()
+    finally:
+        con.close()
+
+
+def _should_fallback_to_copy(exc: sqlite3.OperationalError) -> bool:
+    code = getattr(exc, "sqlite_errorcode", None)
+    return isinstance(code, int) and (code & 0xFF) in _CURSOR_COPY_FALLBACK_CODES
+
+
+def _copy_and_query_cursor_token_row(db: Path) -> Any:
     with tempfile.TemporaryDirectory(prefix="tallybar-cursor-") as tmp:
         os.chmod(tmp, 0o700)
         copy = Path(tmp) / "state.vscdb"
         try:
-            copy.write_bytes(db.read_bytes())
+            shutil.copyfile(db, copy)
         except OSError:
             return None
         for suffix in ("-wal", "-shm"):
             sidecar = Path(f"{db}{suffix}")
             if sidecar.is_file():
                 try:
-                    (Path(tmp) / f"state.vscdb{suffix}").write_bytes(sidecar.read_bytes())
+                    shutil.copyfile(sidecar, Path(tmp) / f"state.vscdb{suffix}")
                 except OSError:
                     pass
         try:
-            con = sqlite3.connect(f"file:{urllib.parse.quote(str(copy))}?mode=ro", uri=True)
-            try:
-                con.execute("PRAGMA busy_timeout = 3000")
-                row = con.execute(
-                    "SELECT value FROM ItemTable WHERE key = ?",
-                    ("cursorAuth/accessToken",),
-                ).fetchone()
-            finally:
-                con.close()
+            return _query_cursor_token_row(copy)
         except sqlite3.Error:
             return None
+
+
+def discover_cursor_token(db_path: Path | None = None) -> str | None:
+    """Read ``cursorAuth/accessToken`` from Cursor's live state.vscdb in read-only mode
+    (``PRAGMA busy_timeout = 3000``), falling back to a streaming copy into a 0700 temp
+    directory only on SQLite lock/read-only directory errors."""
+    db = CURSOR_STATE_DB if db_path is None else db_path
+    if not db.is_file():
+        return None
+    try:
+        row = _query_cursor_token_row(db)
+    except sqlite3.OperationalError as exc:
+        if not _should_fallback_to_copy(exc):
+            return None
+        row = _copy_and_query_cursor_token_row(db)
+    except sqlite3.Error:
+        return None
     if not row or not row[0]:
         return None
     raw = row[0]
