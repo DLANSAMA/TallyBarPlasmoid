@@ -247,8 +247,8 @@ def test_muted_text_color_floor_and_accent_text_bindings():
     compact = _strip_qml_comments((UI / "CompactRepresentation.qml").read_text())
     assert "Fmt.accentTextColor(root.accentColor())" in _function_body(full, "accentTextColor")
     assert "Fmt.accentTextColor(root.accentColor())" in _function_body(compact, "accentTextColor")
-    assert re.search(r"id:\s*panelLabel[\s\S]*?color:\s*root\.accentTextColor\(\)", compact), (
-        "CompactRepresentation panelLabel must bind color to root.accentTextColor()"
+    assert re.search(r"id:\s*panelLabel[\s\S]*?color:\s*root\.textMode\s*\?\s*root\.accentTextColor\(\)", compact), (
+        "CompactRepresentation panelLabel must bind color to root.accentTextColor() when textMode is active"
     )
     empty_state = _strip_qml_comments((UI / "components" / "EmptyStateSection.qml").read_text())
     assert "isLink ? root.accentTextColor()" in empty_state, (

@@ -902,46 +902,56 @@ def test_default_provider_hidden_tab_falls_back_to_first_enabled_and_keeps_store
 
 # --- Scoped All-AI budget totals & alert hysteresis -------------------------
 
-def test_scoped_all_ai_costs_exclude_hidden_and_muted_providers():
+def test_scoped_all_ai_costs_exclude_hidden_only_and_keep_muted_providers():
     providers = {
         "claude": {"costSummary": {"monthlyTokenUsage": [{"inMonth": True, "cost": 60.0}]}},
         "codex": {"costSummary": {"monthlyTokenUsage": [{"inMonth": True, "cost": 30.0}]}},
         "gemini": {"costSummary": {"monthlyTokenUsage": [{"inMonth": True, "cost": 20.0}]}},
     }
     cfg = {"providers": ["claude", "codex"], "mutedProviders": ["codex"]}
-    assert set(backend.scoped_providers(providers, cfg).keys()) == {"claude"}
-    assert backend.all_ai_month_to_date_cost(providers, cfg) == 60.0
+    assert set(backend.scoped_providers(providers, cfg).keys()) == {"claude", "codex"}
+    assert backend.all_ai_month_to_date_cost(providers, cfg) == 90.0
     lt = time.struct_time((2026, 6, 15, 12, 0, 0, 0, 0, 0))
-    assert backend.all_ai_projected_month_cost(providers, lt, cfg) == 120.0
+    assert backend.all_ai_projected_month_cost(providers, lt, cfg) == 180.0
     # Unscoped calls remain backwards-compatible and sum all providers.
     assert backend.all_ai_month_to_date_cost(providers) == 110.0
 
 
-def test_budget_notifications_exclude_hidden_and_muted_providers(tmp_path, monkeypatch):
+def test_budget_notifications_include_muted_visible_providers_and_exclude_hidden(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
     day10 = time.strptime("2026-06-10", "%Y-%m-%d")
     providers = {
-        "claude": {"label": "Claude", "limits": [],
+        "claude": {"label": "Claude", "status": "ok", "limits": [],
                    "costSummary": {"monthlyTokenUsage": [{"inMonth": True, "cost": 20.0}]}},
-        "codex": {"label": "Codex", "limits": [],
+        "codex": {"label": "Codex", "status": "unauthorized",
+                  "limits": [{"label": "Session", "percent": 100}],
                   "costSummary": {"monthlyTokenUsage": [{"inMonth": True, "cost": 90.0}]}},
-        "gemini": {"label": "Gemini", "limits": [],
+        "gemini": {"label": "Gemini", "status": "ok", "limits": [],
                    "costSummary": {"monthlyTokenUsage": [{"inMonth": True, "cost": 90.0}]}},
     }
-    # Codex is muted and Gemini is hidden: only Claude ($20 mtd, $60 projected) is in scope ->
-    # neither real-spend (80/100) nor projected ($60 < $100) budget alerts fire.
-    cfg = {
+    # Gemini is hidden: only Claude ($20) is visible -> neither real-spend (80/100)
+    # nor projected ($60 < $100) budget alerts fire.
+    cfg_hidden = {
         "notificationsEnabled": True,
+        "monthlyBudget": 100.0,
+        "providers": ["claude"],
+        "mutedProviders": [],
+    }
+    assert [n for n in backend.compute_notifications(providers, cfg_hidden, now=day10) if n["provider"] == "all"] == []
+
+    # Codex is visible AND muted: its per-provider status/usage alerts stay silenced,
+    # while its spend ($90) counts with Claude ($20) -> $110 triggers the 100% budget alert.
+    cfg_muted = {
+        "notificationsEnabled": True,
+        "notificationThresholds": [90, 100],
         "monthlyBudget": 100.0,
         "providers": ["claude", "codex"],
         "mutedProviders": ["codex"],
     }
-    assert [n for n in backend.compute_notifications(providers, cfg, now=day10) if n["provider"] == "all"] == []
-
-    # Unmuting Codex brings scoped mtd to $110 -> real-spend 100% alert fires.
-    cfg_unmuted = {**cfg, "mutedProviders": []}
-    out = [n for n in backend.compute_notifications(providers, cfg_unmuted, now=day10) if n["provider"] == "all"]
-    assert len(out) == 1 and out[0]["threshold"] == 100 and out[0]["urgency"] == "critical"
+    out = backend.compute_notifications(providers, cfg_muted, now=day10)
+    assert [n for n in out if n["provider"] == "codex"] == []
+    budget_alerts = [n for n in out if n["provider"] == "all"]
+    assert len(budget_alerts) == 1 and budget_alerts[0]["threshold"] == 100 and budget_alerts[0]["urgency"] == "critical"
 
 
 def test_budget_alert_hysteresis_holds_in_5_point_rearm_gap(tmp_path, monkeypatch):
