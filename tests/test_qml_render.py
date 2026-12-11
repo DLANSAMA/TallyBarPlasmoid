@@ -1532,6 +1532,58 @@ def test_offscreen_render_at_200_percent_font_scale(tmp_path):
         assert out.stat().st_size > 0, f"{name}.png is empty"
 
 
+def test_settings_popout_tabs_mute_scope_and_rest_scrollbar():
+    """SettingsPopout organizes controls into Display, Alerts & Budget, and Advanced tabs,
+    binds MUTE ALERTS to visible providers in custom order with scope copy, and keeps the
+    overlay scrollbar visible at rest when interactive."""
+    src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+
+    assert 'property string activeTab: "display"' in src
+    assert "function selectTab(tabId)" in src
+
+    tab_bar = _qml_block(src, r"Rectangle\s*\{\s*id:\s*settingsTabBar\b")
+    assert 'i18n("Display")' in tab_bar
+    assert 'i18n("Alerts & Budget")' in tab_bar
+    assert 'i18n("Advanced")' in tab_bar
+    assert "AccessibleTabButton {" in tab_bar
+    assert "Layout.preferredWidth: Math.ceil(tabLabel.implicitWidth)" in tab_bar
+
+    display_sec = _qml_block(src, r"ColumnLayout\s*\{\s*id:\s*displayTabSection\b")
+    assert 'visible: settingsPopout.activeTab === "display"' in display_sec
+    for header in ("PANEL ICON SHOWS", "PANEL PROVIDER", "QUOTA DISPLAY", "REFRESH EVERY", "SHOW PROVIDERS", "OPENS ON"):
+        assert f'i18n("{header}")' in display_sec, f"{header} missing from Display tab"
+
+    alerts_sec = _qml_block(src, r"ColumnLayout\s*\{\s*id:\s*alertsTabSection\b")
+    assert 'visible: settingsPopout.activeTab === "alerts"' in alerts_sec
+    for label in (
+        'i18n("Usage notifications")',
+        'i18n("Test")',
+        'i18n("ALERT WHEN USAGE PASSES")',
+        'i18n("Quota reset alerts")',
+        'i18n("MUTE ALERTS")',
+        'i18n("Warning pulse animation")',
+        'i18n("MONTHLY BUDGET")',
+        'i18n("Custom…")',
+    ):
+        assert label in alerts_sec, f"{label} missing from Alerts & Budget tab"
+
+    mute_row = _qml_block(src, r"Flow\s*\{\s*id:\s*muteAlertsRow\b")
+    assert "model: root.providersValue()" in mute_row
+    assert "model: root.allProviderKeys" not in mute_row
+
+    mute_helper = _qml_block(src, r"Text\s*\{\s*id:\s*muteScopeHelper\b")
+    assert "textFormat: Text.PlainText" in mute_helper
+    assert "All-AI totals" in mute_helper and "monthly budgets" in mute_helper
+
+    advanced_sec = _qml_block(src, r"ColumnLayout\s*\{\s*id:\s*advancedTabSection\b")
+    assert 'visible: settingsPopout.activeTab === "advanced"' in advanced_sec
+    assert 'i18n("BROWSER PROFILES")' in advanced_sec
+    assert 'i18n("Claude Code sign-in fallback")' in advanced_sec
+    assert 'i18n("DIAGNOSTICS")' in advanced_sec
+
+    assert "opacity: (settingsScroller.moving || settingsHover.hovered) ? 0.85 : 0.35" in src
+
+
 def test_plain_tooltip_hover_persistence_and_host_escape_dismissal(tmp_path):
     comp_url = (UI / "components").resolve().as_uri()
     err = _run_qml_probe(tmp_path, "plain_tooltip_registry", f"""
@@ -2000,10 +2052,13 @@ def test_popup_keyboard_shortcuts_and_arrow_navigation_static():
     assert keys, "FullRepresentation must handle Keys.onPressed"
     keys_body = keys.group(1)
     assert "StandardKey.Refresh" in keys_body
-    assert "Qt.Key_R" in keys_body and "Qt.NoModifier" in keys_body
+    assert "Qt.NoModifier" not in keys_body
+    assert "Qt.ShiftModifier" not in keys_body
+    assert "Qt.Key_R && event.modifiers === Qt.ControlModifier" in keys_body
     assert "!root.loading" in keys_body and "root.refreshRequested()" in keys_body
     assert "StandardKey.Preferences" in keys_body and "root.toggleSettingsPopout(true)" in keys_body
     assert "root.keyNavigating = true;" in keys_body
+    assert "Qt.AltModifier" in keys_body and "Qt.ControlModifier" in keys_body
     assert "Qt.Key_1" in keys_body and "Qt.Key_9" in keys_body
     assert "root.switcherTabs()" in keys_body and "root.providerRequested(" in keys_body
     assert "event.isAutoRepeat" in keys_body
@@ -2070,15 +2125,24 @@ Window {{
                 popup.hostExpanded = true;
                 console.log("expandedFocus=" + popup.activeFocus);
                 ev.keyClick(Qt.Key_R, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_R, Qt.ShiftModifier, 0);
+                ev.keyClick(Qt.Key_R, Qt.ControlModifier, 0);
                 ev.keyClick(Qt.Key_F5, Qt.NoModifier, 0);
                 popup.loading = true;
-                ev.keyClick(Qt.Key_R, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_R, Qt.ControlModifier, 0);
                 ev.keyClick(Qt.Key_F5, Qt.NoModifier, 0);
                 popup.loading = false;
                 ev.keyClick(Qt.Key_1, Qt.NoModifier, 0);
                 ev.keyClick(Qt.Key_2, Qt.NoModifier, 0);
-                ev.keyClick(Qt.Key_3, Qt.NoModifier, 0);
-                ev.keyClick(Qt.Key_9, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_1, Qt.ShiftModifier, 0);
+                ev.keyClick(Qt.Key_1, Qt.AltModifier, 0);
+                ev.keyClick(Qt.Key_2, Qt.AltModifier, 0);
+                ev.keyClick(Qt.Key_3, Qt.AltModifier, 0);
+                ev.keyClick(Qt.Key_9, Qt.AltModifier, 0);
+                ev.keyClick(Qt.Key_1, Qt.ControlModifier, 0);
+                ev.keyClick(Qt.Key_2, Qt.ControlModifier, 0);
+                ev.keyClick(Qt.Key_3, Qt.ControlModifier, 0);
+                ev.keyClick(Qt.Key_9, Qt.ControlModifier, 0);
                 ev.keyClick(Qt.Key_Comma, Qt.ControlModifier, 0);
                 console.log("afterPrefs settings=" + popup.settingsDrawerOpen);
                 win.requestActivate();
@@ -2090,6 +2154,9 @@ Window {{
                 win.requestActivate();
                 popup.forceActiveFocus(Qt.PopupFocusReason);
             }} else if (win.step === 2) {{
+                ev.keyClick(Qt.Key_1, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_1, Qt.ShiftModifier, 0);
+                console.log("afterBareDigit cost=" + popup.costDrawerOpen);
                 ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
                 console.log("afterEsc2 settings=" + popup.settingsDrawerOpen + " cost=" + popup.costDrawerOpen);
                 ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
@@ -2103,9 +2170,10 @@ Window {{
     assert "expandedFocus=true" in err, err
     assert err.count("refreshRequested") == 2, err
     providers = [line.rsplit(" ", 1)[1] for line in err.splitlines() if "providerRequested " in line]
-    assert providers == ["all", "codex", "claude"], err
+    assert providers == ["all", "codex", "claude", "all", "codex", "claude"], err
     assert "afterPrefs settings=true" in err, err
     assert "afterEsc1 settings=false cost=false" in err, err
+    assert "afterBareDigit cost=true" in err, err
     assert "afterEsc2 settings=false cost=false" in err, err
     assert err.count("closeRequested") == 1, err
 

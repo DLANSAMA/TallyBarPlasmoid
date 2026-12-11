@@ -387,8 +387,8 @@ def test_settings_and_action_footer_runtime_probe_hidden_repeaters_and_delegate_
         if (settingsPops.length !== 1) return { error: "settingsPopout not found: " + settingsPops.length };
         const spop = settingsPops[0];
         const spRepeaters = findAll(spop.mainItem, (o) => o.count !== undefined && o.itemAt !== undefined, []);
-        // Repeaters 3 and 4 are SHOW PROVIDERS (with paired reorder buttons) and OPENS ON.
-        const gatedSettingsRepeaters = spRepeaters.slice(3, 5);
+        // Repeaters 5 and 6 are SHOW PROVIDERS (with paired reorder buttons) and OPENS ON (after the settings tab bar and PANEL PROVIDER).
+        const gatedSettingsRepeaters = spRepeaters.slice(5, 7);
         const spCounts = () => gatedSettingsRepeaters.map((r) => r.count);
 
         const breakdowns = findAll(root, (o) => o.entries !== undefined && o.spacing === 0 && o.visible !== undefined, []);

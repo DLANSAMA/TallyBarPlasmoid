@@ -969,21 +969,21 @@ Item {
     }
 
     // Whether a provider is in scope for All-AI totals and budget tracking: enabled in
-    // config.providers and not muted in config.mutedProviders.
+    // config.providers (muted visible providers remain included).
     function providerInBudgetScope(key) {
-        return UIHelpers.providerInBudgetScope(key, root.providersValue(), root.mutedProvidersValue());
+        return UIHelpers.providerInBudgetScope(key, root.providersValue());
     }
 
     // Cross-provider "All AI" cost totals — summed from in-scope providers' costSummary,
-    // excluding hidden and muted providers, with per-provider breakdown entries sorted by
-    // spend descending. Guarded so a provider with no costSummary is skipped, never a throw.
+    // excluding hidden providers (muted visible providers remain included), with per-provider
+    // breakdown entries sorted by spend descending. Guarded so a provider with no costSummary
+    // is skipped, never a throw.
     // mtd = true month-to-date (sum of inMonth calendar buckets), matching the budget.
     function allAiTotals() {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         return UIHelpers.allAiTotals(
             providers,
             root.providersValue(),
-            root.mutedProvidersValue(),
             root.monthlyBudgetValue(),
             root.tabAccentColor
         );
@@ -2984,7 +2984,7 @@ Item {
 
     Keys.onPressed: (event) => {
         root.keyNavigating = true;
-        if (event.matches(StandardKey.Refresh) || (event.key === Qt.Key_R && event.modifiers === Qt.NoModifier)) {
+        if (event.matches(StandardKey.Refresh) || (event.key === Qt.Key_R && event.modifiers === Qt.ControlModifier)) {
             event.accepted = true;
             if (!event.isAutoRepeat && !root.loading)
                 root.refreshRequested();
@@ -2992,7 +2992,7 @@ Item {
             event.accepted = true;
             if (!event.isAutoRepeat)
                 root.toggleSettingsPopout(true);
-        } else if (event.modifiers === Qt.NoModifier && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
+        } else if ((event.modifiers === Qt.AltModifier || event.modifiers === Qt.ControlModifier) && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
             event.accepted = true;
             if (!event.isAutoRepeat) {
                 const tabs = root.switcherTabs();
