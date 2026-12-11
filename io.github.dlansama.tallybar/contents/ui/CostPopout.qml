@@ -1865,6 +1865,75 @@ PlasmaCore.PopupPlasmaWindow {
 
                     }
 
+                    // Active 5h block: live spend, token volume, countdown, progress bar, hourly burn & projection.
+                    ColumnLayout {
+                        id: activeBlockSection
+
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.costActiveBlockRowHeight  // mirrored in drawerHeightFor()
+                        spacing: root.scaledPx(4)
+                        visible: costPopout.visible && root.hasActiveBlock(tokenCard.activeCostSummary)
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: root.scaledPx(18)
+                            spacing: 8
+
+                            Text {
+                                Layout.minimumWidth: root.scaledPx(64)
+                                Layout.preferredWidth: Math.max(root.scaledPx(82), Math.ceil(implicitWidth))
+                                Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.44)
+                                color: root.mutedTextColor(0.68)
+                                elide: Text.ElideRight
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(11)
+                                text: i18n("Active 5h block")
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: root.scaledPx(80)
+                                color: root.primaryTextColor(0.92)
+                                elide: Text.ElideRight
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(12)
+                                font.weight: Font.Medium
+                                horizontalAlignment: Text.AlignRight
+                                textFormat: Text.PlainText
+                                text: activeBlockSection.visible ? root.activeBlockValueText(tokenCard.activeCostSummary.activeBlock) : ""
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: root.scaledPx(5)
+                            radius: root.scaledPx(5) / 2
+                            color: root.separatorColor(0.14)
+                            clip: true
+
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                width: Math.round(parent.width * (activeBlockSection.visible ? root.activeBlockProgress(tokenCard.activeCostSummary.activeBlock) : 0))
+                                radius: parent.radius
+                                color: root.accentColor()
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: root.scaledPx(13)
+                            color: costPopout.visible ? root.accentTextColor() : root.primaryTextColor(0.86)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: root.scaledPx(11)
+                            horizontalAlignment: Text.AlignRight
+                            textFormat: Text.PlainText
+                            text: activeBlockSection.visible ? root.activeBlockBurnText(tokenCard.activeCostSummary.activeBlock) : ""
+                        }
+                    }
+
                     // Burn rate: trailing-7-day average $/day + projected month at that rate.
                     RowLayout {
                         Layout.fillWidth: true

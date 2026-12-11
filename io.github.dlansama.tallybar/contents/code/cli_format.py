@@ -233,6 +233,55 @@ def _provider_today_cost(pdata: dict[str, Any]) -> tuple[float | None, int | Non
     return None, tokens_today, "-"
 
 
+def _provider_active_block(pdata: dict[str, Any]) -> dict[str, Any] | None:
+    cost = pdata.get("costSummary")
+    if not isinstance(cost, dict):
+        return None
+    block = cost.get("activeBlock")
+    if not isinstance(block, dict):
+        return None
+    tokens = _finite_float(block.get("tokens")) or 0.0
+    spend = _finite_float(block.get("cost")) or 0.0
+    if tokens <= 0 and spend <= 0.0:
+        return None
+    return block
+
+
+def _format_remaining_short(minutes: int) -> str:
+    mins = max(0, int(minutes))
+    if mins <= 0:
+        return "<1m"
+    hours, rem = divmod(mins, 60)
+    if hours > 0:
+        return f"{hours}h {rem:02d}m" if rem else f"{hours}h"
+    return f"{rem}m"
+
+
+def _format_block_cell(block: dict[str, Any] | None, *, color: bool) -> str:
+    if block is None:
+        return "-"
+    spend = _finite_float(block.get("cost")) or 0.0
+    burn = _finite_float(block.get("burnRatePerHour")) or 0.0
+    tokens = int(_finite_float(block.get("tokens")) or 0)
+    if spend > 0.0:
+        usd = compact_usd(spend)
+        if burn > 0.0:
+            rate = _style(f"{compact_usd(burn)}/hr", _ANSI_CYAN, color=color)
+            return f"{usd} ({rate})"
+        return usd
+    if tokens > 0:
+        return f"{compact_token_count(tokens)} tok"
+    return "-"
+
+
+def _format_block_window(block: dict[str, Any]) -> str:
+    start = parse_timestamp(block.get("startTime"))
+    end = parse_timestamp(block.get("endTime"))
+    if start is not None and end is not None:
+        return f"{start.strftime('%H:%M')}–{end.strftime('%H:%M')}"
+    return "-"
+
+
 def _truncate(text: str, limit: int = 52) -> str:
     clean = _sanitize_terminal_text(text)
     if len(clean) <= limit:
@@ -291,8 +340,13 @@ def format_table(
             return f"Provider '{_sanitize_terminal_text(provider)}' not found in snapshot."
         return "No providers available in snapshot."
 
-    headers = ("Provider", "Plan", "Session", "Weekly", "Reset", "Today", "Status")
-    rows: list[tuple[str, str, str, str, str, str, str]] = []
+    any_block = any(_provider_active_block(pdata) is not None for _, pdata in selected)
+    headers: tuple[str, ...] = (
+        ("Provider", "Plan", "Session", "Weekly", "Reset", "Today", "5h Block", "Status")
+        if any_block
+        else ("Provider", "Plan", "Session", "Weekly", "Reset", "Today", "Status")
+    )
+    rows: list[tuple[str, ...]] = []
     total_today = 0.0
     any_cost = False
 
@@ -305,7 +359,11 @@ def format_table(
             total_today += max(0.0, cost_today)
             any_cost = True
         status_cell = _format_status_cell(pdata, color=color)
-        rows.append((label, tier, session_cell, weekly_cell, reset_cell, today_cell, status_cell))
+        if any_block:
+            block_cell = _format_block_cell(_provider_active_block(pdata), color=color)
+            rows.append((label, tier, session_cell, weekly_cell, reset_cell, today_cell, block_cell, status_cell))
+        else:
+            rows.append((label, tier, session_cell, weekly_cell, reset_cell, today_cell, status_cell))
 
     widths = [len(h) for h in headers]
     for row in rows:
@@ -363,6 +421,10 @@ def format_statusline(
     segments: list[str] = []
     total_today = 0.0
     any_cost = False
+    total_block_cost = 0.0
+    total_block_burn = 0.0
+    total_block_tokens = 0
+    any_block = False
 
     for key, pdata in selected:
         label = _sanitize_terminal_text(str(pdata.get("label") or "")) or _sanitize_terminal_text(key.title()) or "-"
@@ -371,6 +433,12 @@ def format_statusline(
         if cost_today is not None:
             total_today += max(0.0, cost_today)
             any_cost = True
+        block = _provider_active_block(pdata)
+        if block is not None:
+            any_block = True
+            total_block_cost += max(0.0, _finite_float(block.get("cost")) or 0.0)
+            total_block_burn += max(0.0, _finite_float(block.get("burnRatePerHour")) or 0.0)
+            total_block_tokens += max(0, int(_finite_float(block.get("tokens")) or 0))
 
         limits = _primary_limits(pdata)
         is_stale = bool(pdata.get("stale"))
@@ -394,11 +462,139 @@ def format_statusline(
             tone = _ANSI_YELLOW if status in ("not-running", "api-empty", "partial") else _ANSI_RED
             segments.append(f"{label} {_style(short, tone, color=color)}")
 
+    if any_block:
+        if total_block_cost > 0.0:
+            if total_block_burn > 0.0:
+                blk_txt = f"5h {compact_usd(total_block_cost)} ({compact_usd(total_block_burn)}/hr)"
+            else:
+                blk_txt = f"5h {compact_usd(total_block_cost)}"
+            segments.append(_style(blk_txt, _ANSI_CYAN, color=color))
+        elif total_block_tokens > 0:
+            segments.append(_style(f"5h {compact_token_count(total_block_tokens)}", _ANSI_CYAN, color=color))
+
     if any_cost and total_today > 0:
         segments.append(_style(compact_usd(total_today), _ANSI_CYAN, color=color))
 
     line = " | ".join(segments) if segments else "tallybar: no data"
     return " ".join(line.splitlines())
+
+
+def format_blocks(
+    snapshot: dict[str, Any],
+    *,
+    provider: str | None = None,
+    color: bool = False,
+) -> str:
+    """Format active 5-hour billing blocks as an aligned terminal table."""
+    if not isinstance(snapshot, dict) or not snapshot:
+        return "No cached snapshot available. Run 'tallybar' to fetch usage."
+
+    selected = _select_providers(snapshot, provider=provider)
+    if not selected:
+        if provider is not None:
+            return f"Provider '{_sanitize_terminal_text(provider)}' not found in snapshot."
+        return "No providers available in snapshot."
+
+    headers = ("Provider", "Window", "Left", "Spend", "Tokens", "Burn/hr", "Projected", "Source")
+    rows: list[tuple[str, str, str, str, str, str, str, str]] = []
+    total_cost = 0.0
+    total_tokens = 0
+    total_burn = 0.0
+    total_proj = 0.0
+    any_proj = False
+
+    for key, pdata in selected:
+        block = _provider_active_block(pdata)
+        if block is None:
+            continue
+        label = _sanitize_terminal_text(str(pdata.get("label") or "")) or _sanitize_terminal_text(key.title()) or "-"
+        window = _format_block_window(block)
+        rem_min = int(_finite_float(block.get("remainingMinutes")) or 0)
+        left_cell = _format_remaining_short(rem_min)
+        spend = _finite_float(block.get("cost")) or 0.0
+        tokens = int(_finite_float(block.get("tokens")) or 0)
+        burn = _finite_float(block.get("burnRatePerHour")) or 0.0
+        proj = _finite_float(block.get("projectedCost"))
+        source = _sanitize_terminal_text(str(block.get("windowSource") or "")) or "inferred"
+
+        total_cost += max(0.0, spend)
+        total_tokens += max(0, tokens)
+        total_burn += max(0.0, burn)
+        if proj is not None and proj > 0.0:
+            total_proj += proj
+            any_proj = True
+
+        spend_cell = compact_usd(spend) if spend > 0.0 else "-"
+        tok_cell = compact_token_count(tokens) if tokens > 0 else "-"
+        burn_cell = _style(f"{compact_usd(burn)}/hr", _ANSI_CYAN, color=color) if burn > 0.0 else "-"
+        proj_cell = f"~{compact_usd(proj)}" if proj is not None and proj > 0.0 else "-"
+        rows.append((label, window, left_cell, spend_cell, tok_cell, burn_cell, proj_cell, source))
+
+    lines: list[str] = [_style(_format_timestamp_header(snapshot), _ANSI_BOLD, color=color)]
+    if not rows:
+        lines.append("No active 5-hour billing blocks.")
+        return "\n".join(lines)
+
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for idx, cell in enumerate(row):
+            widths[idx] = max(widths[idx], _visible_len(cell))
+
+    def _pad(cell: str, width: int) -> str:
+        return cell + (" " * max(0, width - _visible_len(cell)))
+
+    header_line = "  ".join(_pad(_style(h, _ANSI_BOLD, color=color), widths[i]) for i, h in enumerate(headers))
+    sep_line = "  ".join("-" * widths[i] for i in range(len(headers)))
+    lines.append(header_line.rstrip())
+    lines.append(_style(sep_line, _ANSI_DIM, color=color))
+    for row in rows:
+        lines.append("  ".join(_pad(row[i], widths[i]) for i in range(len(headers))).rstrip())
+
+    if total_cost > 0.0:
+        footer_parts = [f"Active 5h total: {compact_usd(total_cost)}"]
+        if total_tokens > 0:
+            footer_parts.append(f"{compact_token_count(total_tokens)} tok")
+        if total_burn > 0.0:
+            footer_parts.append(f"{compact_usd(total_burn)}/hr")
+        if any_proj:
+            footer_parts.append(f"~{compact_usd(total_proj)} proj")
+        lines.append(_style(" · ".join(footer_parts), _ANSI_CYAN, color=color))
+
+    return "\n".join(lines)
+
+
+def format_blocks_statusline(
+    snapshot: dict[str, Any],
+    *,
+    provider: str | None = None,
+    color: bool = False,
+) -> str:
+    """Format active 5-hour billing blocks as a single compact statusline."""
+    if not isinstance(snapshot, dict) or not snapshot:
+        return "tallybar: no active 5h blocks"
+    selected = _select_providers(snapshot, provider=provider)
+    if not selected:
+        safe_provider = _sanitize_terminal_text(provider) if provider else ""
+        return f"tallybar: no active 5h blocks ({safe_provider})" if safe_provider else "tallybar: no active 5h blocks"
+    segments: list[str] = []
+    for key, pdata in selected:
+        block = _provider_active_block(pdata)
+        if block is None:
+            continue
+        label = _sanitize_terminal_text(str(pdata.get("label") or "")) or _sanitize_terminal_text(key.title()) or "-"
+        spend = _finite_float(block.get("cost")) or 0.0
+        burn = _finite_float(block.get("burnRatePerHour")) or 0.0
+        tokens = int(_finite_float(block.get("tokens")) or 0)
+        left = _format_remaining_short(int(_finite_float(block.get("remainingMinutes")) or 0))
+        if spend > 0.0:
+            rate = f", {compact_usd(burn)}/hr" if burn > 0.0 else ""
+            seg = f"{label} 5h {compact_usd(spend)} ({left} left{rate})"
+        else:
+            seg = f"{label} 5h {compact_token_count(tokens)} ({left} left)"
+        segments.append(_style(seg, _ANSI_CYAN, color=color))
+    if not segments:
+        return "tallybar: no active 5h blocks"
+    return " | ".join(segments)
 
 
 def format_waybar(

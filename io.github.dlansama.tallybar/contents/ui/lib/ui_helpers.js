@@ -669,6 +669,42 @@ function relativeReset(resetAt, nowMs, fallback) {
     return "Resets in " + minutes + "m";
 }
 
+function activeBlockRemainingMinutes(block, nowMs) {
+    if (!block || typeof block !== "object")
+        return 0;
+    const endMs = parseIsoMs(block.endTime);
+    if (!isNaN(endMs) && isFinite(nowMs)) {
+        const diffSec = Math.max(0, Math.floor((endMs - nowMs) / 1000));
+        return Math.floor(diffSec / 60);
+    }
+    const fallback = Number(block.remainingMinutes);
+    return isFinite(fallback) ? Math.max(0, Math.floor(fallback)) : 0;
+}
+
+function activeBlockProgress(block, nowMs) {
+    if (!block || typeof block !== "object")
+        return 0;
+    const startMs = parseIsoMs(block.startTime);
+    const endMs = parseIsoMs(block.endTime);
+    if (!isNaN(startMs) && !isNaN(endMs) && endMs > startMs && isFinite(nowMs)) {
+        const ratio = (nowMs - startMs) / (endMs - startMs);
+        return Math.max(0, Math.min(1, ratio));
+    }
+    const rem = activeBlockRemainingMinutes(block, nowMs);
+    return Math.max(0, Math.min(1, 1 - rem / 300));
+}
+
+function activeBlockRemainingParts(block, nowMs) {
+    const mins = activeBlockRemainingMinutes(block, nowMs);
+    if (mins <= 0)
+        return { "kind": "lt1m", "hours": 0, "minutes": 0 };
+    const hours = Math.floor(mins / 60);
+    const rem = mins % 60;
+    if (hours > 0)
+        return { "kind": "hm", "hours": hours, "minutes": rem };
+    return { "kind": "m", "hours": 0, "minutes": rem };
+}
+
 // Structured reset countdown parts for QML i18n() formatting, mirroring ageParts.
 // kind is one of: "empty", "raw", "due", "dh", "hm", "m".
 function resetParts(limit, nowMs) {
@@ -1574,6 +1610,9 @@ if (typeof module !== 'undefined') {
         formatQuotaPercent: formatQuotaPercent,
         parseIsoMs: parseIsoMs,
         relativeReset: relativeReset,
+        activeBlockRemainingMinutes: activeBlockRemainingMinutes,
+        activeBlockProgress: activeBlockProgress,
+        activeBlockRemainingParts: activeBlockRemainingParts,
         resetParts: resetParts,
         formatResetText: formatResetText,
         localizedLimitLabel: localizedLimitLabel,

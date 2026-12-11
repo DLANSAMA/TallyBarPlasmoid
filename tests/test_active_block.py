@@ -1,0 +1,517 @@
+"""Tests for active 5-hour billing-block aggregation, CLI --blocks/export, and UI helpers."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+REPO_ROOT = Path(__file__).parent.parent
+CODE_DIR = REPO_ROOT / "io.github.dlansama.tallybar" / "contents" / "code"
+UI_DIR = REPO_ROOT / "io.github.dlansama.tallybar" / "contents" / "ui"
+UI_HELPERS_JS = UI_DIR / "lib" / "ui_helpers.js"
+
+sys.path.insert(0, str(CODE_DIR))
+
+import accounting  # noqa: E402
+import backend  # noqa: E402
+import cli_format  # noqa: E402
+from providers import cost as cost_mod  # noqa: E402
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+# ---------------------------------------------------------------------------
+# Core 5-hour block window math: quota-anchored, inferred, midnight, DST
+# ---------------------------------------------------------------------------
+
+
+def test_quota_anchored_active_block_metrics_and_models():
+    now = dt.datetime(2026, 5, 10, 14, 30, 0, tzinfo=dt.UTC)
+    reset_at = dt.datetime(2026, 5, 10, 17, 0, 0, tzinfo=dt.UTC)  # 2h30m elapsed, 2h30m left
+    # Block window is [12:00, 17:00)
+    samples = [
+        {
+            "ts": int(dt.datetime(2026, 5, 10, 11, 55, 0, tzinfo=dt.UTC).timestamp()),
+            "tokens": 999_000,
+            "cost": 99.0,
+            "models": {"claude-opus-4-6": {"cost": 99.0, "tokens": 999_000}},
+        },
+        {
+            "ts": int(dt.datetime(2026, 5, 10, 12, 15, 0, tzinfo=dt.UTC).timestamp()),
+            "tokens": 100_000,
+            "cost": 5.0,
+            "models": {"claude-opus-4-6": {"cost": 5.0, "tokens": 100_000}},
+        },
+        {
+            "ts": int(dt.datetime(2026, 5, 10, 14, 10, 0, tzinfo=dt.UTC).timestamp()),
+            "tokens": 50_000,
+            "cost": 2.5,
+            "models": {"claude-sonnet-4-6": {"cost": 2.5, "tokens": 50_000}},
+        },
+    ]
+    block = accounting.active_block_from_samples(
+        samples,
+        active_hours=[int(s["ts"]) // 3600 for s in samples],
+        now=now,
+        quota_reset_at=reset_at.isoformat(),
+    )
+    assert block is not None
+    assert block["windowSource"] == "quota"
+    assert block["startTime"] == "2026-05-10T12:00:00+00:00"
+    assert block["endTime"] == "2026-05-10T17:00:00+00:00"
+    assert block["remainingMinutes"] == 150
+    assert block["tokens"] == 150_000
+    assert block["cost"] == pytest.approx(7.5)
+    # 7.5 / 2.5 hours = 3.0 $/hr; 3.0 * 5 = 15.0 projected
+    assert block["burnRatePerHour"] == pytest.approx(3.0)
+    assert block["projectedCost"] == pytest.approx(15.0)
+    assert [m["model"] for m in block["models"]] == ["claude-opus-4-6", "claude-sonnet-4-6"]
+
+
+def test_inferred_block_rolls_forward_after_five_hour_gap():
+    now = dt.datetime(2026, 5, 10, 16, 30, 0, tzinfo=dt.UTC)
+    # First block: 08:15 -> [08:00, 13:00). Gap -> second block: 14:20 -> [14:00, 19:00).
+    t1 = int(dt.datetime(2026, 5, 10, 8, 15, 0, tzinfo=dt.UTC).timestamp())
+    t2 = int(dt.datetime(2026, 5, 10, 14, 20, 0, tzinfo=dt.UTC).timestamp())
+    window = accounting.infer_active_block_window([t1 // 3600, t2 // 3600], now)
+    assert window is not None
+    start_ts, end_ts = window
+    assert start_ts == int(dt.datetime(2026, 5, 10, 14, 0, 0, tzinfo=dt.UTC).timestamp())
+    assert end_ts == int(dt.datetime(2026, 5, 10, 19, 0, 0, tzinfo=dt.UTC).timestamp())
+
+
+def test_inferred_block_expired_returns_none():
+    now = dt.datetime(2026, 5, 10, 19, 0, 0, tzinfo=dt.UTC)
+    t1 = int(dt.datetime(2026, 5, 10, 13, 30, 0, tzinfo=dt.UTC).timestamp())
+    # Block was [13:00, 18:00), now is 19:00 -> expired
+    assert accounting.infer_active_block_window([t1 // 3600], now) is None
+
+
+def test_inferred_block_spans_midnight():
+    tz = ZoneInfo("America/New_York")
+    t1 = dt.datetime(2026, 5, 10, 22, 30, 0, tzinfo=tz)
+    t2 = dt.datetime(2026, 5, 11, 1, 15, 0, tzinfo=tz)
+    now = dt.datetime(2026, 5, 11, 1, 30, 0, tzinfo=tz)
+    samples = [
+        {"ts": int(t1.timestamp()) // 60 * 60, "tokens": 10_000, "cost": 1.0, "models": {"m": {"cost": 1.0, "tokens": 10_000}}},
+        {"ts": int(t2.timestamp()) // 60 * 60, "tokens": 20_000, "cost": 2.0, "models": {"m": {"cost": 2.0, "tokens": 20_000}}},
+    ]
+    block = accounting.active_block_from_samples(
+        samples,
+        active_hours=[int(t1.timestamp()) // 3600, int(t2.timestamp()) // 3600],
+        now=now,
+    )
+    assert block is not None
+    assert block["windowSource"] == "inferred"
+    assert block["startTime"].startswith("2026-05-10T22:00:00")
+    assert block["endTime"].startswith("2026-05-11T03:00:00")
+    assert block["remainingMinutes"] == 90
+    assert block["tokens"] == 30_000
+    assert block["cost"] == pytest.approx(3.0)
+
+
+def test_inferred_block_spans_dst_spring_forward_and_fall_back():
+    tz = ZoneInfo("America/New_York")
+
+    # Spring-forward: 2026-03-08 02:00 EST jumps to 03:00 EDT.
+    # Activity at 00:30 EST (05:30 UTC) -> floored to 00:00 EST (05:00 UTC).
+    # +5 elapsed hours = 10:00 UTC = 06:00 EDT.
+    t_spring = dt.datetime(2026, 3, 8, 0, 30, 0, tzinfo=tz)
+    now_spring = dt.datetime(2026, 3, 8, 4, 30, 0, tzinfo=tz)  # 08:30 UTC -> 3.5h elapsed, 1.5h left
+    block_spring = accounting.active_block_from_samples(
+        [{"ts": int(t_spring.timestamp()) // 60 * 60, "tokens": 1000, "cost": 3.5, "models": {"m": {"cost": 3.5, "tokens": 1000}}}],
+        active_hours=[int(t_spring.timestamp()) // 3600],
+        now=now_spring,
+    )
+    assert block_spring is not None
+    assert block_spring["startTime"] == "2026-03-08T00:00:00-05:00"
+    assert block_spring["endTime"] == "2026-03-08T06:00:00-04:00"
+    assert block_spring["remainingMinutes"] == 90
+    assert block_spring["burnRatePerHour"] == pytest.approx(1.0)
+    assert block_spring["projectedCost"] == pytest.approx(5.0)
+
+    # Fall-back: 2026-11-01 02:00 EDT repeats 01:00 EST.
+    # Activity at 00:30 EDT (04:30 UTC) -> floored to 00:00 EDT (04:00 UTC).
+    # +5 elapsed hours = 09:00 UTC = 04:00 EST.
+    t_fall = dt.datetime(2026, 11, 1, 0, 30, 0, tzinfo=tz)
+    now_fall = dt.datetime(2026, 11, 1, 3, 0, 0, tzinfo=tz)  # 08:00 UTC -> 4h elapsed, 1h left
+    block_fall = accounting.active_block_from_samples(
+        [{"ts": int(t_fall.timestamp()) // 60 * 60, "tokens": 1000, "cost": 4.0, "models": {"m": {"cost": 4.0, "tokens": 1000}}}],
+        active_hours=[int(t_fall.timestamp()) // 3600],
+        now=now_fall,
+    )
+    assert block_fall is not None
+    assert block_fall["startTime"] == "2026-11-01T00:00:00-04:00"
+    assert block_fall["endTime"] == "2026-11-01T04:00:00-05:00"
+    assert block_fall["remainingMinutes"] == 60
+    assert block_fall["burnRatePerHour"] == pytest.approx(1.0)
+    assert block_fall["projectedCost"] == pytest.approx(5.0)
+
+
+def test_early_block_suppresses_projected_cost_under_15_minutes():
+    start_ts = int(dt.datetime(2026, 5, 10, 12, 0, 0, tzinfo=dt.UTC).timestamp())
+    end_ts = start_ts + 5 * 3600
+
+    # 14 minutes elapsed -> projectedCost must be None
+    now_early = dt.datetime(2026, 5, 10, 12, 14, 0, tzinfo=dt.UTC)
+    early = accounting.build_active_block_summary(
+        start_ts, end_ts, now_early, 10_000, 2.0, {"m": {"cost": 2.0, "tokens": 10_000}}, "inferred"
+    )
+    assert early is not None
+    assert early["burnRatePerHour"] > 0
+    assert early["projectedCost"] is None
+
+    # 15 minutes elapsed -> projectedCost must be populated
+    now_ready = dt.datetime(2026, 5, 10, 12, 15, 0, tzinfo=dt.UTC)
+    ready = accounting.build_active_block_summary(
+        start_ts, end_ts, now_ready, 10_000, 2.0, {"m": {"cost": 2.0, "tokens": 10_000}}, "inferred"
+    )
+    assert ready is not None
+    assert ready["burnRatePerHour"] == pytest.approx(8.0)
+    assert ready["projectedCost"] == pytest.approx(40.0)
+
+
+# ---------------------------------------------------------------------------
+# Local log summarizers & Antigravity hour-granularity fallback
+# ---------------------------------------------------------------------------
+
+
+def test_local_claude_summary_inferred_and_quota_anchored(tmp_path):
+    proj_dir = tmp_path / "projects" / "my-proj"
+    proj_dir.mkdir(parents=True)
+    log_file = proj_dir / "session-1.jsonl"
+    now = dt.datetime(2026, 5, 10, 15, 0, 0, tzinfo=dt.UTC)
+    records = [
+        {
+            "type": "assistant",
+            "timestamp": "2026-05-10T07:30:00Z",  # older block [07:00, 12:00)
+            "message": {
+                "id": "msg_old",
+                "model": "claude-sonnet-4-6",
+                "usage": {"input_tokens": 500_000, "output_tokens": 10_000},
+            },
+        },
+        {
+            "type": "assistant",
+            "timestamp": "2026-05-10T13:20:00Z",  # active block [13:00, 18:00)
+            "message": {
+                "id": "msg_cur",
+                "model": "claude-sonnet-4-6",
+                "usage": {"input_tokens": 200_000, "output_tokens": 20_000},
+            },
+        },
+    ]
+    log_file.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+    summary_inf = accounting.local_claude_token_summary(projects_dir=tmp_path / "projects", now=now, cache_dir=None)
+    assert summary_inf is not None
+    blk = summary_inf["activeBlock"]
+    assert blk["windowSource"] == "inferred"
+    assert blk["tokens"] == 220_000
+    assert blk["remainingMinutes"] == 180
+    assert blk["burnRatePerHour"] > 0
+    assert blk["projectedCost"] == pytest.approx(blk["burnRatePerHour"] * 5.0, rel=1e-4)
+    assert "_activeBlockContext" not in summary_inf
+
+    # Anchor to a remote quota resetAt at 16:30 UTC -> window [11:30, 16:30)
+    summary_quota = accounting.local_claude_token_summary(
+        projects_dir=tmp_path / "projects",
+        now=now,
+        cache_dir=None,
+        quota_reset_at="2026-05-10T16:30:00Z",
+    )
+    assert summary_quota is not None
+    qblk = summary_quota["activeBlock"]
+    assert qblk["windowSource"] == "quota"
+    assert qblk["remainingMinutes"] == 90
+    assert qblk["tokens"] == 220_000
+
+
+def test_local_codex_summary_active_block(tmp_path):
+    sess_dir = tmp_path / "sessions"
+    sess_dir.mkdir(parents=True)
+    log_file = sess_dir / "rollout-1.jsonl"
+    now = dt.datetime(2026, 5, 10, 14, 30, 0, tzinfo=dt.UTC)
+    lines = [
+        {"type": "session_meta", "timestamp": "2026-05-10T13:05:00Z", "payload": {"id": "s1", "cwd": "/repo"}},
+        {"type": "turn_context", "timestamp": "2026-05-10T13:05:00Z", "payload": {"model": "gpt-5.2-codex"}},
+        {
+            "type": "event_msg",
+            "timestamp": "2026-05-10T13:10:00Z",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "last_token_usage": {"input_tokens": 100_000, "output_tokens": 5_000},
+                    "total_token_usage": {"input_tokens": 100_000, "output_tokens": 5_000},
+                },
+            },
+        },
+    ]
+    log_file.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+
+    summary = accounting.local_codex_token_summary(sessions_dir=sess_dir, now=now, cache_dir=None)
+    assert summary is not None
+    blk = summary["activeBlock"]
+    assert blk["windowSource"] == "inferred"
+    assert blk["tokens"] == 105_000
+    assert blk["remainingMinutes"] == 210
+    assert blk["projectedCost"] is not None
+
+
+def test_antigravity_hour_granularity_active_block_fallback(monkeypatch):
+    now = dt.datetime(2026, 5, 10, 14, 30, 0).astimezone()
+    today_iso = now.date().isoformat()
+    fake_ledger = {
+        "entries": {
+            "g1": {"d": today_iso, "h": 6, "u": 50_000, "c": 0, "o": 5_000, "model": "gemini-3.1-pro"},
+            "g2": {"d": today_iso, "h": 12, "u": 100_000, "c": 0, "o": 10_000, "model": "gemini-3.1-pro"},
+            "g3": {"d": today_iso, "u": 40_000, "c": 0, "o": 4_000, "model": "gemini-3.1-pro"},  # hourless -> current.hour (14)
+        },
+        "models": {},
+    }
+    monkeypatch.setattr(cost_mod, "update_antigravity_token_ledger", lambda *a, **kw: fake_ledger)
+
+    summary = cost_mod.antigravity_ledger_cost_summary(now=now)
+    assert summary is not None
+    blk = summary["activeBlock"]
+    assert blk["windowSource"] == "inferred"
+    # Entry at h=6 is in [06:00, 11:00); h=12 and hourless(h=14) are in [12:00, 17:00)
+    assert blk["tokens"] == 154_000
+    assert blk["remainingMinutes"] == 150
+    assert blk["burnRatePerHour"] > 0
+    assert blk["projectedCost"] is not None
+
+
+def test_apply_cost_summaries_reanchors_to_live_reset_at_and_strips_context(tmp_path):
+    proj_dir = tmp_path / "projects" / "p"
+    proj_dir.mkdir(parents=True)
+    now = dt.datetime(2026, 5, 10, 15, 0, 0, tzinfo=dt.UTC)
+    (proj_dir / "s.jsonl").write_text(
+        json.dumps({
+            "type": "assistant",
+            "timestamp": "2026-05-10T13:20:00Z",
+            "message": {"id": "m1", "model": "claude-sonnet-4-6", "usage": {"input_tokens": 100_000, "output_tokens": 10_000}},
+        }) + "\n",
+        encoding="utf-8",
+    )
+    raw_summary = accounting.local_claude_token_summary(
+        projects_dir=tmp_path / "projects",
+        now=now,
+        cache_dir=None,
+        include_block_samples=True,
+    )
+    assert raw_summary is not None
+    assert "_activeBlockContext" in raw_summary
+    assert raw_summary["activeBlock"]["windowSource"] == "inferred"
+
+    providers = {
+        "claude": {
+            "label": "Claude",
+            "status": "ok",
+            "limits": [
+                {
+                    "label": "Session",
+                    "labelKey": "session",
+                    "percent": 40.0,
+                    "windowMinutes": 300,
+                    "resetAt": "2026-05-10T16:45:00Z",
+                }
+            ],
+        }
+    }
+    cost_mod.apply_cost_summaries(providers, {"claude": raw_summary})
+    attached = providers["claude"]["costSummary"]
+    assert "_activeBlockContext" not in attached
+    assert attached["activeBlock"]["windowSource"] == "quota"
+    assert attached["activeBlock"]["remainingMinutes"] == 105
+    assert attached["activeBlock"]["tokens"] == 110_000
+
+
+# ---------------------------------------------------------------------------
+# CLI --cost export, --blocks, format_table, format_statusline
+# ---------------------------------------------------------------------------
+
+
+def _sample_snapshot_with_blocks() -> dict:
+    return {
+        "ok": True,
+        "timestamp": "2026-05-10T14:30:00+00:00",
+        "providers": {
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "tier": "Max",
+                "limits": [{"label": "Session", "percent": 42.0, "reset": "Resets in 2h 15m"}],
+                "costSummary": {
+                    "costToday": 41.24,
+                    "cost7d": 291.31,
+                    "cost30d": 1106.40,
+                    "tokensToday": 55_500_000,
+                    "tokens7d": 359_000_000,
+                    "tokens30d": 1_320_000_000,
+                    "burnRatePerDay": 41.62,
+                    "projectedMonthlyCost": 1248.60,
+                    "activeBlock": {
+                        "startTime": "2026-05-10T12:00:00+00:00",
+                        "endTime": "2026-05-10T17:00:00+00:00",
+                        "remainingMinutes": 135,
+                        "tokens": 24_800_000,
+                        "cost": 18.40,
+                        "burnRatePerHour": 6.70,
+                        "projectedCost": 33.50,
+                        "models": [{"model": "claude-opus-4-6", "cost": 18.40, "tokens": 24_800_000}],
+                        "windowSource": "quota",
+                    },
+                },
+            },
+            "codex": {
+                "label": "Codex",
+                "status": "ok",
+                "tier": "Plus",
+                "limits": [{"label": "Session", "percent": 15.0, "reset": "Resets in 3h 10m"}],
+                "costSummary": {
+                    "costToday": 5.00,
+                    "cost30d": 50.00,
+                    "tokensToday": 2_000_000,
+                    "tokens30d": 20_000_000,
+                    "burnRatePerDay": 5.00,
+                    "projectedMonthlyCost": 150.00,
+                },
+            },
+        },
+    }
+
+
+def test_cost_export_includes_active_block():
+    snap = _sample_snapshot_with_blocks()
+    exported = backend.cost_export(snap)
+    assert "activeBlock" in exported["providers"]["claude"]
+    assert exported["providers"]["claude"]["activeBlock"]["cost"] == pytest.approx(18.40)
+    assert "activeBlock" not in exported["providers"]["codex"]
+
+
+def test_format_table_and_statusline_surface_active_block():
+    snap = _sample_snapshot_with_blocks()
+
+    table_plain = cli_format.format_table(snap, color=False)
+    table_color = cli_format.format_table(snap, color=True)
+    assert "5h Block" in table_plain
+    assert "$18.40 ($6.70/hr)" in table_plain
+    assert ANSI_RE.sub("", table_color) == table_plain
+
+    status = cli_format.format_statusline(snap, color=False)
+    assert "\n" not in status
+    assert "5h $18.40 ($6.70/hr)" in status
+
+
+def test_cli_blocks_cached_formats(monkeypatch, capsys):
+    snap = _sample_snapshot_with_blocks()
+    backend.save_snapshot(snap)
+
+    # Default --blocks -> formatted table
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--cached", "--no-color"])
+    assert backend.main() == 0
+    out = capsys.readouterr().out
+    assert "Claude" in out
+    assert "$18.40" in out
+    assert "$6.70/hr" in out
+    assert "~$33.50" in out
+    assert "quota" in out
+
+    # --blocks --format json
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--cached", "--format", "json"])
+    assert backend.main() == 0
+    data = json.loads(capsys.readouterr().out)
+    assert "claude" in data["providers"]
+    assert "codex" not in data["providers"]
+    assert data["totals"]["cost"] == pytest.approx(18.40)
+    assert data["totals"]["projectedCost"] == pytest.approx(33.50)
+
+    # --blocks --format statusline
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--cached", "--format", "statusline", "--no-color"])
+    assert backend.main() == 0
+    line = capsys.readouterr().out.strip()
+    assert "\n" not in line
+    assert "Claude 5h $18.40" in line
+
+
+def test_cli_blocks_no_network_uses_inferred_window(monkeypatch, tmp_path, capsys):
+    claude_dir = tmp_path / ".claude" / "projects" / "demo"
+    claude_dir.mkdir(parents=True)
+    now = dt.datetime.now(dt.UTC)
+    recent_ts = (now - dt.timedelta(minutes=45)).isoformat().replace("+00:00", "Z")
+    (claude_dir / "s.jsonl").write_text(
+        json.dumps({
+            "type": "assistant",
+            "timestamp": recent_ts,
+            "message": {"id": "m_live", "model": "claude-sonnet-4-6", "usage": {"input_tokens": 120_000, "output_tokens": 15_000}},
+        }) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(backend, "COST_SCAN_IN_PROCESS", True)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--no-network", "--provider", "claude", "--format", "json"])
+    rc = backend.main()
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert "claude" in data["providers"]
+    assert data["providers"]["claude"]["windowSource"] == "inferred"
+    assert data["providers"]["claude"]["tokens"] == 135_000
+
+
+# ---------------------------------------------------------------------------
+# QML/JS UI helper parity & static height mirror contract
+# ---------------------------------------------------------------------------
+
+
+def _node_js(fn: str, *args):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    proc = subprocess.run(
+        [
+            node,
+            "-e",
+            f"const m=require(process.argv[1]);const a=process.argv.slice(2).map(JSON.parse);"
+            f"console.log(JSON.stringify(m['{fn}'](...a)))",
+            str(UI_HELPERS_JS),
+            *[json.dumps(a) for a in args],
+        ],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def test_ui_helpers_active_block_countdown_and_progress():
+    block = {
+        "startTime": "2026-05-10T12:00:00Z",
+        "endTime": "2026-05-10T17:00:00Z",
+        "remainingMinutes": 135,
+    }
+    now_ms = int(dt.datetime(2026, 5, 10, 14, 45, 0, tzinfo=dt.UTC).timestamp() * 1000)
+    assert _node_js("activeBlockRemainingMinutes", block, now_ms) == 135
+    assert _node_js("activeBlockProgress", block, now_ms) == pytest.approx(0.55)
+    assert _node_js("activeBlockRemainingParts", block, now_ms) == {"kind": "hm", "hours": 2, "minutes": 15}
+
+    near_end_ms = int(dt.datetime(2026, 5, 10, 16, 59, 30, tzinfo=dt.UTC).timestamp() * 1000)
+    assert _node_js("activeBlockRemainingParts", block, near_end_ms) == {"kind": "lt1m", "hours": 0, "minutes": 0}
+
+
+def test_qml_active_block_height_is_single_sourced_and_mirrored():
+    full = (UI_DIR / "FullRepresentation.qml").read_text(encoding="utf-8")
+    popout = (UI_DIR / "CostPopout.qml").read_text(encoding="utf-8")
+    assert "readonly property int costActiveBlockRowHeight:" in full
+    assert "root.hasActiveBlock(cost)" in full
+    assert "h += root.costActiveBlockRowHeight + root.costFooterSpacing;" in full
+    assert "Layout.preferredHeight: root.costActiveBlockRowHeight" in popout
+    assert 'i18n("Active 5h block")' in popout
