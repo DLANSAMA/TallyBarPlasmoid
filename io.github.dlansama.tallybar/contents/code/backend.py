@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from provider_status import STATUS_FETCH_TIMEOUT, has_status_feeds, load_cached_statuses, poll_provider_statuses
     from providers import (
         GEMINI_DOMAINS,
+        GEMINI_PRIMARY_DOMAINS,
         OPENAI_COOKIE_DOMAINS,
         apply_claude_oauth_fallback,
         apply_claude_statusline_fallback,
@@ -111,8 +112,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
     "remove_claude_statusline": ("claude_statusline", "remove_claude_statusline"),
     "BrowserCookie": ("cookies", "BrowserCookie"),
     "collect_browser_sessions": ("cookies", "collect_browser_sessions"),
+    "format_profile_id": ("cookies", "format_profile_id"),
     "has_undecrypted_cookies": ("cookies", "has_undecrypted_cookies"),
     "host_matches_any": ("cookies", "host_matches_any"),
+    "parse_profile_id": ("cookies", "parse_profile_id"),
     "pygobject_blocks_cookies": ("cookies", "pygobject_blocks_cookies"),
     "select_session_cookies": ("cookies", "select_session_cookies"),
     "bounded_provider": ("http_helpers", "bounded_provider"),
@@ -124,6 +127,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
     "load_cached_statuses": ("provider_status", "load_cached_statuses"),
     "poll_provider_statuses": ("provider_status", "poll_provider_statuses"),
     "GEMINI_DOMAINS": ("providers", "GEMINI_DOMAINS"),
+    "GEMINI_PRIMARY_DOMAINS": ("providers", "GEMINI_PRIMARY_DOMAINS"),
     "OPENAI_COOKIE_DOMAINS": ("providers", "OPENAI_COOKIE_DOMAINS"),
     "apply_claude_oauth_fallback": ("providers", "apply_claude_oauth_fallback"),
     "apply_claude_statusline_fallback": ("providers", "apply_claude_statusline_fallback"),
@@ -625,6 +629,19 @@ def _effective_default_provider(config: dict[str, Any], enabled: list[str]) -> s
     return saved if saved in enabled else enabled[0]
 
 
+def _normalize_browser_profile(value: Any) -> str:
+    """Canonical ``<browser>:<profile>`` string, or ``""`` for Auto."""
+    if not isinstance(value, str):
+        return ""
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 256 or "\n" in cleaned or "\r" in cleaned or "\x00" in cleaned:
+        return ""
+    browser, sep, profile = cleaned.partition(":")
+    if not sep or not browser or not profile:
+        return ""
+    return f"{browser}:{profile}"
+
+
 def _effective_panel_provider(config: dict[str, Any], enabled: list[str]) -> str:
     """The provider tracked by the compact panel icon: 'all' (default when two or more
     providers are enabled, or the sole enabled provider when only one is enabled), or a
@@ -975,6 +992,7 @@ def public_config(config: dict[str, Any], providers: dict[str, Any] | None = Non
         "defaultProvider": _effective_default_provider(config, enabled),
         "panelProvider": _effective_panel_provider(config, enabled),
         "claudeSignInFallback": config.get("claudeSignInFallback") is True,
+        "browserProfile": _normalize_browser_profile(config.get("browserProfile")),
         "providerSources": _provider_sources(config),
         "cookieSources": _normalize_cookie_sources(config.get("cookieSources")),
         "manualCookieStatus": manual_cookie_status(),
@@ -1529,6 +1547,7 @@ def fill_cost_from_finished_run(providers: dict[str, Any], doc: Any, names: Any,
                 str(label or name.title()), str(source or name))
         _load_lazy_symbol("copy")
         filled_summary = copy.deepcopy(summary)
+        filled_summary.pop("_activeBlockContext", None)
         filled_summary["stale"] = True
         filled_summary["staleAsOf"] = stamp
         target["costSummary"] = filled_summary
@@ -1675,12 +1694,57 @@ def carry_forward_provider_last_good(provider: dict[str, Any], cached: Any, key:
 
 _COST_EXPORT_KEYS = (
     "costToday", "cost7d", "cost30d", "tokensToday", "tokens7d", "tokens30d",
-    "burnRatePerDay", "projectedMonthlyCost",
+    "burnRatePerDay", "projectedMonthlyCost", "activeBlock",
     "modelBreakdown", "modelBreakdown7d", "modelBreakdown1d",
     "projectBreakdown", "projectBreakdown7d", "projectBreakdown1d",
     "sessionBreakdown", "sessionBreakdown7d", "sessionBreakdown1d",
     "typeBreakdown", "stale", "staleAsOf",
 )
+
+
+def blocks_export(
+    snapshot: dict[str, Any],
+    *,
+    provider: str | None = None,
+) -> dict[str, Any]:
+    """Project a snapshot down to active 5-hour billing-block summaries for ``--blocks --format json``."""
+    out: dict[str, Any] = {"generatedAt": snapshot.get("timestamp"), "providers": {}}
+    total_cost = 0.0
+    total_tokens = 0
+    total_burn = 0.0
+    total_projected = 0.0
+    any_projected = False
+    for name, prov_data in (snapshot.get("providers") or {}).items():
+        if provider is not None and name != provider:
+            continue
+        cost = prov_data.get("costSummary") if isinstance(prov_data, dict) else None
+        block = cost.get("activeBlock") if isinstance(cost, dict) else None
+        if not isinstance(block, dict):
+            continue
+        if int(block.get("tokens") or 0) <= 0 and float(block.get("cost") or 0.0) <= 0.0:
+            continue
+        out["providers"][name] = block
+        total_cost += float(block.get("cost") or 0.0)
+        total_tokens += int(block.get("tokens") or 0)
+        total_burn += float(block.get("burnRatePerHour") or 0.0)
+        proj = block.get("projectedCost")
+        if isinstance(proj, (int, float)) and not isinstance(proj, bool):
+            total_projected += float(proj)
+            any_projected = True
+    out["totals"] = {
+        "cost": round(total_cost, 6),
+        "tokens": int(total_tokens),
+        "burnRatePerHour": round(total_burn, 6),
+        "projectedCost": round(total_projected, 6) if any_projected else None,
+    }
+    diags = snapshot.get("diagnostics")
+    if isinstance(diags, dict):
+        for reason in ("cost_summary_timeout", "cost_summary_error"):
+            if diags.get(reason):
+                out["degraded"] = True
+                out["degradedReason"] = reason
+                break
+    return out
 
 
 def cost_export(
@@ -1812,7 +1876,7 @@ _USAGE_DISPLAY_MODES = ("used", "remaining")
 def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
     """Whitelisted, validated load-modify-save of the user-tunable config keys
     (notifications, resetAlertsEnabled, warningPulseEnabled, panel display, usage display, providers, mutedProviders, monthlyBudget,
-    defaultProvider, panelProvider, claudeSignInFallback, refreshIntervalMinutes), under the same exclusive flock as
+    defaultProvider, panelProvider, claudeSignInFallback, browserProfile, refreshIntervalMinutes), under the same exclusive flock as
     update_refresh_interval so concurrent writes can't lost-update config.json.
     Unknown/invalid keys are ignored rather than raising."""
     import fcntl
@@ -1885,6 +1949,16 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
                     config["panelProvider"] = key
             if "claudeSignInFallback" in updates:
                 config["claudeSignInFallback"] = updates["claudeSignInFallback"] is True
+            if "browserProfile" in updates:
+                raw_bp = updates["browserProfile"]
+                if isinstance(raw_bp, str):
+                    cleaned_bp = raw_bp.strip()
+                    if cleaned_bp == "":
+                        config["browserProfile"] = ""
+                    else:
+                        normalized_bp = _normalize_browser_profile(cleaned_bp)
+                        if normalized_bp:
+                            config["browserProfile"] = normalized_bp
             if "providerSources" in updates:
                 raw = updates["providerSources"]
                 if isinstance(raw, dict):
@@ -1929,6 +2003,7 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
 async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     _ensure_runtime_imports()
     cost_only = getattr(args, "cost", False) is True
+    blocks_mode = getattr(args, "blocks", False) is True
     config = load_config()
     raw_provider = getattr(args, "provider", None)
     selected_provider: str | None = (
@@ -1937,7 +2012,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     target_providers: set[str] = (
         {selected_provider} if selected_provider is not None else set(_enabled_providers(config))
     )
-    skip_cost_scan = selected_provider is not None and not cost_only
+    skip_cost_scan = selected_provider is not None and not cost_only and not blocks_mode
     providers = {
         "antigravity": {**default_provider("Antigravity", "local-antigravity"), "accentColor": "#30b795"},
         "gemini": {**default_provider("Gemini", "gemini-web"), "accentColor": "#2f74f5"},
@@ -2205,17 +2280,24 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             except Exception as exc:
                 orchestrator_errors.append(f"{exc.__class__.__name__}: {str(exc)}")
 
+        preferred_profile: str | None = _normalize_browser_profile(config.get("browserProfile")) or None
+
         async def _collect_cookies(budget: float) -> None:
             nonlocal cookies, cookies_collected
             cookie_start = time.monotonic()
             needs_browser_scan = only_stores is None or bool(only_stores)
             if needs_browser_scan:
                 try:
-                    collect_coro = (
-                        collect_browser_sessions(args.timeout, args.background)
-                        if only_stores is None
-                        else collect_browser_sessions(args.timeout, args.background, only_stores=only_stores)
-                    )
+                    if only_stores is not None:
+                        collect_coro = collect_browser_sessions(
+                            args.timeout, args.background, only_stores=only_stores
+                        )
+                    elif preferred_profile is not None:
+                        collect_coro = collect_browser_sessions(
+                            args.timeout, args.background, preferred_profile=preferred_profile
+                        )
+                    else:
+                        collect_coro = collect_browser_sessions(args.timeout, args.background)
                     cookies, browser_stats = await asyncio.wait_for(
                         collect_coro,
                         timeout=budget,
@@ -2262,42 +2344,44 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                     async with asyncio.timeout(args.timeout + 1.0) as to:
                         async with asyncio.TaskGroup() as group:
                             if "gemini" in target_providers:
-                                if gemini_pin is None:
-                                    api_tasks["gemini"] = group.create_task(
-                                        run_threaded_provider(
-                                            run_gemini_web,
-                                            cookies,
-                                            args.timeout,
-                                            timeout=args.timeout,
-                                            fallback=providers["gemini"],
-                                        )
+                                gemini_arg: tuple[str, str] | str | None = (
+                                    gemini_pin if gemini_pin is not None else preferred_profile
+                                )
+                                api_tasks["gemini"] = group.create_task(
+                                    run_threaded_provider(
+                                        run_gemini_web,
+                                        cookies,
+                                        args.timeout,
+                                        *(() if gemini_arg is None else (gemini_arg,)),
+                                        timeout=args.timeout,
+                                        fallback=providers["gemini"],
+                                    )
+                                )
+                            if "claude" in target_providers and claude_uses_cookies:
+                                if claude_pin is not None:
+                                    claude_coro = run_claude_api(
+                                        cookies, args.timeout, prev_claude, pinned_store=claude_pin
+                                    )
+                                elif preferred_profile is not None:
+                                    claude_coro = run_claude_api(
+                                        cookies, args.timeout, prev_claude, preferred_profile=preferred_profile
                                     )
                                 else:
-                                    api_tasks["gemini"] = group.create_task(
-                                        run_threaded_provider(
-                                            run_gemini_web,
-                                            cookies,
-                                            args.timeout,
-                                            gemini_pin,
-                                            timeout=args.timeout,
-                                            fallback=providers["gemini"],
-                                        )
-                                    )
-                            if "claude" in target_providers and claude_uses_cookies:
-                                claude_coro = (
-                                    run_claude_api(cookies, args.timeout, prev_claude)
-                                    if claude_pin is None
-                                    else run_claude_api(cookies, args.timeout, prev_claude, pinned_store=claude_pin)
-                                )
+                                    claude_coro = run_claude_api(cookies, args.timeout, prev_claude)
                                 api_tasks["claude"] = group.create_task(
                                     bounded_provider(claude_coro, args.timeout, providers["claude"])
                                 )
                             if "codex" in target_providers and codex_source == "browser":
-                                codex_browser_coro = (
-                                    run_openai_cookie_api(cookies, args.timeout)
-                                    if codex_pin is None
-                                    else run_openai_cookie_api(cookies, args.timeout, pinned_store=codex_pin)
-                                )
+                                if codex_pin is not None:
+                                    codex_browser_coro = run_openai_cookie_api(
+                                        cookies, args.timeout, pinned_store=codex_pin
+                                    )
+                                elif preferred_profile is not None:
+                                    codex_browser_coro = run_openai_cookie_api(
+                                        cookies, args.timeout, preferred_profile=preferred_profile
+                                    )
+                                else:
+                                    codex_browser_coro = run_openai_cookie_api(cookies, args.timeout)
                                 api_tasks["codex"] = group.create_task(
                                     bounded_provider(
                                         codex_browser_coro,
@@ -2308,27 +2392,19 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                             # Skip the one.google.com credit RPC when the previous snapshot's balance
                             # is still fresh; it's carried forward at the apply site below.
                             if "antigravity" in target_providers and carried_g1 is None:
-                                if gemini_pin is None:
-                                    api_tasks["google_one"] = group.create_task(
-                                        run_threaded_provider(
-                                            run_google_one_credits,
-                                            cookies,
-                                            args.timeout,
-                                            timeout=args.timeout,
-                                            fallback={"label": "Google One", "status": "error", "creditBalance": None},
-                                        )
+                                g1_arg: tuple[str, str] | str | None = (
+                                    gemini_pin if gemini_pin is not None else preferred_profile
+                                )
+                                api_tasks["google_one"] = group.create_task(
+                                    run_threaded_provider(
+                                        run_google_one_credits,
+                                        cookies,
+                                        args.timeout,
+                                        *(() if g1_arg is None else (g1_arg,)),
+                                        timeout=args.timeout,
+                                        fallback={"label": "Google One", "status": "error", "creditBalance": None},
                                     )
-                                else:
-                                    api_tasks["google_one"] = group.create_task(
-                                        run_threaded_provider(
-                                            run_google_one_credits,
-                                            cookies,
-                                            args.timeout,
-                                            gemini_pin,
-                                            timeout=args.timeout,
-                                            fallback={"label": "Google One", "status": "error", "creditBalance": None},
-                                        )
-                                    )
+                                )
                 except TimeoutError:
                     cookie_to_expired = True
                 except BaseExceptionGroup as eg:
@@ -2510,11 +2586,12 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                     cookie_budget = min(args.timeout + 1.0, max(0.1, snapshot_deadline - time.monotonic()))
                     await _collect_cookies(cookie_budget)
                 fallback_budget = min(args.timeout, max(0.1, snapshot_deadline - time.monotonic()))
-                codex_coro = (
-                    run_openai_cookie_api(cookies, fallback_budget)
-                    if codex_pin is None
-                    else run_openai_cookie_api(cookies, fallback_budget, pinned_store=codex_pin)
-                )
+                if codex_pin is not None:
+                    codex_coro = run_openai_cookie_api(cookies, fallback_budget, pinned_store=codex_pin)
+                elif preferred_profile is not None:
+                    codex_coro = run_openai_cookie_api(cookies, fallback_budget, preferred_profile=preferred_profile)
+                else:
+                    codex_coro = run_openai_cookie_api(cookies, fallback_budget)
                 codex_cookie = await bounded_provider(
                     codex_coro,
                     fallback_budget,
@@ -2542,18 +2619,28 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                     apply_google_one_credits(providers["antigravity"], google_one_result)
 
         else:
-            offline_cookie_specs: list[tuple[str, tuple[str, ...], tuple[str, str] | None]] = [
-                ("gemini", GEMINI_DOMAINS, gemini_pin),
+            offline_cookie_specs: list[
+                tuple[str, tuple[str, ...], tuple[str, str] | None, tuple[str, ...] | None]
+            ] = [
+                ("gemini", GEMINI_DOMAINS, gemini_pin, GEMINI_PRIMARY_DOMAINS),
             ]
             if claude_uses_cookies:
-                offline_cookie_specs.append(("claude", ("claude.ai",), claude_pin))
+                offline_cookie_specs.append(("claude", ("claude.ai",), claude_pin, None))
             if codex_source == "browser":
-                offline_cookie_specs.append(("codex", OPENAI_COOKIE_DOMAINS, codex_pin))
-            for provider, domains, pin in offline_cookie_specs:
+                offline_cookie_specs.append(("codex", OPENAI_COOKIE_DOMAINS, codex_pin, None))
+            for provider, offline_domains, pin, primary in offline_cookie_specs:
                 if provider not in target_providers:
                     continue
-                count = len(select_session_cookies(cookies, domains, pinned_store=pin))
                 is_manual = provider in manual_providers
+                count = len(
+                    select_session_cookies(
+                        cookies,
+                        offline_domains,
+                        pinned_store=pin,
+                        preferred_profile=None if (pin is not None or is_manual) else preferred_profile,
+                        primary_domains=primary,
+                    )
+                )
                 providers[provider].update(
                     status="cookies-ready" if count else "missing-cookies",
                     source="manual-cookies" if is_manual else "browser-cookies",
@@ -3354,6 +3441,7 @@ def main() -> int:
     parser.add_argument("--set-refresh-interval", type=float, help="write the refresh interval to the TallyBar config")
     parser.add_argument("--last-snapshot", "--cached", dest="last_snapshot", action="store_true", help="print the cached last snapshot (no network) and exit")
     parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON, CSV, or table) and exit")
+    parser.add_argument("--blocks", action="store_true", help="print active 5-hour billing-block summary and exit")
     parser.add_argument("--cost-history", action="store_true", help="query local historical cost/token buckets for a provider and period (no network) and exit")
     parser.add_argument("--mode", choices=("day", "week", "month"), default="week", help="period mode for --cost-history (day, week, or month)")
     parser.add_argument("--date", type=str, default=None, help="anchor date (YYYY-MM-DD) for --cost-history")
@@ -3363,7 +3451,7 @@ def main() -> int:
     parser.add_argument("--granularity", choices=("day", "month"), default="day", help="row granularity for --cost CSV/date-filtered export (day or month)")
     parser.add_argument("--group-by", dest="group_by", choices=("provider", "project", "session"), default="provider", help="group --cost output by provider (default), project, or session")
     parser.add_argument("--project", type=str, default=None, help="filter --cost output to a project name or path substring (case-insensitive)")
-    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, resetAlertsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, panelProvider, claudeSignInFallback, providerSources, refreshIntervalMinutes) and exit")
+    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, resetAlertsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, panelProvider, claudeSignInFallback, browserProfile, providerSources, refreshIntervalMinutes) and exit")
     parser.add_argument("--set-manual-cookie", action="store_true", help="save a manual Cookie header for --provider (reads from stdin, or --from-clipboard) and exit")
     parser.add_argument("--from-clipboard", action="store_true", help="with --set-manual-cookie, read the Cookie header from the desktop clipboard instead of stdin")
     parser.add_argument("--clear-manual-cookie", action="store_true", help="clear the saved manual Cookie header for --provider and exit")
@@ -3458,6 +3546,39 @@ def main() -> int:
 
     if args.set_config is not None:
         return _run_set_config(args.set_config, pretty=args.pretty)
+
+    if args.blocks:
+        if args.format == "csv":
+            print("--format csv is only supported with --cost", file=sys.stderr)
+            return 2
+        _load_lazy_symbol("signal")
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        format_explicit = any(a == "--format" or a.startswith("--format=") for a in argv)
+        blocks_fmt = args.format if format_explicit else "table"
+        fatal = False
+        if args.last_snapshot:
+            snapshot = load_snapshot()
+        else:
+            _load_lazy_symbol("asyncio")
+            try:
+                snapshot = asyncio.run(build_snapshot(args))
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except BaseException as exc:
+                snapshot = _degraded_snapshot(_exc_detail(exc), notifications=False)
+                fatal = True
+        if blocks_fmt == "json":
+            export = blocks_export(snapshot, provider=args.provider)
+            print(_dump_json(export, args.pretty))
+            return 3 if (fatal or export.get("degraded")) else 0
+        from cli_format import format_blocks, format_blocks_statusline, should_use_color
+
+        use_color = should_use_color(no_color=bool(getattr(args, "no_color", False)))
+        if blocks_fmt == "statusline":
+            print(format_blocks_statusline(snapshot, provider=args.provider, color=use_color))
+        else:
+            print(format_blocks(snapshot, provider=args.provider, color=use_color))
+        return 3 if fatal else 0
 
     if args.last_snapshot:
         if args.format == "csv":
@@ -3589,7 +3710,7 @@ def main() -> int:
         return _run_watch(args, float(args.watch))
 
     if not args.once:
-        parser.error("specify --once, --last-snapshot/--cached, --watch, or --cost")
+        parser.error("specify --once, --last-snapshot/--cached, --watch, --cost, or --blocks")
 
     if args.format == "csv":
         print("--format csv is only supported with --cost", file=sys.stderr)

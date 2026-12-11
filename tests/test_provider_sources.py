@@ -391,6 +391,72 @@ def test_run_grok_local_billing_only_does_not_fall_back_to_log(tmp_path):
     assert res["source"] == "grok-billing-api"
 
 
+def test_run_grok_local_billing_only_unauthenticated_and_expired_token(tmp_path):
+    grok_home = tmp_path / ".grok"
+    grok_home.mkdir(parents=True)
+
+    # Installed ~/.grok directory without auth.json -> not-running with exact message.
+    unauth = grok_mod.run_grok_local(grok_home=grok_home, network=True, billing_only=True)
+    assert unauth["status"] == "not-running"
+    assert unauth["source"] == "grok-billing-api"
+    assert unauth["message"] == "Grok Build installed but not authenticated"
+
+    # Expired access token in auth.json -> unauthorized with terminal signInHint and exact message.
+    past = dt.datetime.now(dt.UTC) - dt.timedelta(hours=2)
+    (grok_home / "auth.json").write_text(
+        json.dumps({"grok::1": {"key": "tok-expired", "expires_at": past.isoformat()}}),
+        encoding="utf-8",
+    )
+    expired = grok_mod.run_grok_local(grok_home=grok_home, network=True, billing_only=True)
+    assert expired["status"] == "unauthorized"
+    assert expired["signInHint"] == "terminal"
+    assert expired["source"] == "grok-billing-api"
+    assert expired["message"] == "Grok CLI sign-in expired — run grok in a terminal to renew it"
+
+
+def test_claude_statusline_provider_all_error_messages():
+    now = dt.datetime(2026, 12, 10, 12, 0, 0, tzinfo=dt.UTC)
+
+    missing = claude_mod.read_claude_statusline_provider(None, now=now)
+    assert missing["status"] == "not-running"
+    assert missing["source"] == "claude-statusline"
+    assert missing["message"] == (
+        "No Claude Code statusLine capture found — configure the hook in Settings and run Claude Code."
+    )
+
+    bad_ts = claude_mod.read_claude_statusline_provider({"capturedAt": "not-a-timestamp"}, now=now)
+    assert bad_ts["status"] == "api-empty"
+    assert bad_ts["source"] == "claude-statusline"
+    assert bad_ts["message"] == (
+        "Claude Code statusLine capture has no valid timestamp — run Claude Code to refresh it."
+    )
+
+    expired = claude_mod.read_claude_statusline_provider(
+        {"capturedAt": (now - dt.timedelta(seconds=claude_mod.STATUSLINE_MAX_AGE_SECONDS + 10)).isoformat()},
+        now=now,
+    )
+    assert expired["status"] == "api-empty"
+    assert expired["source"] == "claude-statusline"
+    assert expired["message"] == (
+        "Claude Code statusLine capture has expired — run Claude Code to refresh it."
+    )
+
+    reset = claude_mod.read_claude_statusline_provider(
+        {
+            "capturedAt": (now - dt.timedelta(seconds=30)).isoformat(),
+            "rateLimits": {
+                "five_hour": {"usedPercent": 40.0, "resetsAt": (now - dt.timedelta(seconds=10)).timestamp()},
+            },
+        },
+        now=now,
+    )
+    assert reset["status"] == "api-empty"
+    assert reset["source"] == "claude-statusline"
+    assert reset["message"] == (
+        "Claude Code statusLine windows have reset — run Claude Code to refresh them."
+    )
+
+
 # ---------------------------------------------------------------------------
 # Read-only integration status probe
 # ---------------------------------------------------------------------------

@@ -488,6 +488,24 @@ PlasmaCore.PopupPlasmaWindow {
             first.forceActiveFocus(Qt.TabFocusReason);
     }
 
+    function chipColumns(count, minChipBaseWidth, spacingPx) {
+        const safeCount = Math.max(1, count);
+        if (root.textScale <= 1.01)
+            return safeCount;
+        const available = Math.max(1, root.settingsWidth - 28);
+        const minChip = root.scaledPx(minChipBaseWidth);
+        const cols = Math.floor((available + spacingPx) / (minChip + spacingPx));
+        return Math.max(1, Math.min(safeCount, cols));
+    }
+
+    function chipWidth(count, minChipBaseWidth, spacingPx) {
+        const cols = settingsPopout.chipColumns(count, minChipBaseWidth, spacingPx);
+        const raw = (root.settingsWidth - 28 - spacingPx * (cols - 1)) / cols;
+        // At 100% scale return the exact floating-point value for byte-identical layout;
+        // when wrapped in a Flow, floor to avoid rounding pushing the last chip onto a new line.
+        return root.textScale <= 1.01 ? raw : Math.floor(raw);
+    }
+
     function activeProfileChip() {
         let fallback = null;
         for (let i = 0; i < browserProfileRepeater.count; ++i) {
@@ -559,7 +577,7 @@ PlasmaCore.PopupPlasmaWindow {
     component SectionHeader: AccessibleHeading {
         color: settingsPopout.root.mutedTextColor(0.55)
         font.family: settingsPopout.root.uiFont
-        font.pixelSize: 10
+        font.pixelSize: settingsPopout.root.scaledPx(10)
         font.weight: Font.DemiBold
     }
 
@@ -569,8 +587,8 @@ PlasmaCore.PopupPlasmaWindow {
         property string label: ""
         property bool selected: false
         property bool highlightedBorder: chip.selected
-        property int chipHeight: 30
-        property int labelPixelSize: 11
+        property int chipHeight: settingsPopout.root.scaledPx(30)
+        property int labelPixelSize: settingsPopout.root.scaledPx(11)
         property bool elideLabel: false
         property color activeColor: settingsPopout.root.accentTintColor(0.22)
         property color activeBorderColor: settingsPopout.root.accentTintColor(0.4)
@@ -578,6 +596,7 @@ PlasmaCore.PopupPlasmaWindow {
         property bool controlEnabled: true
         property bool busy: settingsPopout.root.configSaving
         property int controlCursorShape: Qt.PointingHandCursor
+        property int gridColumns: 0
         property int accessibleRole: Accessible.RadioButton
         property string accessibleName: ""
         property bool accessibleCheckable: chip.accessibleRole === Accessible.CheckBox
@@ -620,6 +639,7 @@ PlasmaCore.PopupPlasmaWindow {
             enabled: chip.controlEnabled
             busy: chip.busy
             idleCursorShape: chip.controlCursorShape
+            gridColumns: chip.gridColumns
             hoverEnabled: chip.controlEnabled
             onActivated: {
                 if (chip.controlEnabled && !settingsPopout.root.configSaving)
@@ -703,7 +723,7 @@ PlasmaCore.PopupPlasmaWindow {
         }
 
         Layout.fillWidth: true
-        Layout.preferredHeight: 24
+        Layout.preferredHeight: settingsPopout.root.scaledPx(24)
         spacing: 10
 
         Text {
@@ -711,7 +731,7 @@ PlasmaCore.PopupPlasmaWindow {
             color: settingsPopout.root.primaryTextColor(0.92)
             elide: Text.ElideRight
             font.family: settingsPopout.root.uiFont
-            font.pixelSize: 13
+            font.pixelSize: settingsPopout.root.scaledPx(13)
             textFormat: Text.PlainText
             text: toggleRow.label
         }
@@ -822,13 +842,13 @@ PlasmaCore.PopupPlasmaWindow {
             // --- Header: title + saving status + close --------------------------
             RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 24
+                Layout.preferredHeight: root.scaledPx(24)
 
                 AccessibleHeading {
                     Layout.fillWidth: true
                     color: root.primaryTextColor()
                     font.family: root.displayFont
-                    font.pixelSize: 14
+                    font.pixelSize: root.scaledPx(14)
                     font.weight: Font.DemiBold
                     text: i18n("Settings")
                 }
@@ -839,16 +859,16 @@ PlasmaCore.PopupPlasmaWindow {
                     active: root.configSaving && settingsPopout.visible
                     color: root.mutedTextColor(0.6)
                     font.family: root.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: root.scaledPx(11)
                     text: i18n("Saving…")
                 }
 
                 Text {
-                    Layout.preferredWidth: 24
-                    Layout.preferredHeight: 24
+                    Layout.preferredWidth: root.scaledPx(24)
+                    Layout.preferredHeight: root.scaledPx(24)
                     color: closeSettingsMouse.containsMouse ? root.primaryTextColor() : root.mutedTextColor(0.7)
                     font.family: root.uiFont
-                    font.pixelSize: 21
+                    font.pixelSize: root.scaledPx(21)
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                     text: "×"
@@ -904,7 +924,7 @@ PlasmaCore.PopupPlasmaWindow {
                         Layout.fillWidth: true
                         color: "#fca5a5"
                         font.family: root.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: root.scaledPx(12)
                         font.weight: Font.DemiBold
                         textFormat: Text.PlainText
                         text: i18n("Save failed")
@@ -915,7 +935,7 @@ PlasmaCore.PopupPlasmaWindow {
                         Layout.fillWidth: true
                         color: Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.88)
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         wrapMode: Text.Wrap
                         maximumLineCount: 3
                         elide: Text.ElideRight
@@ -934,8 +954,8 @@ PlasmaCore.PopupPlasmaWindow {
                         }
 
                         Rectangle {
-                            Layout.preferredWidth: Math.max(root.minPointerTargetSize, Math.ceil(copyConfigErrLabel.implicitWidth) + 18)
-                            Layout.preferredHeight: root.minPointerTargetSize
+                            Layout.preferredWidth: Math.max(root.scaledPx(root.minPointerTargetSize), Math.ceil(copyConfigErrLabel.implicitWidth) + 18)
+                            Layout.preferredHeight: root.scaledPx(root.minPointerTargetSize)
                             radius: 6
                             color: copyConfigErrMouse.containsMouse
                                 ? Qt.rgba(1, 1, 1, 0.16)
@@ -948,7 +968,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 anchors.centerIn: parent
                                 color: "#ffb4ab"
                                 font.family: root.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: root.scaledPx(11)
                                 font.weight: Font.Medium
                                 textFormat: Text.PlainText
                                 text: root.copiedFeedbackKey === "config-error" ? i18n("Copied") : i18n("Copy error")
@@ -968,7 +988,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         Rectangle {
                             Layout.preferredWidth: Math.max(52, Math.ceil(retryConfigLabel.implicitWidth) + 20)
-                            Layout.preferredHeight: root.minPointerTargetSize
+                            Layout.preferredHeight: root.scaledPx(root.minPointerTargetSize)
                             radius: 6
                             color: retryConfigMouse.containsMouse
                                 ? Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.25)
@@ -981,7 +1001,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 anchors.centerIn: parent
                                 color: "#fecaca"
                                 font.family: root.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: root.scaledPx(11)
                                 font.weight: Font.Medium
                                 textFormat: Text.PlainText
                                 text: i18n("Retry")
@@ -1004,7 +1024,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         Rectangle {
                             Layout.preferredWidth: Math.max(58, Math.ceil(dismissConfigLabel.implicitWidth) + 20)
-                            Layout.preferredHeight: root.minPointerTargetSize
+                            Layout.preferredHeight: root.scaledPx(root.minPointerTargetSize)
                             radius: 6
                             color: dismissConfigMouse.containsMouse
                                 ? Qt.rgba(1, 1, 1, 0.14)
@@ -1017,7 +1037,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 anchors.centerIn: parent
                                 color: root.primaryTextColor(0.85)
                                 font.family: root.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: root.scaledPx(11)
                                 font.weight: Font.Medium
                                 textFormat: Text.PlainText
                                 text: i18n("Dismiss")
@@ -1050,7 +1070,7 @@ PlasmaCore.PopupPlasmaWindow {
                 id: settingsTabBar
 
                 Layout.fillWidth: true
-                Layout.preferredHeight: 30
+                Layout.preferredHeight: root.scaledPx(30)
                 radius: 8
                 color: Qt.rgba(1, 1, 1, 0.04)
                 border.width: 1
@@ -1102,7 +1122,7 @@ PlasmaCore.PopupPlasmaWindow {
                                        ? root.primaryTextColor()
                                        : (tabButton.containsMouse ? root.primaryTextColor(0.9) : root.mutedTextColor(0.72))
                                 font.family: root.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: root.scaledPx(11)
                                 font.weight: settingsTab.selected ? Font.DemiBold : Font.Medium
                                 textFormat: Text.PlainText
                                 text: modelData.label
@@ -1135,7 +1155,7 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("PANEL ICON SHOWS")
                 }
 
-                Row {
+                Flow {
                     Layout.fillWidth: true
                     spacing: 6
 
@@ -1154,7 +1174,7 @@ PlasmaCore.PopupPlasmaWindow {
                             required property var modelData
                             readonly property bool modeAllowed: !settingsPopout.verticalPanel || modelData.m === "percent"
 
-                            width: (root.settingsWidth - 28 - 18) / 4
+                            width: settingsPopout.chipWidth(4, 58, 6)
                             label: modelData.l
                             selected: settingsPopout.verticalPanel
                                 ? (modelData.m === "percent")
@@ -1176,7 +1196,7 @@ PlasmaCore.PopupPlasmaWindow {
                     Layout.fillWidth: true
                     color: root.mutedTextColor(0.65)
                     font.family: root.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: root.scaledPx(11)
                     wrapMode: Text.NoWrap
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
@@ -1201,10 +1221,11 @@ PlasmaCore.PopupPlasmaWindow {
                             required property int index
                             readonly property string targetKey: String(settingsCard.openOnKeys[index] || "all")
 
-                            // 4 chips per row across the settings card (28px horizontal margins, 3×6px gaps).
-                            width: (root.settingsWidth - 28 - 6 * 3) / 4
-                            chipHeight: 28
-                            labelPixelSize: 10
+                            // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
+                            // wrapping cleanly when system font scaling grows chip labels.
+                            width: settingsPopout.chipWidth(4, 54, 6)
+                            chipHeight: root.scaledPx(28)
+                            labelPixelSize: root.scaledPx(10)
                             elideLabel: true
                             label: panelProviderChip.targetKey === "all"
                                 ? i18n("All")
@@ -1224,7 +1245,7 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("QUOTA DISPLAY")
                 }
 
-                Row {
+                Flow {
                     Layout.fillWidth: true
                     spacing: 6
 
@@ -1238,7 +1259,7 @@ PlasmaCore.PopupPlasmaWindow {
                         delegate: OptionChip {
                             required property var modelData
 
-                            width: (root.settingsWidth - 28 - 6) / 2
+                            width: settingsPopout.chipWidth(2, 90, 6)
                             label: modelData.l
                             selected: root.usageDisplayModeValue() === modelData.m
                             accessibleRole: Accessible.RadioButton
@@ -1255,7 +1276,7 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("REFRESH EVERY")
                 }
 
-                Row {
+                Flow {
                     Layout.fillWidth: true
                     spacing: 5
 
@@ -1266,7 +1287,7 @@ PlasmaCore.PopupPlasmaWindow {
                             id: refreshChip
                             required property var modelData
 
-                            width: (root.settingsWidth - 28 - 20) / 5
+                            width: settingsPopout.chipWidth(root.refreshIntervalOptions.length, 44, 5)
                             label: i18nc("short minutes", "%1m", modelData)
                             selected: Number(modelData) === root.effectiveRefreshInterval()
                             accessibleRole: Accessible.RadioButton
@@ -1275,6 +1296,69 @@ PlasmaCore.PopupPlasmaWindow {
                             onActivated: root.selectRefreshInterval(Number(modelData))
                         }
                     }
+                }
+
+                // --- Browser profile pinning -----------------------------------
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.12)
+                }
+
+                SectionHeader {
+                    text: i18n("BROWSER PROFILE")
+                }
+
+                Grid {
+                    Layout.fillWidth: true
+                    columns: 2
+                    columnSpacing: 6
+                    rowSpacing: 6
+
+                    Repeater {
+                        model: root.browserProfileOptions()
+
+                        delegate: OptionChip {
+                            id: profileChip
+                            required property var modelData
+
+                            width: (root.settingsWidth - 28 - 6) / 2
+                            chipHeight: 28
+                            elideLabel: true
+                            gridColumns: 2
+                            label: modelData.label
+                            selected: root.browserProfileValue() === modelData.id
+                            accessibleRole: Accessible.RadioButton
+                            accessibleName: modelData.id === ""
+                                ? i18n("Browser profile Auto")
+                                : i18n("Browser profile %1", modelData.label)
+                            onActivated: {
+                                if (root.browserProfileValue() !== modelData.id) {
+                                    root.configChangeRequested({
+                                        "browserProfile": modelData.id
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    color: root.mutedTextColor(0.55)
+                    font.family: root.uiFont
+                    font.pixelSize: root.scaledPx(10)
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: root.browserProfileCaption()
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.12)
                 }
 
                 // --- Provider visibility and order -----------------------------
@@ -1329,7 +1413,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 id: provChip
 
                                 width: provTile.width
-                                chipHeight: 28
+                                chipHeight: root.scaledPx(28)
                                 label: root.providerShortLabel(provTile.providerKey)
                                 selected: provTile.isEnabled
                                 activeColor: root.tabAccentTintColor(provTile.providerKey, 0.24)
@@ -1405,10 +1489,11 @@ PlasmaCore.PopupPlasmaWindow {
                             required property int index
                             readonly property string targetKey: String(settingsCard.openOnKeys[index] || "all")
 
-                            // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
-                            width: (root.settingsWidth - 28 - 6 * 3) / 4
-                            chipHeight: 28
-                            labelPixelSize: 10
+                            // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
+                            // wrapping cleanly when system font scaling grows chip labels.
+                            width: settingsPopout.chipWidth(4, 54, 6)
+                            chipHeight: root.scaledPx(28)
+                            labelPixelSize: root.scaledPx(10)
                             elideLabel: true
                             label: openChip.targetKey === "all" ? i18n("All") : root.providerShortLabel(openChip.targetKey)
                             selected: root.defaultProviderValue() === openChip.targetKey
@@ -1444,9 +1529,9 @@ PlasmaCore.PopupPlasmaWindow {
                     })
 
                     Rectangle {
-                        Layout.minimumWidth: 50
-                        Layout.preferredWidth: Math.min(Math.round((root.settingsWidth - 28) * 0.45), Math.max(50, Math.ceil(testButtonLabel.implicitWidth) + 20))
-                        Layout.preferredHeight: 24
+                        Layout.minimumWidth: root.scaledPx(50)
+                        Layout.preferredWidth: Math.min(Math.round((root.settingsWidth - 28) * 0.45), Math.max(root.scaledPx(50), Math.ceil(testButtonLabel.implicitWidth) + 20))
+                        Layout.preferredHeight: root.scaledPx(24)
                         radius: 7
                         opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
                         color: testMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.06)
@@ -1464,7 +1549,7 @@ PlasmaCore.PopupPlasmaWindow {
                             elide: Text.ElideRight
                             color: root.primaryTextColor(0.82)
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             text: i18n("Test")
                         }
 
@@ -1496,7 +1581,7 @@ PlasmaCore.PopupPlasmaWindow {
                         visible: root.notifyError.length > 0
                         color: "#fca5a5"
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         wrapMode: Text.Wrap
                         textFormat: Text.PlainText
                         text: root.notifyError
@@ -1505,7 +1590,7 @@ PlasmaCore.PopupPlasmaWindow {
                     Rectangle {
                         Layout.alignment: Qt.AlignVCenter
                         Layout.preferredWidth: Math.max(54, Math.ceil(dismissNotifyLabel.implicitWidth) + 18)
-                        Layout.preferredHeight: root.minPointerTargetSize
+                        Layout.preferredHeight: root.scaledPx(root.minPointerTargetSize)
                         radius: 6
                         color: dismissNotifyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.08)
                         border.width: 1
@@ -1516,7 +1601,7 @@ PlasmaCore.PopupPlasmaWindow {
                             anchors.centerIn: parent
                             color: root.primaryTextColor(0.85)
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             font.weight: Font.Medium
                             text: i18n("Dismiss")
                         }
@@ -1547,7 +1632,7 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("ALERT WHEN USAGE PASSES")
                 }
 
-                Row {
+                Flow {
                     Layout.fillWidth: true
                     spacing: 6
                     opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
@@ -1559,8 +1644,8 @@ PlasmaCore.PopupPlasmaWindow {
                             id: thChip
                             required property int modelData
 
-                            width: (root.settingsWidth - 28 - 18) / 4  // fill the row like the segmented controls above
-                            chipHeight: 28
+                            width: settingsPopout.chipWidth(4, 58, 6)  // fill the row like the segmented controls above
+                            chipHeight: root.scaledPx(28)
                             label: modelData + "%"
                             selected: root.thresholdActive(modelData)
                             inactiveTextAlpha: 0.6
@@ -1605,9 +1690,10 @@ PlasmaCore.PopupPlasmaWindow {
                         delegate: OptionChip {
                             required property var modelData
 
-                            // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
-                            width: (root.settingsWidth - 28 - 6 * 3) / 4
-                            chipHeight: 28
+                            // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
+                            // wrapping cleanly when system font scaling grows chip labels.
+                            width: settingsPopout.chipWidth(4, 58, 6)
+                            chipHeight: root.scaledPx(28)
                             elideLabel: true
                             label: root.providerShortLabel(modelData)
                             // Muted reads as the "active" (highlighted) chip here.
@@ -1629,7 +1715,7 @@ PlasmaCore.PopupPlasmaWindow {
                     Layout.topMargin: -5
                     color: root.mutedTextColor(0.55)
                     font.family: root.uiFont
-                    font.pixelSize: 10
+                    font.pixelSize: root.scaledPx(10)
                     wrapMode: Text.WordWrap
                     textFormat: Text.PlainText
                     text: i18n("Silences alerts and panel badges; spend still counts in All-AI totals and monthly budgets.")
@@ -1658,7 +1744,7 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("MONTHLY BUDGET")
                 }
 
-                Row {
+                Flow {
                     Layout.fillWidth: true
                     spacing: 5
 
@@ -1670,7 +1756,7 @@ PlasmaCore.PopupPlasmaWindow {
                         delegate: OptionChip {
                             required property var modelData
 
-                            width: (root.settingsWidth - 28 - 20) / 5
+                            width: settingsPopout.chipWidth(5, 48, 5)
                             label: modelData.l
                             selected: root.monthlyBudgetValue() === modelData.v
                             accessibleRole: Accessible.RadioButton
@@ -1696,8 +1782,8 @@ PlasmaCore.PopupPlasmaWindow {
                         id: customBudgetChip
 
                         visible: !settingsPopout.budgetEditing
-                        Layout.preferredWidth: 84
-                        Layout.preferredHeight: 30
+                        Layout.preferredWidth: root.scaledPx(84)
+                        Layout.preferredHeight: root.scaledPx(30)
                         label: settingsPopout.budgetIsCustom ? ("$" + root.monthlyBudgetValue()) : i18n("Custom…")
                         selected: settingsPopout.budgetIsCustom
                         accessibleRole: Accessible.Button
@@ -1730,12 +1816,13 @@ PlasmaCore.PopupPlasmaWindow {
                             id: budgetField
 
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 30
+                            Layout.preferredHeight: root.scaledPx(30)
+                            textScale: root.textScale
                             prefixText: "$"
                             prefixColor: root.primaryTextColor(0.6)
                             textColor: root.primaryTextColor()
                             fontFamily: root.uiFont
-                            fontPixelSize: 12
+                            fontPixelSize: root.scaledPx(12)
                             placeholderText: i18n("0–1,000,000")
                             placeholderColor: root.mutedTextColor(0.60)
                             borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : root.controlBorderColor()
@@ -1776,8 +1863,8 @@ PlasmaCore.PopupPlasmaWindow {
                         OptionChip {
                             id: budgetApplyButton
 
-                            Layout.preferredWidth: 30
-                            Layout.preferredHeight: 30
+                            Layout.preferredWidth: root.scaledPx(30)
+                            Layout.preferredHeight: root.scaledPx(30)
                             label: "✓"
                             selected: true
                             accessibleRole: Accessible.Button
@@ -1790,8 +1877,8 @@ PlasmaCore.PopupPlasmaWindow {
                         OptionChip {
                             id: budgetCancelButton
 
-                            Layout.preferredWidth: 30
-                            Layout.preferredHeight: 30
+                            Layout.preferredWidth: root.scaledPx(30)
+                            Layout.preferredHeight: root.scaledPx(30)
                             label: "×"
                             accessibleRole: Accessible.Button
                             accessibleName: i18n("Cancel custom monthly budget")
@@ -1807,7 +1894,7 @@ PlasmaCore.PopupPlasmaWindow {
                         Layout.fillWidth: true
                         color: "#ff665d"
                         font.family: root.uiFont
-                        font.pixelSize: 10
+                        font.pixelSize: root.scaledPx(10)
                         wrapMode: Text.WordWrap
                         textFormat: Text.PlainText
                         text: settingsPopout.budgetError
@@ -1846,7 +1933,7 @@ PlasmaCore.PopupPlasmaWindow {
                                    : root.mutedTextColor(0.75)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             textFormat: Text.PlainText
                             text: root.claudeStatusLineStatusText()
                         }
@@ -1854,7 +1941,7 @@ PlasmaCore.PopupPlasmaWindow {
                         Text {
                             color: root.mutedTextColor(0.55)
                             font.family: root.uiFont
-                            font.pixelSize: 10
+                            font.pixelSize: root.scaledPx(10)
                             text: i18n("Official fallback")
                         }
                     }
@@ -1867,7 +1954,8 @@ PlasmaCore.PopupPlasmaWindow {
                             id: statusLineCopyChip
 
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 30
+                            Layout.preferredHeight: root.scaledPx(30)
+                            chipHeight: root.scaledPx(30)
                             elideLabel: true
                             label: settingsPopout.statusLineCopied ? i18n("Copied") : i18n("Copy JSON")
                             selected: settingsPopout.statusLineCopied
@@ -1882,7 +1970,8 @@ PlasmaCore.PopupPlasmaWindow {
                             id: statusLineConfigureChip
 
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 30
+                            Layout.preferredHeight: root.scaledPx(30)
+                            chipHeight: root.scaledPx(30)
                             elideLabel: true
                             label: settingsPopout.statusLineConfigured()
                                    ? i18n("Remove hook…")
@@ -1939,7 +2028,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 Layout.fillWidth: true
                                 color: root.mutedTextColor(0.75)
                                 font.family: root.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: root.scaledPx(11)
                                 wrapMode: Text.WordWrap
                                 textFormat: Text.PlainText
                                 text: {
@@ -1962,9 +2051,9 @@ PlasmaCore.PopupPlasmaWindow {
                                 OptionChip {
                                     id: statusLineApplyChip
 
-                                    Layout.preferredWidth: 72
-                                    Layout.preferredHeight: 28
-                                    chipHeight: 28
+                                    Layout.preferredWidth: root.scaledPx(72)
+                                    Layout.preferredHeight: root.scaledPx(28)
+                                    chipHeight: root.scaledPx(28)
                                     label: i18n("Apply")
                                     selected: true
                                     controlEnabled: !root.configSaving
@@ -1986,9 +2075,9 @@ PlasmaCore.PopupPlasmaWindow {
                                 OptionChip {
                                     id: statusLineCancelChip
 
-                                    Layout.preferredWidth: 72
-                                    Layout.preferredHeight: 28
-                                    chipHeight: 28
+                                    Layout.preferredWidth: root.scaledPx(72)
+                                    Layout.preferredHeight: root.scaledPx(28)
+                                    chipHeight: root.scaledPx(28)
                                     label: i18n("Cancel")
                                     accessibleRole: Accessible.Button
                                     accessibleName: i18n("Cancel Claude Code statusLine setup")
@@ -2027,15 +2116,36 @@ PlasmaCore.PopupPlasmaWindow {
                         Layout.fillWidth: true
                         spacing: 4
 
-                        Text {
+                        RowLayout {
+                            id: claudeSourceHeaderRow
                             Layout.fillWidth: true
-                            color: root.primaryTextColor(0.86)
-                            font.family: root.uiFont
-                            font.pixelSize: 12
-                            text: i18n("Claude")
+                            spacing: 6
+
+                            readonly property var hookInfo: root.integrationInfo("claudeStatusline")
+                            readonly property string hookStatus: (hookInfo && typeof hookInfo.status === "string")
+                                ? hookInfo.status
+                                : "not-configured"
+
+                            Text {
+                                Layout.fillWidth: true
+                                color: root.primaryTextColor(0.86)
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(12)
+                                text: i18n("Claude")
+                            }
+
+                            Text {
+                                id: claudeStatuslineHookBadge
+                                color: settingsPopout.integrationStatusColor(claudeSourceHeaderRow.hookStatus)
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(10)
+                                font.weight: Font.DemiBold
+                                textFormat: Text.PlainText
+                                text: i18n("StatusLine hook: %1", settingsPopout.integrationStatusLabel(claudeSourceHeaderRow.hookStatus))
+                            }
                         }
 
-                        Row {
+                        Flow {
                             id: claudeSourceRow
                             Layout.fillWidth: true
                             spacing: 5
@@ -2051,8 +2161,8 @@ PlasmaCore.PopupPlasmaWindow {
                                 delegate: OptionChip {
                                     required property var modelData
 
-                                    width: (root.settingsWidth - 28 - 15) / 4
-                                    chipHeight: 28
+                                    width: settingsPopout.chipWidth(4, 58, 5)
+                                    chipHeight: root.scaledPx(28)
                                     elideLabel: true
                                     label: modelData.l
                                     selected: root.providerSourceValue("claude") === modelData.v
@@ -2067,7 +2177,7 @@ PlasmaCore.PopupPlasmaWindow {
                             Layout.fillWidth: true
                             color: root.mutedTextColor(0.55)
                             font.family: root.uiFont
-                            font.pixelSize: 10
+                            font.pixelSize: root.scaledPx(10)
                             wrapMode: Text.WordWrap
                             text: i18n("OAuth uses Claude Code's local sign-in token. Anthropic's terms limit plan sign-in to its own apps, so OAuth is an explicit opt-in.")
                         }
@@ -2082,11 +2192,11 @@ PlasmaCore.PopupPlasmaWindow {
                             Layout.fillWidth: true
                             color: root.primaryTextColor(0.86)
                             font.family: root.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: root.scaledPx(12)
                             text: i18n("Codex")
                         }
 
-                        Row {
+                        Flow {
                             id: codexSourceRow
                             Layout.fillWidth: true
                             spacing: 6
@@ -2101,8 +2211,8 @@ PlasmaCore.PopupPlasmaWindow {
                                 delegate: OptionChip {
                                     required property var modelData
 
-                                    width: (root.settingsWidth - 28 - 12) / 3
-                                    chipHeight: 28
+                                    width: settingsPopout.chipWidth(3, 68, 6)
+                                    chipHeight: root.scaledPx(28)
                                     elideLabel: true
                                     label: modelData.l
                                     selected: root.providerSourceValue("codex") === modelData.v
@@ -2123,11 +2233,11 @@ PlasmaCore.PopupPlasmaWindow {
                             Layout.fillWidth: true
                             color: root.primaryTextColor(0.86)
                             font.family: root.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: root.scaledPx(12)
                             text: i18n("Grok")
                         }
 
-                        Row {
+                        Flow {
                             id: grokSourceRow
                             Layout.fillWidth: true
                             spacing: 5
@@ -2143,8 +2253,8 @@ PlasmaCore.PopupPlasmaWindow {
                                 delegate: OptionChip {
                                     required property var modelData
 
-                                    width: (root.settingsWidth - 28 - 15) / 4
-                                    chipHeight: 28
+                                    width: settingsPopout.chipWidth(4, 58, 5)
+                                    chipHeight: root.scaledPx(28)
                                     elideLabel: true
                                     label: modelData.l
                                     selected: root.providerSourceValue("grok") === modelData.v
@@ -2183,7 +2293,7 @@ PlasmaCore.PopupPlasmaWindow {
                             property bool sel: settingsPopout.profileProvider === modelData
 
                             width: (root.settingsWidth - 28 - 12) / 3
-                            height: 28
+                            height: root.scaledPx(28)
                             radius: 7
                             color: sel ? root.tabAccentTintColor(modelData, 0.24) : (bpProvMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
                             border.width: sel ? 1 : 0
@@ -2193,7 +2303,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 anchors.centerIn: parent
                                 color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
                                 font.family: root.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: root.scaledPx(11)
                                 textFormat: Text.PlainText
                                 text: root.providerShortLabel(modelData)
                             }
@@ -2234,7 +2344,7 @@ PlasmaCore.PopupPlasmaWindow {
                             }
 
                             width: (root.settingsWidth - 28 - 6) / 2
-                            height: 28
+                            height: root.scaledPx(28)
                             radius: 7
                             color: sel ? root.tabAccentTintColor(settingsPopout.profileProvider, 0.24) : (bpChipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
                             border.width: sel ? 1 : 0
@@ -2249,7 +2359,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
                                 elide: Text.ElideRight
                                 font.family: root.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: root.scaledPx(11)
                                 textFormat: Text.PlainText
                                 text: modelData.label
                             }
@@ -2293,12 +2403,6 @@ PlasmaCore.PopupPlasmaWindow {
                                         );
                                     }
                                 }
-                                Keys.onPressed: (event) => {
-                                    if (event.key === Qt.Key_Escape && (bpChipTip.visible || bpChipTip.shouldShow)) {
-                                        event.accepted = true;
-                                        bpChipTip.dismiss();
-                                    }
-                                }
                                 Accessible.role: Accessible.RadioButton
                                 Accessible.name: modelData.auto
                                     ? i18n("Auto browser profile for %1", root.providerShortLabel(settingsPopout.profileProvider))
@@ -2324,7 +2428,7 @@ PlasmaCore.PopupPlasmaWindow {
                         Layout.fillWidth: true
                         color: root.mutedTextColor(0.65)
                         font.family: root.uiFont
-                        font.pixelSize: 10
+                        font.pixelSize: root.scaledPx(10)
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
                         text: settingsPopout.manualCookieStatusLabel()
@@ -2334,11 +2438,12 @@ PlasmaCore.PopupPlasmaWindow {
                         id: manualCookieField
 
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 30
+                        Layout.preferredHeight: root.scaledPx(30)
+                        textScale: root.textScale
                         echoMode: TextInput.Password
                         textColor: root.primaryTextColor()
                         fontFamily: root.uiFont
-                        fontPixelSize: 12
+                        fontPixelSize: root.scaledPx(12)
                         placeholderText: i18n("Paste Cookie header (name=value; …)")
                         placeholderColor: root.mutedTextColor(0.55)
                         borderColor: settingsPopout.manualCookieError.length > 0 ? "#ff665d" : Qt.rgba(1, 1, 1, 0.14)
@@ -2361,7 +2466,8 @@ PlasmaCore.PopupPlasmaWindow {
                         OptionChip {
                             id: manualCookieImportButton
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 28
+                            Layout.preferredHeight: root.scaledPx(28)
+                            chipHeight: root.scaledPx(28)
                             label: i18n("Import from clipboard")
                             accessibleRole: Accessible.Button
                             accessibleName: i18n("Import cookie header from clipboard for %1", root.providerShortLabel(settingsPopout.profileProvider))
@@ -2372,8 +2478,9 @@ PlasmaCore.PopupPlasmaWindow {
 
                         OptionChip {
                             id: manualCookieSaveButton
-                            Layout.preferredWidth: 56
-                            Layout.preferredHeight: 28
+                            Layout.preferredWidth: root.scaledPx(56)
+                            Layout.preferredHeight: root.scaledPx(28)
+                            chipHeight: root.scaledPx(28)
                             label: i18n("Save")
                             selected: true
                             accessibleRole: Accessible.Button
@@ -2385,8 +2492,9 @@ PlasmaCore.PopupPlasmaWindow {
 
                         OptionChip {
                             id: manualCookieClearButton
-                            Layout.preferredWidth: 56
-                            Layout.preferredHeight: 28
+                            Layout.preferredWidth: root.scaledPx(56)
+                            Layout.preferredHeight: root.scaledPx(28)
+                            chipHeight: root.scaledPx(28)
                             label: i18n("Clear")
                             accessibleRole: Accessible.Button
                             accessibleName: i18n("Clear manual cookie header for %1", root.providerShortLabel(settingsPopout.profileProvider))
@@ -2402,7 +2510,7 @@ PlasmaCore.PopupPlasmaWindow {
                         Layout.fillWidth: true
                         color: "#ff665d"
                         font.family: root.uiFont
-                        font.pixelSize: 10
+                        font.pixelSize: root.scaledPx(10)
                         wrapMode: Text.WordWrap
                         textFormat: Text.PlainText
                         text: settingsPopout.manualCookieError
@@ -2413,7 +2521,7 @@ PlasmaCore.PopupPlasmaWindow {
                     Layout.fillWidth: true
                     color: root.mutedTextColor(0.55)
                     font.family: root.uiFont
-                    font.pixelSize: 10
+                    font.pixelSize: root.scaledPx(10)
                     wrapMode: Text.WordWrap
                     text: i18n("Pinned per provider. Never switches silently.")
                 }
@@ -2426,23 +2534,40 @@ PlasmaCore.PopupPlasmaWindow {
                 }
 
                 // --- Claude Code sign-in fallback (off by default) --------------
-                ToggleRow {
-                    id: signInToggle
+                ColumnLayout {
+                    id: signInFallbackSection
+                    readonly property bool activeForSource: root.providerSourceValue("claude") === "auto"
 
-                    label: i18n("Claude Code sign-in fallback")
-                    checked: root.claudeSignInFallbackValue()
-                    onActivated: root.configChangeRequested({
-                        "claudeSignInFallback": !signInToggle.checked
-                    })
-                }
-
-                Text {
                     Layout.fillWidth: true
-                    color: root.mutedTextColor(0.55)
-                    font.family: root.uiFont
-                    font.pixelSize: 10
-                    wrapMode: Text.WordWrap
-                    text: i18n("When Claude is on Auto and the browser route has no reading, ask Anthropic's usage endpoint with the access token Claude Code keeps on this computer. Anthropic's terms limit plan sign-in to its own apps, so this is off unless you turn it on.")
+                    spacing: 4
+                    opacity: activeForSource ? 1.0 : 0.45
+
+                    ToggleRow {
+                        id: signInToggle
+
+                        label: i18n("Claude Code sign-in fallback")
+                        checked: root.claudeSignInFallbackValue()
+                        controlEnabled: signInFallbackSection.activeForSource
+                        onActivated: {
+                            if (!signInFallbackSection.activeForSource)
+                                return;
+                            root.configChangeRequested({
+                                "claudeSignInFallback": !signInToggle.checked
+                            });
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.mutedTextColor(0.55)
+                        font.family: root.uiFont
+                        font.pixelSize: root.scaledPx(10)
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: signInFallbackSection.activeForSource
+                            ? i18n("When Claude is on Auto and the browser route has no reading, ask Anthropic's usage endpoint with the access token Claude Code keeps on this computer. Anthropic's terms limit plan sign-in to its own apps, so this is off unless you turn it on.")
+                            : i18n("Only applies when Claude is on Auto.")
+                    }
                 }
 
                 Rectangle {
@@ -2498,7 +2623,7 @@ PlasmaCore.PopupPlasmaWindow {
                                         elide: Text.ElideRight
                                         color: root.primaryTextColor(0.9)
                                         font.family: root.uiFont
-                                        font.pixelSize: 11
+                                        font.pixelSize: root.scaledPx(11)
                                         font.weight: Font.Medium
                                         textFormat: Text.PlainText
                                         text: hookCard.modelData.title
@@ -2507,7 +2632,7 @@ PlasmaCore.PopupPlasmaWindow {
                                     Text {
                                         color: settingsPopout.integrationStatusColor(hookCard.hookStatus)
                                         font.family: root.uiFont
-                                        font.pixelSize: 10
+                                        font.pixelSize: root.scaledPx(10)
                                         font.weight: Font.DemiBold
                                         textFormat: Text.PlainText
                                         text: settingsPopout.integrationStatusLabel(hookCard.hookStatus)
@@ -2523,17 +2648,17 @@ PlasmaCore.PopupPlasmaWindow {
                                         elide: Text.ElideMiddle
                                         color: root.mutedTextColor(0.58)
                                         font.family: root.uiFont
-                                        font.pixelSize: 10
+                                        font.pixelSize: root.scaledPx(10)
                                         textFormat: Text.PlainText
                                         text: settingsPopout.integrationSettingsPath(hookCard.modelData.key)
                                     }
 
                                     OptionChip {
                                         id: copySnippetChip
-                                        Layout.preferredWidth: 92
-                                        Layout.preferredHeight: 26
-                                        chipHeight: 26
-                                        labelPixelSize: 10
+                                        Layout.preferredWidth: root.scaledPx(92)
+                                        Layout.preferredHeight: root.scaledPx(26)
+                                        chipHeight: root.scaledPx(26)
+                                        labelPixelSize: root.scaledPx(10)
                                         elideLabel: true
                                         label: settingsPopout.copiedIntegrationKey === hookCard.modelData.key
                                             ? i18n("Copied")
@@ -2557,7 +2682,7 @@ PlasmaCore.PopupPlasmaWindow {
                         Layout.fillWidth: true
                         color: root.mutedTextColor(0.55)
                         font.family: root.uiFont
-                        font.pixelSize: 10
+                        font.pixelSize: root.scaledPx(10)
                         wrapMode: Text.WordWrap
                         text: i18n("Read-only status. Paste the copied JSON into the external settings file; TallyBar never edits files outside ~/.tallybar.")
                     }
@@ -2608,8 +2733,8 @@ PlasmaCore.PopupPlasmaWindow {
                             spacing: 8
 
                             Rectangle {
-                                Layout.preferredWidth: Math.max(32, Math.ceil(shortcutKeyLabel.implicitWidth) + 12)
-                                Layout.preferredHeight: 20
+                                Layout.preferredWidth: Math.max(root.scaledPx(32), Math.ceil(shortcutKeyLabel.implicitWidth) + 12)
+                                Layout.preferredHeight: root.scaledPx(20)
                                 radius: 5
                                 color: Qt.rgba(1, 1, 1, 0.06)
                                 border.width: 1
@@ -2621,7 +2746,7 @@ PlasmaCore.PopupPlasmaWindow {
                                     anchors.centerIn: parent
                                     color: root.primaryTextColor(0.86)
                                     font.family: root.uiFont
-                                    font.pixelSize: 10
+                                    font.pixelSize: root.scaledPx(10)
                                     font.weight: Font.Medium
                                     textFormat: Text.PlainText
                                     text: shortcutLegendRow.modelData.keys
@@ -2633,7 +2758,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 color: root.primaryTextColor(0.84)
                                 elide: Text.ElideRight
                                 font.family: root.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: root.scaledPx(11)
                                 font.weight: Font.Normal
                                 horizontalAlignment: Text.AlignRight
                                 textFormat: Text.PlainText
@@ -2657,7 +2782,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 30
+                    Layout.preferredHeight: root.scaledPx(30)
                     radius: 7
                     color: diagCopyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.06)
                     border.width: 1
@@ -2667,7 +2792,7 @@ PlasmaCore.PopupPlasmaWindow {
                         anchors.centerIn: parent
                         color: root.copiedFeedbackKey === "diagnostics" ? root.accentTextColor(6.6) : root.primaryTextColor(0.88)
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         font.weight: Font.Medium
                         textFormat: Text.PlainText
                         text: root.copiedFeedbackKey === "diagnostics" ? i18n("Copied") : i18n("Copy diagnostics JSON")

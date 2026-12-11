@@ -307,6 +307,11 @@ def test_recovery_actions_specific_mappings():
     assert _run_js_fn("recoveryActionsFor", "not-running", "antigravity", "") == ["retry", "settings"]
     assert _run_js_fn("recoveryActionsFor", "timeout", "claude", "") == ["retry", "status-page"]
     assert _run_js_fn("recoveryActionsFor", "api-error", "gemini", "") == ["retry", "status-page"]
+    assert _run_js_fn("recoveryActionsFor", "api-empty", "claude", "", "claude-statusline") == ["retry", "settings"]
+    assert _run_js_fn("recoveryActionsFor", "api-empty", "claude", "", "browser-api") == ["retry", "status-page"]
+    assert _run_js_fn("recoveryActionsFor", "api-empty", "claude", "") == ["retry", "status-page"]
+    assert _run_js_fn("recoveryActionsFor", "not-running", "claude", "", "claude-statusline") == ["retry", "settings"]
+    assert _run_js_fn("recoveryActionsFor", "unauthorized", "grok", "terminal", "grok-billing-api") == ["retry", "settings"]
 
 
 def test_install_command_for():
@@ -757,6 +762,117 @@ def test_format_period_csv_empty_suppression_and_aggregate_archive():
         {"totalTokens": 50000, "totalCost": 4.5},
     )
     assert month_csv == "date,provider,tokens,cost_usd\r\n2026-01,antigravity,50000,4.500000\r\n"
+
+
+@pytest.mark.parametrize("limit_or_key, fallback, expected", [
+    ({"labelKey": "session", "label": "Custom"}, None, "Session"),
+    ({"labelKey": "weekly", "label": "Custom"}, None, "Weekly"),
+    ({"labelKey": "plan", "label": "Custom"}, None, "Plan"),
+    ({"labelKey": "credits", "label": "Custom"}, None, "Credits"),
+    ({"labelKey": "on-demand", "label": "Custom"}, None, "On-demand"),
+    ({"label": "Session"}, None, "Session"),
+    ({"label": "Spark"}, None, "Spark"),
+    ("weekly", "Fallback", "Weekly"),
+    ("", "On-demand", "On-demand"),
+    ("", "Sonnet", "Sonnet"),
+    (None, None, ""),
+    (None, "Credits", "Credits"),
+])
+def test_localized_limit_label(limit_or_key, fallback, expected):
+    assert _run_js_fn("localizedLimitLabel", limit_or_key, fallback) == expected
+    if fallback is None:
+        assert _run_js_fn("localizedLimitLabel", limit_or_key) == expected
+
+
+@pytest.mark.parametrize("provider, key, label, opts, expected", [
+    ("claude", "no-usage-data", "Claude", None, "No usage data"),
+    ("claude", "missing-cookies", "Claude", None, "No matching browser cookies"),
+    ("claude", "timeout", "Claude", None, "Claude request timed out"),
+    ("codex", "unreachable", None, None, "Couldn't reach Codex"),
+    ("claude", "unauthorized", "Claude", None, "Claude session expired — sign in to claude.ai in your browser"),
+    ("gemini", "google-signed-out", "Gemini", None, "Google session signed out — sign in to gemini.google.com in your browser"),
+    ("claude", "service-unavailable", "Claude", None, "Claude usage service is temporarily unavailable"),
+    ("gemini", "page-empty", "Gemini", None, "Couldn't read Gemini usage from the page"),
+    ("claude", "parse-error", "Claude", None, "Couldn't read Claude usage response"),
+    ("claude", "no-usage-limits", "Claude", None, "Claude didn't return any usage limits"),
+    ("claude", "request-rejected", "Claude", None, "Claude usage service rejected the request"),
+    ("grok", "wallet-locked", "Grok", None, "KWallet is locked — unlock it to read the Grok Bot sign-in"),
+    ("grok", "wallet-locked", "Grok", {"secretServiceKeyring": True}, "Desktop keyring is locked — unlock it to read the Grok Bot sign-in"),
+    ("grok", "wallet-state-unknown", "Grok", None, "KWallet couldn't be checked, so the Grok Bot sign-in is unreadable"),
+    ("grok", "wallet-state-unknown", "Grok", {"secretServiceKeyring": True}, "Desktop keyring couldn't be checked, so the Grok Bot sign-in is unreadable"),
+    ("grok", "grok-bot-not-signed-in", "Grok", None, "Open Grok Bot and sign in to see its weekly usage"),
+    ("grok", "grok-bot-sign-in-again", "Grok", None, "Grok Bot rejected its saved sign-in — open Grok Bot and sign in again"),
+    ("grok", "grok-bot-undecryptable", "Grok", None, "Couldn't decrypt the Grok Bot sign-in"),
+    ("grok", "grok-bot-store-error", "Grok", None, "Couldn't read Grok Bot's sign-in store"),
+    ("grok", "grok-bot-pooled-allowance", "Grok", None, "This account uses your team's pooled Grok Bot allowance"),
+    ("grok", "grok-bot-no-weekly", "Grok", None, "Grok Bot reported no weekly usage figure for this account"),
+    ("claude", "unknown-key", "Claude", None, ""),
+    (None, None, None, None, ""),
+    ("claude", "", "Claude", None, ""),
+])
+def test_localized_message_key(provider, key, label, opts, expected):
+    assert _run_js_fn("localizedMessageKey", provider, key, label, None, opts) == expected
+
+
+@pytest.mark.parametrize("status, expected_default, expected_lower", [
+    ("missing-cookies", "Sign-in needed", "sign-in needed"),
+    ("unauthorized", "Sign-in needed", "sign-in needed"),
+    ("missing-oauth", "Sign-in needed", "sign-in needed"),
+    ("oauth-expired", "Sign-in needed", "sign-in needed"),
+    ("oauth-unavailable", "Sign-in needed", "sign-in needed"),
+    ("wallet-locked", "KWallet locked", "KWallet locked"),
+    ("wallet-state-unknown", "KWallet locked", "KWallet locked"),
+    ("cookie-decrypt-failed", "Cookie error", "cookie error"),
+    ("missing-dependency", "Keyring tools missing", "keyring tools missing"),
+    ("not-running", "Not running", "not running"),
+    ("no-port", "Not running", "not running"),
+    ("missing-cli", "Not installed", "not installed"),
+    ("timeout", "Timed out", "timed out"),
+    ("api-error", "Unavailable", "unavailable"),
+    ("error", "Unavailable", "unavailable"),
+    ("partial", "Unavailable", "unavailable"),
+    ("api-empty", "No usage data", "no usage data"),
+    ("idle", "No usage data", "no usage data"),
+    ("ok", "", "unavailable"),
+    ("", "", "unavailable"),
+    (None, "", "unavailable"),
+])
+def test_localized_status_label_all_statuses(status, expected_default, expected_lower):
+    assert _run_js_fn("localizedStatusLabel", status) == expected_default
+    assert _run_js_fn("localizedStatusLabel", status, {"lowercase": True}) == expected_lower
+
+
+def test_localized_status_label_options():
+    assert _run_js_fn("localizedStatusLabel", "wallet-locked", {"keyringName": "Secret Service"}) == "Secret Service locked"
+    assert _run_js_fn("localizedStatusLabel", "wallet-state-unknown", {"keyringName": "KWallet / Secret Service"}) == "KWallet / Secret Service locked"
+    assert _run_js_fn("localizedStatusLabel", "wallet-locked", {"secretServiceKeyring": True}) == "Keyring locked"
+    assert _run_js_fn("localizedStatusLabel", "wallet-locked", {"secretServiceKeyring": True, "lowercase": True}) == "keyring locked"
+    assert _run_js_fn("localizedStatusLabel", "cookie-decrypt-failed", {"detailedCookieError": True}) == "Cookie decrypt failed"
+
+
+def test_qml_localization_wrappers_delegate_to_ui_helpers():
+    import re
+
+    ui = UI_HELPERS_JS.parent.parent
+    checks = [
+        ("main.qml", "localizedLimitLabel", "UIHelpers.localizedLimitLabel("),
+        ("main.qml", "localizedStatusKey", "UIHelpers.localizedMessageKey("),
+        ("main.qml", "providerStatusText", "UIHelpers.localizedStatusLabel("),
+        ("FullRepresentation.qml", "localizedLimitLabel", "UIHelpers.localizedLimitLabel("),
+        ("FullRepresentation.qml", "localizedMessageKey", "UIHelpers.localizedMessageKey("),
+        ("FullRepresentation.qml", "overviewStatusCue", "UIHelpers.localizedStatusLabel("),
+        ("FullRepresentation.qml", "providerStatusSummary", "UIHelpers.localizedStatusLabel("),
+        ("CompactRepresentation.qml", "statusTextFor", "UIHelpers.localizedStatusLabel("),
+    ]
+    for filename, fn_name, expected_call in checks:
+        src = (ui / filename).read_text(encoding="utf-8")
+        m = re.search(rf"function\s+{fn_name}\s*\([^)]*\)\s*\{{(.*?)\n\s{{4}}\}}", src, re.S)
+        assert m, f"{fn_name} not found in {filename}"
+        body = m.group(1)
+        assert expected_call in body, f"{filename}:{fn_name} must delegate to {expected_call}"
+        assert "switch (" not in body and "case " not in body, (
+            f"{filename}:{fn_name} re-inlines a localization switch instead of delegating to ui_helpers.js"
+        )
 
 
 def test_manual_cookie_ui_helpers_source_status_and_validation():

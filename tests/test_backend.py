@@ -212,21 +212,21 @@ async def test_build_snapshot_resilience_on_timeout():
 def test_read_firefox_cookies_quoting(tmp_path):
     import urllib.parse
     special_path = tmp_path / "path with spaces and # hashes" / "cookies.sqlite"
+    special_path.parent.mkdir(parents=True, exist_ok=True)
+    special_path.write_bytes(b"")
 
     with patch("cookies.sqlite_copy") as mock_sqlite_copy, \
          patch("sqlite3.connect") as mock_connect:
-
-        mock_sqlite_copy.return_value.__enter__.return_value = special_path
-        mock_sqlite_copy.return_value.__exit__.return_value = None
 
         mock_con = MagicMock()
         mock_con.execute.return_value = []
         mock_connect.return_value = mock_con
 
-        cookies.read_firefox_cookies(Path("/dummy/firefox/profile/cookies.sqlite"), ())
+        cookies.read_firefox_cookies(special_path, ())
 
-        expected_uri = f"file:{urllib.parse.quote(str(special_path))}?mode=ro"
+        expected_uri = f"file:{urllib.parse.quote(str(special_path.absolute()))}?mode=ro"
         mock_connect.assert_any_call(expected_uri, uri=True, timeout=1.0)
+        mock_sqlite_copy.assert_not_called()
 
 
 def test_post_local_json_ssl_relaxed():
@@ -3400,6 +3400,81 @@ async def test_single_provider_refresh_copies_google_tier_onto_gemini():
     assert snap["providers"]["gemini"]["tier"] == "Google AI Ultra"
 
 
+def test_browser_profile_config_persists_and_validates(tmp_path, monkeypatch):
+    cfg_path = tmp_path / "config.json"
+    monkeypatch.setattr(backend, "CONFIG_PATH", cfg_path)
+
+    assert backend.public_config({})["browserProfile"] == ""
+
+    saved = backend.update_config_values({"browserProfile": "Chrome:Profile 1"})
+    assert saved["browserProfile"] == "Chrome:Profile 1"
+    assert backend.public_config(backend.load_config())["browserProfile"] == "Chrome:Profile 1"
+
+    # Malformed values (no colon, non-string, newline) are ignored without clobbering.
+    backend.update_config_values({"browserProfile": "Chrome"})
+    assert backend.load_config()["browserProfile"] == "Chrome:Profile 1"
+    backend.update_config_values({"browserProfile": "Chrome:Bad\nProfile"})
+    assert backend.load_config()["browserProfile"] == "Chrome:Profile 1"
+    backend.update_config_values({"browserProfile": 123})
+    assert backend.load_config()["browserProfile"] == "Chrome:Profile 1"
+
+    # Empty string resets to Auto.
+    saved_auto = backend.update_config_values({"browserProfile": ""})
+    assert saved_auto["browserProfile"] == ""
+    assert backend.public_config(backend.load_config())["browserProfile"] == ""
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_forwards_pinned_browser_profile_to_cookies_and_providers():
+    seen: dict[str, object] = {}
+
+    async def fake_collect(timeout, background=False, preferred_profile=None):
+        seen["collect"] = preferred_profile
+        return [], {"status": "ok", "availableProfiles": [{"id": "Chrome:Work", "browser": "Chrome", "profile": "Work"}]}
+
+    async def fake_claude(cookies, timeout, prev=None, preferred_profile=None):
+        seen["claude"] = preferred_profile
+        return {"label": "Claude", "status": "ok", "source": "browser-api", "limits": []}
+
+    async def fake_codex_rpc(timeout):
+        return {"label": "Codex", "status": "missing-cli", "source": "json-rpc", "limits": []}
+
+    async def fake_codex_cookie(cookies, timeout, preferred_profile=None):
+        seen["codex"] = preferred_profile
+        return {"label": "Codex", "status": "missing-cookies", "source": "browser-api", "limits": []}
+
+    async def fake_threaded(func, *a, **k):
+        name = func.__name__
+        if name in ("run_gemini_web", "run_google_one_credits"):
+            seen[name] = a[2] if len(a) >= 3 else None
+        return {"label": name, "status": "ok", "limits": []}
+
+    args = argparse.Namespace(no_network=False, timeout=2.0, background=True, provider=None)
+    cfg = {
+        "providers": ["codex", "claude", "gemini", "antigravity"],
+        "providerCatalog": list(backend.PROVIDER_ORDER),
+        "browserProfile": "Chrome:Work",
+    }
+    with patch("backend.load_config", return_value=cfg), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", side_effect=fake_collect), \
+         patch("backend.run_claude_api", side_effect=fake_claude), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex_rpc), \
+         patch("backend.run_openai_cookie_api", side_effect=fake_codex_cookie), \
+         patch("backend.run_threaded_provider", side_effect=fake_threaded), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}):
+        snap = await backend.build_snapshot(args)
+
+    assert snap["config"]["browserProfile"] == "Chrome:Work"
+    assert seen == {
+        "collect": "Chrome:Work",
+        "claude": "Chrome:Work",
+        "codex": "Chrome:Work",
+        "run_gemini_web": "Chrome:Work",
+        "run_google_one_credits": "Chrome:Work",
+    }
+
+
 # --- Slim periodic IPC (--omit-charts, --chart-history, _dump_json) ---------------
 
 def _sample_snapshot_with_charts():
@@ -3772,4 +3847,3 @@ async def test_build_snapshot_single_provider_codex_worst_case_respects_bound():
     assert snap["ok"] is True
     assert snap["diagnostics"]["browser"]["status"] == "timeout"
     assert elapsed <= backend.refresh_worst_case_seconds(args.timeout) + 0.5, elapsed
-

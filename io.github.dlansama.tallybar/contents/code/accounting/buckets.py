@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Iterable
 from typing import Any
 
-from .formatting import compact_token_count, exact_usd
+from .formatting import compact_token_count, exact_usd, parse_timestamp
 from .pricing import USAGE_TYPES, UsageSplit, cost_breakdown_line
+
+ACTIVE_BLOCK_SECONDS = 5 * 3600
+ACTIVE_BLOCK_HOURS = 5
+MIN_BLOCK_PROJECTION_SECONDS = 15 * 60
+_QUOTA_WINDOW_SLACK_SECONDS = 300
 
 
 def _resolve_target_date(current: dt.datetime | dt.date, target_date: dt.date | None = None) -> dt.date:
@@ -288,6 +294,153 @@ def buckets_model_costs(buckets: dict[Any, dict[str, Any]] | None) -> dict[str, 
     return out
 
 
+def infer_active_block_window(
+    active_hours: Iterable[int],
+    now: dt.datetime,
+) -> tuple[int, int] | None:
+    """Infer the active 5-hour block ``(start_ts, end_ts)`` from epoch-hour activity.
+
+    Floors the first activity to its UTC epoch hour and rolls forward a new 5-hour
+    (18,000 s) block whenever activity occurs at or past the previous block's end.
+    Using epoch seconds keeps every block exactly 5 elapsed hours across midnight
+    and DST transitions. Returns ``None`` when no block contains ``now``."""
+    hours = sorted(set(active_hours))
+    if not hours:
+        return None
+    now_ts = int(now.timestamp())
+    block_start_hour: int | None = None
+    block_end_hour = 0
+    for hour in hours:
+        if hour * 3600 > now_ts + _QUOTA_WINDOW_SLACK_SECONDS:
+            break
+        if block_start_hour is None or hour >= block_end_hour:
+            block_start_hour = hour
+            block_end_hour = hour + ACTIVE_BLOCK_HOURS
+    if block_start_hour is None:
+        return None
+    start_ts = block_start_hour * 3600
+    end_ts = block_end_hour * 3600
+    if start_ts <= now_ts < end_ts:
+        return start_ts, end_ts
+    return None
+
+
+def resolve_quota_block_window(
+    quota_reset_at: dt.datetime | str | None,
+    now: dt.datetime,
+) -> tuple[int, int] | None:
+    """Resolve a remote 5-hour quota ``resetAt`` into ``(start_ts, end_ts)`` if active."""
+    if quota_reset_at is None:
+        return None
+    if isinstance(quota_reset_at, dt.datetime):
+        reset_dt = quota_reset_at if quota_reset_at.tzinfo is not None else quota_reset_at.replace(tzinfo=dt.UTC)
+    elif isinstance(quota_reset_at, str):
+        parsed = parse_timestamp(quota_reset_at)
+        if parsed is None:
+            return None
+        reset_dt = parsed
+    else:
+        return None
+    now_ts = int(now.timestamp())
+    end_ts = int(reset_dt.timestamp())
+    remaining = end_ts - now_ts
+    if remaining <= 0 or remaining > ACTIVE_BLOCK_SECONDS + _QUOTA_WINDOW_SLACK_SECONDS:
+        return None
+    return end_ts - ACTIVE_BLOCK_SECONDS, end_ts
+
+
+def build_active_block_summary(
+    start_ts: int,
+    end_ts: int,
+    now: dt.datetime,
+    tokens: int,
+    cost: float,
+    model_costs: dict[str, dict[str, Any]] | None,
+    window_source: str,
+) -> dict[str, Any] | None:
+    """Assemble the ``activeBlock`` summary payload for an active 5-hour billing window."""
+    if tokens <= 0 and cost <= 0.0:
+        return None
+    tz = now.tzinfo if now.tzinfo is not None else dt.datetime.now(dt.UTC).astimezone().tzinfo
+    now_ts = now.timestamp()
+    start_dt = dt.datetime.fromtimestamp(start_ts, dt.UTC).astimezone(tz)
+    end_dt = dt.datetime.fromtimestamp(end_ts, dt.UTC).astimezone(tz)
+    remaining_seconds = max(0.0, end_ts - now_ts)
+    remaining_minutes = max(0, int(remaining_seconds // 60))
+    elapsed_seconds = max(0.0, now_ts - start_ts)
+    if cost > 0.0:
+        elapsed_hours = max(60.0, elapsed_seconds) / 3600.0
+        burn_rate = cost / elapsed_hours
+        projected: float | None = (
+            round(burn_rate * float(ACTIVE_BLOCK_HOURS), 6)
+            if elapsed_seconds >= MIN_BLOCK_PROJECTION_SECONDS
+            else None
+        )
+    else:
+        burn_rate = 0.0
+        projected = None
+    return {
+        "startTime": start_dt.isoformat(timespec="seconds"),
+        "endTime": end_dt.isoformat(timespec="seconds"),
+        "remainingMinutes": remaining_minutes,
+        "tokens": int(tokens),
+        "cost": round(float(cost), 6),
+        "burnRatePerHour": round(burn_rate, 6),
+        "projectedCost": projected,
+        "models": model_breakdown_rows(model_costs, limit=6),
+        "windowSource": window_source,
+    }
+
+
+def active_block_from_samples(
+    samples: Iterable[dict[str, Any]],
+    active_hours: Iterable[int],
+    now: dt.datetime,
+    *,
+    quota_reset_at: dt.datetime | str | None = None,
+    hour_granularity: bool = False,
+) -> dict[str, Any] | None:
+    """Compute ``activeBlock`` from bucketed minute/hour samples and active epoch hours."""
+    quota_window = resolve_quota_block_window(quota_reset_at, now)
+    if quota_window is not None:
+        start_ts, end_ts = quota_window
+        window_source = "quota"
+    else:
+        inferred = infer_active_block_window(active_hours, now)
+        if inferred is None:
+            return None
+        start_ts, end_ts = inferred
+        window_source = "inferred"
+
+    tokens = 0
+    cost = 0.0
+    models: dict[str, dict[str, Any]] = {}
+    span = 3600 if hour_granularity else 60
+    for sample in samples:
+        ts = int(sample.get("ts") or 0)
+        if hour_granularity:
+            if ts + span <= start_ts or ts >= end_ts:
+                continue
+        else:
+            if ts + span <= start_ts or ts >= end_ts:
+                continue
+        tokens += int(sample.get("tokens") or 0)
+        cost += float(sample.get("cost") or 0.0)
+        s_models = sample.get("models")
+        if isinstance(s_models, dict):
+            for name, v in s_models.items():
+                key = name if type(name) is str else str(name)
+                v_cost = float(v.get("cost", 0.0))
+                v_tokens = int(v.get("tokens", 0))
+                slot = models.get(key)
+                if slot is None:
+                    models[key] = {"cost": v_cost, "tokens": v_tokens}
+                else:
+                    slot["cost"] += v_cost
+                    slot["tokens"] += v_tokens
+    return build_active_block_summary(start_ts, end_ts, now, tokens, cost, models, window_source)
+
+
 def token_summary(
     today_tokens: int,
     month_tokens: int,
@@ -310,6 +463,7 @@ def token_summary(
     estimated_output_tokens: int = 0,
     type_split: dict[str, dict[str, dict[str, Any]]] | None = None,
     now: dt.datetime | None = None,
+    active_block: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Assemble a provider's cost summary. ``type_split`` holds the "today", "7d" and
     "30d" accumulators (empty_type_split); it becomes ``typeBreakdown`` and, unless
@@ -368,6 +522,8 @@ def token_summary(
         # Output tokens in the 30-day totals that were estimated rather than read from a
         # logged usage figure; the cost section explains them in a tooltip.
         raw["estimatedOutputTokens"] = int(estimated_output_tokens)
+    if active_block is not None:
+        raw["activeBlock"] = active_block
 
     if today_cost > 0.0 or month_cost > 0.0:
         result: dict[str, Any] = {

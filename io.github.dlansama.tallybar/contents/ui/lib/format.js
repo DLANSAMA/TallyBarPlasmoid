@@ -241,9 +241,34 @@ function contrastTextColor(fillHex, fillAlpha, surfaceHex) {
     return _contrastRatio(1.0, bgLum) >= _contrastRatio(0.0, bgLum) ? "#ffffff" : "#000000";
 }
 
+// Compute a clamped system font scale factor [1.0, 2.0] relative to KDE Plasma's 10pt
+// baseline (13.333px at 96 DPI when pointSize is unset). Follows WCAG Technique G142.
+function textScale(pointSize, fallbackPixelSize) {
+    const pt = Number(pointSize);
+    let raw = 1.0;
+    if (isFinite(pt) && pt > 0) {
+        raw = pt / 10.0;
+    } else {
+        const px = Number(fallbackPixelSize);
+        if (isFinite(px) && px > 0)
+            raw = px / (10.0 * 96.0 / 72.0);
+    }
+    return Math.max(1.0, Math.min(2.0, raw));
+}
+
+function scaledPx(basePx, scale) {
+    const base = Number(basePx);
+    if (!isFinite(base))
+        return 0;
+    const s = Number(scale);
+    const factor = (isFinite(s) && s > 0) ? Math.max(1.0, Math.min(2.0, s)) : 1.0;
+    return Math.round(base * factor);
+}
+
 if (typeof module !== 'undefined') {
     module.exports = { compactCount: compactCount, trimDecimals: trimDecimals,
                        providerAccent: providerAccent, pickFont: pickFont,
                        accentTextColor: accentTextColor,
-                       contrastTextColor: contrastTextColor };
+                       contrastTextColor: contrastTextColor,
+                       textScale: textScale, scaledPx: scaledPx };
 }

@@ -59,9 +59,13 @@ PlasmoidItem {
     readonly property int popupRefreshDebounceMs: 20000
     property string lastError: ""
     property bool configSaving: false
+    property bool refreshAfterConfigSave: false
     property bool pendingConfigHadCookieSources: false
     // Provider key (or "all") queued for refresh when --set-config finishes while root.loading is true.
     property string pendingRefreshProvider: ""
+    // Set when providerSources changes while root.loading is true so one follow-up refresh()
+    // runs as soon as the active fetch finishes or hits the watchdog timeout.
+    property bool pendingRefreshAfterLoad: false
     property string configError: ""
     property string pendingManualRefreshProvider: ""
     property string notifyError: ""
@@ -232,6 +236,7 @@ PlasmoidItem {
 
         root.lastConfigWrite = { "kind": "interval", "minutes": Number(minutes) };
         root.configSaving = true;
+        root.refreshAfterConfigSave = false;
         root.pendingConfigHadCookieSources = false;
         root.configError = "";
         configWatchdog.restart();
@@ -251,6 +256,7 @@ PlasmoidItem {
 
         root.lastConfigWrite = { "kind": "config", "payload": JSON.parse(JSON.stringify(obj || ({}))) };
         root.configSaving = true;
+        root.refreshAfterConfigSave = !!(obj && obj.browserProfile !== undefined);
         root.pendingConfigHadCookieSources = !!(obj && obj.cookieSources !== undefined);
         root.configError = "";
         root.pendingManualRefreshProvider = "";
@@ -529,67 +535,17 @@ PlasmoidItem {
     }
 
     function localizedLimitLabel(limitOrKey, fallbackLabel) {
-        const key = UIHelpers.canonicalLabelKey(limitOrKey, fallbackLabel);
-        switch (key) {
-        case "session": return i18n("Session");
-        case "weekly": return i18n("Weekly");
-        case "plan": return i18n("Plan");
-        case "credits": return i18n("Credits");
-        case "on-demand": return i18n("On-demand");
-        default:
-            if (limitOrKey && typeof limitOrKey === "object")
-                return String(limitOrKey.label || "").trim();
-            return String(fallbackLabel !== undefined ? fallbackLabel : (limitOrKey || "")).trim();
-        }
+        return UIHelpers.localizedLimitLabel(limitOrKey, fallbackLabel, i18n);
     }
 
     function localizedStatusKey(providerKey, messageKey, plabel) {
-        const key = String(messageKey || "").trim();
-        if (key.length === 0)
-            return "";
-        const label = String(plabel || UIHelpers.tabLabel(providerKey));
-        switch (key) {
-        case "no-usage-data":
-            return i18n("No usage data");
-        case "missing-cookies":
-            return i18n("No matching browser cookies");
-        case "timeout":
-            return i18n("%1 request timed out", label);
-        case "unreachable":
-            return i18n("Couldn't reach %1", label);
-        case "unauthorized":
-            return i18n("%1 session expired — sign in to %2 in your browser", label, UIHelpers.providerLoginSite(providerKey));
-        case "google-signed-out":
-            return i18n("Google session signed out — sign in to %1 in your browser", UIHelpers.providerLoginSite(providerKey));
-        case "service-unavailable":
-            return i18n("%1 usage service is temporarily unavailable", label);
-        case "page-empty":
-            return i18n("Couldn't read %1 usage from the page", label);
-        case "parse-error":
-            return i18n("Couldn't read %1 usage response", label);
-        case "no-usage-limits":
-            return i18n("%1 didn't return any usage limits", label);
-        case "request-rejected":
-            return i18n("%1 usage service rejected the request", label);
-        case "wallet-locked":
-            return i18n("KWallet is locked — unlock it to read the Grok Bot sign-in");
-        case "wallet-state-unknown":
-            return i18n("KWallet couldn't be checked, so the Grok Bot sign-in is unreadable");
-        case "grok-bot-not-signed-in":
-            return i18n("Open Grok Bot and sign in to see its weekly usage");
-        case "grok-bot-sign-in-again":
-            return i18n("Grok Bot rejected its saved sign-in — open Grok Bot and sign in again");
-        case "grok-bot-undecryptable":
-            return i18n("Couldn't decrypt the Grok Bot sign-in");
-        case "grok-bot-store-error":
-            return i18n("Couldn't read Grok Bot's sign-in store");
-        case "grok-bot-pooled-allowance":
-            return i18n("This account uses your team's pooled Grok Bot allowance");
-        case "grok-bot-no-weekly":
-            return i18n("Grok Bot reported no weekly usage figure for this account");
-        default:
-            return "";
-        }
+        return UIHelpers.localizedMessageKey(
+            providerKey,
+            messageKey,
+            plabel,
+            i18n,
+            { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) }
+        );
     }
 
     function providerStatusText(providerKey, p) {
@@ -599,37 +555,14 @@ PlasmoidItem {
         if (keyMsg.length > 0)
             return keyMsg;
         const s = String(p.status || "");
-        switch (s) {
-        case "missing-cookies":
-        case "unauthorized":
-        case "missing-oauth":
-        case "oauth-expired":
-        case "oauth-unavailable":
-            return i18n("Sign-in needed");
-        case "wallet-locked":
-        case "wallet-state-unknown":
-            return i18n("KWallet locked");
-        case "missing-dependency":
-            return i18n("PyGObject missing");
-        case "cookie-decrypt-failed":
-            return i18n("Cookie error");
-        case "not-running":
-        case "no-port":
-            return i18n("Not running");
-        case "missing-cli":
-            return i18n("Not installed");
-        case "timeout":
-            return i18n("Timed out");
-        case "api-error":
-        case "error":
-        case "partial":
-            return i18n("Unavailable");
-        case "api-empty":
-        case "idle":
-            return i18n("No usage data");
-        default:
-            return String(p.message || "") || s || i18n("No usage data");
-        }
+        const label = UIHelpers.localizedStatusLabel(
+            s,
+            { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
+            i18n
+        );
+        if (label.length > 0)
+            return label;
+        return String(p.message || "") || s || i18n("No usage data");
     }
 
     function formatResetText(limit) {
@@ -783,6 +716,7 @@ PlasmoidItem {
             return ;
 
         root.loading = true;
+        root.pendingRefreshAfterLoad = false;
         root.refreshingProvider = "";
         root.lastError = "";
         root.configSeqAtRefreshStart = root.configWriteSeq;
@@ -830,7 +764,15 @@ PlasmoidItem {
     }
 
     function drainPendingRefresh() {
-        if (root.loading || root.pendingRefreshProvider === "")
+        if (root.loading)
+            return;
+        if (root.pendingRefreshAfterLoad) {
+            root.pendingRefreshAfterLoad = false;
+            root.pendingRefreshProvider = "";
+            root.refresh();
+            return;
+        }
+        if (root.pendingRefreshProvider === "")
             return;
         const nextProvider = root.pendingRefreshProvider;
         root.pendingRefreshProvider = "";
@@ -896,6 +838,7 @@ PlasmoidItem {
             if (root.configSaving) {
                 console.warn("io.github.dlansama.tallybar config watchdog fired; forcing configSaving=false");
                 root.configSaving = false;
+                root.refreshAfterConfigSave = false;
                 root.pendingConfigHadCookieSources = false;
                 if (root.configError === "")
                     root.configError = i18n("Backend did not respond in time");
@@ -1396,6 +1339,8 @@ PlasmoidItem {
             const prevConfig = root.telemetry && root.telemetry.config ? root.telemetry.config : null;
             configWatchdog.stop();
             configExecutable.disconnectSource(sourceName);
+            const shouldRefresh = root.refreshAfterConfigSave;
+            root.refreshAfterConfigSave = false;
             root.configSaving = false;
             root.pendingConfigHadCookieSources = false;
             
@@ -1420,7 +1365,27 @@ PlasmoidItem {
                         // follow immediately instead of orphaning until the next refresh.
                         root.syncActiveProviders();
                         if (prevSources !== nextSources) {
-                            Qt.callLater(root.refresh);
+                            if (root.loading) {
+                                root.pendingRefreshAfterLoad = true;
+                            } else {
+                                Qt.callLater(function() {
+                                    if (root.loading)
+                                        root.pendingRefreshAfterLoad = true;
+                                    else
+                                        root.refresh();
+                                });
+                            }
+                        } else if (shouldRefresh) {
+                            if (root.loading) {
+                                root.pendingRefreshAfterLoad = true;
+                            } else {
+                                Qt.callLater(function() {
+                                    if (root.loading)
+                                        root.pendingRefreshAfterLoad = true;
+                                    else
+                                        root.refresh();
+                                });
+                            }
                         } else if (refreshProv.length > 0) {
                             root.scheduleCookieSourceRefresh([refreshProv]);
                         } else if (hadCookieSources) {

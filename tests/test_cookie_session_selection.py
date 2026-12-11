@@ -107,6 +107,167 @@ def test_readers_populate_normalized_times(tmp_path):
     assert o.last_used_unix is None and o.expires_unix == 1813793236.0
 
 
+def test_preferred_profile_pins_selection_and_never_falls_back():
+    from providers.claude import run_claude_api
+    from providers.codex import run_openai_cookie_api
+    from providers.gemini import run_gemini_web
+
+    cookies = [
+        _c("Chrome", "sessionKey", "work-claude", host=".claude.ai", used=NOW - 600, profile="Profile 1"),
+        _c("Chrome", "sessionKey", "personal-claude", host=".claude.ai", used=NOW - 10, profile="Default"),
+        _c("Firefox", "SID", "ff-google", host=".google.com", used=NOW - 5, profile="abc.default"),
+    ]
+    # Pinning Chrome:Profile 1 selects it even though Chrome:Default is newer.
+    chosen = select_session_cookies(cookies, ("claude.ai",), now=NOW, preferred_profile="Chrome:Profile 1")
+    assert [(c.browser, c.profile, c.value) for c in chosen] == [("Chrome", "Profile 1", "work-claude")]
+    jar = cookiejar_for_domains(cookies, ("claude.ai",), preferred_profile="Chrome:Profile 1")
+    assert [c.value for c in jar] == ["work-claude"]
+
+    # Pinning a profile without cookies returns missing-cookies instead of falling back.
+    assert has_session_cookies(cookies, ("claude.ai",), preferred_profile="Firefox:abc.default") is False
+    assert asyncio.run(run_claude_api(cookies, 1.0, preferred_profile="Firefox:abc.default"))["status"] == "missing-cookies"
+    assert asyncio.run(run_openai_cookie_api(cookies, 1.0, preferred_profile="Firefox:abc.default"))["status"] == "missing-cookies"
+    assert run_gemini_web(cookies, 1.0, preferred_profile="Chrome:Profile 1")["status"] == "missing-cookies"
+
+    # Malformed preferred_profile never silently falls back to Auto.
+    assert select_session_cookies(cookies, ("claude.ai",), now=NOW, preferred_profile="Chrome") == []
+
+
+def test_primary_domains_prevent_broad_google_browsing_from_hijacking_gemini_or_google_one():
+    from providers.gemini import GEMINI_DOMAINS, GEMINI_PRIMARY_DOMAINS, GOOGLE_ONE_DOMAINS, GOOGLE_ONE_PRIMARY_DOMAINS
+
+    # Profile A used gemini.google.com 10m ago; Profile B visited Gmail/YouTube (.google.com) 5s ago.
+    profile_a = [
+        _c("Chrome", "NID", "A-gemini", host=".gemini.google.com", used=NOW - 600, profile="Profile 1"),
+        _c("Chrome", "SID", "A-sid", host=".google.com", used=NOW - 600, profile="Profile 1"),
+    ]
+    profile_b = [
+        _c("Chrome", "SID", "B-sid", host=".google.com", used=NOW - 5, profile="Default"),
+        _c("Chrome", "HSID", "B-hsid", host=".google.com", used=NOW - 5, profile="Default"),
+    ]
+    chosen = select_session_cookies(
+        profile_a + profile_b,
+        GEMINI_DOMAINS,
+        now=NOW,
+        primary_domains=GEMINI_PRIMARY_DOMAINS,
+    )
+    # Profile A wins AND returns all its matching cookies (both gemini.google.com and google.com).
+    assert {(c.profile, c.value) for c in chosen} == {("Profile 1", "A-gemini"), ("Profile 1", "A-sid")}
+
+    # Even if Profile B also had an older gemini.google.com cookie, Profile A's newer primary cookie wins.
+    profile_b_older_gemini = profile_b + [
+        _c("Chrome", "NID", "B-old-gemini", host=".gemini.google.com", used=NOW - 3600, profile="Default"),
+    ]
+    chosen2 = select_session_cookies(
+        profile_a + profile_b_older_gemini,
+        GEMINI_DOMAINS,
+        now=NOW,
+        primary_domains=GEMINI_PRIMARY_DOMAINS,
+    )
+    assert {c.profile for c in chosen2} == {"Profile 1"}
+
+    # Google One ranks by one.google.com before broad google.com.
+    g1_a = [
+        _c("Chrome", "OTZ", "A-one", host=".one.google.com", used=NOW - 300, profile="Profile 1"),
+        _c("Chrome", "SID", "A-sid", host=".google.com", used=NOW - 300, profile="Profile 1"),
+    ]
+    chosen_g1 = select_session_cookies(
+        g1_a + profile_b,
+        GOOGLE_ONE_DOMAINS,
+        now=NOW,
+        primary_domains=GOOGLE_ONE_PRIMARY_DOMAINS,
+    )
+    assert {(c.profile, c.value) for c in chosen_g1} == {("Profile 1", "A-one"), ("Profile 1", "A-sid")}
+
+    # When NO profile has a primary-domain cookie, ranking falls back to the full domain set.
+    only_google = [
+        _c("Chrome", "SID", "A-sid", host=".google.com", used=NOW - 600, profile="Profile 1"),
+        _c("Chrome", "SID", "B-sid", host=".google.com", used=NOW - 5, profile="Default"),
+    ]
+    fallback = select_session_cookies(
+        only_google,
+        GEMINI_DOMAINS,
+        now=NOW,
+        primary_domains=GEMINI_PRIMARY_DOMAINS,
+    )
+    assert [(c.profile, c.value) for c in fallback] == [("Default", "B-sid")]
+
+
+def test_collect_browser_sessions_publishes_available_profiles_and_skips_unpinned_stores(tmp_path, monkeypatch):
+    import cookies as cookies_mod
+
+    store_work = CookieStore("Chrome", "chrome", "Work", tmp_path / "work-cookies")
+    store_personal = CookieStore("Chrome", "chrome", "Personal", tmp_path / "personal-cookies")
+    ff_dir = tmp_path / "abc.default"
+    ff_dir.mkdir()
+    ff_path = ff_dir / "cookies.sqlite"
+    ff_store = CookieStore("Firefox", "gecko", "abc.default", ff_path)
+
+    read_chromium_calls: list[tuple[str, str]] = []
+    read_firefox_calls: list[str] = []
+    kwallet_calls = 0
+
+    def fake_kwallet(client_cls, background, families=None):
+        nonlocal kwallet_calls
+        kwallet_calls += 1
+        return {}, {"available": True, "status": "ok"}
+
+    def fake_read_chromium(store, crypto_evp, passwords, domain_filter):
+        read_chromium_calls.append((store.browser, store.profile))
+        return [_c(store.browser, "sessionKey", store.profile, profile=store.profile, used=NOW - 10)], {
+            "browser": store.browser,
+            "profile": store.profile,
+            "rows": 1,
+            "decrypted": 1,
+            "matched": 1,
+            "errors": 0,
+        }
+
+    def fake_read_firefox(store, domain_filter):
+        read_firefox_calls.append(store.profile)
+        return [_c(store.browser, "sessionKey", "ff", profile=store.profile, used=NOW - 10)], {
+            "browser": store.browser,
+            "profile": store.profile,
+            "rows": 1,
+            "decrypted": 1,
+            "matched": 1,
+            "errors": 0,
+        }
+
+    monkeypatch.setattr(cookies_mod, "discover_cookie_stores", lambda home: [store_work, store_personal])
+    monkeypatch.setattr(cookies_mod, "discover_gecko_cookie_stores", lambda home: [ff_store])
+    monkeypatch.setattr(cookies_mod, "_collect_keyring_passwords", fake_kwallet)
+    monkeypatch.setattr(cookies_mod, "read_chromium_cookies", fake_read_chromium)
+    monkeypatch.setattr(cookies_mod, "read_firefox_cookies", fake_read_firefox)
+
+    # Pinning Chrome:Work skips Chrome:Personal and Firefox, while listing all 3 in availableProfiles.
+    found, diag = asyncio.run(cookies_mod.collect_browser_sessions(5.0, background=True, preferred_profile="Chrome:Work"))
+    assert read_chromium_calls == [("Chrome", "Work")]
+    assert read_firefox_calls == []
+    assert kwallet_calls == 1
+    assert [(c.browser, c.profile) for c in found] == [("Chrome", "Work")]
+    assert diag["selectedProfile"] == "Chrome:Work"
+    assert [p["id"] for p in diag["availableProfiles"]] == [
+        "Chrome:Work",
+        "Chrome:Personal",
+        "Firefox:abc.default",
+    ]
+
+    # Pinning Firefox skips all Chromium stores AND KWallet.
+    read_chromium_calls.clear()
+    read_firefox_calls.clear()
+    kwallet_calls = 0
+    found_ff, diag_ff = asyncio.run(
+        cookies_mod.collect_browser_sessions(5.0, background=True, preferred_profile="Firefox:abc.default")
+    )
+    assert read_chromium_calls == []
+    assert read_firefox_calls == ["abc.default"]
+    assert kwallet_calls == 0
+    assert [(c.browser, c.profile) for c in found_ff] == [("Firefox", "abc.default")]
+    assert diag_ff["selectedProfile"] == "Firefox:abc.default"
+    assert len(diag_ff["availableProfiles"]) == 3
+
+
 def test_discover_expanded_chromium_and_gecko_browsers_with_display_names(tmp_path):
     import json
     from cookies import discover_cookie_stores, discover_gecko_cookie_stores

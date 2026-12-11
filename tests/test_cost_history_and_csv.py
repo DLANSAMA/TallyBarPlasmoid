@@ -631,7 +631,7 @@ def test_qml_history_datasource_controls_and_mode_persistence():
     assert 'costGraphMode = "week"' not in toggle_fn.group(1)
 
     # FullRepresentation.qml: costPeriodControlHeight mirrored and model count cached during loading.
-    assert re.search(r"readonly\s+property\s+int\s+costPeriodControlHeight\s*:\s*\d+", full_qml)
+    assert re.search(r"readonly\s+property\s+int\s+costPeriodControlHeight\s*:\s*(?:root\.scaledPx\()?\d+\)?", full_qml)
     drawer_fn = re.search(r"function\s+drawerHeightFor\s*\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
     assert drawer_fn is not None
     assert "root.costPeriodControlHeight + 10" in drawer_fn.group(1)
