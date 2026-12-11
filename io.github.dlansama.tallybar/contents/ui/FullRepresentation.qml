@@ -95,6 +95,7 @@ Item {
     // False until a key is used in the main popup: ActivateArea hides its focus ring and
     // focus tooltips after mouse clicks so they don't linger on clicked controls.
     property bool keyNavigating: false
+    property bool pendingTabFocusFromShortcut: false
 
     // Shared off-screen clipboard helper (QML has no direct clipboard API; mirrors CostPopout.qml).
     TextEdit {
@@ -2381,6 +2382,83 @@ Item {
         return root.restoreFocusOrFallback(null);
     }
 
+    function focusSelectedTabFromShortcut() {
+        root.keyNavigating = true;
+        if (providerDock && providerDock.focusSelectedTab && providerDock.focusSelectedTab())
+            return true;
+        return root.focusAfterProviderSwitch();
+    }
+
+    function isTextInputFocused(sourceWindow) {
+        if (settingsPopout && settingsPopout.budgetEditing)
+            return true;
+        const win = (sourceWindow && sourceWindow.activeFocusItem !== undefined)
+            ? sourceWindow
+            : root.Window.window;
+        const focused = win ? win.activeFocusItem : null;
+        if (!focused)
+            return false;
+        const typeName = String(focused);
+        return typeName.indexOf("TextInput") >= 0
+            || typeName.indexOf("TextEdit") >= 0
+            || (typeof focused.insert === "function" && typeof focused.text === "string");
+    }
+
+    function handlePopupShortcut(event, sourceWindow) {
+        if (!event)
+            return false;
+        const editingText = root.isTextInputFocused(sourceWindow);
+        const isPlainRefresh = event.key === Qt.Key_R && event.modifiers === Qt.NoModifier;
+        const isRefresh = event.matches(StandardKey.Refresh)
+            || (event.key === Qt.Key_R && event.modifiers === Qt.ControlModifier)
+            || (event.key === Qt.Key_F5 && event.modifiers === Qt.NoModifier)
+            || (!editingText && isPlainRefresh);
+        if (isRefresh) {
+            event.accepted = true;
+            root.keyNavigating = true;
+            if (!event.isAutoRepeat && !root.loading)
+                root.refreshRequested();
+            return true;
+        }
+        if (event.matches(StandardKey.Preferences) || (event.key === Qt.Key_Comma && event.modifiers === Qt.ControlModifier)) {
+            event.accepted = true;
+            root.keyNavigating = true;
+            if (!event.isAutoRepeat)
+                root.toggleSettingsPopout(true);
+            return true;
+        }
+        if (!editingText && event.modifiers === Qt.NoModifier && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
+            event.accepted = true;
+            root.keyNavigating = true;
+            if (!event.isAutoRepeat) {
+                const tabs = root.switcherTabs();
+                const idx = event.key - Qt.Key_1;
+                if (idx < tabs.length) {
+                    const targetProvider = tabs[idx];
+                    const fromFlyout = root.settingsDrawerOpen || root.costDrawerOpen
+                        || (sourceWindow && sourceWindow !== root && sourceWindow !== root.Window.window);
+                    if (fromFlyout) {
+                        root.settingsOpener = null;
+                        root.costOpener = null;
+                        root.settingsDrawerOpen = false;
+                        root.costDrawerOpen = false;
+                    } else {
+                        root.costDrawerOpen = false;
+                    }
+                    if (root.selectedProvider === targetProvider) {
+                        root.pendingTabFocusFromShortcut = false;
+                        root.focusSelectedTabFromShortcut();
+                    } else {
+                        root.pendingTabFocusFromShortcut = true;
+                        root.providerRequested(targetProvider);
+                    }
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
     function toggleCostPopout(fromKeyboard) {
         if (!root.hasCostSection()) {
             root.costDrawerOpen = false;
@@ -2655,11 +2733,13 @@ Item {
         const common = [{
             "label": i18n("Refresh Now"),
             "shortLabel": i18n("Refresh"),
+            "shortcut": i18n("R"),
             "icon": "view-refresh",
             "command": "refresh"
         }, {
             "label": i18n("Settings"),
             "shortLabel": i18n("Settings"),
+            "shortcut": i18n("Ctrl+,"),
             "icon": "configure",
             "command": "settings"
         }];
@@ -2914,14 +2994,20 @@ Item {
     }
 
     onSelectedProviderChanged: {
+        const focusFromShortcut = root.pendingTabFocusFromShortcut;
+        root.pendingTabFocusFromShortcut = false;
         root.costDrawerOpen = false;
         root.resetCostPeriod();
         root.lastCostModelCount = root.costModelBreakdown().length;
         metricsScroller.contentY = 0;
         if (root.visible && root.hostExpanded && !root.settingsDrawerOpen && !root.costDrawerOpen) {
-            const win = root.Window.window;
-            if (win && !root.isItemFocusable(win.activeFocusItem))
-                Qt.callLater(root.focusAfterProviderSwitch);
+            if (focusFromShortcut) {
+                Qt.callLater(root.focusSelectedTabFromShortcut);
+            } else {
+                const win = root.Window.window;
+                if (win && !root.isItemFocusable(win.activeFocusItem))
+                    Qt.callLater(root.focusAfterProviderSwitch);
+            }
         }
     }
     onCostGraphModeChanged: {
@@ -2938,6 +3024,7 @@ Item {
     onVisibleChanged: {
         if (!root.visible) {
             root.keyNavigating = false;
+            root.pendingTabFocusFromShortcut = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
             root.degradedBannerExpanded = false;
@@ -2950,6 +3037,7 @@ Item {
             root.forceActiveFocus(Qt.PopupFocusReason);
         } else {
             root.keyNavigating = false;
+            root.pendingTabFocusFromShortcut = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
             root.degradedBannerExpanded = false;
@@ -2973,25 +3061,7 @@ Item {
 
     Keys.onPressed: (event) => {
         root.keyNavigating = true;
-        if (event.matches(StandardKey.Refresh) || (event.key === Qt.Key_R && event.modifiers === Qt.NoModifier)) {
-            event.accepted = true;
-            if (!event.isAutoRepeat && !root.loading)
-                root.refreshRequested();
-        } else if (event.matches(StandardKey.Preferences) || (event.key === Qt.Key_Comma && event.modifiers === Qt.ControlModifier)) {
-            event.accepted = true;
-            if (!event.isAutoRepeat)
-                root.toggleSettingsPopout(true);
-        } else if (event.modifiers === Qt.NoModifier && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
-            event.accepted = true;
-            if (!event.isAutoRepeat) {
-                const tabs = root.switcherTabs();
-                const idx = event.key - Qt.Key_1;
-                if (idx < tabs.length) {
-                    root.costDrawerOpen = false;
-                    root.providerRequested(tabs[idx]);
-                }
-            }
-        }
+        root.handlePopupShortcut(event, root);
     }
     onTelemetryChanged: {
         if (root.costDrawerOpen && !root.hasCostSection())
@@ -3403,6 +3473,7 @@ Item {
     // cost data / costGraphMode state; `anchorItem` is the left-edge flyoutAnchor KWin
     // places the window against (opens leftward, beside the Cost row).
     CostPopout {
+        id: costPopout
         root: host
         anchorItem: flyoutAnchor
     }
@@ -3411,6 +3482,7 @@ Item {
     // functions / config state / signals; `anchorItem` is the invisible left-edge
     // anchor KWin places the window against (opens leftward, beside the lower body).
     SettingsPopout {
+        id: settingsPopout
         root: host
         anchorItem: settingsAnchor
     }

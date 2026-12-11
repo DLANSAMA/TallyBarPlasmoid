@@ -628,6 +628,11 @@ PlasmaCore.PopupPlasmaWindow {
             event.accepted = true;
         }
 
+        Keys.onPressed: (event) => {
+            if (root && root.handlePopupShortcut)
+                root.handlePopupShortcut(event, settingsPopout);
+        }
+
         Timer {
             id: statusLineCopiedTimer
             interval: 1400
@@ -2160,6 +2165,86 @@ PlasmaCore.PopupPlasmaWindow {
                     font.pixelSize: 10
                     wrapMode: Text.WordWrap
                     text: i18n("Read-only status. Paste the copied JSON into the external settings file; TallyBar never edits files outside ~/.tallybar.")
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                Layout.preferredHeight: 1
+                color: root.separatorColor(0.12)
+            }
+
+            // --- Keyboard shortcuts ---------------------------------------------
+            SectionHeader {
+                text: i18n("KEYBOARD SHORTCUTS")
+            }
+
+            ColumnLayout {
+                id: keyboardShortcutsSection
+
+                Layout.fillWidth: true
+                spacing: 6
+
+                Repeater {
+                    model: [{
+                        "keys": i18n("1-9"),
+                        "action": i18n("Switch provider")
+                    }, {
+                        "keys": i18n("Left / Right"),
+                        "action": i18n("Step tabs")
+                    }, {
+                        "keys": i18n("R / F5"),
+                        "action": i18n("Refresh data")
+                    }, {
+                        "keys": i18n("Ctrl+,"),
+                        "action": i18n("Toggle settings")
+                    }, {
+                        "keys": i18n("Esc"),
+                        "action": i18n("Close flyout or panel")
+                    }]
+
+                    delegate: RowLayout {
+                        id: shortcutLegendRow
+
+                        required property var modelData
+
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Rectangle {
+                            Layout.preferredWidth: Math.max(32, Math.ceil(shortcutKeyLabel.implicitWidth) + 12)
+                            Layout.preferredHeight: 20
+                            radius: 5
+                            color: Qt.rgba(1, 1, 1, 0.06)
+                            border.width: 1
+                            border.color: Qt.rgba(1, 1, 1, 0.12)
+
+                            Text {
+                                id: shortcutKeyLabel
+
+                                anchors.centerIn: parent
+                                color: root.primaryTextColor(0.86)
+                                font.family: root.uiFont
+                                font.pixelSize: 10
+                                font.weight: Font.Medium
+                                textFormat: Text.PlainText
+                                text: shortcutLegendRow.modelData.keys
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            color: root.primaryTextColor(0.84)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            font.weight: Font.Normal
+                            horizontalAlignment: Text.AlignRight
+                            textFormat: Text.PlainText
+                            text: shortcutLegendRow.modelData.action
+                        }
+                    }
                 }
             }
 

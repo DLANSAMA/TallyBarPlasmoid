@@ -194,20 +194,25 @@ Item {
                         readonly property string statusTipText: root.providerMuted(providerTab.providerKey)
                             ? i18n("Muted — alerts off")
                             : root.tabStatusMessage(providerTab.providerKey)
+                        readonly property string shortcutKey: providerTab.index < 9 ? String(providerTab.index + 1) : ""
+                        readonly property string tabBaseTipText: providerTab.shortcutKey.length > 0
+                            ? i18n("%1 (%2)", root.tabLabel(providerTab.providerKey), providerTab.shortcutKey)
+                            : root.tabLabel(providerTab.providerKey)
+                        readonly property string tabTipText: (providerTab.hasStatusTip && providerTab.statusTipText.length > 0)
+                            ? i18n("%1 — %2", providerTab.tabBaseTipText, providerTab.statusTipText)
+                            : providerTab.tabBaseTipText
 
                         width: root.switcherTabWidth(providerKey)
                         height: parent.height
 
-                        // A provider whose live status is bad (api-error / timeout /
-                        // unauthorized / wallet-locked) while it may still show cached data —
-                        // surface the otherwise-invisible message on hover or focus, plus the glyph below.
+                        // Surface the tab's 1-9 shortcut hint and any bad/muted status message on hover or focus.
                         PlainToolTip {
                             id: tabTip
                             parent: providerTab
                             delay: 350
-                            text: providerTab.statusTipText
+                            text: providerTab.tabTipText
                             coordinator: root
-                            enabledCondition: providerTab.hasStatusTip
+                            enabledCondition: providerTab.hasStatusTip || providerTab.shortcutKey.length > 0
                             triggerHovered: tabMouse.containsMouse
                             triggerFocused: tabMouse.keyboardFocused
                         }
@@ -337,6 +342,8 @@ Item {
                             accessibleName: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
                             accessibleDescription: {
                                 const parts = [i18n("Switch to the %1 provider tab", root.tabLabel(providerTab.providerKey))];
+                                if (providerTab.shortcutKey.length > 0)
+                                    parts.push(i18n("Shortcut: %1", providerTab.shortcutKey));
                                 if (providerTab.sessionUsageText.length > 0)
                                     parts.push(providerTab.sessionUsageText);
                                 if (providerTab.hasStatusTip && providerTab.statusTipText.length > 0)
