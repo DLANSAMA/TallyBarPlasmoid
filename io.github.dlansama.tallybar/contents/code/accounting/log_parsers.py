@@ -9,12 +9,11 @@ import stat
 import time
 import zlib
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterable
 
 from io_helpers import atomic_write_text, load_json_with_backup, save_json_with_backup
 from parsers import as_dict
 from . import pricing as _pricing
-from .formatting import parse_timestamp
 from .pricing import (
     DEFAULT_MODEL_FOR_PROVIDER,
     UsageSplit,
@@ -56,17 +55,20 @@ _GEMINI_PARSE_VERSION = 4
 # The shape of a Claude file's folded state (_claude_state) in the Claude store; bump it
 # on any change to that shape. → tests/test_claude_log_store.py::test_state_shape_is_pinned
 _CLAUDE_STATE_VERSION = 1
+# The shape of a Codex/Grok/Gemini file's folded state in the sharded log store.
+_RECORD_STATE_VERSION = 1
 # A deadline-cut walk stops this long BEFORE the deadline so its checkpoint save lands
 # while the process is still alive (the scan runs on a daemon thread that dies with the
 # one-shot backend). A checkpoint writes one file: a 45 MB cache saves in ~0.2 s, and
 # 1.5 s leaves room for a larger one and for GIL contention with the provider fetches.
 _CHECKPOINT_MARGIN_SECONDS = 1.5
-# The Claude store (_ClaudeLogStore): cold entries are partitioned by UTC calendar month
-# of state["hi"] (claude_logs.mYYYY-MM.json, m0000-00 for hi is None) with a compact
-# metadata index (claude_logs.idx.json), and the hot file is folded into them once it
-# passes _CLAUDE_HOT_LIMIT. _CLAUDE_SHARDS is kept for migrating pre-index hash shards.
+# Sharded log store (_ShardedLogStore / _ClaudeLogStore): cold entries are partitioned by
+# UTC calendar month of state["hi"] (<stem>.mYYYY-MM.json, m0000-00 for hi is None) with a
+# compact metadata index (<stem>.idx.json), and the hot file is folded into them once it
+# passes the hot limit. _CLAUDE_SHARDS is kept for migrating pre-index Claude hash shards.
 _CLAUDE_SHARDS = 64
 _CLAUDE_HOT_LIMIT = 256 * 1024
+_LOG_HOT_LIMIT = 256 * 1024
 _BUCKET_RE = re.compile(r"^m\d{4}-\d{2}$")
 
 
@@ -145,7 +147,7 @@ def _offset_fingerprint(path: Path, offset: int) -> int | None:
 
 
 def _tail_parse(path: Path, prev: dict[str, Any], parser, size: int,
-                end: int) -> list[dict[str, Any]] | None:
+                end: int, state: dict[str, Any] | None = None) -> list[dict[str, Any]] | None:
     """The records of only the complete lines appended since a cached parse, i.e. the
     bytes ``[prev["off"], end)``; the caller folds them onto what it already holds.
 
@@ -174,6 +176,8 @@ def _tail_parse(path: Path, prev: dict[str, Any], parser, size: int,
         return None
     if end == prev_off:
         return []
+    if state is not None:
+        return parser(path, prev_off, end, state)
     return parser(path, prev_off, end)
 
 
@@ -347,17 +351,153 @@ def _merge_claude_state(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
 
 
 _EMPTY_CLAUDE_STATE: dict[str, Any] = {"g": {}, "k": [], "lo": None, "hi": None}
+_EMPTY_RECORD_STATE: dict[str, Any] = {"r": [], "lo": None, "hi": None}
+
+
+def _codex_state(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Fold Codex records into compact ``[epoch_sec, model, usage]`` rows with ``lo``/``hi``."""
+    rows: list[list[Any]] = []
+    lo: int | None = None
+    hi: int | None = None
+    for record in records:
+        t = _epoch_seconds(record.get("t"))
+        if t is None:
+            continue
+        if lo is None or t < lo:
+            lo = t
+        if hi is None or t > hi:
+            hi = t
+        rows.append([t, record.get("m"), record.get("u")])
+    return {"r": rows, "lo": lo, "hi": hi}
+
+
+def _grok_state(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Fold Grok records into compact ``[epoch_sec, model, usage, request_key]`` rows."""
+    rows: list[list[Any]] = []
+    lo: int | None = None
+    hi: int | None = None
+    for record in records:
+        t = _epoch_seconds(record.get("t"))
+        if t is None:
+            continue
+        if lo is None or t < lo:
+            lo = t
+        if hi is None or t > hi:
+            hi = t
+        rows.append([t, record.get("m"), record.get("u"), str(record.get("r") or "")])
+    return {"r": rows, "lo": lo, "hi": hi}
+
+
+def _gemini_state(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Fold Gemini records into ``[epoch_sec_or_None, model, usage, msg_id]`` rows.
+    Keeps ``t=None`` rows so by-id max-token replacement during tail merges matches full parses."""
+    rows: list[list[Any]] = []
+    lo: int | None = None
+    hi: int | None = None
+    for record in records:
+        t = _epoch_seconds(record.get("t") or "")
+        if t is not None:
+            if lo is None or t < lo:
+                lo = t
+            if hi is None or t > hi:
+                hi = t
+        rows.append([t, record.get("m"), record.get("u"), str(record.get("r") or "")])
+    return {"r": rows, "lo": lo, "hi": hi}
+
+
+def _merge_list_state(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+    """Append-only merge for Codex and Grok record states."""
+    if not b["r"]:
+        return a
+    a_lo, b_lo = a.get("lo"), b.get("lo")
+    if a_lo is None:
+        lo = b_lo
+    elif b_lo is None:
+        lo = a_lo
+    else:
+        lo = min(a_lo, b_lo)
+    a_hi, b_hi = a["hi"], b["hi"]
+    if a_hi is None:
+        hi = b_hi
+    elif b_hi is None:
+        hi = a_hi
+    else:
+        hi = max(a_hi, b_hi)
+    return {"r": a["r"] + b["r"], "lo": lo, "hi": hi}
+
+
+def _merge_gemini_state(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+    """Merge Gemini ``.jsonl`` tail records onto an existing state, keeping the max-token
+    record per message ``id`` at its first-seen position."""
+    if not b["r"]:
+        return a
+    merged = list(a["r"])
+    by_id: dict[str, int] = {}
+    for idx, row in enumerate(merged):
+        rid = row[3]
+        if rid and rid not in by_id:
+            by_id[rid] = idx
+    for row in b["r"]:
+        rid = row[3]
+        if rid and rid in by_id:
+            at = by_id[rid]
+            if usage_token_total(row[2]) > usage_token_total(merged[at][2]):
+                merged[at] = row
+        else:
+            if rid:
+                by_id[rid] = len(merged)
+            merged.append(row)
+    lo: int | None = None
+    hi: int | None = None
+    for row in merged:
+        t = row[0]
+        if t is not None:
+            if lo is None or t < lo:
+                lo = t
+            if hi is None or t > hi:
+                hi = t
+    return {"r": merged, "lo": lo, "hi": hi}
+
+
+def _valid_claude_state(state: Any) -> bool:
+    return (isinstance(state, dict) and isinstance(state.get("g"), dict)
+            and isinstance(state.get("k"), list) and "lo" in state and "hi" in state)
+
+
+def _valid_record_state(state: Any) -> bool:
+    return (isinstance(state, dict) and isinstance(state.get("r"), list)
+            and "hi" in state and (state["hi"] is None or type(state["hi"]) is int)
+            and ("lo" not in state or state["lo"] is None or type(state["lo"]) is int))
+
+
+def _valid_codex_ps(ps: Any) -> bool:
+    return (isinstance(ps, dict)
+            and "m" in ps and (ps["m"] is None or isinstance(ps["m"], str))
+            and "pt" in ps and (ps["pt"] is None or isinstance(ps["pt"], dict)))
+
+
+def _copy_codex_ps(ps: dict[str, Any]) -> dict[str, Any]:
+    return {"m": ps["m"], "pt": dict(ps["pt"]) if isinstance(ps["pt"], dict) else None}
+
+
+def _valid_grok_ps(ps: Any) -> bool:
+    return (isinstance(ps, dict)
+            and isinstance(ps.get("ms"), dict)
+            and all(isinstance(k, str) and isinstance(v, str) for k, v in ps["ms"].items())
+            and "lg" in ps and (ps["lg"] is None or isinstance(ps["lg"], str)))
+
+
+def _copy_grok_ps(ps: dict[str, Any]) -> dict[str, Any]:
+    return {"ms": dict(ps["ms"]), "lg": ps["lg"]}
 
 
 def _valid_claude_entry(entry: Any) -> bool:
     if not isinstance(entry, dict):
         return False
-    state = entry.get("s")
     return (isinstance(entry.get("mtime"), int) and isinstance(entry.get("size"), int)
             and isinstance(entry.get("off"), int)
             and (entry.get("fp") is None or isinstance(entry.get("fp"), int))
-            and isinstance(state, dict) and isinstance(state.get("g"), dict)
-            and isinstance(state.get("k"), list) and "lo" in state and "hi" in state)
+            and _valid_claude_state(entry.get("s")))
 
 
 def _bucket_for_hi(hi: int | None) -> str:
@@ -378,8 +518,27 @@ def _valid_index_row(row: Any) -> bool:
             and (len(row) == 4 or row[4] is None or type(row[4]) is int))
 
 
+def _read_store_file(path: Path, parse_version: int,
+                     state_version: int) -> tuple[dict[str, Any], bool]:
+    """A store file's entries, and whether the file exists but can't be used."""
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return {}, False
+    except (OSError, ValueError):
+        return {}, True
+    if (not isinstance(data, dict)
+            or data.get("schema") != _CACHE_SCHEMA_VERSION
+            or data.get("version") != parse_version
+            or data.get("state") != state_version
+            or not isinstance(data.get("files"), dict)):
+        return {}, True
+    return data["files"], False
+
+
 def _estimate_hot_bytes(hot: dict[str, dict[str, Any]]) -> int:
-    """Conservative lower-bound estimate of ``len(_ClaudeLogStore._dump(hot))`` in O(len(hot))
+    """Conservative lower-bound estimate of ``len(store._dump_files(hot))`` in O(len(hot))
     time so compaction can skip a discarded JSON serialization of ``hot``."""
     total = 45  # JSON envelope overhead
     for key, entry in hot.items():
@@ -392,41 +551,56 @@ def _estimate_hot_bytes(hot: dict[str, dict[str, Any]]) -> int:
             keyless = state.get("k")
             if isinstance(keyless, list):
                 total += len(keyless) * 90
+            records = state.get("r")
+            if isinstance(records, list):
+                total += len(records) * 25
     return total
 
 
-class _ClaudeLogStore:
-    """Where the Claude parse cache lives, laid out so a refresh reads and writes only
-    what is in the active window or changed instead of the whole history.
+def _dump_store_file(files: dict[str, Any], parse_version: int, state_version: int) -> str:
+    return json.dumps({"schema": _CACHE_SCHEMA_VERSION, "version": parse_version,
+                       "state": state_version, "files": files},
+                      separators=(",", ":"))
 
-    ``claude_logs.mYYYY-MM.json`` (cold shards, ``m0000-00`` for ``hi is None``): full
-    entries ``{mtime, size, off, fp, s}``, partitioned by the UTC calendar month of
+
+class _ShardedLogStore:
+    """Hot-cold monthly-sharded parse cache shared across Claude, Codex, Grok, and Gemini.
+
+    ``<stem>.mYYYY-MM.json`` (cold shards, ``m0000-00`` for ``hi is None``): full entries
+    ``{mtime, size, off, fp, (ps), s}``, partitioned by the UTC calendar month of
     ``s["hi"]``.
-    ``claude_logs.idx.json`` (metadata index): maps each cold file path key to
+    ``<stem>.idx.json`` (metadata index): maps each cold file path key to
     ``[bucket, mtime, size, hi, lo]`` (4-element rows without ``lo`` are accepted and
-    self-heal) so unchanged out-of-window transcripts are skipped without opening their
+    self-heal) so unchanged out-of-window files are skipped without opening their
     monthly shard.
-    ``claude_logs.hot.json``: the entries that changed since the shards were last
-    written — a whole entry for a new or reparsed file, or, for a file that only grew, a
-    DELTA: the state of the bytes appended since its cold entry, tagged with that entry's
-    ``off`` and ``fp`` (``base``/``bfp``). An active session therefore costs one rewrite
-    of the hot file per refresh, leaving ``idx`` untouched because ``hot`` always
-    overrides ``idx`` on load. Once the hot file passes _CLAUDE_HOT_LIMIT, a complete
-    walk folds it into the target monthly shards.
+    ``<stem>.hot.json``: entries that changed since the shards were last written — a whole
+    entry for a new or reparsed file, or, for a file that only grew, a DELTA tagged with
+    its cold entry's ``off`` and ``fp`` (``base``/``bfp``). Once the hot file passes the
+    hot limit, a complete walk folds it into the target monthly shards.
 
     Every file goes through atomic_write_text. Dirty monthly shards are written before
-    ``claude_logs.hot.json``, and ``claude_logs.idx.json`` is written last; a delta whose
-    base no longer matches its cold entry is dropped on load, and ``idx`` self-heals on
-    mismatch, so a crash between any two writes loses nothing. Unreadable or
-    other-version files read as empty. Existing 64 hash shards (``claude_logs.sNN.json``)
-    are migrated into monthly shards when ``idx`` is absent and unlinked after a complete
-    walk; a single-file cache (``claude_logs.json``, records not states) is folded in
-    entry by entry and deleted once a complete walk has taken it all in."""
+    ``<stem>.hot.json``, and ``<stem>.idx.json`` is written last; a delta whose base no
+    longer matches its cold entry is dropped on load, and ``idx`` self-heals on mismatch.
+    A legacy single-file cache (``<stem>.json``) is folded in entry by entry and unlinked
+    after a complete walk."""
 
-    def __init__(self, legacy_path: Path | None, root: Path, extra_roots: tuple[Path, ...] = ()):
+    def __init__(
+        self,
+        legacy_path: Path | None,
+        parse_version: int,
+        state_version: int,
+        valid_state: Callable[[Any], bool],
+        merge_state: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
+        fold_records: Callable[[list[dict[str, Any]]], dict[str, Any]],
+        valid_ps: Callable[[Any], bool] | None = None,
+    ) -> None:
         self.legacy_path = legacy_path
-        self.root = root
-        self.roots = (root, *extra_roots)
+        self.parse_version = parse_version
+        self.state_version = state_version
+        self._valid_state = valid_state
+        self._merge_state = merge_state
+        self._fold_records = fold_records
+        self._valid_ps = valid_ps
         self.cold: dict[str, dict[str, dict[str, Any]]] = {}
         self.loaded_buckets: set[str] = set()
         self.bad_buckets: set[str] = set()
@@ -443,45 +617,38 @@ class _ClaudeLogStore:
         assert self.legacy_path is not None
         return self.legacy_path.with_name(f"{self.legacy_path.stem}.{label}.json")
 
-    @staticmethod
-    def _read(path: Path) -> tuple[dict[str, Any], bool]:
-        """A store file's entries, and whether the file exists but can't be used."""
-        try:
-            with path.open("r", encoding="utf-8") as handle:
-                data = json.load(handle)
-        except FileNotFoundError:
-            return {}, False
-        except (OSError, ValueError):
-            return {}, True
-        if (not isinstance(data, dict)
-                or data.get("schema") != _CACHE_SCHEMA_VERSION
-                or data.get("version") != _CLAUDE_PARSE_VERSION
-                or data.get("state") != _CLAUDE_STATE_VERSION
-                or not isinstance(data.get("files"), dict)):
-            return {}, True
-        return data["files"], False
+    def _hot_limit(self) -> int:
+        return _LOG_HOT_LIMIT
 
-    def _shard_of(self, key: str) -> int:
-        parts = Path(key).parts
-        for root in self.roots:
-            try:
-                parts = Path(key).relative_to(root).parts
-                break
-            except ValueError:
-                continue
-        session = "/".join(parts[:2]).removesuffix(".jsonl")
-        return zlib.crc32(session.encode("utf-8", "surrogateescape")) % _CLAUDE_SHARDS
+    def _read_file(self, path: Path) -> tuple[dict[str, Any], bool]:
+        return _read_store_file(path, self.parse_version, self.state_version)
+
+    def _dump_files(self, files: dict[str, Any]) -> str:
+        return _dump_store_file(files, self.parse_version, self.state_version)
+
+    def _valid_entry(self, entry: Any) -> bool:
+        if not isinstance(entry, dict):
+            return False
+        if not (isinstance(entry.get("mtime"), int) and isinstance(entry.get("size"), int)
+                and isinstance(entry.get("off"), int)
+                and (entry.get("fp") is None or isinstance(entry.get("fp"), int))
+                and self._valid_state(entry.get("s"))):
+            return False
+        if "ps" in entry and entry["ps"] is not None:
+            if self._valid_ps is not None and not self._valid_ps(entry["ps"]):
+                return False
+        return True
 
     def _load_bucket(self, bucket: str) -> dict[str, dict[str, Any]]:
         if bucket in self.loaded_buckets:
             return self.cold.setdefault(bucket, {})
         self.loaded_buckets.add(bucket)
-        files, bad = self._read(self._path(bucket))
+        files, bad = self._read_file(self._path(bucket))
         if bad:
             self.bad_buckets.add(bucket)
         shard = self.cold.setdefault(bucket, {})
         for key, entry in files.items():
-            if _valid_claude_entry(entry):
+            if self._valid_entry(entry):
                 shard[key] = entry
             else:
                 self.bad_buckets.add(bucket)
@@ -500,32 +667,16 @@ class _ClaudeLogStore:
                 self.index_dirty = True
                 for key, entry in shard.items():
                     self.index[key] = [bucket, entry["mtime"], entry["size"],
-                                       entry["s"]["hi"], entry["s"]["lo"]]
-        for index in range(_CLAUDE_SHARDS):
-            old_path = self._path(f"s{index:02d}")
-            if not old_path.exists():
-                continue
-            self.migrated_hash_shards.append(old_path)
-            self.index_dirty = True
-            files, _bad = self._read(old_path)
-            for key, entry in files.items():
-                if not _valid_claude_entry(entry) or key in self.index:
-                    continue
-                bucket = _bucket_for_hi(entry["s"]["hi"])
-                shard = self._load_bucket(bucket)
-                shard[key] = entry
-                self.migrated_buckets.add(bucket)
-                self.index[key] = [bucket, entry["mtime"], entry["size"],
-                                   entry["s"]["hi"], entry["s"]["lo"]]
+                                       entry["s"]["hi"], entry["s"].get("lo")]
 
     def load(self) -> None:
-        """Load only ``claude_logs.hot.json`` and ``claude_logs.idx.json`` upfront.
+        """Load only ``<stem>.hot.json`` and ``<stem>.idx.json`` upfront.
         Monthly shards are decoded lazily on demand via ``resolve()``."""
         if self.legacy_path is None:
             return
         idx_path = self._path("idx")
         idx_exists = idx_path.exists()
-        idx_files, idx_bad = self._read(idx_path)
+        idx_files, idx_bad = self._read_file(idx_path)
         if idx_exists and not idx_bad:
             for key, row in idx_files.items():
                 if _valid_index_row(row):
@@ -536,15 +687,15 @@ class _ClaudeLogStore:
             if idx_bad:
                 self.index_dirty = True
             self._rebuild_index_from_shards()
-        hot, self.hot_dirty = self._read(self._path("hot"))
+        hot, self.hot_dirty = self._read_file(self._path("hot"))
         self.hot_keys = set(hot)
         for key, entry in hot.items():
-            if not _valid_claude_entry(entry):
+            if not self._valid_entry(entry):
                 self.hot_dirty = True
                 continue
             self.hot_raw[key] = entry
         if self.legacy_path.is_file():
-            self.legacy = _load_parse_cache(self.legacy_path, _CLAUDE_PARSE_VERSION)
+            self.legacy = _load_parse_cache(self.legacy_path, self.parse_version)
 
     def peek(self, key: str) -> tuple[int, int, int | None] | None:
         """Lightweight ``(mtime, size, hi)`` for ``key`` without opening any monthly shard."""
@@ -575,7 +726,7 @@ class _ClaudeLogStore:
         falsely prune by an upper window bound."""
         hot_entry = self.hot_raw.get(key)
         if hot_entry is not None:
-            delta_lo = hot_entry["s"]["lo"]
+            delta_lo = hot_entry["s"].get("lo")
             delta_hi = hot_entry["s"]["hi"]
             if "base" not in hot_entry:
                 return (delta_lo, delta_hi)
@@ -616,53 +767,62 @@ class _ClaudeLogStore:
             del self.index[key]
             self.index_dirty = True
             return None
-        expected = [bucket, cold["mtime"], cold["size"], cold["s"]["hi"], cold["s"]["lo"]]
+        expected = [bucket, cold["mtime"], cold["size"], cold["s"]["hi"], cold["s"].get("lo")]
         if row != expected:
             self.index[key] = expected
             self.index_dirty = True
         return cold
 
+    @staticmethod
+    def _meta(entry: dict[str, Any]) -> dict[str, Any]:
+        meta: dict[str, Any] = {k: entry[k] for k in ("mtime", "size", "off", "fp")}
+        if entry.get("ps") is not None:
+            meta["ps"] = entry["ps"]
+        return meta
+
     def resolve(self, key: str) -> dict[str, Any] | None:
-        """Resolve ``key`` to ``{mtime, size, off, fp, s, cold, delta, hot}``, lazily
+        """Resolve ``key`` to ``{mtime, size, off, fp, (ps), s, cold, delta, hot}``, lazily
         loading its monthly shard only if needed."""
         hot_entry = self.hot_raw.get(key)
         if hot_entry is not None:
-            meta = {k: hot_entry[k] for k in ("mtime", "size", "off", "fp")}
+            meta = self._meta(hot_entry)
             if "base" not in hot_entry:
                 return {**meta, "s": hot_entry["s"], "cold": None, "delta": None, "hot": True}
             cold = self._cold_entry(key)
             if (cold is not None and cold["off"] == hot_entry.get("base")
                     and cold["fp"] == hot_entry.get("bfp")):
-                return {**meta, "s": _merge_claude_state(cold["s"], hot_entry["s"]),
+                return {**meta, "s": self._merge_state(cold["s"], hot_entry["s"]),
                         "cold": cold, "delta": hot_entry["s"], "hot": False}
             del self.hot_raw[key]
             self.hot_dirty = True
             if cold is None:
                 return None
-            return {**{k: cold[k] for k in ("mtime", "size", "off", "fp")},
-                    "s": cold["s"], "cold": cold, "delta": None, "hot": False}
+            return {**self._meta(cold), "s": cold["s"], "cold": cold, "delta": None, "hot": False}
         cold = self._cold_entry(key)
         if cold is None:
             return None
-        return {**{k: cold[k] for k in ("mtime", "size", "off", "fp")},
-                "s": cold["s"], "cold": cold, "delta": None, "hot": False}
+        return {**self._meta(cold), "s": cold["s"], "cold": cold, "delta": None, "hot": False}
 
     def from_legacy(self, key: str) -> dict[str, Any] | None:
         """The single-file cache's entry for ``key``, folded into a whole hot entry."""
         old = self.legacy.get(key)
         if not isinstance(old, dict):
             return None
-        records, off, fp = old.get("records"), old.get("off"), old.get("fp")
-        if (not isinstance(records, list) or not isinstance(off, int)
-                or not isinstance(fp, int)):
+        records = old.get("records")
+        mtime, size = old.get("mtime"), old.get("size")
+        if not isinstance(records, list) or not isinstance(mtime, int) or not isinstance(size, int):
             return None
-        return {"mtime": old.get("mtime"), "size": old.get("size"), "off": off, "fp": fp,
-                "s": _claude_state(records), "cold": None, "delta": None, "hot": True}
+        off = old.get("off")
+        fp = old.get("fp")
+        return {"mtime": mtime, "size": size,
+                "off": off if isinstance(off, int) else 0,
+                "fp": fp if isinstance(fp, int) else None,
+                "s": self._fold_records(records), "cold": None, "delta": None, "hot": True}
 
     def save(self, live_keys: set[str], updated: dict[str, dict[str, Any]],
              complete: bool, changed: bool) -> None:
         """Persist changes. Skips all work on unchanged refreshes; otherwise writes dirty
-        monthly shards first, then ``claude_logs.hot.json``, then ``claude_logs.idx.json``."""
+        monthly shards first, then ``<stem>.hot.json``, then ``<stem>.idx.json``."""
         if self.legacy_path is None:
             return
         dirty: set[str] = set()
@@ -698,16 +858,17 @@ class _ClaudeLogStore:
                 if key not in updated:
                     hot[key] = raw
             for key, entry in updated.items():
-                meta = {k: entry[k] for k in ("mtime", "size", "off", "fp")}
+                meta = self._meta(entry)
                 if entry["hot"]:
                     hot[key] = {**meta, "s": entry["s"]}
                 elif entry["delta"] is not None:
                     hot[key] = {**meta, "s": entry["delta"], "base": entry["cold"]["off"],
                                 "bfp": entry["cold"]["fp"]}
-            compact = complete and bool(hot) and _estimate_hot_bytes(hot) > _CLAUDE_HOT_LIMIT
+            limit = self._hot_limit()
+            compact = complete and bool(hot) and _estimate_hot_bytes(hot) > limit
             if not compact:
-                body = self._dump(hot)
-                compact = complete and bool(hot) and len(body) > _CLAUDE_HOT_LIMIT
+                body = self._dump_files(hot)
+                compact = complete and bool(hot) and len(body) > limit
             if compact:
                 for key in hot:
                     folded = updated.get(key)
@@ -724,21 +885,22 @@ class _ClaudeLogStore:
                             del old_shard[key]
                             dirty.add(old_bucket)
                     new_shard = self._load_bucket(new_bucket)
-                    new_shard[key] = {**{k: folded[k] for k in ("mtime", "size", "off", "fp")},
-                                      "s": folded["s"]}
+                    new_shard[key] = {**self._meta(folded), "s": folded["s"]}
                     dirty.add(new_bucket)
                     self.index[key] = [new_bucket, folded["mtime"], folded["size"],
-                                       folded["s"]["hi"], folded["s"]["lo"]]
+                                       folded["s"]["hi"], folded["s"].get("lo")]
                     index_dirty = True
-                body = self._dump({})
+                body = self._dump_files({})
         try:
             for bucket in sorted(dirty):
-                atomic_write_text(self._path(bucket), self._dump(self.cold.get(bucket, {})),
+                atomic_write_text(self._path(bucket),
+                                  self._dump_files(self.cold.get(bucket, {})),
                                   fsync=False)
             if body is not None:
                 atomic_write_text(self._path("hot"), body, fsync=False)
             if complete and index_dirty:
-                atomic_write_text(self._path("idx"), self._dump(self.index), fsync=False)
+                atomic_write_text(self._path("idx"), self._dump_files(self.index),
+                                  fsync=False)
             if complete:
                 for old_path in self.migrated_hash_shards:
                     try:
@@ -750,32 +912,103 @@ class _ClaudeLogStore:
         except OSError:
             pass
 
+
+class _ClaudeLogStore(_ShardedLogStore):
+    """Claude specialization of ``_ShardedLogStore`` adding multi-root shard hashing and
+    pre-index 64-shard (``claude_logs.sNN.json``) migration."""
+
+    def __init__(self, legacy_path: Path | None, root: Path, extra_roots: tuple[Path, ...] = ()):
+        super().__init__(
+            legacy_path=legacy_path,
+            parse_version=_CLAUDE_PARSE_VERSION,
+            state_version=_CLAUDE_STATE_VERSION,
+            valid_state=_valid_claude_state,
+            merge_state=_merge_claude_state,
+            fold_records=_claude_state,
+        )
+        self.root = root
+        self.roots = (root, *extra_roots)
+
+    def _hot_limit(self) -> int:
+        return _CLAUDE_HOT_LIMIT
+
+    @staticmethod
+    def _read(path: Path) -> tuple[dict[str, Any], bool]:
+        return _read_store_file(path, _CLAUDE_PARSE_VERSION, _CLAUDE_STATE_VERSION)
+
     @staticmethod
     def _dump(files: dict[str, Any]) -> str:
-        return json.dumps({"schema": _CACHE_SCHEMA_VERSION, "version": _CLAUDE_PARSE_VERSION,
-                           "state": _CLAUDE_STATE_VERSION, "files": files},
-                          separators=(",", ":"))
+        return _dump_store_file(files, _CLAUDE_PARSE_VERSION, _CLAUDE_STATE_VERSION)
+
+    def _read_file(self, path: Path) -> tuple[dict[str, Any], bool]:
+        return self._read(path)
+
+    def _dump_files(self, files: dict[str, Any]) -> str:
+        return self._dump(files)
+
+    def _shard_of(self, key: str) -> int:
+        parts = Path(key).parts
+        for root in self.roots:
+            try:
+                parts = Path(key).relative_to(root).parts
+                break
+            except ValueError:
+                continue
+        session = "/".join(parts[:2]).removesuffix(".jsonl")
+        return zlib.crc32(session.encode("utf-8", "surrogateescape")) % _CLAUDE_SHARDS
+
+    def _rebuild_index_from_shards(self) -> None:
+        super()._rebuild_index_from_shards()
+        for index in range(_CLAUDE_SHARDS):
+            old_path = self._path(f"s{index:02d}")
+            if not old_path.exists():
+                continue
+            self.migrated_hash_shards.append(old_path)
+            self.index_dirty = True
+            files, _bad = self._read_file(old_path)
+            for key, entry in files.items():
+                if not self._valid_entry(entry) or key in self.index:
+                    continue
+                bucket = _bucket_for_hi(entry["s"]["hi"])
+                shard = self._load_bucket(bucket)
+                shard[key] = entry
+                self.migrated_buckets.add(bucket)
+                self.index[key] = [bucket, entry["mtime"], entry["size"],
+                                   entry["s"]["hi"], entry["s"].get("lo")]
+
+    def from_legacy(self, key: str) -> dict[str, Any] | None:
+        old = self.legacy.get(key)
+        if not isinstance(old, dict):
+            return None
+        records, off, fp = old.get("records"), old.get("off"), old.get("fp")
+        if (not isinstance(records, list) or not isinstance(off, int)
+                or not isinstance(fp, int)):
+            return None
+        return {"mtime": old.get("mtime"), "size": old.get("size"), "off": off, "fp": fp,
+                "s": _claude_state(records), "cold": None, "delta": None, "hot": True}
 
 
-def _cached_claude_states(root: Path, legacy_path: Path | None,
-                          deadline: float | None = None,
-                          extra_roots: tuple[Path, ...] = (),
-                          window_start: int | None = None) -> list[tuple[Path, int, dict[str, Any]]]:
-    """``(path, off, state)`` for every in-window Claude transcript under ``root`` and
-    ``extra_roots``, in walk order (a file's key is its absolute path, so roots share one
-    store without colliding),
-    where ``state`` is _claude_state of the parse of bytes ``[0, off)``. Files whose mtime
-    and size match their stored entry are not read; unchanged files whose ``hi`` precedes
-    ``window_start`` are skipped without opening their monthly shard. A file that grew is
-    extended from ``off`` (tail-incremental) and anything else is parsed whole.
+def _cached_sharded_states(
+    paths: Iterable[Path],
+    store: _ShardedLogStore,
+    parser: Callable[..., list[dict[str, Any]] | None],
+    fold_records: Callable[[list[dict[str, Any]]], dict[str, Any]],
+    merge_state: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
+    empty_state: dict[str, Any],
+    *,
+    root_name: str,
+    deadline: float | None = None,
+    window_start: int | None = None,
+    can_tail: Callable[[Path], bool] | None = None,
+    stateful: bool = False,
+    valid_ps: Callable[[Any], bool] | None = None,
+    copy_ps: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+) -> list[tuple[Path, int, dict[str, Any]]]:
+    """``(path, off, state)`` for every in-window log file in ``paths``, using ``store``
+    to skip unchanged out-of-window files via ``idx`` and tail-parse append-only JSONL
+    files from ``off`` with fail-closed CRC32 + resume-state checks.
 
-    The window END is fixed before reading: ``end = _safe_resume_offset(path)`` first, and
-    the parse is bounded to it, so a line the agent appends meanwhile is left for the next
-    refresh instead of being stored twice.
-
-    A walk cut by ``deadline`` checkpoints and raises LogScanIncomplete, as
-    _cached_log_records does."""
-    store = _ClaudeLogStore(legacy_path, root, extra_roots)
+    A walk cut by ``deadline`` checkpoints and raises ``LogScanIncomplete``."""
     store.load()
     live_keys: set[str] = set()
     updated: dict[str, dict[str, Any]] = {}
@@ -783,7 +1016,7 @@ def _cached_claude_states(root: Path, legacy_path: Path | None,
     changed = False
     complete = True
     stop_at = None if deadline is None else deadline - _CHECKPOINT_MARGIN_SECONDS
-    for path in (p for r in (root, *extra_roots) if r.is_dir() for p in r.rglob("*.jsonl")):
+    for path in paths:
         if stop_at is not None and time.time() >= stop_at:
             complete = False
             break
@@ -816,33 +1049,80 @@ def _cached_claude_states(root: Path, legacy_path: Path | None,
             entry = prev
             if from_legacy:
                 updated[key] = entry
-        else:
+        elif can_tail is None or can_tail(path):
             # The window end is fixed before any read.
             # → tests/test_accounting.py::test_append_during_the_parse_is_neither_lost_nor_doubled
             end = _safe_resume_offset(path)
             if end is None:
                 continue
-            tail = _tail_parse(path, prev, _parse_claude_file, st.st_size, end) if prev else None
+            tail: list[dict[str, Any]] | None = None
+            next_ps: dict[str, Any] | None = None
+            if prev is not None:
+                if stateful:
+                    prev_ps = prev.get("ps")
+                    if (isinstance(prev_ps, dict) and valid_ps is not None
+                            and copy_ps is not None and valid_ps(prev_ps)):
+                        next_ps = copy_ps(prev_ps)
+                        tail = _tail_parse(path, prev, parser, st.st_size, end, next_ps)
+                else:
+                    tail = _tail_parse(path, prev, parser, st.st_size, end)
             if tail is not None and prev is not None:
-                tail_state = _claude_state(tail)
-                entry = {**prev, "s": _merge_claude_state(prev["s"], tail_state)}
+                tail_state = fold_records(tail)
+                entry = {**prev, "s": merge_state(prev["s"], tail_state)}
                 if not prev["hot"]:
-                    entry["delta"] = _merge_claude_state(prev["delta"] or _EMPTY_CLAUDE_STATE,
-                                                         tail_state)
+                    entry["delta"] = merge_state(prev["delta"] or empty_state, tail_state)
+                if stateful and next_ps is not None:
+                    entry["ps"] = next_ps
             else:
-                records = _parse_claude_file(path, 0, end)
-                if records is None:
-                    continue
-                entry = {"s": _claude_state(records), "cold": None, "delta": None, "hot": True}
+                if stateful:
+                    fresh_ps: dict[str, Any] = {}
+                    records = parser(path, 0, end, fresh_ps)
+                    if records is None:
+                        continue
+                    entry = {"s": fold_records(records), "cold": None, "delta": None,
+                             "hot": True, "ps": fresh_ps}
+                else:
+                    records = parser(path, 0, end)
+                    if records is None:
+                        continue
+                    entry = {"s": fold_records(records), "cold": None, "delta": None, "hot": True}
             entry.update(mtime=st.st_mtime_ns, size=st.st_size, off=end,
                          fp=_offset_fingerprint(path, end))
+            updated[key] = entry
+            changed = True
+        else:
+            records = parser(path)
+            if records is None:
+                continue
+            entry = {"s": fold_records(records), "cold": None, "delta": None, "hot": True,
+                     "mtime": st.st_mtime_ns, "size": st.st_size, "off": 0, "fp": None}
             updated[key] = entry
             changed = True
         out.append((path, entry["off"], entry["s"]))
     store.save(live_keys, updated, complete, changed)
     if not complete:
-        raise LogScanIncomplete(f"log scan of {root.name or root} ran out of time; progress saved")
+        raise LogScanIncomplete(f"log scan of {root_name} ran out of time; progress saved")
     return out
+
+
+def _cached_claude_states(root: Path, legacy_path: Path | None,
+                          deadline: float | None = None,
+                          extra_roots: tuple[Path, ...] = (),
+                          window_start: int | None = None) -> list[tuple[Path, int, dict[str, Any]]]:
+    """``(path, off, state)`` for every in-window Claude transcript under ``root`` and
+    ``extra_roots``, in walk order (a file's key is its absolute path, so roots share one
+    store without colliding),
+    where ``state`` is _claude_state of the parse of bytes ``[0, off)``. Files whose mtime
+    and size match their stored entry are not read; unchanged files whose ``hi`` precedes
+    ``window_start`` are skipped without opening their monthly shard. A file that grew is
+    extended from ``off`` (tail-incremental) and anything else is parsed whole."""
+    store = _ClaudeLogStore(legacy_path, root, extra_roots)
+    paths = (p for r in (root, *extra_roots) if r.is_dir() for p in r.rglob("*.jsonl"))
+    return _cached_sharded_states(
+        paths, store, _parse_claude_file, _claude_state, _merge_claude_state,
+        _EMPTY_CLAUDE_STATE, root_name=root.name or str(root),
+        deadline=deadline, window_start=window_start,
+    )
 
 
 # Directories under the Claude desktop app's local-agent-mode-sessions tree that hold
@@ -1071,8 +1351,9 @@ def _usage_delta(total: dict[str, Any], prev: dict[str, Any] | None) -> dict[str
     return out
 
 
-def _parse_codex_file(path: Path) -> list[dict[str, Any]] | None:
-    """Per-turn usage records from a Codex session JSONL.
+def _parse_codex_file(path: Path, start: int = 0, end: int | None = None,
+                      state: dict[str, Any] | None = None) -> list[dict[str, Any]] | None:
+    """Per-turn usage records from a Codex session JSONL over byte range ``[start, end)``.
 
     Each ``token_count`` event carries the turn's ``last_token_usage`` and the session's
     cumulative ``total_token_usage``. Codex re-emits the event without new usage (e.g. a
@@ -1081,35 +1362,41 @@ def _parse_codex_file(path: Path) -> list[dict[str, Any]] | None:
     100 of 13,809 real events). An event with only the cumulative total contributes its
     increase over the previous total, never the whole running sum.
 
-    Each record is ONE model request (Codex emits a token_count after every response),
-    which is what lets usage_cost_usd pick its prompt-length tier. A cumulative-only delta
-    spans several requests only when Codex skipped events in between; the log then holds
-    nothing to split it by, so it is priced as one request."""
-    # errors="replace": one stray non-UTF-8 byte in a log must cost its line, not the file.
+    When ``state`` is supplied, resumes ``current_model`` and ``prev_total`` from it and
+    updates ``state`` in place with the end-of-range values for stateful tail parsing."""
     try:
-        handle = path.open("r", encoding="utf-8", errors="replace")
+        handle = path.open("rb")
     except OSError:
         return None
     out: list[dict[str, Any]] = []
     with handle:
-        current_model: str | None = None
-        prev_total: dict[str, Any] | None = None
+        if start > 0:
+            handle.seek(start)
+        remaining = None if end is None else end - start
+        current_model: str | None = state.get("m") if state is not None else None
+        prev_total: dict[str, Any] | None = state.get("pt") if state is not None else None
         for line in handle:
-            if '"model"' in line:
-                try:
-                    meta = json.loads(line)
-                except json.JSONDecodeError:
-                    meta = None
-                if isinstance(meta, dict):
-                    payload = as_dict(meta.get("payload"), meta)
-                    m = payload.get("model") if isinstance(payload, dict) else None
-                    if isinstance(m, str) and m:
-                        current_model = m
-            if "last_token_usage" not in line and "total_token_usage" not in line:
+            if remaining is not None:
+                remaining -= len(line)
+                if remaining < 0:
+                    break
+            has_model = b'"model"' in line
+            has_usage = b"last_token_usage" in line or b"total_token_usage" in line
+            if not has_model and not has_usage:
                 continue
+            # errors="replace": one stray non-UTF-8 byte in a log must cost its line, not the file.
             try:
-                record = json.loads(line)
+                record = json.loads(line.decode("utf-8", "replace"))
             except json.JSONDecodeError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            if has_model:
+                payload_m = as_dict(record.get("payload"), record)
+                m = payload_m.get("model") if isinstance(payload_m, dict) else None
+                if isinstance(m, str) and m:
+                    current_model = m
+            if not has_usage:
                 continue
             payload = as_dict(record.get("payload"))
             info = as_dict(payload.get("info"))
@@ -1129,6 +1416,9 @@ def _parse_codex_file(path: Path) -> list[dict[str, Any]] | None:
             if usage_token_total(usage) <= 0:
                 continue
             out.append({"t": record.get("timestamp"), "m": current_model, "u": slim_usage(usage)})
+    if state is not None:
+        state["m"] = current_model
+        state["pt"] = prev_total
     return out
 
 
@@ -1186,14 +1476,15 @@ def _grok_pricing_model(model: str | None) -> str:
     return raw
 
 
-def _parse_grok_file(path: Path) -> list[dict[str, Any]] | None:
+def _parse_grok_file(path: Path, start: int = 0, end: int | None = None,
+                     state: dict[str, Any] | None = None) -> list[dict[str, Any]] | None:
     try:
-        handle = path.open("r", encoding="utf-8", errors="replace")
+        handle = path.open("rb")
     except OSError:
         return None
     out: list[dict[str, Any]] = []
-    model_by_sid: dict[str, str] = {}
-    last_global_model: str | None = None
+    model_by_sid: dict[str, str] = dict(state["ms"]) if state is not None and isinstance(state.get("ms"), dict) else {}
+    last_global_model: str | None = state.get("lg") if state is not None else None
 
     def _remember(model: Any, sid_key: str) -> None:
         nonlocal last_global_model
@@ -1205,18 +1496,25 @@ def _parse_grok_file(path: Path) -> list[dict[str, Any]] | None:
             model_by_sid[sid_key] = name
 
     with handle:
+        if start > 0:
+            handle.seek(start)
+        remaining = None if end is None else end - start
         for line in handle:
+            if remaining is not None:
+                remaining -= len(line)
+                if remaining < 0:
+                    break
             if (
-                "shell.turn.inference_done" not in line
-                and "model changed" not in line
-                and "model switch" not in line
-                and "current_model_id" not in line
-                and "new_model" not in line
-                and "session_model_id" not in line
+                b"shell.turn.inference_done" not in line
+                and b"model changed" not in line
+                and b"model switch" not in line
+                and b"current_model_id" not in line
+                and b"new_model" not in line
+                and b"session_model_id" not in line
             ):
                 continue
             try:
-                record = json.loads(line)
+                record = json.loads(line.decode("utf-8", "replace"))
             except json.JSONDecodeError:
                 continue
             if not isinstance(record, dict):
@@ -1277,6 +1575,9 @@ def _parse_grok_file(path: Path) -> list[dict[str, Any]] | None:
                 "u": slim_usage(usage),
                 "r": dedup,
             })
+    if state is not None:
+        state["ms"] = model_by_sid
+        state["lg"] = last_global_model
     return out
 
 
@@ -1335,6 +1636,19 @@ class _SummaryAccumulator:
         self.daily = empty_weekly_token_buckets(self.current)
         self.monthly_buckets = empty_monthly_token_buckets(self.current)
         self.hourly = empty_hourly_token_buckets(self.current)
+        # Local day and hour per epoch MINUTE: every zone's offset is a whole number of
+        # minutes, so all seconds of a minute share them.
+        self._local_slots: dict[int, tuple[str, int, bool]] = {}
+
+    def local_slot(self, t: int) -> tuple[str, int, bool]:
+        minute = t // 60
+        slot = self._local_slots.get(minute)
+        if slot is None:
+            local = dt.datetime.fromtimestamp(minute * 60)
+            slot = self._local_slots[minute] = (
+                local.date().isoformat(), local.hour, local.date() == self.today,
+            )
+        return slot
 
     def add_hourly(self, hour: int, split: UsageSplit, model: str) -> None:
         bucket_add(self.hourly[hour], split.tokens, split.cost, model)
@@ -1635,28 +1949,44 @@ def local_codex_token_summary(
     cache_path = _resolve_cache_path(cache_dir, sessions_dir, "codex_logs.json")
 
     acc = _SummaryAccumulator(now)
+    default_model = DEFAULT_MODEL_FOR_PROVIDER["codex"]
+    store = _ShardedLogStore(
+        cache_path, _CODEX_PARSE_VERSION, _RECORD_STATE_VERSION,
+        _valid_record_state, _merge_list_state, _codex_state,
+        valid_ps=_valid_codex_ps,
+    )
 
-    for record in _cached_log_records(root, "*.jsonl", cache_path,
-                                       _parse_codex_file, _CODEX_PARSE_VERSION,
-                                       deadline=deadline):
-        timestamp = parse_timestamp(record["t"])
-        if timestamp is None or timestamp < acc.history_start:
+    for _path, _off, state in _cached_sharded_states(
+        root.rglob("*.jsonl"), store, _parse_codex_file,
+        _codex_state, _merge_list_state, _EMPTY_RECORD_STATE,
+        root_name=root.name or str(root),
+        deadline=deadline, window_start=acc.window_start,
+        stateful=True, valid_ps=_valid_codex_ps, copy_ps=_copy_codex_ps,
+    ):
+        if state["hi"] is None or state["hi"] < acc.window_start:
             continue
-        model = record["m"] or DEFAULT_MODEL_FOR_PROVIDER["codex"]
-        day_key = timestamp.date().isoformat()
-        split = usage_split(record["u"], model, day_key)
-        if split.tokens <= 0:
-            continue
-        acc.add_split(
-            split,
-            model,
-            day_key,
-            timestamp.hour,
-            in_30d=timestamp >= acc.thirty_days_ago,
-            is_today=timestamp.date() == acc.today,
-        )
+        for t, raw_model, usage in state["r"]:
+            if t < acc.window_start:
+                continue
+            model = raw_model or default_model
+            day_key, hour, is_today = acc.local_slot(t)
+            split = usage_split(usage, model, day_key)
+            if split.tokens <= 0:
+                continue
+            acc.add_split(
+                split,
+                model,
+                day_key,
+                hour,
+                in_30d=t >= acc.month_window_start,
+                is_today=is_today,
+            )
 
     return acc.build("local-codex-logs")
+
+
+# In-process mtime+size cache for Grok session summary.json lookups: path -> (mtime_ns, size, sid, model).
+_GROK_SESSION_MODEL_CACHE: dict[str, tuple[int, int, str | None, str | None]] = {}
 
 
 def _load_grok_session_models(sessions_dir: Path | None = None) -> dict[str, str]:
@@ -1670,21 +2000,34 @@ def _load_grok_session_models(sessions_dir: Path | None = None) -> dict[str, str
         return {}
     for path in paths:
         try:
-            with path.open("r", encoding="utf-8") as handle:
-                data = json.load(handle)
-        except (OSError, ValueError):
+            st = path.lstat()
+        except OSError:
             continue
-        if not isinstance(data, dict):
+        if not stat.S_ISREG(st.st_mode):
             continue
-        model = data.get("current_model_id")
-        if not isinstance(model, str) or not model.strip():
-            continue
-        info = as_dict(data.get("info"))
-        sid = info.get("id") if isinstance(info, dict) else None
-        if not isinstance(sid, str) or not sid:
-            sid = path.parent.name
-        if isinstance(sid, str) and sid:
-            out[sid] = model.strip()
+        key = str(path)
+        cached = _GROK_SESSION_MODEL_CACHE.get(key)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            sid, model = cached[2], cached[3]
+        else:
+            sid, model = None, None
+            try:
+                with path.open("r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+            except (OSError, ValueError):
+                data = None
+            if isinstance(data, dict):
+                raw_model = data.get("current_model_id")
+                if isinstance(raw_model, str) and raw_model.strip():
+                    info = as_dict(data.get("info"))
+                    raw_sid = info.get("id") if isinstance(info, dict) else None
+                    if not isinstance(raw_sid, str) or not raw_sid:
+                        raw_sid = path.parent.name
+                    if isinstance(raw_sid, str) and raw_sid:
+                        sid, model = raw_sid, raw_model.strip()
+            _GROK_SESSION_MODEL_CACHE[key] = (st.st_mtime_ns, st.st_size, sid, model)
+        if sid and model:
+            out[sid] = model
     return out
 
 
@@ -1705,6 +2048,8 @@ def local_grok_token_summary(
     acc = _SummaryAccumulator(now)
     week_tokens_billing = 0
     week_cost_billing = 0.0
+    week_start_ts = week_start.timestamp() if week_start is not None else None
+    week_end_ts = week_end.timestamp() if week_end is not None else None
     grok_priced: set[str] = set()
     live_days: dict[str, dict[str, Any]] = {}
 
@@ -1716,61 +2061,73 @@ def local_grok_token_summary(
         sessions_root = sibling if sibling.is_dir() else Path.home() / ".grok" / "sessions"
     else:
         sessions_root = Path.home() / ".grok" / "sessions"
-    session_models = _load_grok_session_models(sessions_root)
+    session_models: dict[str, str] | None = None
 
-    rows: list[tuple[dt.datetime, str, Any, str, str]] = []
+    store = _ShardedLogStore(
+        cache_path, _GROK_PARSE_VERSION, _RECORD_STATE_VERSION,
+        _valid_record_state, _merge_list_state, _grok_state,
+        valid_ps=_valid_grok_ps,
+    )
+
+    rows: list[tuple[int, str, int, bool, Any, str, str]] = []
     live_week: dict[str, list[Any]] = {}
-    for record in _cached_log_records(root, "unified.jsonl*", cache_path,
-                                       _parse_grok_file, _GROK_PARSE_VERSION,
-                                       deadline=deadline):
-        timestamp = parse_timestamp(record["t"])
-        if timestamp is None or timestamp < acc.history_start:
+    for _path, _off, state in _cached_sharded_states(
+        root.rglob("unified.jsonl*"), store, _parse_grok_file,
+        _grok_state, _merge_list_state, _EMPTY_RECORD_STATE,
+        root_name=root.name or str(root),
+        deadline=deadline, window_start=acc.window_start,
+        stateful=True, valid_ps=_valid_grok_ps, copy_ps=_copy_grok_ps,
+    ):
+        if state["hi"] is None or state["hi"] < acc.window_start:
             continue
-        request_key = str(record.get("r") or "")
-        if request_key:
-            if request_key in seen:
+        for t, raw_model, usage, request_key in state["r"]:
+            if t < acc.window_start:
                 continue
-            seen.add(request_key)
-        raw_model = record.get("m")
-        if not raw_model and request_key:
-            sid = request_key.split(":", 1)[0]
-            raw_model = session_models.get(sid)
-        display_model = _display_grok_model(raw_model)
-        day_key = timestamp.date().isoformat()
-        pricing_model = _grok_cli_pricing_model(raw_model or display_model)
-        split = usage_split(record["u"], pricing_model, day_key)
-        if split.tokens <= 0:
-            continue
-        tokens, cost = split.tokens, split.cost
-        rows.append((timestamp, day_key, split, display_model, pricing_model))
-        lrec = live_days.get(day_key)
-        if lrec is None:
-            lrec = {"tokens": 0, "cost": 0.0, "in": 0, "out": 0,
-                    "cached": 0, "types": empty_type_split(), "models": {}}
-            live_days[day_key] = lrec
-        lrec["tokens"] += tokens
-        lrec["cost"] += cost
-        lrec["in"] += split.type_tokens[0]
-        lrec["out"] += split.type_tokens[1]
-        lrec["cached"] += split.type_tokens[2] + split.type_tokens[3]
-        type_split_add(lrec["types"], split)
-        lmodels = lrec["models"]
-        dm_key = display_model if type(display_model) is str else str(display_model)
-        lslot = lmodels.get(dm_key)
-        if lslot is None:
-            lmodels[dm_key] = {"cost": 0.0 + cost, "tokens": tokens}
-        else:
-            lslot["cost"] += cost
-            lslot["tokens"] += tokens
-        if week_start is not None and timestamp >= week_start and (week_end is None or timestamp < week_end):
-            week_tokens_billing += tokens
-            week_cost_billing += cost
-            wk = live_week.get(day_key)
-            if wk is None:
-                live_week[day_key] = [tokens, 0.0 + cost]
+            if request_key:
+                if request_key in seen:
+                    continue
+                seen.add(request_key)
+            if not raw_model and request_key:
+                if session_models is None:
+                    session_models = _load_grok_session_models(sessions_root)
+                sid = request_key.split(":", 1)[0]
+                raw_model = session_models.get(sid)
+            display_model = _display_grok_model(raw_model)
+            day_key, hour, is_today = acc.local_slot(t)
+            pricing_model = _grok_cli_pricing_model(raw_model or display_model)
+            split = usage_split(usage, pricing_model, day_key)
+            if split.tokens <= 0:
+                continue
+            tokens, cost = split.tokens, split.cost
+            rows.append((t, day_key, hour, is_today, split, display_model, pricing_model))
+            lrec = live_days.get(day_key)
+            if lrec is None:
+                lrec = {"tokens": 0, "cost": 0.0, "in": 0, "out": 0,
+                        "cached": 0, "types": empty_type_split(), "models": {}}
+                live_days[day_key] = lrec
+            lrec["tokens"] += tokens
+            lrec["cost"] += cost
+            lrec["in"] += split.type_tokens[0]
+            lrec["out"] += split.type_tokens[1]
+            lrec["cached"] += split.type_tokens[2] + split.type_tokens[3]
+            type_split_add(lrec["types"], split)
+            lmodels = lrec["models"]
+            dm_key = display_model if type(display_model) is str else str(display_model)
+            lslot = lmodels.get(dm_key)
+            if lslot is None:
+                lmodels[dm_key] = {"cost": 0.0 + cost, "tokens": tokens}
             else:
-                wk[0] += tokens
-                wk[1] += cost
+                lslot["cost"] += cost
+                lslot["tokens"] += tokens
+            if week_start_ts is not None and t >= week_start_ts and (week_end_ts is None or t < week_end_ts):
+                week_tokens_billing += tokens
+                week_cost_billing += cost
+                wk = live_week.get(day_key)
+                if wk is None:
+                    live_week[day_key] = [tokens, 0.0 + cost]
+                else:
+                    wk[0] += tokens
+                    wk[1] += cost
 
     # unified.jsonl rotates, so a day can sit in both the log and the archive with the
     # log holding only its tail. Per day the larger figure wins, tokens and cost together
@@ -1789,20 +2146,19 @@ def local_grok_token_summary(
             archived = {}
     archive_wins = {day for day in archived if day in live_days}
 
-    for timestamp, day_key, split, display_model, pricing_model in rows:
-        is_today = timestamp.date() == acc.today
+    for t, day_key, hour, is_today, split, display_model, pricing_model in rows:
         if is_today:
-            acc.add_hourly(timestamp.hour, split, display_model)
+            acc.add_hourly(hour, split, display_model)
         if day_key in archive_wins:
             continue
-        in_30d = timestamp.date() >= acc.first_day
+        in_30d = t >= acc.month_window_start
         if in_30d:
             grok_priced.add(pricing_model)
         acc.add_split(
             split,
             display_model,
             day_key,
-            timestamp.hour,
+            hour,
             in_30d=in_30d,
             is_today=is_today,
             include_hourly=False,
@@ -1936,25 +2292,40 @@ def _gemini_session_files(base: Path):
                 yield Path(dirpath) / fn
 
 
-def _gemini_session_messages(path: Path) -> list[Any] | None:
+def _gemini_session_messages(path: Path, start: int = 0,
+                             end: int | None = None) -> list[Any] | None:
     """The messages of a Gemini CLI session: one JSON document (``.json``), or an
-    append-only JSON-lines log (``.jsonl``) that carries a header line, ``$set`` updates
-    and each message again whenever it is amended."""
-    try:
-        handle = path.open("r", encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    with handle:
-        if path.suffix == ".jsonl":
-            messages: list[Any] = []
+    append-only JSON-lines log (``.jsonl``) over byte range ``[start, end)`` that carries
+    a header line, ``$set`` updates and each message again whenever it is amended."""
+    if path.suffix == ".jsonl":
+        try:
+            handle = path.open("rb")
+        except OSError:
+            return None
+        messages: list[Any] = []
+        with handle:
+            if start > 0:
+                handle.seek(start)
+            remaining = None if end is None else end - start
             for line in handle:
+                if remaining is not None:
+                    remaining -= len(line)
+                    if remaining < 0:
+                        break
+                if b'"gemini"' not in line and b"\\u" not in line:
+                    continue
                 try:
-                    messages.append(json.loads(line))
+                    messages.append(json.loads(line.decode("utf-8", "replace")))
                 except json.JSONDecodeError:
                     continue
-            return messages
+        return messages
+    try:
+        text_handle = path.open("r", encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    with text_handle:
         try:
-            session = json.load(handle)
+            session = json.load(text_handle)
         except json.JSONDecodeError:
             return []
     if not isinstance(session, dict) or not isinstance(session.get("messages"), list):
@@ -1962,11 +2333,12 @@ def _gemini_session_messages(path: Path) -> list[Any] | None:
     return session["messages"]
 
 
-def _parse_gemini_file(path: Path) -> list[dict[str, Any]] | None:
+def _parse_gemini_file(path: Path, start: int = 0,
+                       end: int | None = None) -> list[dict[str, Any]] | None:
     """Per-message usage records. A message re-logged under the same ``id`` (the CLI
     rewrites it as its tool calls land) keeps one record, the one with the most tokens;
     ``r`` carries the id so the summary can drop a copy held by another file."""
-    messages = _gemini_session_messages(path)
+    messages = _gemini_session_messages(path, start, end)
     if messages is None:
         return None
     out: list[dict[str, Any]] = []
@@ -2006,34 +2378,43 @@ def local_gemini_token_summary(
     cache_path = _resolve_cache_path(cache_dir, gemini_dir, "gemini_logs.json")
 
     acc = _SummaryAccumulator(now)
+    default_model = DEFAULT_MODEL_FOR_PROVIDER["gemini"]
+    store = _ShardedLogStore(
+        cache_path, _GEMINI_PARSE_VERSION, _RECORD_STATE_VERSION,
+        _valid_record_state, _merge_gemini_state, _gemini_state,
+    )
 
     seen_ids: set[str] = set()
-    for record in _cached_log_records(root, "session-*.json", cache_path,
-                                       _parse_gemini_file, _GEMINI_PARSE_VERSION,
-                                       walker=_gemini_session_files, deadline=deadline):
-        timestamp = parse_timestamp(record.get("t") or "")
-        if timestamp is None or timestamp < acc.history_start:
+    for _path, _off, state in _cached_sharded_states(
+        _gemini_session_files(root), store, _parse_gemini_file,
+        _gemini_state, _merge_gemini_state, _EMPTY_RECORD_STATE,
+        root_name=root.name or str(root),
+        deadline=deadline, window_start=acc.window_start,
+        can_tail=lambda p: p.suffix == ".jsonl",
+    ):
+        if state["hi"] is None or state["hi"] < acc.window_start:
             continue
-        msg_id = record.get("r")
-        if msg_id:
-            if msg_id in seen_ids:
+        for t, raw_model, tokens_data, msg_id in state["r"]:
+            if t is None or t < acc.window_start:
                 continue
-            seen_ids.add(msg_id)
-        tokens_data = record.get("u")
-        if not isinstance(tokens_data, dict):
-            continue
-        model = record.get("m") or DEFAULT_MODEL_FOR_PROVIDER["gemini"]
-        day_key = timestamp.date().isoformat()
-        split = usage_split(tokens_data, model, day_key)
-        if split.tokens <= 0:
-            continue
-        acc.add_split(
-            split,
-            model,
-            day_key,
-            timestamp.hour,
-            in_30d=timestamp >= acc.thirty_days_ago,
-            is_today=timestamp.date() == acc.today,
-        )
+            if msg_id:
+                if msg_id in seen_ids:
+                    continue
+                seen_ids.add(msg_id)
+            if not isinstance(tokens_data, dict):
+                continue
+            model = raw_model or default_model
+            day_key, hour, is_today = acc.local_slot(t)
+            split = usage_split(tokens_data, model, day_key)
+            if split.tokens <= 0:
+                continue
+            acc.add_split(
+                split,
+                model,
+                day_key,
+                hour,
+                in_30d=t >= acc.month_window_start,
+                is_today=is_today,
+            )
 
     return acc.build("local-gemini-logs")
