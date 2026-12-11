@@ -2029,12 +2029,33 @@ PlasmaCore.PopupPlasmaWindow {
                         Layout.fillWidth: true
                         spacing: 4
 
-                        Text {
+                        RowLayout {
+                            id: claudeSourceHeaderRow
                             Layout.fillWidth: true
-                            color: root.primaryTextColor(0.86)
-                            font.family: root.uiFont
-                            font.pixelSize: root.scaledPx(12)
-                            text: i18n("Claude")
+                            spacing: 6
+
+                            readonly property var hookInfo: root.integrationInfo("claudeStatusline")
+                            readonly property string hookStatus: (hookInfo && typeof hookInfo.status === "string")
+                                ? hookInfo.status
+                                : "not-configured"
+
+                            Text {
+                                Layout.fillWidth: true
+                                color: root.primaryTextColor(0.86)
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(12)
+                                text: i18n("Claude")
+                            }
+
+                            Text {
+                                id: claudeStatuslineHookBadge
+                                color: settingsPopout.integrationStatusColor(claudeSourceHeaderRow.hookStatus)
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(10)
+                                font.weight: Font.DemiBold
+                                textFormat: Text.PlainText
+                                text: i18n("StatusLine hook: %1", settingsPopout.integrationStatusLabel(claudeSourceHeaderRow.hookStatus))
+                            }
                         }
 
                         Flow {
@@ -2426,23 +2447,40 @@ PlasmaCore.PopupPlasmaWindow {
                 }
 
                 // --- Claude Code sign-in fallback (off by default) --------------
-                ToggleRow {
-                    id: signInToggle
+                ColumnLayout {
+                    id: signInFallbackSection
+                    readonly property bool activeForSource: root.providerSourceValue("claude") === "auto"
 
-                    label: i18n("Claude Code sign-in fallback")
-                    checked: root.claudeSignInFallbackValue()
-                    onActivated: root.configChangeRequested({
-                        "claudeSignInFallback": !signInToggle.checked
-                    })
-                }
-
-                Text {
                     Layout.fillWidth: true
-                    color: root.mutedTextColor(0.55)
-                    font.family: root.uiFont
-                    font.pixelSize: root.scaledPx(10)
-                    wrapMode: Text.WordWrap
-                    text: i18n("When Claude is on Auto and the browser route has no reading, ask Anthropic's usage endpoint with the access token Claude Code keeps on this computer. Anthropic's terms limit plan sign-in to its own apps, so this is off unless you turn it on.")
+                    spacing: 4
+                    opacity: activeForSource ? 1.0 : 0.45
+
+                    ToggleRow {
+                        id: signInToggle
+
+                        label: i18n("Claude Code sign-in fallback")
+                        checked: root.claudeSignInFallbackValue()
+                        controlEnabled: signInFallbackSection.activeForSource
+                        onActivated: {
+                            if (!signInFallbackSection.activeForSource)
+                                return;
+                            root.configChangeRequested({
+                                "claudeSignInFallback": !signInToggle.checked
+                            });
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.mutedTextColor(0.55)
+                        font.family: root.uiFont
+                        font.pixelSize: root.scaledPx(10)
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: signInFallbackSection.activeForSource
+                            ? i18n("When Claude is on Auto and the browser route has no reading, ask Anthropic's usage endpoint with the access token Claude Code keeps on this computer. Anthropic's terms limit plan sign-in to its own apps, so this is off unless you turn it on.")
+                            : i18n("Only applies when Claude is on Auto.")
+                    }
                 }
 
                 Rectangle {
@@ -2621,7 +2659,7 @@ PlasmaCore.PopupPlasmaWindow {
                                     anchors.centerIn: parent
                                     color: root.primaryTextColor(0.86)
                                     font.family: root.uiFont
-                                    font.pixelSize: 10
+                                    font.pixelSize: root.scaledPx(10)
                                     font.weight: Font.Medium
                                     textFormat: Text.PlainText
                                     text: shortcutLegendRow.modelData.keys
@@ -2633,7 +2671,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 color: root.primaryTextColor(0.84)
                                 elide: Text.ElideRight
                                 font.family: root.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: root.scaledPx(11)
                                 font.weight: Font.Normal
                                 horizontalAlignment: Text.AlignRight
                                 textFormat: Text.PlainText

@@ -275,11 +275,12 @@ function installCommandFor(status, providerKey) {
 // Data-driven recovery actions for every status in statusIsBad. Returns an ordered array of
 // action IDs (primary first, optional secondary second) from:
 // "unlock", "signin", "retry", "copy-install", "status-page", "settings".
-function recoveryActionsFor(status, providerKey, signInHint) {
+function recoveryActionsFor(status, providerKey, signInHint, source) {
     const s = String(status || "");
     if (!statusIsBad(s))
         return [];
     const p = String(providerKey || "");
+    const src = String(source || "");
     const terminalSignIn = String(signInHint || "") === "terminal";
     const hasBrowserLogin = !terminalSignIn && providerLoginUrl(p).length > 0;
 
@@ -306,9 +307,10 @@ function recoveryActionsFor(status, providerKey, signInHint) {
     case "oauth-expired":
     case "oauth-unavailable":
         return ["retry", "settings"];
+    case "api-empty":
+        return src === "claude-statusline" ? ["retry", "settings"] : ["retry", "status-page"];
     case "timeout":
     case "api-error":
-    case "api-empty":
     case "partial":
     case "error":
         return ["retry", "status-page"];

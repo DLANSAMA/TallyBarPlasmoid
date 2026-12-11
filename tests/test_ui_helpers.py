@@ -307,6 +307,11 @@ def test_recovery_actions_specific_mappings():
     assert _run_js_fn("recoveryActionsFor", "not-running", "antigravity", "") == ["retry", "settings"]
     assert _run_js_fn("recoveryActionsFor", "timeout", "claude", "") == ["retry", "status-page"]
     assert _run_js_fn("recoveryActionsFor", "api-error", "gemini", "") == ["retry", "status-page"]
+    assert _run_js_fn("recoveryActionsFor", "api-empty", "claude", "", "claude-statusline") == ["retry", "settings"]
+    assert _run_js_fn("recoveryActionsFor", "api-empty", "claude", "", "browser-api") == ["retry", "status-page"]
+    assert _run_js_fn("recoveryActionsFor", "api-empty", "claude", "") == ["retry", "status-page"]
+    assert _run_js_fn("recoveryActionsFor", "not-running", "claude", "", "claude-statusline") == ["retry", "settings"]
+    assert _run_js_fn("recoveryActionsFor", "unauthorized", "grok", "terminal", "grok-billing-api") == ["retry", "settings"]
 
 
 def test_install_command_for():

@@ -64,6 +64,9 @@ PlasmoidItem {
     property bool pendingConfigHadCookieSources: false
     // Provider key (or "all") queued for refresh when --set-config finishes while root.loading is true.
     property string pendingRefreshProvider: ""
+    // Set when providerSources changes while root.loading is true so one follow-up refresh()
+    // runs as soon as the active fetch finishes or hits the watchdog timeout.
+    property bool pendingRefreshAfterLoad: false
     property string configError: ""
     property string pendingManualRefreshProvider: ""
     property string notifyError: ""
@@ -712,6 +715,7 @@ PlasmoidItem {
             return ;
 
         root.loading = true;
+        root.pendingRefreshAfterLoad = false;
         root.refreshingProvider = "";
         root.lastError = "";
         root.configSeqAtRefreshStart = root.configWriteSeq;
@@ -759,7 +763,15 @@ PlasmoidItem {
     }
 
     function drainPendingRefresh() {
-        if (root.loading || root.pendingRefreshProvider === "")
+        if (root.loading)
+            return;
+        if (root.pendingRefreshAfterLoad) {
+            root.pendingRefreshAfterLoad = false;
+            root.pendingRefreshProvider = "";
+            root.refresh();
+            return;
+        }
+        if (root.pendingRefreshProvider === "")
             return;
         const nextProvider = root.pendingRefreshProvider;
         root.pendingRefreshProvider = "";
@@ -1352,7 +1364,16 @@ PlasmoidItem {
                         // follow immediately instead of orphaning until the next refresh.
                         root.syncActiveProviders();
                         if (prevSources !== nextSources) {
-                            Qt.callLater(root.refresh);
+                            if (root.loading) {
+                                root.pendingRefreshAfterLoad = true;
+                            } else {
+                                Qt.callLater(function() {
+                                    if (root.loading)
+                                        root.pendingRefreshAfterLoad = true;
+                                    else
+                                        root.refresh();
+                                });
+                            }
                         } else if (refreshProv.length > 0) {
                             root.scheduleCookieSourceRefresh([refreshProv]);
                         } else if (hadCookieSources) {

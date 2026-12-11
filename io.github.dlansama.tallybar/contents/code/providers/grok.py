@@ -392,6 +392,7 @@ def run_grok_local(
             elif _grok_access_token(home) is None:
                 result.update(
                     status="unauthorized",
+                    signInHint="terminal",
                     message="Grok CLI sign-in expired — run grok in a terminal to renew it",
                 )
             else:
