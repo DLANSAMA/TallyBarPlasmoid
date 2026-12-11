@@ -2331,6 +2331,25 @@ def test_settings_option_chips_quota_display_and_custom_budget_a11y():
     assert re.search(r'accessibleName\s*:.*i18n\([^)]*"\$"\s*\+\s*root\.monthlyBudgetValue\(\)', custom, re.S)
     assert re.search(r"accessibleDescription\s*:\s*i18n\(", custom)
 
+    # Refresh interval, alert threshold, monthly budget preset, and integration copy chips
+    # must start accessibleName with their visible label (WCAG 2.5.3 Label in Name) and
+    # preserve full context in accessibleDescription.
+    refresh_chip = _qml_block(settings, r"delegate:\s*OptionChip\s*\{\s*id:\s*refreshChip\b")
+    assert 'accessibleName: i18nc("accessible refresh interval", "%1, refresh interval", refreshChip.label)' in refresh_chip
+    assert 'accessibleDescription: i18np("Refresh every %1 minute", "Refresh every %1 minutes", modelData)' in refresh_chip
+
+    th_chip = _qml_block(settings, r"delegate:\s*OptionChip\s*\{\s*id:\s*thChip\b")
+    assert 'accessibleName: i18n("%1, alert threshold", thChip.label)' in th_chip
+    assert 'accessibleDescription: i18n("Alert at %1 percent usage", modelData)' in th_chip
+
+    budget_chip = _qml_block(settings, r"delegate:\s*OptionChip\s*\{[^}]*monthlyBudgetValue\(\)")
+    assert 'accessibleName: i18n("%1, monthly budget", modelData.l)' in budget_chip
+    assert 'accessibleDescription: modelData.v === 0 ? i18n("No monthly budget") : ""' in budget_chip
+
+    copy_chip = _qml_block(settings, r"OptionChip\s*\{\s*id:\s*copySnippetChip\b")
+    assert 'accessibleName: i18n("%1, %2", copySnippetChip.label, hookCard.modelData.title)' in copy_chip
+    assert 'accessibleDescription: i18n("Copy %1 setup snippet", hookCard.modelData.title)' in copy_chip
+
 
 def test_metrics_scroller_focus_reveal_keyboard_scroll_and_overview_focus_ring():
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
