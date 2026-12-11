@@ -1159,18 +1159,17 @@ function monthCellTemporalState(cell, todayIso) {
 }
 
 // Whether a provider is in scope for All-AI totals and budget tracking: enabled in
-// config.providers and not muted in config.mutedProviders. Mirrors backend._excluded_providers.
-function providerInBudgetScope(key, enabledProviders, mutedProviders) {
+// config.providers (muted visible providers remain included). Mirrors backend._hidden_providers.
+function providerInBudgetScope(key, enabledProviders) {
     if (Array.isArray(enabledProviders) && enabledProviders.length > 0 && enabledProviders.indexOf(key) < 0)
-        return false;
-    if (Array.isArray(mutedProviders) && mutedProviders.indexOf(key) >= 0)
         return false;
     return true;
 }
 
 // Scoped All-AI totals plus per-provider breakdown entries sorted by spend descending.
+// Excludes hidden providers while keeping muted visible providers.
 // Uses mtd (inMonth calendar buckets) when monthlyBudget > 0, else trailing 30-day cost30d.
-function allAiTotals(providers, enabledProviders, mutedProviders, budget, accentResolver) {
+function allAiTotals(providers, enabledProviders, budget, accentResolver) {
     const src = providers || ({});
     const budgetNum = Number(budget || 0);
     const hasBudget = isFinite(budgetNum) && budgetNum > 0;
@@ -1179,7 +1178,7 @@ function allAiTotals(providers, enabledProviders, mutedProviders, budget, accent
     let any = false;
     const entries = [];
     for (const key in src) {
-        if (!providerInBudgetScope(key, enabledProviders, mutedProviders))
+        if (!providerInBudgetScope(key, enabledProviders))
             continue;
         const p = src[key];
         const c = p ? p.costSummary : null;

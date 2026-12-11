@@ -1082,11 +1082,11 @@ def test_secret_service_and_cookie_decrypt_failed_probe(tmp_path):
 
 # ---- scoped All-AI totals, budget emphasis & CostPopout budget pace --------------------
 
-def test_provider_in_budget_scope_excludes_hidden_and_muted():
-    assert _js("providerInBudgetScope", "claude", ["claude", "codex"], []) is True
-    assert _js("providerInBudgetScope", "gemini", ["claude", "codex"], []) is False
-    assert _js("providerInBudgetScope", "codex", ["claude", "codex"], ["codex"]) is False
-    assert _js("providerInBudgetScope", "claude", [], []) is True
+def test_provider_in_budget_scope_excludes_hidden_only():
+    assert _js("providerInBudgetScope", "claude", ["claude", "codex"]) is True
+    assert _js("providerInBudgetScope", "gemini", ["claude", "codex"]) is False
+    assert _js("providerInBudgetScope", "codex", ["claude", "codex"]) is True
+    assert _js("providerInBudgetScope", "claude", []) is True
 
 
 def test_all_ai_totals_scopes_sorts_and_computes_shares():
@@ -1135,24 +1135,23 @@ def test_all_ai_totals_scopes_sorts_and_computes_shares():
             },
         },
     }
-    # Antigravity is hidden and Grok is muted -> excluded from totals and entries.
+    # Antigravity is hidden (excluded); Grok is visible (included even if muted for alerts).
     enabled = ["codex", "claude", "gemini", "grok"]
-    muted = ["grok"]
 
-    with_budget = _js("allAiTotals", providers, enabled, muted, 500)
+    with_budget = _js("allAiTotals", providers, enabled, 500)
     assert with_budget["has"] is True
-    assert with_budget["mtd"] == pytest.approx(542.0)
-    assert with_budget["m30"] == pytest.approx(680.0)
-    assert [e["key"] for e in with_budget["entries"]] == ["claude", "codex", "gemini"]
-    assert [e["sharePct"] for e in with_budget["entries"]] == [82, 18, 8]
+    assert with_budget["mtd"] == pytest.approx(722.0)
+    assert with_budget["m30"] == pytest.approx(880.0)
+    assert [e["key"] for e in with_budget["entries"]] == ["claude", "grok", "codex", "gemini"]
+    assert [e["sharePct"] for e in with_budget["entries"]] == [82, 36, 18, 8]
     assert with_budget["entries"][0]["accentColor"] == "#d97757"
 
-    no_budget = _js("allAiTotals", providers, enabled, muted, 0)
-    assert [e["key"] for e in no_budget["entries"]] == ["claude", "codex", "gemini"]
-    assert [e["sharePct"] for e in no_budget["entries"]] == [74, 18, 9]
+    no_budget = _js("allAiTotals", providers, enabled, 0)
+    assert [e["key"] for e in no_budget["entries"]] == ["claude", "grok", "codex", "gemini"]
+    assert [e["sharePct"] for e in no_budget["entries"]] == [57, 23, 14, 7]
 
-    # When all providers with cost are excluded, has is False.
-    none_in_scope = _js("allAiTotals", providers, ["claude"], ["claude"], 500)
+    # When all providers with cost are hidden, has is False.
+    none_in_scope = _js("allAiTotals", providers, ["other"], 500)
     assert none_in_scope["has"] is False
     assert none_in_scope["entries"] == []
 
