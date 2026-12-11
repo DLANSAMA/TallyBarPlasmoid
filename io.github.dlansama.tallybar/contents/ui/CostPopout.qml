@@ -144,6 +144,8 @@ PlasmaCore.PopupPlasmaWindow {
         id: controlBtn
 
         signal activated()
+        signal entered()
+        signal exited()
 
         required property var uiRoot
         required property string label
@@ -155,6 +157,8 @@ PlasmaCore.PopupPlasmaWindow {
         property bool autoWidth: false
         required property string accessibleName
         property string accessibleDescription: ""
+        readonly property alias hovered: controlArea.containsMouse
+        readonly property alias controlFocused: controlArea.activeFocus
 
         Layout.preferredWidth: controlBtn.autoWidth
             ? Math.max(controlBtn.minButtonWidth, Math.ceil(controlLabel.implicitWidth) + 14)
@@ -198,6 +202,8 @@ PlasmaCore.PopupPlasmaWindow {
             Accessible.role: Accessible.Button
             Accessible.name: controlBtn.accessibleName
             Accessible.description: controlBtn.accessibleDescription
+            onEntered: controlBtn.entered()
+            onExited: controlBtn.exited()
             onActivated: controlBtn.activated()
         }
     }
@@ -282,7 +288,8 @@ PlasmaCore.PopupPlasmaWindow {
         focus: true
 
         Keys.onEscapePressed: (event) => {
-            if (chartArea.tipShown || chartTipTimer.running || chartArea.expandedKey.length > 0) {
+            const dismissedRegistered = costPopout.dismissActiveTooltips();
+            if (dismissedRegistered || chartArea.tipShown || chartTipTimer.running || chartArea.expandedKey.length > 0 || hourStepperRow.anyTipActive) {
                 chartTipTimer.stop();
                 chartTipHideTimer.stop();
                 chartArea.expandedKey = "";
@@ -290,6 +297,7 @@ PlasmaCore.PopupPlasmaWindow {
                 chartArea.focusKey = "";
                 chartArea.pendingTip = "";
                 chartArea.tipShown = false;
+                hourStepperRow.dismissTips();
                 event.accepted = true;
                 return;
             }
@@ -590,6 +598,10 @@ PlasmaCore.PopupPlasmaWindow {
                     readonly property bool showHistoryError: root.isViewingHistory() && !showHistoryLoading && root.costHistoryError.length > 0
                     readonly property bool showArchivedAggregate: !showHistoryLoading && !showHistoryError && root.isHistoryAggregateOnly()
                     readonly property bool hasInlineState: showHistoryLoading || showHistoryError || showArchivedAggregate
+                    readonly property bool isEmptyChart: !hasInlineState && (
+                        (root.costGraphMode === "day" && hourHistory.length === 0)
+                        || (root.costGraphMode === "week" && weekHistory.length === 0)
+                        || (root.costGraphMode === "month" && monthHistory.length === 0))
                     readonly property string archivedSummaryLine: {
                         if (!chartArea.showArchivedAggregate)
                             return "";
@@ -735,7 +747,11 @@ PlasmaCore.PopupPlasmaWindow {
                         id: chartTipHideTimer
                         interval: 120
                         onTriggered: {
-                            if (!chartTipHover.hovered && chartArea.hoverKey.length === 0 && chartArea.focusKey.length === 0) {
+                            if (!chartTipHover.hovered
+                                    && chartArea.hoverKey.length === 0
+                                    && chartArea.focusKey.length === 0
+                                    && !hourStepperRow.anyHovered
+                                    && !hourStepperRow.anyKeyFocused) {
                                 chartArea.expandedKey = "";
                                 chartArea.tipShown = false;
                             }
@@ -834,7 +850,7 @@ PlasmaCore.PopupPlasmaWindow {
                         anchors.bottomMargin: root.costGraphMode === "day" ? 19 : 21
                         height: 1
                         // Sits at the bar baseline above dayLabel (Week) and hourLabel (Day).
-                        visible: !chartArea.hasInlineState && root.costGraphMode !== "month"
+                        visible: !chartArea.hasInlineState && root.costGraphMode !== "month" && !chartArea.isEmptyChart
                         color: root.separatorColor(0.11)
                     }
 
@@ -1051,6 +1067,7 @@ PlasmaCore.PopupPlasmaWindow {
                         Row {
                             id: monthWeekdayHeader
 
+                            visible: !chartArea.isEmptyChart
                             anchors.top: parent.top
                             anchors.horizontalCenter: parent.horizontalCenter
                             width: monthCalendar.width
@@ -1183,6 +1200,25 @@ PlasmaCore.PopupPlasmaWindow {
 
                         }
 
+                    }
+
+                    Text {
+                        id: emptyChartText
+
+                        visible: chartArea.isEmptyChart
+                        anchors.centerIn: parent
+                        width: Math.max(0, parent.width - 24)
+                        color: root.mutedTextColor(0.68)
+                        font.family: root.uiFont
+                        font.pixelSize: 12
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        text: root.costGraphMode === "day"
+                            ? i18n("No hourly usage recorded yet")
+                            : (root.costGraphMode === "week"
+                                ? i18n("No usage recorded in the last 7 days")
+                                : i18n("No usage recorded this month"))
                     }
 
                     // Mutually exclusive inline overlays for historical loading, query errors,
@@ -1423,7 +1459,10 @@ PlasmaCore.PopupPlasmaWindow {
                             onHoveredChanged: {
                                 if (hovered) {
                                     chartTipHideTimer.stop();
-                                } else if (chartArea.hoverKey.length === 0 && chartArea.focusKey.length === 0) {
+                                } else if (chartArea.hoverKey.length === 0
+                                        && chartArea.focusKey.length === 0
+                                        && !hourStepperRow.anyHovered
+                                        && !hourStepperRow.anyKeyFocused) {
                                     chartTipHideTimer.restart();
                                 }
                             }
@@ -1460,6 +1499,40 @@ PlasmaCore.PopupPlasmaWindow {
                     readonly property string activeHourLabel: (hasHours && activeBucket)
                         ? root.formatHourLong(activeBucket.hour)
                         : i18n("No hourly data")
+                    readonly property bool anyHovered: prevHourButton.hovered
+                        || inspectHourButton.hovered
+                        || nextHourButton.hovered
+                        || copyHourButton.hovered
+                    readonly property bool anyKeyFocused: costPopout.keyNavigating
+                        && (prevHourButton.controlFocused
+                            || inspectHourButton.controlFocused
+                            || nextHourButton.controlFocused
+                            || copyHourButton.controlFocused)
+                    readonly property bool anyTipActive: prevHourTip.visible || prevHourTip.shouldShow
+                        || inspectHourTip.visible || inspectHourTip.shouldShow
+                        || nextHourTip.visible || nextHourTip.shouldShow
+                        || copyHourTip.visible || copyHourTip.shouldShow
+
+                    function scheduleTipHideIfIdle() {
+                        if (chartArea.hoverKey.length === 0
+                                && chartArea.focusKey.length === 0
+                                && !chartTipHover.hovered
+                                && !hourStepperRow.anyHovered
+                                && !hourStepperRow.anyKeyFocused) {
+                            chartTipHideTimer.restart();
+                        }
+                    }
+
+                    function dismissTips() {
+                        if (prevHourTip.visible || prevHourTip.shouldShow)
+                            prevHourTip.dismiss();
+                        if (inspectHourTip.visible || inspectHourTip.shouldShow)
+                            inspectHourTip.dismiss();
+                        if (nextHourTip.visible || nextHourTip.shouldShow)
+                            nextHourTip.dismiss();
+                        if (copyHourTip.visible || copyHourTip.shouldShow)
+                            copyHourTip.dismiss();
+                    }
 
                     visible: root.costGraphMode === "day"
                     Layout.fillWidth: true
@@ -1476,7 +1549,31 @@ PlasmaCore.PopupPlasmaWindow {
                         fontWeight: Font.DemiBold
                         accessibleName: i18n("Previous hour")
                         accessibleDescription: i18n("Inspect the previous hour")
-                        onActivated: chartArea.stepHour(-1)
+                        onEntered: chartTipHideTimer.stop()
+                        onExited: hourStepperRow.scheduleTipHideIfIdle()
+                        onControlFocusedChanged: {
+                            if (controlFocused) {
+                                if (costPopout.keyNavigating)
+                                    chartTipHideTimer.stop();
+                            } else {
+                                hourStepperRow.scheduleTipHideIfIdle();
+                            }
+                        }
+                        onActivated: {
+                            prevHourTip.dismiss();
+                            chartArea.stepHour(-1);
+                        }
+
+                        PlainToolTip {
+                            id: prevHourTip
+                            parent: prevHourButton
+                            delay: 450
+                            text: i18n("Previous hour")
+                            coordinator: costPopout
+                            triggerHovered: prevHourButton.hovered
+                            triggerFocused: costPopout.keyNavigating && prevHourButton.controlFocused
+                            enabledCondition: hourStepperRow.hasHours
+                        }
                     }
 
                     CostControlButton {
@@ -1493,7 +1590,31 @@ PlasmaCore.PopupPlasmaWindow {
                             ? i18n("Inspect %1 breakdown", hourStepperRow.activeHourLabel)
                             : i18n("No hourly data")
                         accessibleDescription: i18n("Toggle the per-model breakdown for the selected hour")
-                        onActivated: chartArea.hourTipRequested(chartArea.effectiveHourIndex(), true)
+                        onEntered: chartTipHideTimer.stop()
+                        onExited: hourStepperRow.scheduleTipHideIfIdle()
+                        onControlFocusedChanged: {
+                            if (controlFocused) {
+                                if (costPopout.keyNavigating)
+                                    chartTipHideTimer.stop();
+                            } else {
+                                hourStepperRow.scheduleTipHideIfIdle();
+                            }
+                        }
+                        onActivated: {
+                            inspectHourTip.dismiss();
+                            chartArea.hourTipRequested(chartArea.effectiveHourIndex(), true);
+                        }
+
+                        PlainToolTip {
+                            id: inspectHourTip
+                            parent: inspectHourButton
+                            delay: 450
+                            text: i18n("Inspect %1 breakdown", hourStepperRow.activeHourLabel)
+                            coordinator: costPopout
+                            triggerHovered: inspectHourButton.hovered
+                            triggerFocused: costPopout.keyNavigating && inspectHourButton.controlFocused
+                            enabledCondition: hourStepperRow.hasHours
+                        }
                     }
 
                     CostControlButton {
@@ -1506,7 +1627,31 @@ PlasmaCore.PopupPlasmaWindow {
                         fontWeight: Font.DemiBold
                         accessibleName: i18n("Next hour")
                         accessibleDescription: i18n("Inspect the next hour")
-                        onActivated: chartArea.stepHour(1)
+                        onEntered: chartTipHideTimer.stop()
+                        onExited: hourStepperRow.scheduleTipHideIfIdle()
+                        onControlFocusedChanged: {
+                            if (controlFocused) {
+                                if (costPopout.keyNavigating)
+                                    chartTipHideTimer.stop();
+                            } else {
+                                hourStepperRow.scheduleTipHideIfIdle();
+                            }
+                        }
+                        onActivated: {
+                            nextHourTip.dismiss();
+                            chartArea.stepHour(1);
+                        }
+
+                        PlainToolTip {
+                            id: nextHourTip
+                            parent: nextHourButton
+                            delay: 450
+                            text: i18n("Next hour")
+                            coordinator: costPopout
+                            triggerHovered: nextHourButton.hovered
+                            triggerFocused: costPopout.keyNavigating && nextHourButton.controlFocused
+                            enabledCondition: hourStepperRow.hasHours
+                        }
                     }
 
                     CostControlButton {
@@ -1518,7 +1663,31 @@ PlasmaCore.PopupPlasmaWindow {
                         fontSize: 12
                         accessibleName: i18n("Copy hourly breakdown")
                         accessibleDescription: i18n("Copy the selected hour usage breakdown to the clipboard")
-                        onActivated: chartArea.hourCopyRequested(chartArea.effectiveHourIndex())
+                        onEntered: chartTipHideTimer.stop()
+                        onExited: hourStepperRow.scheduleTipHideIfIdle()
+                        onControlFocusedChanged: {
+                            if (controlFocused) {
+                                if (costPopout.keyNavigating)
+                                    chartTipHideTimer.stop();
+                            } else {
+                                hourStepperRow.scheduleTipHideIfIdle();
+                            }
+                        }
+                        onActivated: {
+                            copyHourTip.dismiss();
+                            chartArea.hourCopyRequested(chartArea.effectiveHourIndex());
+                        }
+
+                        PlainToolTip {
+                            id: copyHourTip
+                            parent: copyHourButton
+                            delay: 450
+                            text: i18n("Copy hourly breakdown")
+                            coordinator: costPopout
+                            triggerHovered: copyHourButton.hovered
+                            triggerFocused: costPopout.keyNavigating && copyHourButton.controlFocused
+                            enabledCondition: hourStepperRow.hasHours
+                        }
                     }
                 }
 
@@ -1670,13 +1839,16 @@ PlasmaCore.PopupPlasmaWindow {
 
                     // Budget pace: active provider's projected share + scoped All-AI calendar pace vs budget.
                     RowLayout {
+                        id: budgetPaceRow
                         Layout.fillWidth: true
                         Layout.preferredHeight: root.costBudgetPaceRowHeight  // mirrored in drawerHeightFor()
                         spacing: 10
                         visible: root.monthlyBudgetValue() > 0
 
                         Text {
-                            Layout.preferredWidth: 82
+                            Layout.minimumWidth: 64
+                            Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                            Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                             color: root.mutedTextColor(0.68)
                             elide: Text.ElideRight
                             font.family: root.uiFont
@@ -1686,6 +1858,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 80
                             color: {
                                 if (!costPopout.visible)
                                     return root.primaryTextColor(0.86);
@@ -1698,7 +1871,7 @@ PlasmaCore.PopupPlasmaWindow {
                             }
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: 13
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
                             text: costPopout.visible ? root.budgetPaceText() : ""
