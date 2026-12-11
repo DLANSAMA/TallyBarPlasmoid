@@ -837,11 +837,12 @@ def test_month_calendar_labels_day_numbers_and_today_ring():
     assert 'root.costGraphMode === "month"' in drawer_fn and "root.costMonthHeaderHeight" in drawer_fn
     assert 'root.costGraphMode === "month" ? root.costMonthHeaderHeight : 0' in cost
 
-    # Locale-aware month subtitle and nowTick-backed local today evaluation.
+    # Locale-aware month subtitle and cached localTodayIso evaluation (no direct nowTick in todayIsoDate).
     assert 'toLocaleDateString(Qt.locale(), "MMMM")' in full
     assert 'i18n("%1 · %2 tokens", monthName, total)' in full
+    assert "property string localTodayIso: UIHelpers.localIsoDate(Date.now())" in full
     today_fn = re.search(r"function todayIsoDate\(\)\s*\{.*?\n    \}", full, re.S).group(0)
-    assert "root.nowTick" in today_fn and "UIHelpers.localIsoDate" in today_fn
+    assert "root.localTodayIso" in today_fn and "root.nowTick" not in today_fn
 
     # Past idle vs future differentiation in color, opacity, and tooltip text.
     assert 'i18n("Upcoming")' in full and 'i18n("No usage")' in full
