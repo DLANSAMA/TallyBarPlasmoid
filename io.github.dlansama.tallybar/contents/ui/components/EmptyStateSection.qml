@@ -64,121 +64,137 @@ ColumnLayout {
         }
     }
 
-    Rectangle {
-        id: unlockButton
-        Layout.alignment: Qt.AlignHCenter
-        Layout.preferredHeight: 32
-        Layout.preferredWidth: unlockLabel.implicitWidth + 32
-        Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsHide()) ? 0 : 8
-        visible: root.emptyStateShowsUnlock()
-        radius: 8
-        opacity: root.loading ? 0.5 : 1.0
-        color: (!root.loading && unlockMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
-        border.width: 1
-        border.color: Qt.rgba(1, 1, 1, 0.16)
+    readonly property var recoveryActions: root.emptyStateRecoveryActions()
+    readonly property bool showHideTab: root.emptyStateShowsHideTab()
 
-        Behavior on color {
-            ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
-        }
-
-        Text {
-            id: unlockLabel
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")
-            color: root.primaryTextColor(0.92)
-            font.family: root.uiFont
-            font.pixelSize: 12
-            font.weight: Font.DemiBold
-        }
-
-        ActivateArea {
-            id: unlockMouse
-            keyNavHost: root
-            Accessible.role: Accessible.Button
-            Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")
-            Accessible.description: root.loading
-                ? i18n("Wait for the current refresh to finish before unlocking KWallet")
-                : i18n("Run a foreground refresh that prompts for the KWallet password")
-            anchors.fill: parent
-            busy: root.loading
-            hoverEnabled: true
-            stepWithArrows: false
-            ringRadius: 8
-            ringColor: root.accentColor()
-            onActivated: root.unlockWalletRequested()
-        }
-    }
-
-    // Sign-in + Change profile buttons (missing-cookies / unauthorized); mutually exclusive with the unlock button.
     Row {
-        id: signInActionsRow
+        id: recoveryRow
         Layout.alignment: Qt.AlignHCenter
-        Layout.preferredHeight: 32
-        Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsStatusLineSetup() || root.emptyStateShowsHide()) ? 0 : 8
-        visible: root.emptyStateShowsSignIn() || root.emptyStateShowsChangeProfile()
+        Layout.preferredHeight: visible ? 32 : 0
+        Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsStatusLineSetup() || emptyStateSection.showHideTab) ? 0 : 8
+        visible: emptyStateSection.recoveryActions.length > 0
+            || (emptyStateSection.compact && emptyStateSection.showHideTab)
         spacing: 8
 
-        Rectangle {
-            id: signInButton
-            height: 32
-            width: signInLabel.implicitWidth + 28
-            visible: root.emptyStateShowsSignIn()
-            radius: 8
-            color: signInMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.12)
-            border.width: 1
-            border.color: Qt.rgba(1, 1, 1, 0.16)
+        Repeater {
+            model: emptyStateSection.recoveryActions
 
-            Behavior on color {
-                ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
+            delegate: Rectangle {
+                id: actionButton
+
+                required property string modelData
+                required property int index
+                readonly property bool isBusy: root.loading
+                    && (actionButton.modelData === "unlock" || actionButton.modelData === "retry")
+
+                height: 32
+                width: actionLabel.implicitWidth + (emptyStateSection.compact ? 22 : 28)
+                radius: 16
+                opacity: actionButton.isBusy ? 0.5 : 1.0
+                color: (!actionButton.isBusy && actionMouse.containsMouse)
+                    ? Qt.rgba(1, 1, 1, 0.18)
+                    : (actionButton.index === 0 ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.07))
+                border.width: 1
+                border.color: actionButton.index === 0 ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.14)
+
+                Behavior on color {
+                    ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
+                }
+
+                Text {
+                    id: actionLabel
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: actionButton.isBusy
+                        ? i18n("Refreshing…")
+                        : root.emptyStateActionLabel(actionButton.modelData, emptyStateSection.compact)
+                    color: root.primaryTextColor(actionButton.index === 0 ? 0.94 : 0.84)
+                    font.family: root.uiFont
+                    font.pixelSize: emptyStateSection.compact ? 11 : 12
+                    font.weight: actionButton.index === 0 ? Font.DemiBold : Font.Medium
+                }
+
+                ActivateArea {
+                    id: actionMouse
+                    keyNavHost: root
+                    anchors.fill: parent
+                    busy: actionButton.isBusy
+                    stepWithArrows: false
+                    ringRadius: actionButton.radius
+                    ringColor: root.accentColor()
+                    hoverEnabled: true
+                    onActivated: root.triggerRecoveryAction(actionButton.modelData)
+                    Accessible.role: Accessible.Button
+                    Accessible.name: actionButton.isBusy
+                        ? i18n("Refreshing…")
+                        : root.emptyStateActionAccessibleName(actionButton.modelData)
+                }
             }
+        }
+
+        // In compact mode, keep Hide Tab inline in the single button row so emptyStateCompactHeight stays exact.
+        Rectangle {
+            id: compactHideTabButton
+            visible: emptyStateSection.compact && emptyStateSection.showHideTab
+            height: 32
+            width: compactHideTabLabel.implicitWidth + 18
+            radius: 16
+            color: compactHideTabMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
+            border.width: 1
+            border.color: Qt.rgba(1, 1, 1, 0.12)
 
             Text {
-                id: signInLabel
+                id: compactHideTabLabel
                 anchors.centerIn: parent
                 textFormat: Text.PlainText
-                text: i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider))
-                color: root.primaryTextColor(0.92)
+                text: i18n("Hide Tab")
+                color: root.mutedTextColor(0.75)
                 font.family: root.uiFont
-                font.pixelSize: 12
-                font.weight: Font.DemiBold
+                font.pixelSize: 11
+                font.weight: Font.Medium
             }
 
             ActivateArea {
-                id: signInMouse
+                id: compactHideTabMouse
                 keyNavHost: root
-                Accessible.role: Accessible.Button
-                Accessible.name: i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider))
-                Accessible.description: i18n("Open the sign-in page in your browser, then refresh")
                 anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                hoverEnabled: true
+                busy: root.configSaving
                 stepWithArrows: false
-                ringRadius: 8
+                ringRadius: compactHideTabButton.radius
                 ringColor: root.accentColor()
-                onActivated: root.openExternalUrlSafe(root.providerLoginUrl(root.selectedProvider))
+                hoverEnabled: true
+                onActivated: {
+                    root.triggerRecoveryAction("hide-tab");
+                    if (root.focusAfterProviderSwitch)
+                        Qt.callLater(root.focusAfterProviderSwitch);
+                }
+                Accessible.role: Accessible.Button
+                Accessible.name: i18n("Hide Tab")
             }
         }
+    }
 
-        Rectangle {
+    // In full mode, show Change profile and/or Hide Tab as subtle centered secondary actions beneath the primary row.
+    Row {
+        id: secondaryActionsRow
+        Layout.alignment: Qt.AlignHCenter
+        Layout.preferredHeight: visible ? root.minPointerTargetSize : 0
+        Layout.bottomMargin: 4
+        visible: !emptyStateSection.compact && (root.emptyStateShowsChangeProfile() || emptyStateSection.showHideTab)
+        spacing: 12
+
+        Item {
             id: changeProfileButton
-            height: 32
-            width: changeProfileLabel.implicitWidth + 24
+            width: changeProfileLabel.implicitWidth + 16
+            height: root.minPointerTargetSize
             visible: root.emptyStateShowsChangeProfile()
-            radius: 8
-            color: changeProfileMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
-            border.width: 1
-            border.color: Qt.rgba(1, 1, 1, 0.10)
-
-            Behavior on color {
-                ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
-            }
 
             Text {
                 id: changeProfileLabel
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: i18n("Change profile")
-                color: root.primaryTextColor(0.82)
+                color: changeProfileMouse.containsMouse ? root.primaryTextColor(0.9) : root.mutedTextColor(0.75)
                 font.family: root.uiFont
                 font.pixelSize: 12
                 font.weight: Font.Medium
@@ -187,65 +203,53 @@ ColumnLayout {
             ActivateArea {
                 id: changeProfileMouse
                 keyNavHost: root
+                anchors.fill: parent
+                stepWithArrows: false
+                ringRadius: 6
+                ringColor: root.accentColor()
+                cursorShape: Qt.PointingHandCursor
+                hoverEnabled: true
+                onActivated: root.openProfileSettings(changeProfileMouse)
                 Accessible.role: Accessible.Button
                 Accessible.name: i18n("Change profile")
                 Accessible.description: i18n("Open Settings to choose a browser profile for this provider")
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                hoverEnabled: true
-                stepWithArrows: false
-                ringRadius: 8
-                ringColor: root.accentColor()
-                onActivated: root.openProfileSettings(changeProfileMouse)
             }
         }
-    }
 
-    // Retry button for recoverable errors where neither unlock nor browser sign-in applies.
-    Rectangle {
-        id: retryButton
-        Layout.alignment: Qt.AlignHCenter
-        Layout.preferredHeight: 32
-        Layout.preferredWidth: retryLabel.implicitWidth + 32
-        Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsStatusLineSetup() || root.emptyStateShowsHide()) ? 0 : 8
-        visible: root.emptyStateShowsRetry()
-        radius: 8
-        opacity: root.loading ? 0.5 : 1.0
-        color: (!root.loading && retryMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
-        border.width: 1
-        border.color: Qt.rgba(1, 1, 1, 0.16)
+        Item {
+            id: fullHideTabButton
+            width: fullHideTabLabel.implicitWidth + 16
+            height: root.minPointerTargetSize
+            visible: emptyStateSection.showHideTab
 
-        Behavior on color {
-            ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
-        }
+            Text {
+                id: fullHideTabLabel
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: i18n("Hide Tab")
+                color: fullHideTabMouse.containsMouse ? root.primaryTextColor(0.9) : root.mutedTextColor(0.68)
+                font.family: root.uiFont
+                font.pixelSize: 12
+                font.weight: Font.Medium
+            }
 
-        Text {
-            id: retryLabel
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: root.loading ? i18n("Refreshing…") : i18n("Retry")
-            color: root.primaryTextColor(0.92)
-            font.family: root.uiFont
-            font.pixelSize: 12
-            font.weight: Font.DemiBold
-        }
-
-        ActivateArea {
-            id: retryMouse
-            keyNavHost: root
-            stepRow: false
-            ringRadius: retryButton.radius
-            ringColor: root.accentColor()
-            Accessible.role: Accessible.Button
-            Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Retry")
-            Accessible.description: root.loading
-                ? i18n("A refresh is already in progress")
-                : i18n("Refresh usage data now")
-            anchors.fill: parent
-            busy: root.loading
-            hoverEnabled: true
-            stepWithArrows: false
-            onActivated: root.refreshRequested()
+            ActivateArea {
+                id: fullHideTabMouse
+                keyNavHost: root
+                anchors.fill: parent
+                busy: root.configSaving
+                stepWithArrows: false
+                ringRadius: 6
+                ringColor: root.accentColor()
+                hoverEnabled: true
+                onActivated: {
+                    root.triggerRecoveryAction("hide-tab");
+                    if (root.focusAfterProviderSwitch)
+                        Qt.callLater(root.focusAfterProviderSwitch);
+                }
+                Accessible.role: Accessible.Button
+                Accessible.name: i18n("Hide Tab")
+            }
         }
     }
 
@@ -255,7 +259,7 @@ ColumnLayout {
         Layout.alignment: Qt.AlignHCenter
         Layout.preferredHeight: 32
         Layout.preferredWidth: statusLineSetupLabel.implicitWidth + 32
-        Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsHide()) ? 0 : 8
+        Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
         visible: root.emptyStateShowsStatusLineSetup()
         radius: 8
         color: statusLineSetupMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.05)
@@ -269,6 +273,7 @@ ColumnLayout {
         Text {
             id: statusLineSetupLabel
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: i18n("Set up statusLine fallback")
             color: statusLineSetupMouse.containsMouse ? root.primaryTextColor(0.92) : root.mutedTextColor(0.84)
             font.family: root.uiFont
@@ -289,54 +294,6 @@ ColumnLayout {
             ringRadius: 8
             ringColor: root.accentColor()
             onActivated: root.openSettingsToStatusLine()
-        }
-    }
-
-    // Secondary hide-tab button for never-worked providers when more than one tab is visible.
-    Rectangle {
-        id: hideButton
-        Layout.alignment: Qt.AlignHCenter
-        Layout.preferredHeight: 32
-        Layout.preferredWidth: hideLabel.implicitWidth + 32
-        Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
-        visible: root.emptyStateShowsHide()
-        radius: 8
-        color: hideMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.05)
-        border.width: 1
-        border.color: hideMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.12)
-
-        Behavior on color {
-            ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
-        }
-
-        Text {
-            id: hideLabel
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: i18n("Hide %1", root.tabLabel(root.selectedProvider))
-            color: hideMouse.containsMouse ? root.primaryTextColor(0.92) : root.mutedTextColor(0.84)
-            font.family: root.uiFont
-            font.pixelSize: 12
-            font.weight: Font.Medium
-        }
-
-        ActivateArea {
-            id: hideMouse
-            keyNavHost: root
-            stepWithArrows: false
-            ringRadius: hideButton.radius
-            ringColor: root.accentColor()
-            Accessible.role: Accessible.Button
-            Accessible.name: i18n("Hide %1", root.tabLabel(root.selectedProvider))
-            Accessible.description: i18n("Hide the %1 tab from the widget", root.tabLabel(root.selectedProvider))
-            anchors.fill: parent
-            busy: root.configSaving
-            hoverEnabled: true
-            onActivated: {
-                root.toggleProvider(root.selectedProvider);
-                if (root.focusAfterProviderSwitch)
-                    Qt.callLater(root.focusAfterProviderSwitch);
-            }
         }
     }
 }

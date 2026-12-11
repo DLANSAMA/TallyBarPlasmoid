@@ -173,6 +173,10 @@ DEFAULT_NOTIFY_THRESHOLDS = (90, 100)
 # each dip and the critical popup re-fires every few minutes. Re-arm only when usage drops
 # meaningfully below the threshold — a genuine window reset drops to ~0 and always re-arms.
 _THRESHOLD_REARM_GAP = 10
+# Low-water threshold for quota-reset alerts: a live limit reaching 100% arms a
+# "depleted|<provider>|<lane>" key that stays armed until usage drops to or below this
+# percent, so rolling-window ceiling dips never trigger false reset notifications.
+_RESET_RECOVERY_MAX_PCT = 20
 # The projected-budget alert re-arms once the projection falls below this share of the budget.
 _PROJECTED_REARM_RATIO = 0.95
 # Monthly-budget alert levels, as a percent of total spend (not per-limit usage %).
@@ -207,11 +211,14 @@ def refresh_worst_case_seconds(timeout: float) -> float:
     The cookie branch runs browser-cookie collection (bounded at ``timeout + 1``) followed by
     cookie-dependent providers (``timeout + 1``) concurrently with the non-cookie provider
     TaskGroup (``timeout + 1``); then the lazy OpenAI cookie fallback is capped to whatever
-    remains of this budget (at most ``timeout``). The cost scan overlaps them and is bounded
-    from the start (by the same ``timeout``, whether it runs in a thread or its worker is
-    awaited). The widget's refresh watchdog (main.qml ``refreshWatchdogMs``) must exceed this
-    plus interpreter startup — otherwise a slow-but-healthy refresh is declared dead and its
-    result dropped. → tests/test_backend.py::test_refresh_watchdog_*"""
+    remains of this budget (at most ``timeout``). When eager cookie collection is skipped,
+    lazy cookie collection (at most ``timeout + 1``) and the OpenAI fallback (at most
+    ``timeout``) share the same remaining budget after the non-cookie branch (at most
+    ``timeout + 1``), preserving the ``3 * timeout + 2`` bound. The cost scan overlaps them
+    and is bounded from the start (by the same ``timeout``, whether it runs in a thread or its
+    worker is awaited). The widget's refresh watchdog (main.qml ``refreshWatchdogMs``) must
+    exceed this plus interpreter startup — otherwise a slow-but-healthy refresh is declared
+    dead and its result dropped. → tests/test_backend.py::test_refresh_watchdog_*"""
     return 3 * timeout + 2
 
 
@@ -461,6 +468,7 @@ def public_config(config: dict[str, Any], providers: dict[str, Any] | None = Non
         "providers": enabled,
         "refreshIntervalMinutes": config.get("refreshIntervalMinutes"),
         "notificationsEnabled": config.get("notificationsEnabled", True),
+        "resetAlertsEnabled": config.get("resetAlertsEnabled", True),
         "warningPulseEnabled": config.get("warningPulseEnabled", True),
         "notificationThresholds": config.get("notificationThresholds", list(DEFAULT_NOTIFY_THRESHOLDS)),
         "panelDisplayMode": config.get("panelDisplayMode", "percent"),
@@ -604,6 +612,7 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
     ``prior_providers`` is the providers map of the snapshot cached BEFORE this run; a state
     file without the ever-worked set is seeded from it (main() overwrites the cache first)."""
     enabled = config.get("notificationsEnabled", True) is not False
+    reset_alerts_enabled = config.get("resetAlertsEnabled", True) is not False
     raw_thresholds = config.get("notificationThresholds") or list(DEFAULT_NOTIFY_THRESHOLDS)
     if not isinstance(raw_thresholds, (list, tuple)):
         # A hand-edited config.json can hold a scalar here; iterating it would raise and
@@ -667,6 +676,7 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                     now_fired.add(skey)
                 elif status in _LIVE_PROVIDER_STATUSES:
                     now_fired.discard(skey)  # recovered -> re-arm for the next outage
+                provider_live = (not status or status in _LIVE_PROVIDER_STATUSES) and not provider.get("stale")
                 for limit in provider.get("limits", []) or []:
                     if not isinstance(limit, dict) or limit.get("isExtraUsage"):
                         continue
@@ -679,6 +689,23 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                     # so the window is part of every armed key.
                     window = str(limit.get("window") or "").strip().lower()
                     lane = f"{label}|{window}" if window else label
+                    if provider_live and not limit.get("stale"):
+                        depleted_key = f"depleted|{pkey}|{lane}"
+                        if pct >= 100.0:
+                            now_fired.add(depleted_key)
+                        elif pct <= _RESET_RECOVERY_MAX_PCT and depleted_key in previously_fired:
+                            now_fired.discard(depleted_key)
+                            if enabled and reset_alerts_enabled:
+                                notifications.append({
+                                    "kind": "quota-reset",
+                                    "provider": pkey,
+                                    "providerLabel": plabel,
+                                    "label": label,
+                                    "percent": round(pct, 1),
+                                    "urgency": "normal",
+                                    "title": f"{plabel}: {label} quota reset",
+                                    "body": f"{label} usage reset ({pct:.0f}% used) — ready to resume.",
+                                })
                     if _is_weekly_limit(limit):
                         legacy_weekly_keys = [f"weekly80|{pkey}|{lane}"]
                         if window:
@@ -1144,6 +1171,7 @@ def cost_export(
     date_from: dt.date | None = None,
     date_to: dt.date | None = None,
     granularity: str = "day",
+    live_summaries_authoritative: bool = False,
 ) -> dict[str, Any]:
     """Project a snapshot down to a clean per-provider cost/token summary for the
     `--cost` flag — a stable, script-friendly contract (ccusage-style) carrying only
@@ -1169,15 +1197,6 @@ def cost_export(
         "burnRatePerDay": round(total_burn, 6),
         "projectedMonthlyCost": round(total_burn * 30.0, 6),
     }
-    if date_from is not None or date_to is not None:
-        target_providers = [provider] if provider is not None else list(PROVIDER_ORDER)
-        out["history"] = collect_cost_history_rows(
-            target_providers,
-            date_from=date_from,
-            date_to=date_to,
-            granularity=granularity,
-            live_summaries=live_summaries,
-        )
     # Surface a degraded run: if the (slow) trajectory cost scan timed out, no provider
     # carries a costSummary, so {providers:{}, totals: all-zero} would be byte-identical to
     # a legitimate no-spend result. Flag it so a script reading --cost can tell a timed-out
@@ -1189,6 +1208,16 @@ def cost_export(
                 out["degraded"] = True
                 out["degradedReason"] = reason
                 break
+    if date_from is not None or date_to is not None:
+        target_providers = [provider] if provider is not None else list(PROVIDER_ORDER)
+        out["history"] = collect_cost_history_rows(
+            target_providers,
+            date_from=date_from,
+            date_to=date_to,
+            granularity=granularity,
+            live_summaries=live_summaries,
+            live_summaries_authoritative=bool(live_summaries_authoritative and not out.get("degraded")),
+        )
     return out
 
 
@@ -1220,7 +1249,7 @@ _USAGE_DISPLAY_MODES = ("used", "remaining")
 
 def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
     """Whitelisted, validated load-modify-save of the user-tunable config keys
-    (notifications, warningPulseEnabled, panel display, usage display, providers, mutedProviders, monthlyBudget,
+    (notifications, resetAlertsEnabled, warningPulseEnabled, panel display, usage display, providers, mutedProviders, monthlyBudget,
     defaultProvider, claudeSignInFallback, refreshIntervalMinutes), under the same exclusive flock as
     update_refresh_interval so concurrent writes can't lost-update config.json.
     Unknown/invalid keys are ignored rather than raising."""
@@ -1240,6 +1269,8 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
                 config["providers"] = _enabled_providers(config)
             if "notificationsEnabled" in updates:
                 config["notificationsEnabled"] = bool(updates["notificationsEnabled"])
+            if "resetAlertsEnabled" in updates:
+                config["resetAlertsEnabled"] = bool(updates["resetAlertsEnabled"])
             if "warningPulseEnabled" in updates:
                 config["warningPulseEnabled"] = bool(updates["warningPulseEnabled"])
             if "panelDisplayMode" in updates:
@@ -1431,15 +1462,14 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # fetchedAt is not re-stamped, so the carry stays age-bounded.
         # → tests/test_backend.py::test_build_snapshot_google_one_carried_when_fresh
         carried_g1 = google_one_credit_fresh(prev_antigravity)
-        # Skip browser cookie collection when no targeted provider reads cookies (e.g. grok alone,
-        # or Claude on oauth/statusline and Codex on cli with Gemini/Antigravity not needing cookies).
+        # Skip eager browser cookie collection when no targeted provider reads cookies upfront
+        # (e.g. grok alone, Claude on oauth/statusline, Codex on cli, or Codex on auto which
+        # collects lazily only if its local RPC fails).
         needs_cookies = (
             "gemini" in target_providers
             or ("claude" in target_providers and claude_uses_cookies)
-            or (not args.no_network and (
-                ("codex" in target_providers and codex_uses_cookies)
-                or ("antigravity" in target_providers and carried_g1 is None)
-            ))
+            or ("codex" in target_providers and codex_source == "browser")
+            or (not args.no_network and "antigravity" in target_providers and carried_g1 is None)
         )
 
         cookie_sources = _normalize_cookie_sources(config.get("cookieSources"))
@@ -1449,6 +1479,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         only_stores = _pinned_cookie_stores_for_snapshot(config, target_providers)
 
         cookies: list[Any] = []
+        cookies_collected = False
         api_tasks: dict[str, asyncio.Task[Any]] = {}
         local_tasks: dict[str, asyncio.Task[Any]] = {}
         pricing_task: asyncio.Task[Any] | None = None
@@ -1602,8 +1633,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             except Exception as exc:
                 orchestrator_errors.append(f"{exc.__class__.__name__}: {str(exc)}")
 
-        async def _run_cookie_branch() -> None:
-            nonlocal cookies, cookie_to_expired
+        async def _collect_cookies(budget: float) -> None:
+            nonlocal cookies, cookies_collected
             cookie_start = time.monotonic()
             try:
                 collect_coro = (
@@ -1613,7 +1644,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 )
                 cookies, browser_stats = await asyncio.wait_for(
                     collect_coro,
-                    timeout=args.timeout + 1.0,
+                    timeout=budget,
                 )
                 diagnostics["browser"] = browser_stats
             except TimeoutError:
@@ -1622,7 +1653,12 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             except Exception as exc:
                 cookies = []
                 diagnostics["browser"] = {"status": "error", "message": scrub_credentials(str(exc))[:160]}
+            cookies_collected = True
             mark("cookies", cookie_start)
+
+        async def _run_cookie_branch() -> None:
+            nonlocal cookie_to_expired
+            await _collect_cookies(args.timeout + 1.0)
 
             if not args.no_network:
                 try:
@@ -1873,6 +1909,9 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             if "codex" in target_providers and codex_source == "auto" and providers["codex"].get("status") != "ok":
                 # Capped to what's left of the refresh budget so refresh_worst_case_seconds is a
                 # guarantee the widget's watchdog can rely on, not just the usual case.
+                if not cookies_collected:
+                    cookie_budget = min(args.timeout + 1.0, max(0.1, snapshot_deadline - time.monotonic()))
+                    await _collect_cookies(cookie_budget)
                 fallback_budget = min(args.timeout, max(0.1, snapshot_deadline - time.monotonic()))
                 codex_coro = (
                     run_openai_cookie_api(cookies, fallback_budget)
@@ -2404,7 +2443,7 @@ def main() -> int:
     parser.add_argument("--from", dest="date_from", type=str, default=None, help="start date (YYYY-MM-DD, inclusive) for --cost history filtering")
     parser.add_argument("--to", dest="date_to", type=str, default=None, help="end date (YYYY-MM-DD, inclusive) for --cost history filtering")
     parser.add_argument("--granularity", choices=("day", "month"), default="day", help="row granularity for --cost CSV/date-filtered export (day or month)")
-    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, providerSources, refreshIntervalMinutes) and exit")
+    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, resetAlertsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, providerSources, refreshIntervalMinutes) and exit")
     parser.add_argument("--install-claude-statusline", action="store_true", help="explicitly configure ~/.claude/settings.json to run TallyBar's packaged Claude Code statusLine script (creates .bak backup) and exit")
     parser.add_argument("--remove-claude-statusline", action="store_true", help="explicitly remove TallyBar's Claude Code statusLine hook from ~/.claude/settings.json (restoring any chained command) and exit")
     args = parser.parse_args()
@@ -2524,6 +2563,7 @@ def main() -> int:
             date_from=date_from,
             date_to=date_to,
             granularity=args.granularity,
+            live_summaries_authoritative=not fatal,
         )
         print(_dump_json(export, args.pretty))
         # Non-zero when the scan was degraded or the fatal fallback fired.
