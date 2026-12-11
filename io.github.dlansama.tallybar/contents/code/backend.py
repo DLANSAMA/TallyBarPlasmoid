@@ -164,6 +164,10 @@ DEFAULT_NOTIFY_THRESHOLDS = (90, 100)
 # each dip and the critical popup re-fires every few minutes. Re-arm only when usage drops
 # meaningfully below the threshold — a genuine window reset drops to ~0 and always re-arms.
 _THRESHOLD_REARM_GAP = 10
+# Low-water threshold for quota-reset alerts: a live limit reaching 100% arms a
+# "depleted|<provider>|<lane>" key that stays armed until usage drops to or below this
+# percent, so rolling-window ceiling dips never trigger false reset notifications.
+_RESET_RECOVERY_MAX_PCT = 20
 # The projected-budget alert re-arms once the projection falls below this share of the budget.
 _PROJECTED_REARM_RATIO = 0.95
 # Monthly-budget alert levels, as a percent of total spend (not per-limit usage %).
@@ -177,8 +181,81 @@ MISSING_PYGOBJECT_MESSAGE = (
     "python-gobject (Arch), python3-gi (Debian/Ubuntu) or python3-gobject (Fedora), then refresh."
 )
 COOKIE_DECRYPT_FAILED_MESSAGE = (
-    "Browser cookies could not be decrypted. Check your desktop keyring and browser profile, then retry."
+    "Browser cookies could not be decrypted. Check KWallet or Secret Service and your browser profile "
+    "(native, Flatpak, or Snap), then retry."
 )
+
+
+def _scrub_browser_keyring_diagnostics(browser_diag: dict[str, Any]) -> None:
+    """Scrub keyring diagnostic messages in-place so no D-Bus error string leaks credentials."""
+    for key in ("kwallet", "secretService"):
+        entry = browser_diag.get(key)
+        if isinstance(entry, dict) and isinstance(entry.get("message"), str):
+            entry["message"] = scrub_credentials(entry["message"])
+
+
+def _browser_keyring_lock_state(browser_diag: dict[str, Any]) -> tuple[str, str]:
+    """Return (status, message) when neither KWallet nor Secret Service is unlocked and at
+    least one reports wallet-locked or wallet-state-unknown; otherwise ('', '')."""
+    raw_kw = browser_diag.get("kwallet")
+    raw_ss = browser_diag.get("secretService")
+    kw: dict[str, Any] = raw_kw if isinstance(raw_kw, dict) else {}
+    ss: dict[str, Any] = raw_ss if isinstance(raw_ss, dict) else {}
+    kw_status = str(kw.get("status") or "")
+    ss_status = str(ss.get("status") or "")
+    if kw_status == "ok" or ss_status == "ok":
+        return "", ""
+
+    kw_locked = kw_status == "wallet-locked"
+    ss_locked = ss_status == "wallet-locked"
+    if kw_locked and ss_locked:
+        return (
+            "wallet-locked",
+            "KWallet and Secret Service are locked; background refresh skipped credential access",
+        )
+    if kw_locked:
+        return "wallet-locked", "KWallet is locked; background refresh skipped credential access"
+    if ss_locked:
+        return "wallet-locked", "Secret Service keyring is locked; background refresh skipped credential access"
+
+    kw_unknown = kw_status == "wallet-state-unknown"
+    ss_unknown = ss_status == "wallet-state-unknown"
+    if kw_unknown and ss_unknown:
+        return (
+            "wallet-state-unknown",
+            "Desktop keyring lock state could not be checked during background refresh",
+        )
+    if kw_unknown:
+        return "wallet-state-unknown", "KWallet lock state could not be checked during background refresh"
+    if ss_unknown:
+        return (
+            "wallet-state-unknown",
+            "Secret Service keyring lock state could not be checked during background refresh",
+        )
+    return "", ""
+
+
+def _cookie_decrypt_failed_message(browser_diag: dict[str, Any]) -> str:
+    active = str(browser_diag.get("activeKeyring") or "").strip()
+    if not active:
+        raw_kw = browser_diag.get("kwallet")
+        raw_ss = browser_diag.get("secretService")
+        kw: dict[str, Any] = raw_kw if isinstance(raw_kw, dict) else {}
+        ss: dict[str, Any] = raw_ss if isinstance(raw_ss, dict) else {}
+        kw_ok = str(kw.get("status") or "") == "ok"
+        ss_ok = str(ss.get("status") or "") == "ok"
+        if kw_ok and ss_ok:
+            active = "KWallet / Secret Service"
+        elif kw_ok:
+            active = "KWallet"
+        elif ss_ok:
+            active = "Secret Service"
+    if active:
+        return scrub_credentials(
+            f"Browser cookies could not be decrypted using {active}. Check {active} and your browser profile "
+            "(native, Flatpak, or Snap), then retry."
+        )
+    return COOKIE_DECRYPT_FAILED_MESSAGE
 
 # Provider statuses that mean the provider needs user action (sign-in / unlock) or hit a
 # transient outage worth surfacing. compute_notifications fires ONE desktop notification per
@@ -198,11 +275,14 @@ def refresh_worst_case_seconds(timeout: float) -> float:
     The cookie branch runs browser-cookie collection (bounded at ``timeout + 1``) followed by
     cookie-dependent providers (``timeout + 1``) concurrently with the non-cookie provider
     TaskGroup (``timeout + 1``); then the lazy OpenAI cookie fallback is capped to whatever
-    remains of this budget (at most ``timeout``). The cost scan overlaps them and is bounded
-    from the start (by the same ``timeout``, whether it runs in a thread or its worker is
-    awaited). The widget's refresh watchdog (main.qml ``refreshWatchdogMs``) must exceed this
-    plus interpreter startup — otherwise a slow-but-healthy refresh is declared dead and its
-    result dropped. → tests/test_backend.py::test_refresh_watchdog_*"""
+    remains of this budget (at most ``timeout``). When eager cookie collection is skipped,
+    lazy cookie collection (at most ``timeout + 1``) and the OpenAI fallback (at most
+    ``timeout``) share the same remaining budget after the non-cookie branch (at most
+    ``timeout + 1``), preserving the ``3 * timeout + 2`` bound. The cost scan overlaps them
+    and is bounded from the start (by the same ``timeout``, whether it runs in a thread or its
+    worker is awaited). The widget's refresh watchdog (main.qml ``refreshWatchdogMs``) must
+    exceed this plus interpreter startup — otherwise a slow-but-healthy refresh is declared
+    dead and its result dropped. → tests/test_backend.py::test_refresh_watchdog_*"""
     return 3 * timeout + 2
 
 
@@ -452,6 +532,7 @@ def public_config(config: dict[str, Any], providers: dict[str, Any] | None = Non
         "providers": enabled,
         "refreshIntervalMinutes": config.get("refreshIntervalMinutes"),
         "notificationsEnabled": config.get("notificationsEnabled", True),
+        "resetAlertsEnabled": config.get("resetAlertsEnabled", True),
         "warningPulseEnabled": config.get("warningPulseEnabled", True),
         "notificationThresholds": config.get("notificationThresholds", list(DEFAULT_NOTIFY_THRESHOLDS)),
         "panelDisplayMode": config.get("panelDisplayMode", "percent"),
@@ -595,6 +676,7 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
     ``prior_providers`` is the providers map of the snapshot cached BEFORE this run; a state
     file without the ever-worked set is seeded from it (main() overwrites the cache first)."""
     enabled = config.get("notificationsEnabled", True) is not False
+    reset_alerts_enabled = config.get("resetAlertsEnabled", True) is not False
     raw_thresholds = config.get("notificationThresholds") or list(DEFAULT_NOTIFY_THRESHOLDS)
     if not isinstance(raw_thresholds, (list, tuple)):
         # A hand-edited config.json can hold a scalar here; iterating it would raise and
@@ -658,6 +740,7 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                     now_fired.add(skey)
                 elif status in _LIVE_PROVIDER_STATUSES:
                     now_fired.discard(skey)  # recovered -> re-arm for the next outage
+                provider_live = (not status or status in _LIVE_PROVIDER_STATUSES) and not provider.get("stale")
                 for limit in provider.get("limits", []) or []:
                     if not isinstance(limit, dict) or limit.get("isExtraUsage"):
                         continue
@@ -670,6 +753,23 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                     # so the window is part of every armed key.
                     window = str(limit.get("window") or "").strip().lower()
                     lane = f"{label}|{window}" if window else label
+                    if provider_live and not limit.get("stale"):
+                        depleted_key = f"depleted|{pkey}|{lane}"
+                        if pct >= 100.0:
+                            now_fired.add(depleted_key)
+                        elif pct <= _RESET_RECOVERY_MAX_PCT and depleted_key in previously_fired:
+                            now_fired.discard(depleted_key)
+                            if enabled and reset_alerts_enabled:
+                                notifications.append({
+                                    "kind": "quota-reset",
+                                    "provider": pkey,
+                                    "providerLabel": plabel,
+                                    "label": label,
+                                    "percent": round(pct, 1),
+                                    "urgency": "normal",
+                                    "title": f"{plabel}: {label} quota reset",
+                                    "body": f"{label} usage reset ({pct:.0f}% used) — ready to resume.",
+                                })
                     if _is_weekly_limit(limit):
                         legacy_weekly_keys = [f"weekly80|{pkey}|{lane}"]
                         if window:
@@ -1213,7 +1313,7 @@ _USAGE_DISPLAY_MODES = ("used", "remaining")
 
 def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
     """Whitelisted, validated load-modify-save of the user-tunable config keys
-    (notifications, warningPulseEnabled, panel display, usage display, providers, mutedProviders, monthlyBudget,
+    (notifications, resetAlertsEnabled, warningPulseEnabled, panel display, usage display, providers, mutedProviders, monthlyBudget,
     defaultProvider, claudeSignInFallback, refreshIntervalMinutes), under the same exclusive flock as
     update_refresh_interval so concurrent writes can't lost-update config.json.
     Unknown/invalid keys are ignored rather than raising."""
@@ -1233,6 +1333,8 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
                 config["providers"] = _enabled_providers(config)
             if "notificationsEnabled" in updates:
                 config["notificationsEnabled"] = bool(updates["notificationsEnabled"])
+            if "resetAlertsEnabled" in updates:
+                config["resetAlertsEnabled"] = bool(updates["resetAlertsEnabled"])
             if "warningPulseEnabled" in updates:
                 config["warningPulseEnabled"] = bool(updates["warningPulseEnabled"])
             if "panelDisplayMode" in updates:
@@ -1424,15 +1526,14 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # fetchedAt is not re-stamped, so the carry stays age-bounded.
         # → tests/test_backend.py::test_build_snapshot_google_one_carried_when_fresh
         carried_g1 = google_one_credit_fresh(prev_antigravity)
-        # Skip browser cookie collection when no targeted provider reads cookies (e.g. grok alone,
-        # or Claude on oauth/statusline and Codex on cli with Gemini/Antigravity not needing cookies).
+        # Skip eager browser cookie collection when no targeted provider reads cookies upfront
+        # (e.g. grok alone, Claude on oauth/statusline, Codex on cli, or Codex on auto which
+        # collects lazily only if its local RPC fails).
         needs_cookies = (
             "gemini" in target_providers
             or ("claude" in target_providers and claude_uses_cookies)
-            or (not args.no_network and (
-                ("codex" in target_providers and codex_uses_cookies)
-                or ("antigravity" in target_providers and carried_g1 is None)
-            ))
+            or ("codex" in target_providers and codex_source == "browser")
+            or (not args.no_network and "antigravity" in target_providers and carried_g1 is None)
         )
 
         cookie_sources = _normalize_cookie_sources(config.get("cookieSources"))
@@ -1442,6 +1543,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         only_stores = _pinned_cookie_stores_for_snapshot(config, target_providers)
 
         cookies: list[Any] = []
+        cookies_collected = False
         api_tasks: dict[str, asyncio.Task[Any]] = {}
         local_tasks: dict[str, asyncio.Task[Any]] = {}
         pricing_task: asyncio.Task[Any] | None = None
@@ -1595,8 +1697,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             except Exception as exc:
                 orchestrator_errors.append(f"{exc.__class__.__name__}: {str(exc)}")
 
-        async def _run_cookie_branch() -> None:
-            nonlocal cookies, cookie_to_expired
+        async def _collect_cookies(budget: float) -> None:
+            nonlocal cookies, cookies_collected
             cookie_start = time.monotonic()
             try:
                 collect_coro = (
@@ -1606,7 +1708,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 )
                 cookies, browser_stats = await asyncio.wait_for(
                     collect_coro,
-                    timeout=args.timeout + 1.0,
+                    timeout=budget,
                 )
                 diagnostics["browser"] = browser_stats
             except TimeoutError:
@@ -1615,7 +1717,12 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             except Exception as exc:
                 cookies = []
                 diagnostics["browser"] = {"status": "error", "message": scrub_credentials(str(exc))[:160]}
+            cookies_collected = True
             mark("cookies", cookie_start)
+
+        async def _run_cookie_branch() -> None:
+            nonlocal cookie_to_expired
+            await _collect_cookies(args.timeout + 1.0)
 
             if not args.no_network:
                 try:
@@ -1866,6 +1973,9 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             if "codex" in target_providers and codex_source == "auto" and providers["codex"].get("status") != "ok":
                 # Capped to what's left of the refresh budget so refresh_worst_case_seconds is a
                 # guarantee the widget's watchdog can rely on, not just the usual case.
+                if not cookies_collected:
+                    cookie_budget = min(args.timeout + 1.0, max(0.1, snapshot_deadline - time.monotonic()))
+                    await _collect_cookies(cookie_budget)
                 fallback_budget = min(args.timeout, max(0.1, snapshot_deadline - time.monotonic()))
                 codex_coro = (
                     run_openai_cookie_api(cookies, fallback_budget)
@@ -1939,14 +2049,18 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 accent_color=providers["claude"]["accentColor"],
             )
 
-        browser_diag_kwallet = diagnostics.get("browser") or {}
-        browser_status = browser_diag_kwallet.get("kwallet", {}).get("status")
-        # wallet-locked (isOpen said "closed") and wallet-state-unknown (isOpen couldn't be
-        # checked during a background refresh — crypto.py) both mean the browser cookies were
-        # unreadable this run, NOT that the user is signed out. Relabel the resulting
-        # missing-cookies so the UI offers the KWallet remediation (unlock button / degraded
-        # banner) instead of a misleading "sign in again". Keep the distinct status so the
-        # message stays honest about which case it is.
+        browser_diag = diagnostics.get("browser") or {}
+        if isinstance(browser_diag, dict):
+            _scrub_browser_keyring_diagnostics(browser_diag)
+        browser_status, relabel_message = _browser_keyring_lock_state(
+            browser_diag if isinstance(browser_diag, dict) else {}
+        )
+        # wallet-locked (isOpen / Locked said closed) and wallet-state-unknown (lock state
+        # couldn't be checked during a background refresh — crypto.py) both mean the browser
+        # cookies were unreadable this run, NOT that the user is signed out. Relabel the
+        # resulting missing-cookies when neither KWallet nor Secret Service is unlocked so the
+        # UI offers the unlock remediation instead of a misleading "sign in again". Keep the
+        # distinct status so the message stays honest about which case it is.
         cookie_provider_specs: tuple[tuple[str, tuple[str, ...], tuple[str, str] | None], ...] = tuple(
             entry for entry in (
                 ("gemini", GEMINI_DOMAINS, gemini_pin),
@@ -1957,16 +2071,11 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         )
 
         if browser_status in ("wallet-locked", "wallet-state-unknown"):
-            relabel_message = (
-                "KWallet is locked; background refresh skipped credential access"
-                if browser_status == "wallet-locked"
-                else "KWallet lock state could not be checked during background refresh"
-            )
             available_or_scanned = (
-                browser_diag_kwallet.get("availableStores")
-                or browser_diag_kwallet.get("stores")
+                browser_diag.get("availableStores")
+                or browser_diag.get("stores")
                 or []
-            )
+            ) if isinstance(browser_diag, dict) else []
             gecko_keys = {
                 (s.get("browser"), s.get("profile"))
                 for s in available_or_scanned
@@ -1992,16 +2101,18 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
 
         # Cookies left encrypted for another keyring/profile reason are a decryption failure, not a
         # sign-out: cookie-decrypt-failed stays out of _ACTIONABLE_BAD_STATUSES like missing-dependency.
+        decrypt_failed_message = _cookie_decrypt_failed_message(
+            browser_diag if isinstance(browser_diag, dict) else {}
+        )
         for provider, provider_domains, pin in cookie_provider_specs:
             if (provider in target_providers
                     and providers[provider]["status"] == "missing-cookies"
                     and has_undecrypted_cookies(diagnostics.get("browser"), provider_domains, pinned_store=pin)):
-                providers[provider].update(status="cookie-decrypt-failed", message=COOKIE_DECRYPT_FAILED_MESSAGE)
+                providers[provider].update(status="cookie-decrypt-failed", message=decrypt_failed_message)
 
         # A cookie collection that timed out or crashed left the jar empty: the cookie-dependent
         # providers read "no cookies", which is a transient failure here, not a signed-out user.
-        browser_diag = diagnostics.get("browser") or {}
-        if browser_diag.get("status") in ("timeout", "error"):
+        if isinstance(browser_diag, dict) and browser_diag.get("status") in ("timeout", "error"):
             for provider, _domains, _pin in cookie_provider_specs:
                 if provider in target_providers and providers[provider]["status"] == "missing-cookies":
                     providers[provider].update(
@@ -2373,28 +2484,158 @@ def _dump_json(obj: Any, pretty: bool) -> str:
         return json.dumps(_finite(obj), indent=indent, separators=separators, allow_nan=False)
 
 
+def _render_snapshot(snapshot: dict[str, Any], args: argparse.Namespace) -> str:
+    fmt = getattr(args, "format", "json")
+    if fmt == "json":
+        stdout_snapshot = _omit_chart_arrays(snapshot) if args.omit_charts else snapshot
+        try:
+            return _dump_json(stdout_snapshot, args.pretty)
+        except (TypeError, ValueError) as exc:
+            # A non-serializable value must not leave stdout empty; the disk cache is JSON by construction.
+            degraded = _degraded_snapshot(f"snapshot-serialize: {str(exc)}")
+            if args.omit_charts:
+                degraded = _omit_chart_arrays(degraded)
+            return _dump_json(degraded, args.pretty)
+
+    from cli_format import format_snapshot, should_use_color
+
+    use_color = should_use_color(no_color=bool(getattr(args, "no_color", False)))
+    return format_snapshot(snapshot, fmt, provider=args.provider, color=use_color)
+
+
+def _collect_once_snapshot(args: argparse.Namespace) -> dict[str, Any]:
+    # Background refreshes skip while the screen is locked (foreground ones, including the
+    # KWallet unlock path, always run): re-paint the cache, no save_snapshot, no notifications.
+    # → tests/test_backend.py::test_screenlock_skips_background_refresh,
+    #   ::test_screenlock_ignored_for_foreground_refresh
+    if args.background and _screen_locked():
+        cached = _cached_or_minimal_snapshot()
+        cached["notifications"] = []
+        _refresh_config(cached)
+        cached.setdefault("diagnostics", {})["refresh_skipped"] = "screen-locked"
+        return cached
+
+    # Best-effort sweep of orphaned atomic-write temps so ~/.tallybar can't slowly fill with
+    # them. Never fatal — a sweep failure can't touch stdout.
+    try:
+        from io_helpers import sweep_stale_temp_files
+        _tallybar = Path.home() / ".tallybar"
+        # ~/.tallybar (and its subdirs) are exclusively ours — sweep generically.
+        sweep_stale_temp_files((
+            _tallybar,
+            _tallybar / "cache",
+            _tallybar / "antigravity",
+        ))
+        # Third-party dirs the widget only writes ONE named file into: narrow the sweep to
+        # that file's atomic-write temps (prefix + .tmp) so we never touch another tool's
+        # tmpXXXXXXXX / *.tmp leftovers there.
+        _gemini = Path.home() / ".gemini"
+        sweep_stale_temp_files(
+            (_gemini / "antigravity-cli",), only_prefix="antigravity-oauth-token.")
+        # save_antigravity_credentials realpath-resolves onto ~/.gemini/oauth_creds.json, so a
+        # crashed write can strand oauth_creds.json.<rand>.tmp directly in ~/.gemini.
+        sweep_stale_temp_files((_gemini,), only_prefix="oauth_creds.json.")
+    except Exception:
+        pass
+
+    try:
+        snapshot = asyncio.run(build_snapshot(args))
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as exc:
+        # Parseable JSON on stdout, last-known-good cache untouched.
+        # → tests/test_backend.py::test_fatal_build_snapshot_still_prints_cached_json
+        return _degraded_snapshot(_exc_detail(exc))
+
+    # Always print the fresh snapshot, but only overwrite the cold-start cache when it has
+    # live data OR the existing cache is itself degraded/absent. The cache write and
+    # notification pass are enrichment: a failure in either must degrade to printing the
+    # snapshot without them — never to empty stdout.
+    try:
+        prior_snapshot = load_snapshot()
+        prior_providers = prior_snapshot.get("providers")
+        refreshed = (snapshot.get("diagnostics") or {}).get("refreshedProviders")
+        has_live = (
+            _provider_has_live_data(snapshot, args.provider)
+            if args.provider is not None
+            else _snapshot_has_live_data(snapshot, refreshed if isinstance(refreshed, list) else None)
+        )
+        if has_live or not _snapshot_has_live_data(prior_snapshot):
+            save_snapshot(snapshot)
+        # After the cache write, or the cold-start cacheLoader re-fires stale alerts.
+        # → tests/test_features.py::test_main_saves_snapshot_before_attaching_notifications
+        diags_raw = snapshot.get("diagnostics")
+        diags = diags_raw if isinstance(diags_raw, dict) else {}
+        cost_ok = not (diags.get("cost_summary_timeout") or diags.get("cost_summary_error"))
+        snapshot["notifications"] = compute_notifications(snapshot.get("providers") or {}, snapshot.get("config") or {},
+                                                          cost_available=cost_ok, prior_providers=prior_providers)
+        diags["neverWorked"] = never_worked_providers(snapshot.get("providers") or {}, prior_providers)
+        snapshot["diagnostics"] = diags
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as exc:
+        snapshot["notifications"] = []
+        snapshot.setdefault("diagnostics", {})["post_snapshot_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
+    return snapshot
+
+
+def _run_watch(args: argparse.Namespace, interval: float) -> int:
+    stop = False
+    prev_sigint = signal.getsignal(signal.SIGINT)
+    prev_sigterm = signal.getsignal(signal.SIGTERM) if hasattr(signal, "SIGTERM") else None
+
+    def _handle_stop(signum: int, frame: Any) -> None:
+        nonlocal stop
+        stop = True
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGINT, _handle_stop)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _handle_stop)
+
+    try:
+        while not stop:
+            snapshot = _collect_once_snapshot(args)
+            rendered = _render_snapshot(snapshot, args)
+            if sys.stdout.isatty():
+                sys.stdout.write("\x1b[2J\x1b[H")
+            print(rendered, flush=True)
+            if stop:
+                break
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        signal.signal(signal.SIGINT, prev_sigint)
+        if hasattr(signal, "SIGTERM") and prev_sigterm is not None:
+            signal.signal(signal.SIGTERM, prev_sigterm)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="TallyBar Plasma telemetry backend")
     parser.add_argument("--version", action="store_true", help="print the widget version and build commit, then exit")
-    parser.add_argument("--once", action="store_true", help="print one JSON telemetry snapshot")
+    parser.add_argument("--once", action="store_true", help="print one telemetry snapshot")
+    parser.add_argument("--watch", nargs="?", const=60.0, default=None, type=float, metavar="SECONDS", help="refresh snapshots in a loop (default 60s, minimum 10s)")
     parser.add_argument("--provider", choices=PROVIDER_ORDER, default=None, help="refresh only one provider (skips other providers and the local cost scan)")
     parser.add_argument("--timeout", type=float, default=12.0, help="per-provider timeout in seconds")
     parser.add_argument("--no-network", action="store_true", help="skip remote dashboard API calls")
     parser.add_argument("--background", action="store_true", help="skip credential actions that can trigger GUI prompts")
     parser.add_argument("--pretty", action="store_true", help="pretty-print JSON")
+    parser.add_argument("--no-color", action="store_true", help="disable ANSI color styling in terminal output")
     parser.add_argument("--omit-charts", action="store_true", help="omit per-provider chart arrays from stdout JSON (disk snapshot keeps them)")
     parser.add_argument("--chart-history", action="store_true", help="print per-provider chart arrays from the cached snapshot (no network or log scan) and exit")
     parser.add_argument("--set-refresh-interval", type=float, help="write the refresh interval to the TallyBar config")
-    parser.add_argument("--last-snapshot", action="store_true", help="print the cached last snapshot (no network) and exit")
+    parser.add_argument("--last-snapshot", "--cached", dest="last_snapshot", action="store_true", help="print the cached last snapshot (no network) and exit")
     parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON or CSV) and exit")
     parser.add_argument("--cost-history", action="store_true", help="query local historical cost/token buckets for a provider and period (no network) and exit")
     parser.add_argument("--mode", choices=("day", "week", "month"), default="week", help="period mode for --cost-history (day, week, or month)")
     parser.add_argument("--date", type=str, default=None, help="anchor date (YYYY-MM-DD) for --cost-history")
-    parser.add_argument("--format", choices=("json", "csv"), default="json", help="output format for --cost (json or csv)")
+    parser.add_argument("--format", choices=("json", "csv", "table", "statusline", "waybar"), default="json", help="output format (json, csv for --cost, table, statusline, or waybar)")
     parser.add_argument("--from", dest="date_from", type=str, default=None, help="start date (YYYY-MM-DD, inclusive) for --cost history filtering")
     parser.add_argument("--to", dest="date_to", type=str, default=None, help="end date (YYYY-MM-DD, inclusive) for --cost history filtering")
     parser.add_argument("--granularity", choices=("day", "month"), default="day", help="row granularity for --cost CSV/date-filtered export (day or month)")
-    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, providerSources, refreshIntervalMinutes) and exit")
+    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, resetAlertsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, providerSources, refreshIntervalMinutes) and exit")
     args = parser.parse_args()
 
     if args.version:
@@ -2425,12 +2666,13 @@ def main() -> int:
         return 0
 
     if args.last_snapshot:
+        if args.format == "csv":
+            print("--format csv is only supported with --cost", file=sys.stderr)
+            return 2
         cached = load_snapshot()
         if cached:
             _refresh_config(cached)
-            if args.omit_charts:
-                cached = _omit_chart_arrays(cached)
-        print(_dump_json(cached, args.pretty))
+        print(_render_snapshot(cached, args))
         return 0
 
     if args.cost_history:
@@ -2452,6 +2694,9 @@ def main() -> int:
         return 0
 
     if args.cost:
+        if args.format not in ("json", "csv"):
+            print("--cost supports only --format json or csv", file=sys.stderr)
+            return 2
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         try:
             date_from = dt.date.fromisoformat(args.date_from) if args.date_from else None
@@ -2515,98 +2760,25 @@ def main() -> int:
         ))
         return 0
 
+    if args.watch is not None:
+        if not math.isfinite(args.watch) or args.watch < 10.0:
+            parser.error("--watch interval must be at least 10 seconds")
+        if args.format == "csv":
+            print("--format csv is only supported with --cost", file=sys.stderr)
+            return 2
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        return _run_watch(args, float(args.watch))
+
     if not args.once:
-        parser.error("only --once is supported by the Plasma executable datasource")
+        parser.error("specify --once, --last-snapshot/--cached, --watch, or --cost")
 
-    # Background refreshes skip while the screen is locked (foreground ones, including the
-    # KWallet unlock path, always run): re-paint the cache, no save_snapshot, no notifications.
-    # → tests/test_backend.py::test_screenlock_skips_background_refresh,
-    #   ::test_screenlock_ignored_for_foreground_refresh
-    if args.background and _screen_locked():
-        cached = _cached_or_minimal_snapshot()
-        cached["notifications"] = []
-        _refresh_config(cached)
-        cached.setdefault("diagnostics", {})["refresh_skipped"] = "screen-locked"
-        if args.omit_charts:
-            cached = _omit_chart_arrays(cached)
-        print(_dump_json(cached, args.pretty))
-        return 0
-
-    # Best-effort sweep of orphaned atomic-write temps so ~/.tallybar can't slowly fill with
-    # them. Never fatal — a sweep failure can't touch stdout.
-    try:
-        from io_helpers import sweep_stale_temp_files
-        _tallybar = Path.home() / ".tallybar"
-        # ~/.tallybar (and its subdirs) are exclusively ours — sweep generically.
-        sweep_stale_temp_files((
-            _tallybar,
-            _tallybar / "cache",
-            _tallybar / "antigravity",
-        ))
-        # Third-party dirs the widget only writes ONE named file into: narrow the sweep to
-        # that file's atomic-write temps (prefix + .tmp) so we never touch another tool's
-        # tmpXXXXXXXX / *.tmp leftovers there.
-        _gemini = Path.home() / ".gemini"
-        sweep_stale_temp_files(
-            (_gemini / "antigravity-cli",), only_prefix="antigravity-oauth-token.")
-        # save_antigravity_credentials realpath-resolves onto ~/.gemini/oauth_creds.json, so a
-        # crashed write can strand oauth_creds.json.<rand>.tmp directly in ~/.gemini.
-        sweep_stale_temp_files((_gemini,), only_prefix="oauth_creds.json.")
-    except Exception:
-        pass
+    if args.format == "csv":
+        print("--format csv is only supported with --cost", file=sys.stderr)
+        return 2
 
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-    try:
-        snapshot = asyncio.run(build_snapshot(args))
-    except (KeyboardInterrupt, SystemExit):
-        raise
-    except BaseException as exc:
-        # Parseable JSON on stdout, last-known-good cache untouched.
-        # → tests/test_backend.py::test_fatal_build_snapshot_still_prints_cached_json
-        degraded = _degraded_snapshot(_exc_detail(exc))
-        if args.omit_charts:
-            degraded = _omit_chart_arrays(degraded)
-        print(_dump_json(degraded, args.pretty))
-        return 0
-    # Always print the fresh snapshot, but only overwrite the cold-start cache when it has
-    # live data OR the existing cache is itself degraded/absent. The cache write and
-    # notification pass are enrichment: a failure in either must degrade to printing the
-    # snapshot without them — never to empty stdout.
-    try:
-        prior_snapshot = load_snapshot()
-        prior_providers = prior_snapshot.get("providers")
-        refreshed = (snapshot.get("diagnostics") or {}).get("refreshedProviders")
-        has_live = (
-            _provider_has_live_data(snapshot, args.provider)
-            if args.provider is not None
-            else _snapshot_has_live_data(snapshot, refreshed if isinstance(refreshed, list) else None)
-        )
-        if has_live or not _snapshot_has_live_data(prior_snapshot):
-            save_snapshot(snapshot)
-        # After the cache write, or the cold-start cacheLoader re-fires stale alerts.
-        # → tests/test_features.py::test_main_saves_snapshot_before_attaching_notifications
-        diags_raw = snapshot.get("diagnostics")
-        diags = diags_raw if isinstance(diags_raw, dict) else {}
-        cost_ok = not (diags.get("cost_summary_timeout") or diags.get("cost_summary_error"))
-        snapshot["notifications"] = compute_notifications(snapshot.get("providers") or {}, snapshot.get("config") or {},
-                                                          cost_available=cost_ok, prior_providers=prior_providers)
-        diags["neverWorked"] = never_worked_providers(snapshot.get("providers") or {}, prior_providers)
-        snapshot["diagnostics"] = diags
-    except (KeyboardInterrupt, SystemExit):
-        raise
-    except BaseException as exc:
-        snapshot["notifications"] = []
-        snapshot.setdefault("diagnostics", {})["post_snapshot_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
-    stdout_snapshot = _omit_chart_arrays(snapshot) if args.omit_charts else snapshot
-    try:
-        out = _dump_json(stdout_snapshot, args.pretty)
-    except (TypeError, ValueError) as exc:
-        # A non-serializable value must not leave stdout empty; the disk cache is JSON by construction.
-        degraded = _degraded_snapshot(f"snapshot-serialize: {str(exc)}")
-        if args.omit_charts:
-            degraded = _omit_chart_arrays(degraded)
-        out = _dump_json(degraded, args.pretty)
-    print(out)
+    snapshot = _collect_once_snapshot(args)
+    print(_render_snapshot(snapshot, args))
     return 0
 
 

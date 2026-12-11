@@ -695,6 +695,35 @@ def test_compact_empty_state_prints_a_failed_refresh_once_and_keeps_the_status_h
     assert mode == "full" and msg == err and strip == ""
 
 
+def test_empty_state_uses_activate_area_and_data_driven_recovery():
+    src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", src)
+    assert "ActivateArea {" in src
+    assert "root.emptyStateRecoveryActions()" in src
+    assert "root.emptyStateShowsHideTab()" in src
+    assert 'root.triggerRecoveryAction("hide-tab")' in src
+
+
+def test_degraded_banner_expands_inline_with_untruncated_error_and_actions():
+    src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    full_fn = re.search(r"function degradedFullText\(\)\s*\{(.*?)\n    \}", src, re.S)
+    assert full_fn and ".slice(0, 80)" not in full_fn.group(1)
+    assert "property bool degradedBannerExpanded: false" in src
+    assert "degradedBannerExpandedHeight" in src
+    assert "root.copyToClipboard(root.degradedFullText()" in src
+    assert "root.refreshRequested()" in src
+    assert "TextEdit {" in src and "id: clipboardHelper" in src
+
+
+def test_settings_popout_displays_config_error_and_diagnostics_copy():
+    src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert 'i18n("Save failed: %1", root.configError)' in src
+    assert 'root.copyToClipboard(root.configError, "config-error")' in src
+    assert 'i18n("DIAGNOSTICS")' in src
+    assert 'i18n("Copy diagnostics JSON")' in src
+    assert "root.copyDiagnosticsJson()" in src
+
+
 # ---- browser profile pinning & cookieHint ----------------------------------------------
 
 def test_cookie_hint_target_prefers_pinned_profile_with_display_name():
@@ -753,11 +782,35 @@ def test_available_browser_stores_dedupes_and_formats_chip_labels():
 def test_empty_state_has_change_profile_button_that_opens_settings():
     empty_qml = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    settings_qml = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert 'i18n("Change profile")' in empty_qml
     assert "root.openProfileSettings(" in empty_qml
-    assert "root.openExternalUrlSafe(root.providerLoginUrl(root.selectedProvider))" in empty_qml
+    assert "root.triggerRecoveryAction(" in empty_qml
+    assert "root.providerLoginUrl(root.selectedProvider)" in full_qml
     assert "function openProfileSettings(" in full_qml and "root.settingsDrawerOpen = true;" in full_qml
+    assert 'root.settingsTargetSection = "browserProfiles";' in full_qml
+    assert 'root.settingsTargetSection = "";' in full_qml
     assert "emptyStateShowsChangeProfile()" in full_qml
+    assert 'targetSection === "browserProfiles"' in settings_qml
+    assert "settingsPopout.focusBrowserProfiles" in settings_qml
+    assert "settingsPopout.scrollToBrowserProfiles" in settings_qml
+    assert "settingsScroller.contentY = 0;" in settings_qml
+    assert "gridColumns: 2" in settings_qml
+
+
+def test_cookie_source_save_refreshes_provider_and_queues_when_loading():
+    main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "property bool pendingConfigHadCookieSources: false" in main_qml
+    assert 'property string pendingRefreshProvider: ""' in main_qml
+    assert "UIHelpers.changedCookieSourceProviders(prevConfig, parsed.config)" in main_qml
+    assert "root.scheduleCookieSourceRefresh(changed)" in main_qml
+    assert "root.drainPendingRefresh()" in main_qml
+    # Refreshing hint in cookieHint() prevents telling the user to sign in while refreshing.
+    cookie_hint_m = re.search(r"function cookieHint\(\)\s*\{.*?\n    \}", full_qml, re.S)
+    assert cookie_hint_m, "cookieHint() not found"
+    assert "root.refreshingProvider === root.selectedProvider" in cookie_hint_m.group(0)
+
 
 
 def test_cost_section_height_definition_subtracts_missing_week_line():
@@ -939,11 +992,10 @@ def test_degraded_banner_has_plain_tooltip_and_inline_action_chip():
 def test_empty_state_has_keyboard_accessible_retry_button_and_lockstep_height():
     empty_qml = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    assert "id: retryButton" in empty_qml
-    assert "visible: root.emptyStateShowsRetry()" in empty_qml
-    assert re.search(r"ActivateArea\s*\{\s*id:\s*retryMouse\b", empty_qml)
-    assert "busy: root.loading" in empty_qml
-    assert "onActivated: root.refreshRequested()" in empty_qml
+    assert "id: recoveryRow" in empty_qml
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*actionMouse\b", empty_qml)
+    assert "busy: actionButton.isBusy" in empty_qml
+    assert "onActivated: root.triggerRecoveryAction(actionButton.modelData)" in empty_qml
     assert "Accessible.role: Accessible.Button" in empty_qml
     assert "function emptyStateShowsRetry()" in full_qml
     assert "root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0" in full_qml
@@ -970,6 +1022,56 @@ def test_degraded_banner_action_and_empty_state_retry_probe(tmp_path):
         provider="claude")
     assert (action2, retry2, sign_in2) == ("retry", True, False)
     assert "decrypt" in msg2.lower()
+
+
+def test_qml_has_secret_service_and_sandboxed_browser_recovery_copy():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert 'case "cookie-decrypt-failed":' in full_qml
+    assert 'i18n("Cookie decrypt failed")' in full_qml
+    assert "function activeKeyringName()" in full_qml
+    assert "function keyringLockStatus()" in full_qml
+    assert "(native, Flatpak, or Snap)" in full_qml
+
+
+def test_secret_service_and_cookie_decrypt_failed_probe(tmp_path):
+    snap = _snapshot(
+        claude={"status": "cookie-decrypt-failed", "limits": [], "message": "Long backend paragraph"},
+        gemini={"status": "wallet-locked", "limits": []},
+        codex={"status": "missing-cookies", "limits": []},
+    )
+    snap["diagnostics"] = {
+        "browser": {
+            "kwallet": {"status": "unavailable"},
+            "secretService": {"status": "wallet-locked"},
+            "activeKeyring": "Secret Service",
+            "stores": [],
+        }
+    }
+    cue_decrypt, cue_locked, degraded_act, msg_decrypt = _probe(
+        tmp_path,
+        snap,
+        [
+            'item.overviewStatusCue("claude")',
+            'item.overviewStatusCue("gemini")',
+            "item.degradedAction()",
+            "item.emptyStateMessage()",
+        ],
+        provider="claude",
+    )
+    assert cue_decrypt == "Cookie decrypt failed"
+    assert cue_locked == "Secret Service locked"
+    assert degraded_act == "unlock"
+    assert "Secret Service" in msg_decrypt
+    assert "Flatpak" in msg_decrypt
+
+    msg_locked, msg_hint = _probe(
+        tmp_path,
+        snap,
+        ["item.emptyStateMessage()", "item.cookieHint()"],
+        provider="gemini",
+    )
+    assert "Secret Service" in msg_locked
+    assert "Flatpak" in msg_hint and "Snap" in msg_hint
 
 
 # ---- scoped All-AI totals, budget emphasis & CostPopout budget pace --------------------
@@ -1119,18 +1221,18 @@ def test_action_footer_disables_only_refresh_while_loading():
 
 def test_empty_state_disables_unlock_button_while_loading():
     src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
-    unlock = re.search(r"Rectangle\s*\{\s*id:\s*unlockButton\b.*?\n    \}", src, re.S)
-    assert unlock, "unlockButton block not found"
-    body = unlock.group(0)
-    assert "Layout.preferredHeight: 32" in body
-    assert "opacity: root.loading ?" in body
+    action_btn = re.search(r"Rectangle\s*\{\s*id:\s*actionButton\b.*?\n            \}", src, re.S)
+    assert action_btn, "actionButton block not found"
+    body = action_btn.group(0)
+    assert "height: 32" in body
+    assert 'actionButton.modelData === "unlock"' in body
+    assert "opacity: actionButton.isBusy ?" in body
     assert "textFormat: Text.PlainText" in body
-    assert 'text: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")' in body
-    assert re.search(r"ActivateArea\s*\{\s*id:\s*unlockMouse\b", body)
-    assert "busy: root.loading" in body
-    assert "enabled: !root.loading" not in body
-    assert "activeFocusOnTab: !root.loading" not in body
-    assert 'Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")' in body
+    assert 'i18n("Refreshing…")' in body
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*actionMouse\b", body)
+    assert "busy: actionButton.isBusy" in body
+    assert "enabled: !actionButton.isBusy" not in body
+    assert "activeFocusOnTab: !actionButton.isBusy" not in body
 
 
 def test_degraded_banner_action_chip_disabled_while_loading():
@@ -1171,10 +1273,10 @@ def test_settings_error_reopen_is_guarded_and_surfaces_in_degraded_strip_and_pop
 
     popout = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", popout)
-    detail = re.search(r"AccessibleAlertText\s*\{\s*id:\s*configErrorDetail\b(.*?)\n            \}", popout, re.S)
+    detail = re.search(r"AccessibleAlertText\s*\{\s*id:\s*configErrorDetail\b(.*?)\n                    \}", popout, re.S)
     assert detail, "configErrorDetail AccessibleAlertText block not found"
     assert "textFormat: Text.PlainText" in detail.group(1)
-    assert "text: root.configError" in detail.group(1)
+    assert "root.configError" in detail.group(1)
     assert 'accessibleName: i18n("Save failed: %1", root.configError)' in detail.group(1)
     assert "PlainToolTip {" in popout and "HoverHandler {" in popout
 
@@ -1557,4 +1659,79 @@ def test_ui_helpers_format_locale_usd():
     assert _js("formatLocaleUsd", 1234.5, 2, "en-US") == "$1,234.50"
 
 
+def test_provider_dock_add_button_chevrons_and_focus_reveal_contracts():
+    tab_bar = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
 
+    # addProviderButton must be inside tabRow so tabRow positions it after the last tab.
+    row_start = tab_bar.index("id: tabRow")
+    add_pos = tab_bar.index("id: addProviderButton")
+    depth, idx = 1, tab_bar.rindex("{", 0, row_start) + 1
+    while idx < len(tab_bar) and depth:
+        depth += {"{": 1, "}": -1}.get(tab_bar[idx], 0)
+        idx += 1
+    assert row_start < add_pos < idx, "addProviderButton must be inside tabRow"
+
+    # FullRepresentation switcher math reserves switcherAddButtonWidth when add button is shown.
+    assert "if (root.switcherShowsAddButton())" in full
+    assert "width += root.switcherAddButtonWidth;" in full
+
+    # 24px chevron gutters + tooltips + focus-reveal helpers.
+    assert tab_bar.count("width: root.minPointerTargetSize") >= 2
+    assert 'i18n("Scroll provider tabs left")' in tab_bar
+    assert 'i18n("Scroll provider tabs right")' in tab_bar
+    assert "function ensureItemVisible(item)" in tab_bar
+    assert "function inMetricsContent(item)" in full
+    assert "function revealMetricsItem(item)" in full
+
+
+_DOCK_GEOMETRY = (
+    "(function(){"
+    "function byChildren(o, pred){if(!o)return null;if(pred(o))return o;"
+    "const cs=o.children||[];for(let i=0;i<cs.length;++i){const r=byChildren(cs[i],pred);if(r)return r;}return null;}"
+    "const dock=byChildren(item,o=>typeof o.ensureItemVisible==='function');"
+    "if(!dock)return null;"
+    "const flick=byChildren(dock,o=>o.flickableDirection===1);"
+    "const row=flick&&byChildren(flick.contentItem,o=>o.spacing!==undefined&&o.children&&o.children.length>=2);"
+    "let tabs=[],addBtn=null;"
+    "if(row){for(let i=0;i<row.children.length;++i){const c=row.children[i];"
+    "if(!c||!c.visible||c.width<=0)continue;"
+    "if(c.providerKey!==undefined)tabs.push({x:c.x,w:c.width,key:c.providerKey});"
+    "else if(c.width===item.switcherAddButtonWidth)addBtn={x:c.x,w:c.width,visible:c.visible};}}"
+    "const chevrons=[];for(let i=0;i<dock.children.length;++i){const c=dock.children[i];"
+    "if(c&&c!==flick&&c.height===36)chevrons.push({x:c.x,w:c.width,visible:c.visible});}"
+    "return {overflows:dock.overflows,flickX:flick?flick.x:-1,flickW:flick?flick.width:-1,"
+    "tabs:tabs,addBtn:addBtn,chevrons:chevrons};"
+    "})()"
+)
+
+
+def test_probe_provider_dock_inline_add_button_and_chevron_gutters(tmp_path):
+    snap = _snapshot()
+    # Partial provider setups (1 to 6 visible): addProviderButton follows the last tab without overlap.
+    for visible_tabs in (
+        ["claude"],
+        ["codex", "claude", "gemini"],
+        ["codex", "claude", "gemini", "antigravity", "grok", "copilot"],
+    ):
+        geom = _probe(
+            tmp_path,
+            snap,
+            [f"(item.tabs = {json.dumps(visible_tabs)}, {_DOCK_GEOMETRY})"],
+            provider=visible_tabs[0],
+        )[0]
+        assert geom is not None and geom["addBtn"] is not None
+        assert geom["addBtn"]["visible"] is True
+        last_tab = geom["tabs"][-1]
+        assert geom["addBtn"]["x"] >= last_tab["x"] + last_tab["w"], geom
+
+    # All 7 providers enabled: add button hidden, overflows true, 24px chevrons outside tabFlickable.
+    all_geom = _probe(tmp_path, snap, [_DOCK_GEOMETRY], provider="claude")[0]
+    assert all_geom is not None
+    assert all_geom["addBtn"] is None
+    assert all_geom["overflows"] is True
+    assert len(all_geom["chevrons"]) == 2
+    left_c, right_c = sorted(all_geom["chevrons"], key=lambda c: c["x"])
+    assert left_c["w"] >= 24 and right_c["w"] >= 24
+    assert left_c["x"] + left_c["w"] <= all_geom["flickX"]
+    assert all_geom["flickX"] + all_geom["flickW"] <= right_c["x"]
