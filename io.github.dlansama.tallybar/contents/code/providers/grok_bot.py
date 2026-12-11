@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import json
 import math
 import re
@@ -32,7 +33,7 @@ from typing import Any
 from accounting import default_provider, now_iso
 from cookies import decrypt_chromium_value
 from crypto import KeyringClient, OpenSslEvp
-from http_helpers import http_text as _default_http_text
+from http_helpers import HttpsKeepAliveSession, http_text as _default_http_text  # noqa: F401
 from parsers import (
     add_pace_detail,
     connect_timestamp_iso as _timestamp_iso,
@@ -413,7 +414,6 @@ def run_grok_bot(
     ``secrets_path``, ``http_text``, ``wallet_factory`` and ``now_ms`` are injectable for
     tests."""
     result: dict[str, Any] = default_provider(GROK_BOT_LABEL, GROK_BOT_SOURCE)
-    http = http_text if http_text is not None else _default_http_text
     reader = _SecretReader(wallet_factory if wallet_factory is not None else KeyringClient, timeout, background)
     deadline = time.monotonic() + timeout
 
@@ -473,56 +473,62 @@ def run_grok_bot(
     checksum = cursor_checksum(machine_id, now_ms if now_ms is not None else int(time.time() * 1000)) if machine_id else ""
     headers = _request_headers(bearer, checksum, team_id)
 
-    def post(url: str, budget: float) -> tuple[int, str]:
-        return http(url, CookieJar(), budget, "POST", b"{}", headers)
+    with contextlib.ExitStack() as stack:
+        session = stack.enter_context(HttpsKeepAliveSession()) if http_text is None else None
 
-    try:
-        status, body = post(GROK_BOT_USAGE_URL, max(0.5, deadline - time.monotonic()))
-    except Exception as exc:  # never str(exc) → tests/test_providers.py::test_grok_bot_timeout_and_network_errors
-        if _is_timeout(exc):
-            return fail("timeout", f"{GROK_BOT_LABEL} request timed out", "timeout")
-        return fail("api-error", "Couldn't reach the Grok Bot usage service", "unreachable")
+        def post(url: str, budget: float) -> tuple[int, str]:
+            if session is not None:
+                return session.request_text(url, method="POST", headers=headers, body=b"{}", timeout=budget)
+            assert http_text is not None
+            return http_text(url, CookieJar(), budget, "POST", b"{}", headers)
 
-    if status == 401:
-        return fail("unauthorized", _SIGN_IN_AGAIN, "grok-bot-sign-in-again")
-    if status == 415:
-        return fail("api-error", "Grok Bot usage service rejected the request", "request-rejected")
-    if status != 200:
-        return fail("api-error", "Grok Bot usage service is temporarily unavailable", "service-unavailable")
-    usage = _json_object(body) if isinstance(body, str) else None
-    if usage is None:
-        return fail("api-error", "Grok Bot returned an unreadable usage response", "parse-error")
+        try:
+            status, body = post(GROK_BOT_USAGE_URL, max(0.5, deadline - time.monotonic()))
+        except Exception as exc:  # never str(exc) → tests/test_providers.py::test_grok_bot_timeout_and_network_errors
+            if _is_timeout(exc):
+                return fail("timeout", f"{GROK_BOT_LABEL} request timed out", "timeout")
+            return fail("api-error", "Couldn't reach the Grok Bot usage service", "unreachable")
 
-    limits: list[dict[str, Any]] = []
-    weekly = map_grok_bot_weekly(usage)
-    if weekly is not None:
-        limits.append(weekly)
-        # The on-demand spend only matters next to a weekly bar, and only on a plan with an
-        # included allowance; its failure never costs the weekly bar.
-        remaining = deadline - time.monotonic()
-        if usage.get("hasNonZeroIncludedLimit") is True and remaining >= 1.5:
-            try:
-                period_status, period_body = post(GROK_BOT_PERIOD_URL, remaining - 0.5)
-            except Exception:
-                period_status, period_body = 0, ""
-            if period_status == 200:
-                on_demand = map_grok_bot_on_demand(_json_object(period_body) if isinstance(period_body, str) else None)
-                if on_demand is not None:
-                    limits.append(on_demand)
-        remaining = deadline - time.monotonic()
-        if usage.get("isUnified") is True and remaining >= 1.5:
-            try:
-                prepaid_status, prepaid_body = post(GROK_BOT_PREPAID_URL, remaining - 0.5)
-            except Exception:
-                prepaid_status, prepaid_body = 0, ""
-            if prepaid_status == 200:
-                prepaid_obj = _json_object(prepaid_body) if isinstance(prepaid_body, str) else None
-                prepaid_cents = grok_bot_prepaid_cents(prepaid_obj)
-                prepaid = grok_bot_prepaid_text(prepaid_obj)
-                if prepaid_cents is not None:
-                    result["prepaidSpentCents"] = prepaid_cents
-                if prepaid:
-                    result["extraUsageText"] = prepaid
+        if status == 401:
+            return fail("unauthorized", _SIGN_IN_AGAIN, "grok-bot-sign-in-again")
+        if status == 415:
+            return fail("api-error", "Grok Bot usage service rejected the request", "request-rejected")
+        if status != 200:
+            return fail("api-error", "Grok Bot usage service is temporarily unavailable", "service-unavailable")
+        usage = _json_object(body) if isinstance(body, str) else None
+        if usage is None:
+            return fail("api-error", "Grok Bot returned an unreadable usage response", "parse-error")
+
+        limits: list[dict[str, Any]] = []
+        weekly = map_grok_bot_weekly(usage)
+        if weekly is not None:
+            limits.append(weekly)
+            # The on-demand spend only matters next to a weekly bar, and only on a plan with an
+            # included allowance; its failure never costs the weekly bar.
+            remaining = deadline - time.monotonic()
+            if usage.get("hasNonZeroIncludedLimit") is True and remaining >= 1.5:
+                try:
+                    period_status, period_body = post(GROK_BOT_PERIOD_URL, remaining - 0.5)
+                except Exception:
+                    period_status, period_body = 0, ""
+                if period_status == 200:
+                    on_demand = map_grok_bot_on_demand(_json_object(period_body) if isinstance(period_body, str) else None)
+                    if on_demand is not None:
+                        limits.append(on_demand)
+            remaining = deadline - time.monotonic()
+            if usage.get("isUnified") is True and remaining >= 1.5:
+                try:
+                    prepaid_status, prepaid_body = post(GROK_BOT_PREPAID_URL, remaining - 0.5)
+                except Exception:
+                    prepaid_status, prepaid_body = 0, ""
+                if prepaid_status == 200:
+                    prepaid_obj = _json_object(prepaid_body) if isinstance(prepaid_body, str) else None
+                    prepaid_cents = grok_bot_prepaid_cents(prepaid_obj)
+                    prepaid = grok_bot_prepaid_text(prepaid_obj)
+                    if prepaid_cents is not None:
+                        result["prepaidSpentCents"] = prepaid_cents
+                    if prepaid:
+                        result["extraUsageText"] = prepaid
 
     result.pop("messageKey", None)
     if weekly is not None:
