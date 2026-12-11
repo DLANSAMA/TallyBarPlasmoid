@@ -122,8 +122,8 @@ function _contrastRatio(l1, l2) {
 }
 
 function _parseHexRgb(hexColor) {
-    if (typeof hexColor !== "string") return null;
-    const trimmed = hexColor.trim();
+    if (hexColor === null || hexColor === undefined) return null;
+    const trimmed = String(hexColor).trim();
     const m6 = trimmed.match(/^#([0-9a-fA-F]{6})$/);
     if (m6) {
         const h = m6[1];
@@ -131,6 +131,15 @@ function _parseHexRgb(hexColor) {
             parseInt(h.substring(0, 2), 16),
             parseInt(h.substring(2, 4), 16),
             parseInt(h.substring(4, 6), 16)
+        ];
+    }
+    const m8 = trimmed.match(/^#([0-9a-fA-F]{8})$/);
+    if (m8) {
+        const h = m8[1];
+        return [
+            parseInt(h.substring(2, 4), 16),
+            parseInt(h.substring(4, 6), 16),
+            parseInt(h.substring(6, 8), 16)
         ];
     }
     const m3 = trimmed.match(/^#([0-9a-fA-F]{3})$/);
@@ -155,34 +164,39 @@ function _rgbToHex(r, g, b) {
     return out;
 }
 
-// Lift an accent hex color toward #ffffff until it reaches minContrast against Breeze Dark
-// (#232629, the lightest supported dark surface) so normal-size accent text stays WCAG AA
-// legible at 1.0 and 0.82 opacity. → tests/test_enforced_rules.py::test_accent_text_color_meets_wcag_contrast
-function accentTextColor(hexColor, minContrast) {
+// Adjust an accent hex color toward #ffffff (dark surfaces) or #000000 (light surfaces,
+// luminance > 0.5) until it reaches minContrast against surfaceHex (default #232629,
+// Breeze Dark) so normal-size accent text stays WCAG AA legible at 1.0 and 0.82 opacity.
+// → tests/test_enforced_rules.py::test_accent_text_color_meets_wcag_contrast
+function accentTextColor(hexColor, minContrast, surfaceHex) {
     const rgb = _parseHexRgb(hexColor);
     if (!rgb) return hexColor;
+    const surfaceRgb = _parseHexRgb(surfaceHex) || [0x23, 0x26, 0x29];
+    const bgLum = _relativeLuminance(surfaceRgb[0], surfaceRgb[1], surfaceRgb[2]);
+    const defaultTarget = bgLum > 0.5 ? 7.0 : 6.2;
     const rawTarget = Number(minContrast);
-    const target = (minContrast !== undefined && isFinite(rawTarget) && rawTarget > 0) ? rawTarget : 6.2;
-    const bgLum = _relativeLuminance(0x23, 0x26, 0x29);
+    const target = (minContrast !== undefined && minContrast !== null && minContrast !== "" && isFinite(rawTarget) && rawTarget > 0)
+        ? rawTarget : defaultTarget;
     if (_contrastRatio(_relativeLuminance(rgb[0], rgb[1], rgb[2]), bgLum) >= target)
         return _rgbToHex(rgb[0], rgb[1], rgb[2]);
 
+    const goal = bgLum > 0.5 ? 0 : 255;
     let lo = 0.0;
     let hi = 1.0;
     for (let i = 0; i < 24; ++i) {
         const mid = (lo + hi) / 2.0;
-        const r = Math.round(rgb[0] + (255 - rgb[0]) * mid);
-        const g = Math.round(rgb[1] + (255 - rgb[1]) * mid);
-        const b = Math.round(rgb[2] + (255 - rgb[2]) * mid);
+        const r = Math.round(rgb[0] + (goal - rgb[0]) * mid);
+        const g = Math.round(rgb[1] + (goal - rgb[1]) * mid);
+        const b = Math.round(rgb[2] + (goal - rgb[2]) * mid);
         if (_contrastRatio(_relativeLuminance(r, g, b), bgLum) >= target)
             hi = mid;
         else
             lo = mid;
     }
     return _rgbToHex(
-        Math.round(rgb[0] + (255 - rgb[0]) * hi),
-        Math.round(rgb[1] + (255 - rgb[1]) * hi),
-        Math.round(rgb[2] + (255 - rgb[2]) * hi)
+        Math.round(rgb[0] + (goal - rgb[0]) * hi),
+        Math.round(rgb[1] + (goal - rgb[1]) * hi),
+        Math.round(rgb[2] + (goal - rgb[2]) * hi)
     );
 }
 

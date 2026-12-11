@@ -41,8 +41,13 @@ def test_no_plasma5_theme_or_plasmoid_enum_constants_in_ui():
         if f.suffix not in (".qml", ".js"):
             continue
         code = _strip_qml_comments(f.read_text())
-        for m in re.finditer(r"\b(?:Kirigami|PlasmaCore)\.Theme\b|\bPlasmoid\.[A-Z]\w*", code):
+        for m in re.finditer(r"\bPlasmaCore\.Theme\b|\bPlasmoid\.[A-Z]\w*", code):
             bad.append(f"{f.relative_to(REPO)}: {m.group(0)}")
+        # Fixed-dark popup surfaces must not use Kirigami.Theme; only the frameless
+        # CompactRepresentation (NoBackground) adapts to the Plasma panel theme.
+        if f.name != "CompactRepresentation.qml":
+            for m in re.finditer(r"\bKirigami\.Theme\b", code):
+                bad.append(f"{f.relative_to(REPO)}: {m.group(0)}")
     assert not bad, "Plasma 6 API traps (use PlasmaCore.Types / the fixed palette): " + ", ".join(bad)
 
 
@@ -177,14 +182,23 @@ def test_accent_text_color_meets_wcag_contrast():
 
     format_js = UI / "lib" / "format.js"
     providers = ["codex", "claude", "gemini", "antigravity", "grok"]
+    all_providers = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
     arbitrary_dark = ["#000000", "#1a1a2e", "#333333", "#800000", "#004400", "#000080", "#2f74f5"]
+    arbitrary_light = ["#ffffff", "#f5f5f5", "#ffeeaa", "#80ff80", "#c07f63", "#2f74f5", "#30b795"]
+    breeze_light = (0xEF, 0xF0, 0xF1)
     script = (
         "const f = require(process.argv[1]);"
         "const providers = JSON.parse(process.argv[2]);"
         "const dark = JSON.parse(process.argv[3]);"
+        "const allProviders = JSON.parse(process.argv[4]);"
+        "const light = JSON.parse(process.argv[5]);"
         "const out = {"
         "  providers: Object.fromEntries(providers.map(p => [p, {raw: f.providerAccent(p), text: f.accentTextColor(f.providerAccent(p))}])),"
+        "  lightProviders: Object.fromEntries(allProviders.map(p => [p, {raw: f.providerAccent(p), text: f.accentTextColor(f.providerAccent(p), undefined, '#eff0f1')}])),"
         "  dark: Object.fromEntries(dark.map(h => [h, f.accentTextColor(h)])),"
+        "  light: Object.fromEntries(light.map(h => [h, f.accentTextColor(h, undefined, '#eff0f1')])),"
+        "  lightArgbSurface: f.accentTextColor(f.providerAccent('claude'), undefined, '#ffeff0f1'),"
+        "  darkArgbSurface: f.accentTextColor(f.providerAccent('gemini'), undefined, '#ff232629'),"
         "  bright: f.accentTextColor('#ffffff'),"
         "  custom: f.accentTextColor('#2f74f5', 7.0),"
         "  shortHex: f.accentTextColor('#00f'),"
@@ -193,16 +207,19 @@ def test_accent_text_color_meets_wcag_contrast():
         "console.log(JSON.stringify(out));"
     )
     proc = subprocess.run(
-        [node, "-e", script, str(format_js), json.dumps(providers), json.dumps(arbitrary_dark)],
+        [node, "-e", script, str(format_js), json.dumps(providers), json.dumps(arbitrary_dark),
+         json.dumps(all_providers), json.dumps(arbitrary_light)],
         capture_output=True, text=True, timeout=20, check=True,
     )
     data = json.loads(proc.stdout)
 
     assert data["providers"]["gemini"]["text"] == "#79a5f9"
+    assert data["darkArgbSurface"] == "#79a5f9"
     assert data["bright"] == "#ffffff"
     assert data["passthrough"] == "not-a-hex"
     assert _contrast_ratio(_hex_to_rgb(data["custom"]), _DARK_SURFACES["#232629"]) >= 7.0
     assert _contrast_ratio(_hex_to_rgb(data["shortHex"]), _DARK_SURFACES["#232629"]) >= 6.2
+    assert _contrast_ratio(_hex_to_rgb(data["lightArgbSurface"]), breeze_light) >= 6.2
 
     for provider, pair in data["providers"].items():
         rgb = _hex_to_rgb(pair["text"])
@@ -216,6 +233,16 @@ def test_accent_text_color_meets_wcag_contrast():
         assert round(_contrast_ratio(_composite(rgb, _DARK_SURFACES["#1c1c1e"], 0.82), _DARK_SURFACES["#1c1c1e"]), 2) >= 5.08
         assert round(_contrast_ratio(_composite(rgb, _DARK_SURFACES["#141416"], 0.82), _DARK_SURFACES["#141416"]), 2) >= 5.39
 
+    for provider, pair in data["lightProviders"].items():
+        rgb = _hex_to_rgb(pair["text"])
+        raw_rgb = _hex_to_rgb(pair["raw"])
+        assert _rel_luminance(rgb) <= _rel_luminance(raw_rgb), f"{provider} should darken on Breeze Light"
+        assert _contrast_ratio(rgb, breeze_light) >= 6.2, f"{provider} ({pair['text']}) < 6.2 on #eff0f1"
+        assert _contrast_ratio(rgb, breeze_light) >= 4.5, f"{provider} ({pair['text']}) < 4.5 at 1.0 on #eff0f1"
+        assert _contrast_ratio(_composite(rgb, breeze_light, 0.82), breeze_light) >= 4.5, (
+            f"{provider} ({pair['text']}) < 4.5 at 0.82 on #eff0f1"
+        )
+
     for hex_in, hex_out in data["dark"].items():
         rgb = _hex_to_rgb(hex_out)
         for surface_hex, bg in _DARK_SURFACES.items():
@@ -223,6 +250,13 @@ def test_accent_text_color_meets_wcag_contrast():
             assert _contrast_ratio(_composite(rgb, bg, 0.82), bg) >= 4.5, (
                 f"{hex_in} -> {hex_out} < 4.5 at 0.82 on {surface_hex}"
             )
+
+    for hex_in, hex_out in data["light"].items():
+        rgb = _hex_to_rgb(hex_out)
+        assert _contrast_ratio(rgb, breeze_light) >= 4.5, f"{hex_in} -> {hex_out} < 4.5 at 1.0 on #eff0f1"
+        assert _contrast_ratio(_composite(rgb, breeze_light, 0.82), breeze_light) >= 4.5, (
+            f"{hex_in} -> {hex_out} < 4.5 at 0.82 on #eff0f1"
+        )
 
 
 def test_muted_text_color_floor_and_accent_text_bindings():
@@ -246,7 +280,13 @@ def test_muted_text_color_floor_and_accent_text_bindings():
 
     compact = _strip_qml_comments((UI / "CompactRepresentation.qml").read_text())
     assert "Fmt.accentTextColor(root.accentColor())" in _function_body(full, "accentTextColor")
-    assert "Fmt.accentTextColor(root.accentColor())" in _function_body(compact, "accentTextColor")
+    compact_accent_body = _function_body(compact, "accentTextColor")
+    assert "Fmt.accentTextColor(root.accentColor(), undefined, String(Kirigami.Theme.backgroundColor))" in compact_accent_body
+    primary_track = _qml_block_by_id(compact, "primaryTrack")
+    secondary_track = _qml_block_by_id(compact, "secondaryTrack")
+    assert "Kirigami.Theme.textColor" in primary_track and "0.30 : 0.18" in primary_track
+    assert "Kirigami.Theme.textColor" in secondary_track and "0.22 : 0.13" in secondary_track
+    assert "Qt.rgba(1, 1, 1," not in primary_track and "Qt.rgba(1, 1, 1," not in secondary_track
     assert re.search(r"id:\s*panelLabel[\s\S]*?color:\s*root\.accentTextColor\(\)", compact), (
         "CompactRepresentation panelLabel must bind color to root.accentTextColor()"
     )

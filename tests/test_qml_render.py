@@ -2377,7 +2377,7 @@ def test_accessible_heading_component_and_all_headings():
     assert re.search(r"\bcomponent\s+SectionHeader\s*:\s*AccessibleHeading\s*\{", settings)
     section_headers = re.findall(r"\bSectionHeader\s*\{", settings)
     assert len(section_headers) == 14, f"expected 14 SectionHeader uses in SettingsPopout.qml, got {len(section_headers)}"
-    for expected in ('i18n("PANEL PROVIDER")', 'i18n("QUOTA DISPLAY")', 'i18n("CLAUDE CODE STATUSLINE")', 'i18n("BROWSER PROFILES")'):
+    for expected in ('i18n("PANEL TRACKS")', 'i18n("QUOTA DISPLAY")', 'i18n("CLAUDE CODE STATUSLINE")', 'i18n("BROWSER PROFILES")'):
         assert re.search(rf"SectionHeader\s*\{{[^}}]*text:\s*{re.escape(expected)}\s*\}}", settings, re.S)
     settings_direct_headings = re.findall(r"(?<!:\s)\bAccessibleHeading\s*\{", settings)
     assert len(settings_direct_headings) == 1

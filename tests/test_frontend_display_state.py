@@ -673,7 +673,7 @@ def test_compact_panel_counts_the_reset_down_and_flags_a_stale_reading(tmp_path)
     reset, stale, summary, pace = _probe(
         tmp_path, snap, ["item.panelResetText()", "item.readingStale", "item.usageSummary()", "item.panelPaceText()"],
         provider="grok", component="CompactRepresentation")
-    assert reset == "3h" and stale is True and summary == "99%" and pace == "99%"
+    assert reset == "3h" and stale is True and summary == "99%" and pace == "--"
     fresh = _probe(tmp_path, _snapshot(), ["item.readingStale"], provider="codex", component="CompactRepresentation")
     assert fresh == [False]
 
@@ -1333,44 +1333,124 @@ def test_probe_config_error_never_reopens_settings_when_popup_closed(tmp_path):
     assert res[1] is False
 
 
-# ---- pinned panel provider, Percent label, and vertical text mode ----------------------
+# ---- decoupled panel state, Pace/Cost modes, and vertical panel gating -----------------
 
 def test_panel_provider_pinning_percent_label_and_vertical_text_wiring():
     main = (UI / "main.qml").read_text(encoding="utf-8")
+    assert "property string popupProvider:" in main
     assert "readonly property string panelProvider:" in main
+    panel_prop = re.search(r"readonly property string panelProvider:\s*\{.*?\n    \}", main, re.S).group(0)
+    assert "popupProvider" not in panel_prop
     assert "selectedProvider: root.panelProvider" in main
-    assert "selectedProvider: root.selectedProvider" in main
+    assert "selectedProvider: root.popupProvider" in main
+    assert "verticalPanel: Plasmoid.formFactor === PlasmaCore.Types.Vertical" in main
+    assert "Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground" in main
     tooltip = re.search(r"function tooltipText\(\).*?\n    \}", main, re.S).group(0)
-    assert "root.panelProvider" in tooltip and "root.selectedProvider" not in tooltip
+    assert "root.panelProvider" in tooltip and "root.popupProvider" not in tooltip
     status = re.search(r"Plasmoid\.status:.*?ActiveStatus", main, re.S).group(0)
-    assert "root.panelProvider" in status and "root.selectedProvider" not in status
+    assert "UIHelpers.anyNeedsAttention(" in status
+    assert "root.popupProvider" not in status and "root.panelProvider" not in status
 
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "property bool verticalPanel: false" in full
+    assert "verticalPanel: root.verticalPanel" in full
     assert 'function panelProviderValue()' in full
     assert 'root.configValue("panelProvider", "")' in full
 
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
-    assert '"m": "pace", "l": i18n("Percent")' in settings
-    assert 'i18n("Pace")' not in settings
-    assert 'i18n("PANEL PROVIDER")' in settings
-    assert '["", "all"].concat(root.orderedProviderKeys())' in settings
-    assert 'i18n("Auto")' in settings
+    assert "property bool verticalPanel: false" in settings
+    assert '"m": "pace", "l": i18n("Pace")' in settings
+    assert 'i18n("Vertical panels always show usage bars.")' in settings
+    assert 'i18n("PANEL TRACKS")' in settings
+    assert "model: settingsCard.openOnKeys.length" in settings
     assert "root.panelProviderValue()" in settings
-    assert '"panelProvider": modelData' in settings
+    assert '"panelProvider": panelProviderChip.targetKey' in settings
 
     compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
-    assert 'readonly property bool textMode: root.panelMode !== "percent"' in compact
+    assert 'readonly property bool textMode: root.panelMode !== "percent" && !root.vertical' in compact
     mode_label = re.search(r"function panelModeLabel\(\).*?\n    \}", compact, re.S).group(0)
-    assert 'return i18n("Percent");' in mode_label and 'i18n("Pace")' not in mode_label
-    assert "(root.textMode && !root.vertical) ? (panelLabel.implicitWidth + 8) : (vertical ? 24 : 32)" in compact
-    assert "(root.textMode && !root.vertical) ? (panelLabel.implicitWidth + 12) : (vertical ? 28 : 36)" in compact
-    assert "(root.textMode && !root.vertical) ? (panelLabel.implicitWidth + 16) : (vertical ? 32 : 38)" in compact
-    panel_label = re.search(r"Text\s*\{\s*id:\s*panelLabel\b.*?\n    \}", compact, re.S).group(0)
-    assert "textFormat: Text.PlainText" in panel_label
-    assert "width: root.vertical ? Math.max(0, root.width - 2) : implicitWidth" in panel_label
-    assert "fontSizeMode: root.vertical ? Text.HorizontalFit : Text.FixedSize" in panel_label
-    assert "minimumPixelSize: 8" in panel_label
-    assert "elide: root.vertical ? Text.ElideRight : Text.ElideNone" in panel_label
+    assert "if (root.vertical)" in mode_label
+    assert 'return i18n("Pace");' in mode_label
+    assert 'if (mouse.button === Qt.MiddleButton && !root.vertical)' in compact
+    assert re.search(r"Keys\.onPressed:[\s\S]*?if\s*\(root\.vertical\)\s*return;", compact)
+    assert re.search(r"onWheel:[\s\S]*?if\s*\(root\.vertical\)\s*\{\s*wheel\.accepted\s*=\s*false;\s*return;\s*\}", compact)
+
+
+def test_compact_panel_pace_and_cost_formatters_via_node():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+
+    compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+
+    def _extract_fn(name: str) -> str:
+        m = re.search(r"function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{", compact)
+        assert m, f"function {name} not found"
+        depth, i = 1, m.end()
+        while depth:
+            depth += {"{": 1, "}": -1}.get(compact[i], 0)
+            i += 1
+        return compact[m.start():i]
+
+    js = "\n".join([
+        "const i18nc = (_ctx, s) => s;",
+        _extract_fn("hasFiniteCostToday"),
+        _extract_fn("panelCostText"),
+        _extract_fn("panelPaceText"),
+        """
+        function runPace(limit) {
+            global.root = { primaryLimit: () => limit };
+            return panelPaceText();
+        }
+        function runCost(selectedProvider, providers, enabled) {
+            global.root = {
+                selectedProvider,
+                telemetry: { providers },
+                enabledProviders: () => enabled,
+                providerData: () => providers[selectedProvider] || {},
+                hasFiniteCostToday
+            };
+            return panelCostText();
+        }
+        const out = {
+            paceOn: runPace({ paceState: "on-pace", paceDeltaPercent: 0 }),
+            paceDeficit: runPace({ paceState: "deficit", paceDeltaPercent: 12.4 }),
+            paceReserve: runPace({ paceState: "reserve", paceDeltaPercent: 8.2 }),
+            paceMissing: runPace({ percent: 55 }),
+            paceNull: runPace(null),
+            costMissingSingle: runCost("gemini", { gemini: { limits: [] } }, ["gemini"]),
+            costEmptySummary: runCost("gemini", { gemini: { costSummary: {} } }, ["gemini"]),
+            costNullToday: runCost("gemini", { gemini: { costSummary: { costToday: null } } }, ["gemini"]),
+            costZero: runCost("claude", { claude: { costSummary: { costToday: 0 } } }, ["claude"]),
+            costSubDollar: runCost("claude", { claude: { costSummary: { costToday: 0.42 } } }, ["claude"]),
+            costWhole: runCost("claude", { claude: { costSummary: { costToday: 41.2 } } }, ["claude"]),
+            costThousand: runCost("claude", { claude: { costSummary: { costToday: 1250 } } }, ["claude"]),
+            costAllMissing: runCost("all", { gemini: {}, antigravity: { costSummary: {} } }, ["gemini", "antigravity"]),
+            costAllMixedZero: runCost("all", { gemini: {}, claude: { costSummary: { costToday: 0 } } }, ["gemini", "claude"]),
+            costAllSum: runCost("all", { gemini: {}, claude: { costSummary: { costToday: 25 } }, codex: { costSummary: { costToday: 16 } } }, ["gemini", "claude", "codex"])
+        };
+        console.log(JSON.stringify(out));
+        """,
+    ])
+    proc = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=20, check=True)
+    res = json.loads(proc.stdout)
+    assert res == {
+        "paceOn": "On",
+        "paceDeficit": "+12%",
+        "paceReserve": "-8%",
+        "paceMissing": "--",
+        "paceNull": "--",
+        "costMissingSingle": "--",
+        "costEmptySummary": "--",
+        "costNullToday": "--",
+        "costZero": "$0",
+        "costSubDollar": "<$1",
+        "costWhole": "$41",
+        "costThousand": "$1.3K",
+        "costAllMissing": "--",
+        "costAllMixedZero": "$0",
+        "costAllSum": "$41",
+    }
 
 
 def test_probe_vertical_panel_text_mode_and_percent_label(tmp_path):
@@ -1387,7 +1467,7 @@ def test_probe_vertical_panel_text_mode_and_percent_label(tmp_path):
         provider="claude",
         component="CompactRepresentation",
     )[0]
-    assert res == [True, "Percent", 24, 28, 32], res
+    assert res == [False, "Bars", 24, 28, 32], res
 
 
 def test_probe_pinned_panel_provider_value_in_full_representation(tmp_path):

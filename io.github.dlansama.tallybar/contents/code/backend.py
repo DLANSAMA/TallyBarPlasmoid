@@ -589,15 +589,17 @@ def _effective_default_provider(config: dict[str, Any], enabled: list[str]) -> s
 
 
 def _effective_panel_provider(config: dict[str, Any], enabled: list[str]) -> str:
-    """The provider pinned to the panel icon: '' follows the active popup tab, 'all' monitors
-    all enabled providers (or the sole enabled provider when only one is enabled), and a hidden
-    pinned provider falls back to '' without erasing the stored key."""
+    """The provider tracked by the compact panel icon: 'all' (default when two or more
+    providers are enabled, or the sole enabled provider when only one is enabled), or a
+    specific enabled provider key. A hidden pinned provider falls back to the default
+    without erasing the stored key so re-enabling it restores the pin."""
+    default_target = "all" if len(enabled) >= 2 else enabled[0]
     saved = config.get("panelProvider")
     if saved == "all":
-        return "all" if len(enabled) >= 2 else enabled[0]
+        return default_target
     if saved not in PROVIDER_ORDER:
-        return ""
-    return saved if saved in enabled else ""
+        return default_target
+    return saved if saved in enabled else default_target
 
 
 def _provider_sources(config: dict[str, Any]) -> dict[str, str]:

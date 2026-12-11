@@ -15,6 +15,7 @@ PlasmaCore.PopupPlasmaWindow {
     // invisible left-edge anchor this window is placed against.
     property var root
     property Item anchorItem
+    property bool verticalPanel: false
 
     // Free-entry monthly budget. The presets row stays; a "Custom…" chip morphs into a
     // full-width inline editor. budgetIsCustom is true when the saved value isn't a preset.
@@ -465,9 +466,10 @@ PlasmaCore.PopupPlasmaWindow {
 
         height: chip.chipHeight
         radius: 7
+        opacity: chip.controlEnabled ? 1.0 : 0.4
         color: chip.selected
                ? chip.activeColor
-               : (chipArea.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+               : ((chip.controlEnabled && chipArea.containsMouse) ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
         border.width: chip.highlightedBorder ? 1 : 0
         border.color: chip.activeBorderColor
 
@@ -491,9 +493,9 @@ PlasmaCore.PopupPlasmaWindow {
             enabled: chip.controlEnabled
             busy: chip.busy
             idleCursorShape: chip.controlCursorShape
-            hoverEnabled: true
+            hoverEnabled: chip.controlEnabled
             onActivated: {
-                if (!settingsPopout.root.configSaving)
+                if (chip.controlEnabled && !settingsPopout.root.configSaving)
                     chip.activated();
             }
             Accessible.role: chip.accessibleRole
@@ -923,15 +925,20 @@ PlasmaCore.PopupPlasmaWindow {
                     }, {
                         "m": "cost", "l": i18n("Cost")
                     }, {
-                        "m": "pace", "l": i18n("Percent")
+                        "m": "pace", "l": i18n("Pace")
                     }]
 
                     delegate: OptionChip {
                         required property var modelData
+                        readonly property bool modeAllowed: !settingsPopout.verticalPanel || modelData.m === "percent"
 
                         width: (root.settingsWidth - 28 - 18) / 4
                         label: modelData.l
-                        selected: root.panelModeValue() === modelData.m
+                        selected: settingsPopout.verticalPanel
+                            ? (modelData.m === "percent")
+                            : (root.panelModeValue() === modelData.m)
+                        controlEnabled: modeAllowed
+                        controlCursorShape: modeAllowed ? Qt.PointingHandCursor : Qt.ArrowCursor
                         accessibleRole: Accessible.RadioButton
                         accessibleName: i18n("Panel icon shows %1", modelData.l)
                         onActivated: root.configChangeRequested({
@@ -941,9 +948,22 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            // --- Panel provider pin --------------------------------------------
+            Text {
+                id: verticalPanelNotice
+                visible: settingsPopout.verticalPanel
+                Layout.fillWidth: true
+                color: root.mutedTextColor(0.65)
+                font.family: root.uiFont
+                font.pixelSize: 11
+                wrapMode: Text.NoWrap
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: i18n("Vertical panels always show usage bars.")
+            }
+
+            // --- Panel tracks --------------------------------------------------
             SectionHeader {
-                text: i18n("PANEL PROVIDER")
+                text: i18n("PANEL TRACKS")
             }
 
             Flow {
@@ -951,25 +971,27 @@ PlasmaCore.PopupPlasmaWindow {
                 spacing: 6
 
                 Repeater {
-                    model: ["", "all"].concat(root.orderedProviderKeys())
+                    id: panelTracksRepeater
+                    model: settingsCard.openOnKeys.length
 
                     delegate: OptionChip {
                         id: panelProviderChip
-                        required property var modelData
+                        required property int index
+                        readonly property string targetKey: String(settingsCard.openOnKeys[index] || "all")
 
                         // 4 chips per row across the settings card (28px horizontal margins, 3×6px gaps).
                         width: (root.settingsWidth - 28 - 6 * 3) / 4
                         chipHeight: 28
                         labelPixelSize: 10
                         elideLabel: true
-                        label: modelData === ""
-                            ? i18n("Auto")
-                            : (modelData === "all" ? i18n("All") : root.providerShortLabel(modelData))
-                        selected: root.panelProviderValue() === modelData
+                        label: panelProviderChip.targetKey === "all"
+                            ? i18n("All")
+                            : root.providerShortLabel(panelProviderChip.targetKey)
+                        selected: root.panelProviderValue() === panelProviderChip.targetKey
                         accessibleRole: Accessible.RadioButton
-                        accessibleName: i18n("Panel provider %1", panelProviderChip.label)
+                        accessibleName: i18n("Panel tracks %1", panelProviderChip.label)
                         onActivated: root.configChangeRequested({
-                            "panelProvider": modelData
+                            "panelProvider": panelProviderChip.targetKey
                         })
                     }
                 }
