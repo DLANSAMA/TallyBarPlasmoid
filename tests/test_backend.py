@@ -2165,6 +2165,46 @@ def test_default_provider_accepts_all_and_falls_back_for_single_provider(tmp_pat
     assert backend.public_config(out_two)["defaultProvider"] == "all"
 
 
+def test_panel_provider_persistence_and_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "CONFIG_PATH", tmp_path / ".tallybar" / "config.json")
+    assert backend.public_config({})["panelProvider"] == ""
+
+    out = backend.update_config_values({"providers": ["claude", "codex"], "panelProvider": "claude"})
+    assert out["panelProvider"] == "claude"
+    assert backend.public_config(out)["panelProvider"] == "claude"
+
+    # Invalid values are ignored without clobbering the saved pin.
+    assert backend.update_config_values({"panelProvider": "bogus"})["panelProvider"] == "claude"
+    assert backend.update_config_values({"panelProvider": 123})["panelProvider"] == "claude"
+    assert backend.public_config({"panelProvider": "bogus"})["panelProvider"] == ""
+
+    # Hiding the pinned provider falls back to "" (Auto) without erasing the stored key.
+    out_hidden = backend.update_config_values({"providers": ["codex"]})
+    assert out_hidden["panelProvider"] == "claude"
+    assert backend.public_config(out_hidden)["panelProvider"] == ""
+
+    # Re-enabling the pinned provider restores the pin.
+    out_restored = backend.update_config_values({"providers": ["codex", "claude"]})
+    assert backend.public_config(out_restored)["panelProvider"] == "claude"
+
+    # Pinning "all" works with 2+ providers, falls back to enabled[0] with 1 provider, and restores on re-enable.
+    out_all = backend.update_config_values({"providers": ["claude", "codex"], "panelProvider": "all"})
+    assert out_all["panelProvider"] == "all"
+    assert backend.public_config(out_all)["panelProvider"] == "all"
+
+    out_single = backend.update_config_values({"providers": ["claude"]})
+    assert out_single["panelProvider"] == "all"
+    assert backend.public_config(out_single)["panelProvider"] == "claude"
+
+    out_two = backend.update_config_values({"providers": ["claude", "grok"]})
+    assert backend.public_config(out_two)["panelProvider"] == "all"
+
+    # Clearing to "" returns to Auto.
+    out_auto = backend.update_config_values({"panelProvider": ""})
+    assert out_auto["panelProvider"] == ""
+    assert backend.public_config(out_auto)["panelProvider"] == ""
+
+
 @pytest.mark.asyncio
 async def test_pre_upgrade_price_cache_is_refetched_at_once():
     """A pricing cache saved before prompt tiers (no "version") is refused by get_pricing,
