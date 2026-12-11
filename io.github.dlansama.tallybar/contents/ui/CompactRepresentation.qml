@@ -177,26 +177,11 @@ Item {
 
     // Short human phrase for a bad status, for the screen-reader description.
     function statusTextFor(status) {
-        switch (String(status || "")) {
-        case "missing-cookies":
-        case "unauthorized":
-            return i18n("sign-in needed");
-        case "cookie-decrypt-failed":
-            return i18n("cookie error");
-        case "missing-dependency":
-            return i18n("keyring tools missing");
-        case "wallet-locked":
-        case "wallet-state-unknown":
-            return root.isSecretServiceKeyring() ? i18n("keyring locked") : i18n("KWallet locked");
-        case "not-running":
-            return i18n("not running");
-        case "missing-cli":
-            return i18n("not installed");
-        case "timeout":
-            return i18n("timed out");
-        default:
-            return i18n("unavailable");
-        }
+        return UIHelpers.localizedStatusLabel(
+            status,
+            { lowercase: true, secretServiceKeyring: root.isSecretServiceKeyring() },
+            i18n
+        );
     }
 
     function statusText() {

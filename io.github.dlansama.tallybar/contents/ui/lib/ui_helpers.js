@@ -695,17 +695,22 @@ function resetParts(limit, nowMs) {
     return { "kind": "m", "days": 0, "hours": 0, "minutes": minutes, "text": "" };
 }
 
+// Fallback i18n formatter for Node tests; QML callers pass their native i18n().
+function resolveI18n(i18n) {
+    if (typeof i18n === "function")
+        return i18n;
+    return function(template) {
+        let out = String(template || "");
+        for (let i = 1; i < arguments.length; ++i)
+            out = out.split("%" + i).join(String(arguments[i]));
+        return out;
+    };
+}
+
 // Localized reset countdown text using resetParts(limit, nowMs).
 // Parameter is named `i18n` so `make pot` (xgettext) extracts all reset strings here.
 function formatResetText(limit, nowMs, i18n) {
-    if (typeof i18n !== "function") {
-        i18n = function(template) {
-            let out = String(template || "");
-            for (let i = 1; i < arguments.length; ++i)
-                out = out.split("%" + i).join(String(arguments[i]));
-            return out;
-        };
-    }
+    i18n = resolveI18n(i18n);
     if (limit && String(limit.resetKey || "") === "monthly-credit-pool")
         return i18n("Monthly credit pool");
     const ts = (nowMs === undefined || nowMs === null) ? Date.now() : nowMs;
@@ -721,6 +726,131 @@ function formatResetText(limit, nowMs, i18n) {
     if (p.kind === "raw" && p.text.trim() === "Monthly credit pool")
         return i18n("Monthly credit pool");
     return p.text;
+}
+
+// Localized limit label for canonical limit keys, falling back to brand/custom labels.
+// Parameter is named `i18n` so `make pot` (xgettext) extracts all limit label strings here.
+function localizedLimitLabel(limitOrKey, fallbackLabel, i18n) {
+    i18n = resolveI18n(i18n);
+    const key = canonicalLabelKey(limitOrKey, fallbackLabel);
+    switch (key) {
+    case "session": return i18n("Session");
+    case "weekly": return i18n("Weekly");
+    case "plan": return i18n("Plan");
+    case "credits": return i18n("Credits");
+    case "on-demand": return i18n("On-demand");
+    default:
+        if (limitOrKey && typeof limitOrKey === "object")
+            return String(limitOrKey.label || "").trim();
+        if (fallbackLabel !== undefined && fallbackLabel !== null)
+            return String(fallbackLabel).trim();
+        return String(limitOrKey === undefined || limitOrKey === null ? "" : limitOrKey).trim();
+    }
+}
+
+// Localized provider message for backend-emitted structured messageKey values.
+// Parameter is named `i18n` so `make pot` (xgettext) extracts all message strings here.
+function localizedMessageKey(providerKey, messageKey, plabel, i18n, options) {
+    i18n = resolveI18n(i18n);
+    const key = String(messageKey === undefined || messageKey === null ? "" : messageKey).trim();
+    if (key.length === 0)
+        return "";
+    const label = String(plabel || tabLabel(providerKey));
+    const secretService = Boolean(options && options.secretServiceKeyring);
+    switch (key) {
+    case "no-usage-data":
+        return i18n("No usage data");
+    case "missing-cookies":
+        return i18n("No matching browser cookies");
+    case "timeout":
+        return i18n("%1 request timed out", label);
+    case "unreachable":
+        return i18n("Couldn't reach %1", label);
+    case "unauthorized":
+        return i18n("%1 session expired — sign in to %2 in your browser", label, providerLoginSite(providerKey));
+    case "google-signed-out":
+        return i18n("Google session signed out — sign in to %1 in your browser", providerLoginSite(providerKey));
+    case "service-unavailable":
+        return i18n("%1 usage service is temporarily unavailable", label);
+    case "page-empty":
+        return i18n("Couldn't read %1 usage from the page", label);
+    case "parse-error":
+        return i18n("Couldn't read %1 usage response", label);
+    case "no-usage-limits":
+        return i18n("%1 didn't return any usage limits", label);
+    case "request-rejected":
+        return i18n("%1 usage service rejected the request", label);
+    case "wallet-locked":
+        return secretService
+            ? i18n("Desktop keyring is locked — unlock it to read the Grok Bot sign-in")
+            : i18n("KWallet is locked — unlock it to read the Grok Bot sign-in");
+    case "wallet-state-unknown":
+        return secretService
+            ? i18n("Desktop keyring couldn't be checked, so the Grok Bot sign-in is unreadable")
+            : i18n("KWallet couldn't be checked, so the Grok Bot sign-in is unreadable");
+    case "grok-bot-not-signed-in":
+        return i18n("Open Grok Bot and sign in to see its weekly usage");
+    case "grok-bot-sign-in-again":
+        return i18n("Grok Bot rejected its saved sign-in — open Grok Bot and sign in again");
+    case "grok-bot-undecryptable":
+        return i18n("Couldn't decrypt the Grok Bot sign-in");
+    case "grok-bot-store-error":
+        return i18n("Couldn't read Grok Bot's sign-in store");
+    case "grok-bot-pooled-allowance":
+        return i18n("This account uses your team's pooled Grok Bot allowance");
+    case "grok-bot-no-weekly":
+        return i18n("Grok Bot reported no weekly usage figure for this account");
+    default:
+        return "";
+    }
+}
+
+// Localized short status label shared across panel, overview, summary, and tooltip views.
+// Parameter is named `i18n` so `make pot` (xgettext) extracts all status strings here.
+function localizedStatusLabel(status, options, i18n) {
+    i18n = resolveI18n(i18n);
+    const opts = options && typeof options === "object" ? options : {};
+    const lowercase = Boolean(opts.lowercase);
+    const detailedCookieError = Boolean(opts.detailedCookieError);
+    const keyringName = typeof opts.keyringName === "string" ? opts.keyringName.trim() : "";
+    const secretService = Boolean(opts.secretServiceKeyring);
+    switch (String(status || "")) {
+    case "missing-cookies":
+    case "unauthorized":
+    case "missing-oauth":
+    case "oauth-expired":
+    case "oauth-unavailable":
+        return lowercase ? i18n("sign-in needed") : i18n("Sign-in needed");
+    case "wallet-locked":
+    case "wallet-state-unknown":
+        if (keyringName.length > 0)
+            return i18n("%1 locked", keyringName);
+        if (secretService)
+            return lowercase ? i18n("keyring locked") : i18n("Keyring locked");
+        return i18n("KWallet locked");
+    case "cookie-decrypt-failed":
+        if (detailedCookieError)
+            return i18n("Cookie decrypt failed");
+        return lowercase ? i18n("cookie error") : i18n("Cookie error");
+    case "missing-dependency":
+        return lowercase ? i18n("keyring tools missing") : i18n("Keyring tools missing");
+    case "not-running":
+    case "no-port":
+        return lowercase ? i18n("not running") : i18n("Not running");
+    case "missing-cli":
+        return lowercase ? i18n("not installed") : i18n("Not installed");
+    case "timeout":
+        return lowercase ? i18n("timed out") : i18n("Timed out");
+    case "api-error":
+    case "error":
+    case "partial":
+        return lowercase ? i18n("unavailable") : i18n("Unavailable");
+    case "api-empty":
+    case "idle":
+        return lowercase ? i18n("no usage data") : i18n("No usage data");
+    default:
+        return lowercase ? i18n("unavailable") : "";
+    }
 }
 
 // Structured short duration parts matching parsers.short_duration for QML i18n() formatting.
@@ -1363,6 +1493,9 @@ if (typeof module !== 'undefined') {
         relativeReset: relativeReset,
         resetParts: resetParts,
         formatResetText: formatResetText,
+        localizedLimitLabel: localizedLimitLabel,
+        localizedMessageKey: localizedMessageKey,
+        localizedStatusLabel: localizedStatusLabel,
         durationParts: durationParts,
         resetText: resetText,
         staleAsOfMs: staleAsOfMs,

@@ -642,8 +642,10 @@ def test_signed_out_and_missing_tool_say_what_to_do(tmp_path):
     assert "codex login" in msg and button is False
     snap["providers"]["codex"].update(message="OpenAI session rejected", signInHint=None)
     assert _probe(tmp_path, snap, ["item.emptyStateShowsSignIn()"], provider="codex") == [True]
-    compact = (UI / "CompactRepresentation.qml").read_text()
-    assert re.search(r'case "missing-cli":\s*return i18n\("not installed"\)', compact)
+    compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert "UIHelpers.localizedStatusLabel(" in compact
+    helpers_js = UI_HELPERS_JS.read_text(encoding="utf-8")
+    assert re.search(r'case "missing-cli":\s*return lowercase \? i18n\("not installed"\)', helpers_js)
     agy = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="antigravity")[0]
     assert "isn't installed" in agy and "sign in" not in agy
     snap["providers"]["antigravity"].update(status="not-running", message="x")
@@ -1026,8 +1028,12 @@ def test_degraded_banner_action_and_empty_state_retry_probe(tmp_path):
 
 def test_qml_has_secret_service_and_sandboxed_browser_recovery_copy():
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    assert 'case "cookie-decrypt-failed":' in full_qml
-    assert 'i18n("Cookie decrypt failed")' in full_qml
+    helpers_js = UI_HELPERS_JS.read_text(encoding="utf-8")
+    assert "UIHelpers.localizedStatusLabel(" in full_qml
+    assert "detailedCookieError: true" in full_qml
+    assert "keyringName: root.activeKeyringName()" in full_qml
+    assert 'case "cookie-decrypt-failed":' in helpers_js
+    assert 'i18n("Cookie decrypt failed")' in helpers_js
     assert "function activeKeyringName()" in full_qml
     assert "function keyringLockStatus()" in full_qml
     assert "(native, Flatpak, or Snap)" in full_qml
@@ -1239,13 +1245,16 @@ def test_qml_reflects_secret_service_and_kwallet_backends():
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     compact_qml = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
     main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+    helpers_js = UI_HELPERS_JS.read_text(encoding="utf-8")
     assert "function isSecretServiceKeyring()" in full_qml
     assert 'i18n("Unlock Keyring")' in full_qml
     assert 'i18n("Unlock KWallet")' in full_qml
     assert 'i18n("Keyring is locked — unlock it for full usage data")' in full_qml
     assert 'i18n("KWallet is locked — unlock it for full usage data")' in full_qml
-    assert 'i18n("keyring locked")' in compact_qml
-    assert 'i18n("KWallet locked")' in compact_qml
+    assert "UIHelpers.localizedStatusLabel(" in compact_qml
+    assert "secretServiceKeyring: root.isSecretServiceKeyring()" in compact_qml
+    assert 'i18n("keyring locked")' in helpers_js
+    assert 'i18n("KWallet locked")' in helpers_js
     assert 'i18n("Unlock Keyring")' in main_qml
     assert 'i18n("%1: keyring locked", plabel)' in main_qml
 
