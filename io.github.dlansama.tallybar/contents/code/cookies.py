@@ -20,7 +20,7 @@ import tempfile
 import time
 import urllib.parse
 from collections.abc import Callable
-from http.cookiejar import Cookie, CookieJar
+from http.cookiejar import Cookie, CookieJar, DefaultCookiePolicy
 from pathlib import Path
 from typing import Any
 
@@ -963,7 +963,7 @@ def cookiejar_for_domains(
     preferred_profile: str | None = None,
     primary_domains: tuple[str, ...] | None = None,
 ) -> CookieJar:
-    jar = CookieJar()
+    jar = CookieJar(policy=DefaultCookiePolicy(strict_ns_domain=DefaultCookiePolicy.DomainStrictNonDomain))
     for item in select_session_cookies(
         cookies,
         domains,
@@ -971,7 +971,13 @@ def cookiejar_for_domains(
         preferred_profile=preferred_profile,
         primary_domains=primary_domains,
     ):
-        domain = item.host if item.host.startswith(".") else "." + item.host
+        host = item.host.lower()
+        if item.name.startswith("__Host-"):
+            domain = host.lstrip(".")
+            is_domain_cookie = False
+        else:
+            domain = host
+            is_domain_cookie = domain.startswith(".")
         jar.set_cookie(
             Cookie(
                 version=0,
@@ -980,8 +986,8 @@ def cookiejar_for_domains(
                 port=None,
                 port_specified=False,
                 domain=domain,
-                domain_specified=True,
-                domain_initial_dot=domain.startswith("."),
+                domain_specified=is_domain_cookie,
+                domain_initial_dot=is_domain_cookie,
                 path=item.path or "/",
                 path_specified=True,
                 secure=item.secure,
