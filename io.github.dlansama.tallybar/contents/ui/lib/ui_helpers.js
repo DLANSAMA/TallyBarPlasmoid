@@ -413,9 +413,7 @@ function providerPrimaryLimit(provider) {
     return rows[0];
 }
 
-// Highest clamped capacity percentage across all non-extra-usage, non-idle windows.
-function providerWorstPercent(provider) {
-    const rows = usageLimits(provider && provider.limits);
+function _worstPercentFromRows(rows) {
     let worst = 0;
     for (let i = 0; i < rows.length; ++i) {
         const pct = Number(rows[i].percent || 0);
@@ -423,6 +421,11 @@ function providerWorstPercent(provider) {
             worst = Math.max(worst, Math.max(0, Math.min(100, pct)));
     }
     return worst;
+}
+
+// Highest clamped capacity percentage across all non-extra-usage, non-idle windows.
+function providerWorstPercent(provider) {
+    return _worstPercentFromRows(usageLimits(provider && provider.limits));
 }
 
 // Pick the enabled, non-muted provider with the highest quota pressure (breaking ties by
@@ -441,7 +444,7 @@ function highestPressureProviderKey(providers, enabledKeys, mutedKeys) {
             continue;
         const p = map[key] || {};
         const rows = usageLimits(p.limits);
-        const pct = providerWorstPercent(p);
+        const pct = _worstPercentFromRows(rows);
         const hasData = rows.length > 0 || statusIsBad(String(p.status || ""));
         if (bestKey === "" || pct > bestPct || (pct === bestPct && hasData && !bestHasData)) {
             bestKey = key;
