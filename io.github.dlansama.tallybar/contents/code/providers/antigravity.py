@@ -69,14 +69,28 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-# Installed as the process-wide default opener so plain urllib.request.urlopen (used by the
-# credentialed Google calls below) refuses redirects for those hosts only. build_opener with just
-# the redirect handler keeps CPython's default HTTPSHandler / verifying TLS context — verification
+# Installed on first credentialed Google request as the process-wide default opener so plain
+# urllib.request.urlopen refuses redirects for those hosts only. build_opener with just the
+# redirect handler keeps CPython's default HTTPSHandler / verifying TLS context — verification
 # is NOT dropped. Installing globally (rather than calling opener.open directly) preserves the
-# urllib.request.urlopen mocking seam the tests rely on, and the per-host gate keeps every other
-# provider's redirect behaviour unchanged.
-_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
-urllib.request.install_opener(_NO_REDIRECT_OPENER)
+# urllib.request.urlopen mocking seam the tests rely on, and deferring build_opener keeps module
+# import off the fast CLI path.
+_no_redirect_opener: urllib.request.OpenerDirector | None = None
+
+
+def _ensure_no_redirect_opener() -> urllib.request.OpenerDirector:
+    global _no_redirect_opener
+    if _no_redirect_opener is None:
+        opener = urllib.request.build_opener(_NoRedirectHandler())
+        urllib.request.install_opener(opener)
+        _no_redirect_opener = opener
+    return _no_redirect_opener
+
+
+def __getattr__(name: str) -> Any:
+    if name == "_NO_REDIRECT_OPENER":
+        return _ensure_no_redirect_opener()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 ANTIGRAVITY_MODEL_LABELS = ("Gemini", "Others")
@@ -1471,6 +1485,7 @@ def refresh_antigravity_credentials(
             method="POST",
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
+        _ensure_no_redirect_opener()
         try:
             with urllib.request.urlopen(request, timeout=min(timeout, 4.0)) as response:
                 data = json.loads(response.read(100_000).decode("utf-8", errors="replace"))
@@ -1596,6 +1611,7 @@ class _AntigravityHttpsSession:
         timeout: float,
     ) -> tuple[int, Any]:
         request = urllib.request.Request(url, data=payload, method="POST", headers=headers)
+        _ensure_no_redirect_opener()
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 raw = response.read(_ANTIGRAVITY_MAX_RESPONSE_BYTES)
