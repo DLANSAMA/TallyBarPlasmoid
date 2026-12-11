@@ -298,8 +298,8 @@ def test_discover_expanded_chromium_and_gecko_browsers_with_display_names(tmp_pa
 
     chromium = discover_cookie_stores(home)
     found_c = {(s.browser, s.family, s.profile, s.display_name) for s in chromium}
-    assert ("Chromium", "chromium", "Profile 1", "Work") in found_c
-    assert ("Chromium", "chromium", "Default", None) in found_c
+    assert ("Chromium (Flatpak)", "chromium", "Profile 1", "Work") in found_c
+    assert ("Chromium (Snap)", "chromium", "Default", None) in found_c
     assert ("Vivaldi", "vivaldi", "Default", None) in found_c
     assert ("Vivaldi", "vivaldi", "Profile 2", None) in found_c
 

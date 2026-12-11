@@ -184,8 +184,81 @@ MISSING_PYGOBJECT_MESSAGE = (
     "python-gobject (Arch), python3-gi (Debian/Ubuntu) or python3-gobject (Fedora), then refresh."
 )
 COOKIE_DECRYPT_FAILED_MESSAGE = (
-    "Browser cookies could not be decrypted. Check your desktop keyring and browser profile, then retry."
+    "Browser cookies could not be decrypted. Check KWallet or Secret Service and your browser profile "
+    "(native, Flatpak, or Snap), then retry."
 )
+
+
+def _scrub_browser_keyring_diagnostics(browser_diag: dict[str, Any]) -> None:
+    """Scrub keyring diagnostic messages in-place so no D-Bus error string leaks credentials."""
+    for key in ("kwallet", "secretService"):
+        entry = browser_diag.get(key)
+        if isinstance(entry, dict) and isinstance(entry.get("message"), str):
+            entry["message"] = scrub_credentials(entry["message"])
+
+
+def _browser_keyring_lock_state(browser_diag: dict[str, Any]) -> tuple[str, str]:
+    """Return (status, message) when neither KWallet nor Secret Service is unlocked and at
+    least one reports wallet-locked or wallet-state-unknown; otherwise ('', '')."""
+    raw_kw = browser_diag.get("kwallet")
+    raw_ss = browser_diag.get("secretService")
+    kw: dict[str, Any] = raw_kw if isinstance(raw_kw, dict) else {}
+    ss: dict[str, Any] = raw_ss if isinstance(raw_ss, dict) else {}
+    kw_status = str(kw.get("status") or "")
+    ss_status = str(ss.get("status") or "")
+    if kw_status == "ok" or ss_status == "ok":
+        return "", ""
+
+    kw_locked = kw_status == "wallet-locked"
+    ss_locked = ss_status == "wallet-locked"
+    if kw_locked and ss_locked:
+        return (
+            "wallet-locked",
+            "KWallet and Secret Service are locked; background refresh skipped credential access",
+        )
+    if kw_locked:
+        return "wallet-locked", "KWallet is locked; background refresh skipped credential access"
+    if ss_locked:
+        return "wallet-locked", "Secret Service keyring is locked; background refresh skipped credential access"
+
+    kw_unknown = kw_status == "wallet-state-unknown"
+    ss_unknown = ss_status == "wallet-state-unknown"
+    if kw_unknown and ss_unknown:
+        return (
+            "wallet-state-unknown",
+            "Desktop keyring lock state could not be checked during background refresh",
+        )
+    if kw_unknown:
+        return "wallet-state-unknown", "KWallet lock state could not be checked during background refresh"
+    if ss_unknown:
+        return (
+            "wallet-state-unknown",
+            "Secret Service keyring lock state could not be checked during background refresh",
+        )
+    return "", ""
+
+
+def _cookie_decrypt_failed_message(browser_diag: dict[str, Any]) -> str:
+    active = str(browser_diag.get("activeKeyring") or "").strip()
+    if not active:
+        raw_kw = browser_diag.get("kwallet")
+        raw_ss = browser_diag.get("secretService")
+        kw: dict[str, Any] = raw_kw if isinstance(raw_kw, dict) else {}
+        ss: dict[str, Any] = raw_ss if isinstance(raw_ss, dict) else {}
+        kw_ok = str(kw.get("status") or "") == "ok"
+        ss_ok = str(ss.get("status") or "") == "ok"
+        if kw_ok and ss_ok:
+            active = "KWallet / Secret Service"
+        elif kw_ok:
+            active = "KWallet"
+        elif ss_ok:
+            active = "Secret Service"
+    if active:
+        return scrub_credentials(
+            f"Browser cookies could not be decrypted using {active}. Check {active} and your browser profile "
+            "(native, Flatpak, or Snap), then retry."
+        )
+    return COOKIE_DECRYPT_FAILED_MESSAGE
 
 # Provider statuses that mean the provider needs user action (sign-in / unlock) or hit a
 # transient outage worth surfacing. compute_notifications fires ONE desktop notification per
@@ -2006,14 +2079,18 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 accent_color=providers["claude"]["accentColor"],
             )
 
-        browser_diag_kwallet = diagnostics.get("browser") or {}
-        browser_status = browser_diag_kwallet.get("kwallet", {}).get("status")
-        # wallet-locked (isOpen said "closed") and wallet-state-unknown (isOpen couldn't be
-        # checked during a background refresh — crypto.py) both mean the browser cookies were
-        # unreadable this run, NOT that the user is signed out. Relabel the resulting
-        # missing-cookies so the UI offers the KWallet remediation (unlock button / degraded
-        # banner) instead of a misleading "sign in again". Keep the distinct status so the
-        # message stays honest about which case it is.
+        browser_diag = diagnostics.get("browser") or {}
+        if isinstance(browser_diag, dict):
+            _scrub_browser_keyring_diagnostics(browser_diag)
+        browser_status, relabel_message = _browser_keyring_lock_state(
+            browser_diag if isinstance(browser_diag, dict) else {}
+        )
+        # wallet-locked (isOpen / Locked said closed) and wallet-state-unknown (lock state
+        # couldn't be checked during a background refresh — crypto.py) both mean the browser
+        # cookies were unreadable this run, NOT that the user is signed out. Relabel the
+        # resulting missing-cookies when neither KWallet nor Secret Service is unlocked so the
+        # UI offers the unlock remediation instead of a misleading "sign in again". Keep the
+        # distinct status so the message stays honest about which case it is.
         cookie_provider_specs: tuple[tuple[str, tuple[str, ...], tuple[str, str] | None], ...] = tuple(
             entry for entry in (
                 ("gemini", GEMINI_DOMAINS, gemini_pin),
@@ -2024,16 +2101,11 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         )
 
         if browser_status in ("wallet-locked", "wallet-state-unknown"):
-            relabel_message = (
-                "KWallet is locked; background refresh skipped credential access"
-                if browser_status == "wallet-locked"
-                else "KWallet lock state could not be checked during background refresh"
-            )
             available_or_scanned = (
-                browser_diag_kwallet.get("availableStores")
-                or browser_diag_kwallet.get("stores")
+                browser_diag.get("availableStores")
+                or browser_diag.get("stores")
                 or []
-            )
+            ) if isinstance(browser_diag, dict) else []
             gecko_keys = {
                 (s.get("browser"), s.get("profile"))
                 for s in available_or_scanned
@@ -2059,16 +2131,18 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
 
         # Cookies left encrypted for another keyring/profile reason are a decryption failure, not a
         # sign-out: cookie-decrypt-failed stays out of _ACTIONABLE_BAD_STATUSES like missing-dependency.
+        decrypt_failed_message = _cookie_decrypt_failed_message(
+            browser_diag if isinstance(browser_diag, dict) else {}
+        )
         for provider, provider_domains, pin in cookie_provider_specs:
             if (provider in target_providers
                     and providers[provider]["status"] == "missing-cookies"
                     and has_undecrypted_cookies(diagnostics.get("browser"), provider_domains, pinned_store=pin)):
-                providers[provider].update(status="cookie-decrypt-failed", message=COOKIE_DECRYPT_FAILED_MESSAGE)
+                providers[provider].update(status="cookie-decrypt-failed", message=decrypt_failed_message)
 
         # A cookie collection that timed out or crashed left the jar empty: the cookie-dependent
         # providers read "no cookies", which is a transient failure here, not a signed-out user.
-        browser_diag = diagnostics.get("browser") or {}
-        if browser_diag.get("status") in ("timeout", "error"):
+        if isinstance(browser_diag, dict) and browser_diag.get("status") in ("timeout", "error"):
             for provider, _domains, _pin in cookie_provider_specs:
                 if provider in target_providers and providers[provider]["status"] == "missing-cookies":
                     providers[provider].update(
