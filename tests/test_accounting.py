@@ -2256,7 +2256,7 @@ def _fixture_gemini(tmp_path):
 # (version, fingerprint of the parser's output on the fixture above)
 _PARSE_PINS = {
     "claude": (7, "7a27587609cb9edd"),
-    "codex": (3, "c78d70d4941f28c1"),
+    "codex": (4, "817c53347d7add9d"),
     "grok": (3, "610763b0f302ac40"),
     "gemini": (4, "08a92be3066fcd9c"),
 }
@@ -2674,6 +2674,7 @@ def test_claude_summary_lane_aggregation_matches_per_request_pricing(tmp_path, m
 
         # Reference: per-request usage_split + _SummaryAccumulator.add_split
         ref_acc = _lp._SummaryAccumulator(now)
+        project_name, project_path, session_id = _lp._claude_path_attribution(f, (tmp_path,))
         parsed = _lp._parse_claude_file(f)
         assert parsed is not None
         for rec in parsed:
@@ -2692,6 +2693,7 @@ def test_claude_summary_lane_aggregation_matches_per_request_pricing(tmp_path, m
                 ref_acc.add_split(
                     pricing.usage_split(pu, pm, day_key),
                     pm, day_key, hour, in_30d=in_30d, is_today=is_today,
+                    project=project_name, project_path=project_path, session=session_id,
                 )
         expected = ref_acc.build("local-claude-logs")
         assert actual == expected
@@ -2721,7 +2723,8 @@ def test_claude_summary_explicit_total_edge_cases(tmp_path):
         })
         for i, u in enumerate(records)
     ]
-    (tmp_path / "edge.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    f = tmp_path / "edge.jsonl"
+    f.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     actual = accounting.local_claude_token_summary(projects_dir=tmp_path, now=now, cache_dir=None)
     assert actual is not None
@@ -2729,11 +2732,13 @@ def test_claude_summary_explicit_total_edge_cases(tmp_path):
     from accounting import pricing
 
     ref_acc = _lp._SummaryAccumulator(now)
+    project_name, project_path, session_id = _lp._claude_path_attribution(f, (tmp_path,))
     day_key = now.date().isoformat()
     for u in records:
         ref_acc.add_split(
             pricing.usage_split(u, "claude-sonnet-4", day_key),
             "claude-sonnet-4", day_key, now.hour, in_30d=True, is_today=True,
+            project=project_name, project_path=project_path, session=session_id,
         )
     expected = ref_acc.build("local-claude-logs")
     assert actual == expected
