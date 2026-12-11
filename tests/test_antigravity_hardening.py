@@ -811,3 +811,83 @@ def test_keep_alive_session_closes_socket_on_oversized_body_or_connection_close(
             assert (s2, d2) == (200, {"ok": True})
             assert len(created) == 2
             assert created[1].closed is True
+
+
+def test_monkeypatching_post_local_rpc_leaves_post_local_json_unaffected(monkeypatch):
+    """post_local_json and _post_local_rpc must remain independent entry points."""
+    def fail_rpc(*args, **kwargs):
+        raise AssertionError("post_local_json must not call _post_local_rpc")
+
+    captured: dict[str, object] = {}
+
+    class _FakeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self, n=-1):
+            captured["max_bytes"] = n
+            return b'{"ok": true}'
+
+    def fake_open(request, timeout):
+        captured["url"] = request.full_url
+        captured["timeout"] = timeout
+        captured["headers"] = {k.lower(): v for k, v in request.header_items()}
+        captured["body"] = json.loads(request.data.decode("utf-8"))
+        return _FakeResponse()
+
+    monkeypatch.setattr(agmod, "_post_local_rpc", fail_rpc)
+    monkeypatch.setattr(agmod, "_open_local_request", fake_open)
+
+    status, data = agmod.post_local_json("http://127.0.0.1:41234/GetUserStatus", "csrf-tok", 2.5)
+    assert status == 200
+    assert data == {"ok": True}
+    assert captured["max_bytes"] == 2_000_000
+    assert captured["timeout"] == 2.5
+    assert captured["body"] == agmod._LS_RPC_METADATA
+    headers = captured["headers"]
+    assert isinstance(headers, dict)
+    assert headers["connect-protocol-version"] == "1"
+    assert headers["x-codeium-csrf-token"] == "csrf-tok"
+
+
+def test_collect_antigravity_rpc_usage_port_fallback_skips_tried_daemon_pairs(monkeypatch):
+    """When daemon targets fail in collect_antigravity_rpc_usage, port fallback skips tried pairs."""
+    agmod._reset_process_scan_cache()
+    monkeypatch.setitem(agmod._daemon_endpoints, 7070, (("https", 34663), ("http", 45183)))
+
+    called_ports: list[int] = []
+    probed_trajectory_urls: list[str] = []
+
+    def fake_ports(pid):
+        called_ports.append(pid)
+        return ([34663, 45183, 35333], "")
+
+    def fake_rpc(url, token, body, timeout):
+        if url.endswith("/GetAllCascadeTrajectories"):
+            probed_trajectory_urls.append(url)
+            if url.startswith("https://127.0.0.1:35333/"):
+                return 200, {"trajectorySummaries": {}}
+            return 500, {}
+        return 200, {}
+
+    monkeypatch.setattr(agmod, "find_antigravity_processes", lambda: [(7070, "fallback-tok", "https")])
+    monkeypatch.setattr(agmod, "antigravity_ports", fake_ports)
+    monkeypatch.setattr(agmod, "_post_local_rpc", fake_rpc)
+
+    harvest = agmod.collect_antigravity_rpc_usage(2.0)
+    assert harvest.listing_complete is True
+    assert called_ports == [7070]
+    suffix = f"{agmod._LS_RPC_BASE}/GetAllCascadeTrajectories"
+    assert probed_trajectory_urls == [
+        f"https://127.0.0.1:34663{suffix}",
+        f"http://127.0.0.1:45183{suffix}",
+        f"http://127.0.0.1:34663{suffix}",
+        f"https://127.0.0.1:45183{suffix}",
+        f"https://127.0.0.1:35333{suffix}",
+    ]
+    agmod._reset_process_scan_cache()
