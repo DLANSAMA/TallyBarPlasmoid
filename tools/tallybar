@@ -43,7 +43,7 @@ while [ "$i" -lt "$n" ]; do
         --once|--last-snapshot|--cached|--watch|--watch=*|--cost|--cost-history)
             has_mode=1
             ;;
-        --chart-history|--set-config|--set-config=*|--set-refresh-interval|--set-refresh-interval=*)
+        --blocks|--chart-history|--set-config|--set-config=*|--set-refresh-interval|--set-refresh-interval=*)
             has_mode=1
             is_non_snapshot_mode=1
             ;;

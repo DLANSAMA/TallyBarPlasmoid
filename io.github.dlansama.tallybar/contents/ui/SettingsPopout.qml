@@ -2646,8 +2646,8 @@ PlasmaCore.PopupPlasmaWindow {
                             spacing: 8
 
                             Rectangle {
-                                Layout.preferredWidth: Math.max(32, Math.ceil(shortcutKeyLabel.implicitWidth) + 12)
-                                Layout.preferredHeight: 20
+                                Layout.preferredWidth: Math.max(root.scaledPx(32), Math.ceil(shortcutKeyLabel.implicitWidth) + 12)
+                                Layout.preferredHeight: root.scaledPx(20)
                                 radius: 5
                                 color: Qt.rgba(1, 1, 1, 0.06)
                                 border.width: 1
