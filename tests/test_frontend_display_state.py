@@ -782,12 +782,35 @@ def test_available_browser_stores_dedupes_and_formats_chip_labels():
 def test_empty_state_has_change_profile_button_that_opens_settings():
     empty_qml = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    settings_qml = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert 'i18n("Change profile")' in empty_qml
     assert "root.openProfileSettings(" in empty_qml
     assert "root.triggerRecoveryAction(" in empty_qml
     assert "root.providerLoginUrl(root.selectedProvider)" in full_qml
     assert "function openProfileSettings(" in full_qml and "root.settingsDrawerOpen = true;" in full_qml
+    assert 'root.settingsTargetSection = "browserProfiles";' in full_qml
+    assert 'root.settingsTargetSection = "";' in full_qml
     assert "emptyStateShowsChangeProfile()" in full_qml
+    assert 'targetSection === "browserProfiles"' in settings_qml
+    assert "settingsPopout.focusBrowserProfiles" in settings_qml
+    assert "settingsPopout.scrollToBrowserProfiles" in settings_qml
+    assert "settingsScroller.contentY = 0;" in settings_qml
+    assert "gridColumns: 2" in settings_qml
+
+
+def test_cookie_source_save_refreshes_provider_and_queues_when_loading():
+    main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "property bool pendingConfigHadCookieSources: false" in main_qml
+    assert 'property string pendingRefreshProvider: ""' in main_qml
+    assert "UIHelpers.changedCookieSourceProviders(prevConfig, parsed.config)" in main_qml
+    assert "root.scheduleCookieSourceRefresh(changed)" in main_qml
+    assert "root.drainPendingRefresh()" in main_qml
+    # Refreshing hint in cookieHint() prevents telling the user to sign in while refreshing.
+    cookie_hint_m = re.search(r"function cookieHint\(\)\s*\{.*?\n    \}", full_qml, re.S)
+    assert cookie_hint_m, "cookieHint() not found"
+    assert "root.refreshingProvider === root.selectedProvider" in cookie_hint_m.group(0)
+
 
 
 def test_cost_section_height_definition_subtracts_missing_week_line():

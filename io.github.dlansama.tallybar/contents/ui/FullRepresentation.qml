@@ -45,6 +45,7 @@ Item {
         if (root.configError.length > 0) {
             root.pendingRefreshInterval = 0;
             if (root.hostExpanded && root.visible) {
+                root.settingsTargetSection = "";
                 root.settingsOpenedByKeyboard = false;
                 root.settingsDrawerOpen = true;
             }
@@ -68,6 +69,8 @@ Item {
     // The item that had keyboard focus when Settings opened; SettingsPopout refocuses it on close.
     property Item settingsOpener: null
     property bool settingsOpenedByKeyboard: false
+    // Optional section target (e.g. "browserProfiles") consumed by SettingsPopout on open.
+    property string settingsTargetSection: ""
     // The item that had keyboard focus when CostPopout opened; CostPopout refocuses it on close.
     property Item costOpener: null
     property bool costOpenedByKeyboard: false
@@ -1152,8 +1155,13 @@ Item {
     // Actionable hint for a missing-cookies state: name the pinned browser profile when set,
     // or the most recently active Chromium/Gecko profile in Auto mode.
     function cookieHint() {
-        const site = root.providerLoginSite(root.selectedProvider);
         const target = UIHelpers.resolveCookieHintTarget(root.telemetry, root.selectedProvider);
+        if (root.refreshingProvider.length > 0 && root.refreshingProvider === root.selectedProvider) {
+            return target
+                ? i18n("Refreshing %1 from %2…", root.tabLabel(root.selectedProvider), target.label)
+                : i18n("Refreshing %1…", root.tabLabel(root.selectedProvider));
+        }
+        const site = root.providerLoginSite(root.selectedProvider);
         let hint = "";
         if (!target)
             hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser (native, Flatpak, or Snap).", site);
@@ -2169,6 +2177,7 @@ Item {
 
     function toggleSettingsPopout(fromKeyboard) {
         root.costDrawerOpen = false;  // mutually exclusive with the cost flyout
+        root.settingsTargetSection = "";
         if (!root.settingsDrawerOpen) {
             const win = root.Window.window;
             root.settingsOpener = win ? win.activeFocusItem : null;
@@ -2183,6 +2192,7 @@ Item {
         const win = root.Window.window;
         root.settingsOpener = opener || (win ? win.activeFocusItem : null);
         root.settingsOpenedByKeyboard = !!(root.settingsOpener && root.settingsOpener.lastActivatedByKeyboard === true);
+        root.settingsTargetSection = "browserProfiles";
         root.settingsDrawerOpen = true;
     }
 
@@ -2194,6 +2204,7 @@ Item {
         // that isn't mapped yet.
         Qt.callLater(() => {
             root.costDrawerOpen = false;
+            root.settingsTargetSection = "";
             root.settingsOpenedByKeyboard = false;
             root.settingsDrawerOpen = true;
         });
