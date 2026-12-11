@@ -76,3 +76,55 @@ def test_last_snapshot_refreshes_config(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["backend.py", "--last-snapshot"])
     assert backend.main() == 0
     assert json.loads(capsys.readouterr().out)["config"]["monthlyBudget"] == 77
+
+
+def test_set_config_and_refresh_interval_oserror_exit_2_single_line(tmp_path, monkeypatch, capsys):
+    def fail_write(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied", str(tmp_path / "config.json"))
+
+    monkeypatch.setattr(backend, "update_config_values", fail_write)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--set-config", json.dumps({"monthlyBudget": 50})])
+    assert backend.main() == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    err_lines = captured.err.strip().splitlines()
+    assert len(err_lines) == 1
+    assert "Traceback" not in captured.err
+    assert "Permission denied" in err_lines[0]
+
+    monkeypatch.setattr(backend, "update_refresh_interval", fail_write)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--set-refresh-interval", "5"])
+    assert backend.main() == 2
+    captured2 = capsys.readouterr()
+    assert captured2.out == ""
+    err_lines2 = captured2.err.strip().splitlines()
+    assert len(err_lines2) == 1
+    assert "Traceback" not in captured2.err
+    assert "Permission denied" in err_lines2[0]
+
+
+def test_cli_readonly_home_exits_2_without_traceback(tmp_path):
+    import os
+    import subprocess
+
+    ro_home = tmp_path / "ro_home"
+    ro_home.mkdir()
+    ro_home.chmod(0o500)
+    env = dict(os.environ, HOME=str(ro_home))
+    backend_py = str(ROOT / "io.github.dlansama.tallybar" / "contents" / "code" / "backend.py")
+    try:
+        for flag_args in (["--set-config", '{"notificationsEnabled": false}'], ["--set-refresh-interval", "5"]):
+            proc = subprocess.run(
+                [sys.executable, backend_py, *flag_args],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            assert proc.returncode == 2, (flag_args, proc.returncode, proc.stderr)
+            assert proc.stdout == ""
+            lines = proc.stderr.strip().splitlines()
+            assert len(lines) == 1, proc.stderr
+            assert "Traceback" not in proc.stderr
+    finally:
+        ro_home.chmod(0o700)

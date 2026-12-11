@@ -13,6 +13,31 @@ Item {
     // triggers qmllint's [id-shadows-member] warning and inside a delegate resolves to the
     // delegate's own undefined `root` property. → tests/test_qml_render.py
     readonly property Item host: root
+    property var _tooltips: []
+
+    function registerTooltip(tip) {
+        if (tip && root._tooltips.indexOf(tip) < 0)
+            root._tooltips.push(tip);
+    }
+
+    function unregisterTooltip(tip) {
+        const idx = root._tooltips.indexOf(tip);
+        if (idx >= 0)
+            root._tooltips.splice(idx, 1);
+    }
+
+    function dismissActiveTooltips() {
+        let dismissedAny = false;
+        const list = root._tooltips.slice();
+        for (let i = 0; i < list.length; ++i) {
+            const tip = list[i];
+            if (tip && (tip.visible || tip.shouldShow)) {
+                tip.dismiss();
+                dismissedAny = true;
+            }
+        }
+        return dismissedAny;
+    }
 
     property var telemetry: ({
     })
@@ -49,13 +74,6 @@ Item {
                 root.settingsOpenedByKeyboard = false;
                 root.settingsDrawerOpen = true;
             }
-        }
-    }
-    onSelectedProviderChanged: {
-        if (root.visible && root.hostExpanded && !root.settingsDrawerOpen && !root.costDrawerOpen) {
-            const win = root.Window.window;
-            if (win && !root.isItemFocusable(win.activeFocusItem))
-                Qt.callLater(root.focusAfterProviderSwitch);
         }
     }
     property var tabs: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
@@ -125,10 +143,14 @@ Item {
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
     property string costGraphMode: "week"
+    property string costBreakdownTab: "models"
     property string costHistoryDate: ""
     property bool costHistoryLoading: false
     property string costHistoryError: ""
     property var costHistoryData: null
+    property bool _historyStepPending: false
+    // Wide enough for all 7 providers' 14 reorder buttons to meet the 24 px WCAG 2.2 SC 2.5.8 target floor:
+    // (390 - 28 - 2 * 13) / 14 = 24.0 px.
     readonly property real settingsWidth: 390
     // QML font.family takes a single family name (not a CSS fallback stack), so
     // resolve to the first installed family from an Apple-first preference list via Fmt.pickFont.
@@ -224,12 +246,29 @@ Item {
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
     signal configChangeRequested(var changes)
+    signal retryConfigWriteRequested()
+    signal clearConfigErrorRequested()
+    signal clearNotifyErrorRequested()
     signal testNotificationRequested()
     // Request a FOREGROUND refresh (backend run without --background) so a locked
     // KWallet pops its native unlock dialog. main.qml builds the flag conditionally.
     signal unlockWalletRequested()
     signal costHistoryRequested(string provider, string mode, string dateIso)
     signal costHistoryCleared()
+
+    function retryLastConfigWrite() {
+        if (root.configSaving)
+            return ;
+        root.retryConfigWriteRequested();
+    }
+
+    function clearConfigError() {
+        root.clearConfigErrorRequested();
+    }
+
+    function clearNotifyError() {
+        root.clearNotifyErrorRequested();
+    }
 
     readonly property var refreshIntervalOptions: [1, 2, 5, 15, 30]
     // Optimistic selection so the segmented control updates the instant it is
@@ -971,12 +1010,16 @@ Item {
         return Number(root.configValue("monthlyBudget", 0)) || 0;
     }
 
+    function activeNotifyError() {
+        return (root.notificationsEnabledValue() && root.notifyError.length > 0) ? root.notifyError : "";
+    }
+
     // Degraded-state banner text from telemetry.diagnostics — values the backend computes
     // but the UI showed nowhere. Empty string = no banner.
     function degradedText() {
         const d = root.telemetry && root.telemetry.diagnostics;
         if (!d)
-            return root.refreshFailedText() || root.configErrorBannerText() || root.notifyError;
+            return root.refreshFailedText() || root.configErrorBannerText() || root.activeNotifyError();
         // A whole-refresh fatal, or a post-snapshot (cache/notify) failure, reprints STALE
         // cached data with ok:true — the most severe cases, surfaced first. Truncate to ~80
         // chars so a stack string can't overflow the one-line banner (no raw tracebacks).
@@ -1024,8 +1067,8 @@ Item {
             return i18n("Price list is %1 days old — costs use those rates", d.pricing_catalog_age_days);
         if (d.pricing_catalog === "built-in")
             return i18n("No downloaded price list — costs use built-in rates");
-        if (root.notifyError.length > 0)
-            return root.notifyError;
+        if (root.activeNotifyError().length > 0)
+            return root.activeNotifyError();
         // refresh_skipped === "screen-locked" is deliberately NOT a banner: it happens on
         // every unlock, and the banner's +32px chrome (popupChromeHeight) squeezes the
         // metrics body into a scrollbar. The paused state rides the "Updated…" subtitle
@@ -1056,13 +1099,23 @@ Item {
     }
 
     // Action chip shown on the right of the degraded banner: "unlock" for keyring lock states,
-    // "retry" for recoverable refresh/backend/cost/orchestrator errors, or "" when informational.
+    // "retry" for recoverable refresh/backend/cost/orchestrator errors, "retry-config" for
+    // failed config writes, "dismiss-notify" for notification errors, or "" when informational.
     function degradedAction() {
         const d = root.telemetry && root.telemetry.diagnostics;
-        if (!d)
-            return root.refreshFailedText().length > 0 ? "retry" : "";
+        if (!d) {
+            if (root.refreshFailedText().length > 0)
+                return "retry";
+            if (root.configErrorBannerText().length > 0)
+                return "retry-config";
+            if (root.activeNotifyError().length > 0)
+                return "dismiss-notify";
+            return "";
+        }
         if (d.fatal || d.post_snapshot_error || root.refreshFailedText().length > 0)
             return "retry";
+        if (root.configErrorBannerText().length > 0)
+            return "retry-config";
         if (d.cost_scan_running)
             return "";
         if (d.cost_summary_timeout)
@@ -1072,6 +1125,10 @@ Item {
             return "unlock";
         if (d.cost_summary_error || d.orchestrator_error || d.pricing_refresh_error)
             return "retry";
+        if (d.pricing_catalog_old || d.pricing_catalog === "built-in")
+            return "";
+        if (root.activeNotifyError().length > 0)
+            return "dismiss-notify";
         return "";
     }
 
@@ -1081,6 +1138,10 @@ Item {
             root.unlockWalletRequested();
         else if (action === "retry")
             root.refreshRequested();
+        else if (action === "retry-config")
+            root.retryLastConfigWrite();
+        else if (action === "dismiss-notify")
+            root.clearNotifyError();
     }
 
     // A refresh that failed while readings are on screen: the values below are the last good
@@ -1114,7 +1175,7 @@ Item {
             ? i18n("Settings save failed: %1", root.configError)
             : "";
         if (!d)
-            return root.refreshFailedFullText() || cfgFull || root.notifyError;
+            return root.refreshFailedFullText() || cfgFull || root.activeNotifyError();
         if (d.fatal)
             return i18n("Backend error — showing last values (%1)", String(d.fatal));
         if (d.post_snapshot_error)
@@ -1460,6 +1521,31 @@ Item {
         return UIHelpers.statusIsBad(status);
     }
 
+    function statusLabel(status) {
+        switch (UIHelpers.statusLabelKey(status)) {
+        case "sign-in":
+            return i18n("Sign-in needed");
+        case "cookie-error":
+            return i18n("Cookie decryption failed");
+        case "not-installed":
+            return i18n("Not installed");
+        case "missing-dependency":
+            return i18n("PyGObject missing");
+        case "wallet-locked":
+            return i18n("KWallet locked");
+        case "not-running":
+            return i18n("Not running");
+        case "timed-out":
+            return i18n("Timed out");
+        case "partial":
+            return i18n("Partial data");
+        case "unavailable":
+            return i18n("Unavailable");
+        default:
+            return "";
+        }
+    }
+
     function providerIncident(providerKey) {
         const key = providerKey !== undefined ? providerKey : root.selectedProvider;
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
@@ -1548,7 +1634,9 @@ Item {
                 const k = enabled[i];
                 if (root.tabStatusBad(k)) {
                     const p = providers[k] || {};
-                    msgs.push((p.label || root.tabLabel(k)) + ": " + root.providerStatusSummary(k, p));
+                    const detail = root.tabStatusMessage(k);
+                    if (detail.length > 0)
+                        msgs.push((p.label || root.tabLabel(k)) + ": " + detail);
                 }
             }
             return msgs.join("\n");
@@ -1559,13 +1647,15 @@ Item {
         const inc = root.providerIncident(providerKey);
         const incTitle = inc ? String(inc.title || "").trim() : "";
         const statusBad = root.statusIsBad(String(p.status || ""));
-        if (incTitle.length > 0 && statusBad) {
-            const msg = root.providerStatusSummary(providerKey, p);
-            return msg ? (incTitle + " · " + msg) : incTitle;
-        }
+        const keyMsg = statusBad && root.localizedMessageKey ? root.localizedMessageKey(providerKey, p) : "";
+        const statusFallback = statusBad
+            ? (keyMsg || String(p.message || "").trim() || root.statusLabel(String(p.status || "")))
+            : "";
+        if (incTitle.length > 0 && statusFallback.length > 0)
+            return incTitle + " · " + statusFallback;
         if (incTitle.length > 0)
             return incTitle;
-        return root.providerStatusSummary(providerKey, p);
+        return statusFallback;
     }
 
     // The cost block's title, marked "as of" when the backend kept previous totals because
@@ -1719,8 +1809,10 @@ Item {
             root.resetCostPeriod();
             return;
         }
+        root._historyStepPending = true;
         root.costHistoryDate = nextDate;
         root.costHistoryRequested(root.selectedProvider, root.costGraphMode, nextDate);
+        root._historyStepPending = false;
     }
 
     function retryCostHistory() {
@@ -1736,13 +1828,25 @@ Item {
     }
 
     function canCopyCostCsv() {
+        const mode = root.costGraphMode;
         if (root.isViewingHistory()) {
-            if (root.costHistoryLoading || root.costHistoryError.length > 0)
+            if (root.costHistoryLoading || root._historyStepPending || root.costHistoryError.length > 0)
                 return false;
             if (root.isHistoryAggregateOnly())
                 return true;
+            const match = root.activeHistoryMatch();
+            const histBuckets = (match && match.buckets) ? match.buckets : [];
+            if (histBuckets.length === 0)
+                return false;
+            if (mode === "month") {
+                for (let i = 0; i < histBuckets.length; ++i) {
+                    if (histBuckets[i] && histBuckets[i].inMonth === true)
+                        return true;
+                }
+                return false;
+            }
+            return true;
         }
-        const mode = root.costGraphMode;
         const buckets = mode === "day"
             ? root.costHourHistory()
             : (mode === "month" ? root.costMonthHistory() : root.costWeekHistory());
@@ -1762,25 +1866,25 @@ Item {
         if (!root.canCopyCostCsv())
             return "";
         const mode = root.costGraphMode;
-        const dateIso = root.isViewingHistory() ? root.costHistoryDate : root.todayIsoDate();
-        if (root.isHistoryAggregateOnly()) {
+        if (root.isViewingHistory()) {
             const match = root.activeHistoryMatch();
-            return UIHelpers.formatPeriodCsv(root.selectedProvider, mode, [], dateIso, {
-                "totalTokens": Number(match.totalTokens || 0),
-                "totalCost": Number(match.totalCost || 0)
-            });
+            const dateIso = match ? String(match.date || root.costHistoryDate) : root.costHistoryDate;
+            if (root.isHistoryAggregateOnly()) {
+                return UIHelpers.formatPeriodCsv(root.selectedProvider, mode, [], dateIso, {
+                    "totalTokens": Number(match.totalTokens || 0),
+                    "totalCost": Number(match.totalCost || 0)
+                });
+            }
+            const buckets = (match && match.buckets) ? match.buckets : [];
+            return UIHelpers.formatPeriodCsv(root.selectedProvider, mode, buckets, dateIso);
         }
         const buckets = mode === "day"
             ? root.costHourHistory()
             : (mode === "month" ? root.costMonthHistory() : root.costWeekHistory());
-        return UIHelpers.formatPeriodCsv(root.selectedProvider, mode, buckets, dateIso);
+        return UIHelpers.formatPeriodCsv(root.selectedProvider, mode, buckets, root.todayIsoDate());
     }
 
-    function costWeekHistory() {
-        if (root.isViewingHistory()) {
-            const match = root.activeHistoryMatch();
-            return (match && match.buckets) ? match.buckets : [];
-        }
+    function liveWeekHistory() {
         const cost = root.costSummary() || ({
         });
         if (cost.weeklyTokenUsage !== undefined && cost.weeklyTokenUsage !== null)
@@ -1791,11 +1895,7 @@ Item {
         return loaded.weeklyTokenUsage || [];
     }
 
-    function costMonthHistory() {
-        if (root.isViewingHistory()) {
-            const match = root.activeHistoryMatch();
-            return (match && match.buckets) ? match.buckets : [];
-        }
+    function liveMonthHistory() {
         const cost = root.costSummary() || ({
         });
         if (cost.monthlyTokenUsage !== undefined && cost.monthlyTokenUsage !== null)
@@ -1804,17 +1904,61 @@ Item {
         return loaded.monthlyTokenUsage || [];
     }
 
-    function costHourHistory() {
-        if (root.isViewingHistory()) {
-            const match = root.activeHistoryMatch();
-            return (match && match.buckets) ? match.buckets : [];
-        }
+    function liveHourHistory() {
         const cost = root.costSummary() || ({
         });
         if (cost.hourlyTokenUsage !== undefined && cost.hourlyTokenUsage !== null)
             return cost.hourlyTokenUsage;
         const loaded = root.providerChartHistory();
         return loaded.hourlyTokenUsage || [];
+    }
+
+    // Keep the active chart buckets during an in-flight history load so CostPopout
+    // Repeaters reuse their existing 7 / 24 / 42 delegates instead of tearing down to 0.
+    function retainedHistoryBuckets(mode, liveBuckets) {
+        const d = root.costHistoryData;
+        if (d && d.ok
+                && String(d.provider || "") === root.selectedProvider
+                && String(d.mode || "") === mode
+                && d.buckets && d.buckets.length > 0)
+            return d.buckets;
+        return liveBuckets;
+    }
+
+    function costWeekHistory() {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            if (match && match.buckets)
+                return match.buckets;
+            if (root.costHistoryLoading || root._historyStepPending)
+                return root.retainedHistoryBuckets("week", root.liveWeekHistory());
+            return [];
+        }
+        return root.liveWeekHistory();
+    }
+
+    function costMonthHistory() {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            if (match && match.buckets)
+                return match.buckets;
+            if (root.costHistoryLoading || root._historyStepPending)
+                return root.retainedHistoryBuckets("month", root.liveMonthHistory());
+            return [];
+        }
+        return root.liveMonthHistory();
+    }
+
+    function costHourHistory() {
+        if (root.isViewingHistory()) {
+            const match = root.activeHistoryMatch();
+            if (match && match.buckets)
+                return match.buckets;
+            if (root.costHistoryLoading || root._historyStepPending)
+                return root.retainedHistoryBuckets("day", root.liveHourHistory());
+            return [];
+        }
+        return root.liveHourHistory();
     }
 
     function maxCostTokens(history, monthOnly) {
@@ -2570,6 +2714,31 @@ Item {
         return tier.length > 0 ? updated + " · " + tier : updated;
     }
 
+    // Live-region text for ProviderHeader: announces refresh, pause, and stale state
+    // transitions without reading nowTick so 30-second age ticks stay silent.
+    function providerStatusAnnouncement() {
+        if (root.isSelectedProviderRefreshing())
+            return i18n("Refreshing");
+
+        if (root.telemetry && root.telemetry.timestamp) {
+            const cold = !root.liveLoaded;
+            const paused = root.refreshPaused();
+            const stale = root.liveLoaded && root.providerStale();
+
+            if (cold && paused)
+                return i18n("Cached (paused: screen locked)");
+            if (cold)
+                return i18n("Cached");
+            if (paused)
+                return i18n("Updated (paused: screen locked)");
+            if (stale)
+                return i18n("Updated (cached)");
+            return i18n("Updated");
+        }
+
+        return i18n("Waiting for update");
+    }
+
     // Bumped every 30 s by main.qml so updatedText() and reset countdowns advance
     // between refreshes (defaults to 0 for standalone previews without main.qml).
     property int nowTick: 0
@@ -2688,13 +2857,22 @@ Item {
         root.costDrawerOpen = false;
         root.resetCostPeriod();
         root.lastCostModelCount = root.costModelBreakdown().length;
+        metricsScroller.contentY = 0;
+        if (root.visible && root.hostExpanded && !root.settingsDrawerOpen && !root.costDrawerOpen) {
+            const win = root.Window.window;
+            if (win && !root.isItemFocusable(win.activeFocusItem))
+                Qt.callLater(root.focusAfterProviderSwitch);
+        }
     }
     onCostGraphModeChanged: {
         if (root.isViewingHistory()) {
-            if (UIHelpers.isPeriodCurrent(root.costHistoryDate, root.todayIsoDate(), root.costGraphMode))
+            if (UIHelpers.isPeriodCurrent(root.costHistoryDate, root.todayIsoDate(), root.costGraphMode)) {
                 root.resetCostPeriod();
-            else
+            } else {
+                root._historyStepPending = true;
                 root.costHistoryRequested(root.selectedProvider, root.costGraphMode, root.costHistoryDate);
+                root._historyStepPending = false;
+            }
         }
     }
     onVisibleChanged: {
@@ -2722,6 +2900,8 @@ Item {
     Keys.onEscapePressed: (event) => {
         event.accepted = true;
         if (event.isAutoRepeat)
+            return;
+        if (root.dismissActiveTooltips())
             return;
         if (root.settingsDrawerOpen)
             root.settingsDrawerOpen = false;
@@ -2919,8 +3099,10 @@ Item {
 
     // Top per-model cost rows for costModelBreakdownPeriod() (from the backend's
     // modelBreakdown1d / modelBreakdown7d / modelBreakdown, already top-6 by $), capped to
-    // a handful for the popout.
-    function costModelBreakdown(limit) {
+    // a handful for the popout. When the user switches the breakdown header to Projects or
+    // Sessions (and data exists for that tab), returns the active tab's rows so both the
+    // single 4-row Repeater and drawerHeightFor() stay deterministically synchronized.
+    function costModelOnlyBreakdown(limit) {
         if (root.isViewingHistory()) {
             const match = root.activeHistoryMatch();
             const rows = (match && match.models) ? match.models : [];
@@ -2931,6 +3113,94 @@ Item {
         const rows = period === "day" ? cost.modelBreakdown1d
             : (period === "week" ? cost.modelBreakdown7d : cost.modelBreakdown);
         return (Array.isArray(rows) ? rows : []).slice(0, limit || 4);
+    }
+
+    function costProjectBreakdownPeriod() {
+        const cost = root.costSummary() || ({});
+        if (root.costGraphMode === "day" && Array.isArray(cost.projectBreakdown1d))
+            return "day";
+        if (root.costGraphMode === "week" && Array.isArray(cost.projectBreakdown7d))
+            return "week";
+        return "month";
+    }
+
+    function costProjectBreakdown(limit) {
+        if (root.isViewingHistory())
+            return [];
+        const cost = root.costSummary() || ({});
+        const period = root.costProjectBreakdownPeriod();
+        const rows = period === "day" ? cost.projectBreakdown1d
+            : (period === "week" ? cost.projectBreakdown7d : cost.projectBreakdown);
+        return (Array.isArray(rows) ? rows : []).slice(0, limit || 4);
+    }
+
+    function costSessionBreakdownPeriod() {
+        const cost = root.costSummary() || ({});
+        if (root.costGraphMode === "day" && Array.isArray(cost.sessionBreakdown1d))
+            return "day";
+        if (root.costGraphMode === "week" && Array.isArray(cost.sessionBreakdown7d))
+            return "week";
+        return "month";
+    }
+
+    function costSessionBreakdown(limit) {
+        if (root.isViewingHistory())
+            return [];
+        const cost = root.costSummary() || ({});
+        const period = root.costSessionBreakdownPeriod();
+        const rows = period === "day" ? cost.sessionBreakdown1d
+            : (period === "week" ? cost.sessionBreakdown7d : cost.sessionBreakdown);
+        return (Array.isArray(rows) ? rows : []).slice(0, limit || 4);
+    }
+
+    function effectiveCostBreakdownTab() {
+        if (root.costBreakdownTab === "projects" && root.costProjectBreakdown(1).length > 0)
+            return "projects";
+        if (root.costBreakdownTab === "sessions" && root.costSessionBreakdown(1).length > 0)
+            return "sessions";
+        return "models";
+    }
+
+    function costModelBreakdown(limit) {
+        const tab = root.effectiveCostBreakdownTab();
+        if (tab === "projects")
+            return root.costProjectBreakdown(limit);
+        if (tab === "sessions")
+            return root.costSessionBreakdown(limit);
+        return root.costModelOnlyBreakdown(limit);
+    }
+
+    function shortSessionLabel(sid) {
+        const s = String(sid || "").trim();
+        if (s.length <= 12)
+            return s;
+        return s.slice(0, 8);
+    }
+
+    function costBreakdownRowLabel(row) {
+        const tab = root.effectiveCostBreakdownTab();
+        if (tab === "projects")
+            return String(row && row.project || "");
+        if (tab === "sessions") {
+            const proj = String(row && row.project || "").trim();
+            const shortSid = root.shortSessionLabel(row && row.session);
+            return proj.length > 0 ? (proj + " · " + shortSid) : shortSid;
+        }
+        return root.prettyModelName(row && row.model);
+    }
+
+    function costBreakdownRowTooltip(row) {
+        const tab = root.effectiveCostBreakdownTab();
+        if (tab === "projects") {
+            const p = String(row && row.path || "").trim();
+            return p.length > 0 ? p : String(row && row.project || "");
+        }
+        if (tab === "sessions") {
+            const proj = String(row && (row.path || row.project) || "").trim();
+            const sid = String(row && row.session || "").trim();
+            return proj.length > 0 ? (proj + "\n" + sid) : sid;
+        }
+        return "";
     }
 
     // Prettify a pricing-catalog key for display: "claude-opus-4-7" -> "Claude Opus 4.7",
@@ -3005,16 +3275,17 @@ Item {
     }
 
     function revealMetricsItem(item) {
-        if (!item || !metricsScroller.interactive || metricsScroller.height <= 0)
+        // Focus can land before layout sizes the viewport; a 0-high view would mis-scroll.
+        if (!item || !metricsScroller || metricsScroller.height <= 0)
+            return;
+        const maxY = Math.max(0, metricsScroller.contentHeight - metricsScroller.height);
+        if (maxY <= 0)
             return;
         const top = item.mapToItem(metricsScroller.contentItem, 0, 0).y;
-        if (top < metricsScroller.contentY)
-            metricsScroller.contentY = Math.max(0, top - 8);
-        else if (top + item.height > metricsScroller.contentY + metricsScroller.height)
-            metricsScroller.contentY = Math.min(
-                Math.max(0, metricsScroller.contentHeight - metricsScroller.height),
-                top + item.height - metricsScroller.height + 8
-            );
+        if (top < metricsScroller.contentY + 8)
+            metricsScroller.contentY = Math.max(0, Math.min(maxY, top - 8));
+        else if (top + item.height > metricsScroller.contentY + metricsScroller.height - 8)
+            metricsScroller.contentY = Math.max(0, Math.min(maxY, top + item.height - metricsScroller.height + 8));
     }
 
     Connections {
@@ -3136,7 +3407,9 @@ Item {
                     color: "#e0a23c"
                 }
 
-                Text {
+                AccessibleAlertText {
+                    id: incidentBannerLabel
+
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignVCenter
                     verticalAlignment: Text.AlignVCenter
@@ -3148,6 +3421,8 @@ Item {
                     font.weight: Font.Medium
                     textFormat: Text.PlainText
                     text: root.incidentBannerText()
+                    accessibleName: i18n("Service incident: %1", root.incidentBannerText())
+                    active: root.hostExpanded
                 }
 
                 Text {
@@ -3170,6 +3445,17 @@ Item {
                 Accessible.role: Accessible.Link
                 Accessible.name: i18n("Service incident: %1. Open status page.", root.incidentBannerText())
                 onActivated: root.openExternalUrlSafe(root.incidentBannerUrl())
+            }
+
+            PlainToolTip {
+                id: incidentTip
+                parent: incidentBanner
+                delay: 300
+                text: root.incidentBannerText()
+                coordinator: root
+                enabledCondition: root.incidentBannerText().length > 0
+                triggerHovered: incidentMouse.containsMouse
+                triggerFocused: incidentMouse.activeFocus
             }
         }
 
@@ -3196,9 +3482,14 @@ Item {
             }
 
             PlainToolTip {
-                visible: !root.degradedBannerExpanded && degradedBannerHover.hovered && root.degradedText().length > 0
+                id: degradedBannerTip
+                parent: degradedBanner
                 delay: 300
                 text: root.degradedText()
+                coordinator: root
+                enabledCondition: degradedBanner.visible && !root.degradedBannerExpanded && root.degradedText().length > 0
+                triggerHovered: degradedBannerHover.hovered
+                triggerFocused: degradedBannerToggle.keyboardFocused
             }
 
             // Collapsed one-line strip with inline quick-action chip
@@ -3213,7 +3504,9 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
 
-                    Text {
+                    AccessibleAlertText {
+                        id: degradedBannerLabel
+
                         anchors.fill: parent
                         verticalAlignment: Text.AlignVCenter
                         horizontalAlignment: Text.AlignLeft
@@ -3223,6 +3516,7 @@ Item {
                         font.pixelSize: 11
                         textFormat: Text.PlainText
                         text: root.degradedText()
+                        active: root.hostExpanded
                     }
 
                     ActivateArea {
@@ -3243,7 +3537,9 @@ Item {
                 Rectangle {
                     id: degradedActionButton
                     readonly property string actionKind: root.degradedAction()
-                    readonly property string actionLabel: actionKind === "unlock" ? i18n("Unlock") : i18n("Retry")
+                    readonly property string actionLabel: actionKind === "unlock"
+                        ? i18n("Unlock")
+                        : (actionKind === "dismiss-notify" ? i18n("Dismiss") : i18n("Retry"))
 
                     Layout.alignment: Qt.AlignVCenter
                     Layout.preferredHeight: root.minPointerTargetSize
@@ -3282,14 +3578,22 @@ Item {
                             ? i18n("Refreshing…")
                             : (degradedActionButton.actionKind === "unlock"
                                 ? (root.isSecretServiceKeyring() ? i18n("Unlock keyring") : i18n("Unlock KWallet"))
-                                : i18n("Retry refresh"))
+                                : (degradedActionButton.actionKind === "retry-config"
+                                    ? i18n("Retry saving settings")
+                                    : (degradedActionButton.actionKind === "dismiss-notify"
+                                        ? i18n("Dismiss notification error")
+                                        : i18n("Retry refresh"))))
                         Accessible.description: root.loading
                             ? i18n("A refresh is already in progress")
                             : (degradedActionButton.actionKind === "unlock"
                                 ? (root.isSecretServiceKeyring()
                                     ? i18n("Run a foreground refresh that prompts to unlock the desktop keyring")
                                     : i18n("Run a foreground refresh that prompts for the KWallet password"))
-                                : i18n("Refresh usage data now"))
+                                : (degradedActionButton.actionKind === "retry-config"
+                                    ? i18n("Retry the last settings save")
+                                    : (degradedActionButton.actionKind === "dismiss-notify"
+                                        ? i18n("Clear the notification error banner")
+                                        : i18n("Refresh usage data now"))))
                         onActivated: root.triggerDegradedAction()
                     }
                 }
@@ -3411,12 +3715,53 @@ Item {
             Layout.fillHeight: true
             Layout.minimumHeight: 0
             Layout.topMargin: 10
+            activeFocusOnTab: metricsScroller.interactive
+            Accessible.role: Accessible.Pane
+            Accessible.name: i18n("Usage metrics")
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             contentHeight: metricsContent.implicitHeight
             contentWidth: width
             flickableDirection: Flickable.VerticalFlick
             interactive: contentHeight > height + 1
+
+            onContentHeightChanged: {
+                const maxY = Math.max(0, contentHeight - height);
+                if (contentY > maxY)
+                    contentY = maxY;
+            }
+            onHeightChanged: {
+                const maxY = Math.max(0, contentHeight - height);
+                if (contentY > maxY)
+                    contentY = maxY;
+            }
+
+            Keys.onPressed: (event) => {
+                if (!metricsScroller.interactive)
+                    return;
+                const maxY = Math.max(0, metricsScroller.contentHeight - metricsScroller.height);
+                const step = 40;
+                const pageStep = Math.max(step, metricsScroller.height - 24);
+                if (event.key === Qt.Key_Up) {
+                    metricsScroller.contentY = Math.max(0, metricsScroller.contentY - step);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Down) {
+                    metricsScroller.contentY = Math.min(maxY, metricsScroller.contentY + step);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_PageUp) {
+                    metricsScroller.contentY = Math.max(0, metricsScroller.contentY - pageStep);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_PageDown) {
+                    metricsScroller.contentY = Math.min(maxY, metricsScroller.contentY + pageStep);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Home) {
+                    metricsScroller.contentY = 0;
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_End) {
+                    metricsScroller.contentY = maxY;
+                    event.accepted = true;
+                }
+            }
 
             HoverHandler {
                 id: metricsHover
@@ -3499,6 +3844,19 @@ Item {
 
                 }
 
+            }
+
+            Rectangle {
+                x: 0
+                y: metricsScroller.contentY
+                width: metricsScroller.width
+                height: metricsScroller.height
+                radius: 8
+                color: "transparent"
+                border.width: 2
+                border.color: root.accentColor()
+                visible: metricsScroller.activeFocus
+                z: 10
             }
 
         }

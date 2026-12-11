@@ -22,6 +22,7 @@ Item {
     property bool statusBad: (root && root.tabStatusBad) ? root.tabStatusBad(providerKey) : false
     property string providerLabel: String(provider.label || ((root && root.tabLabel) ? root.tabLabel(providerKey) : providerKey))
     property string statusCue: (root && root.overviewStatusCue) ? root.overviewStatusCue(providerKey) : ""
+    readonly property string statusTipText: (root && root.tabStatusMessage) ? root.tabStatusMessage(row.providerKey) : ""
 
     function summaryText() {
         if (!row.hasLimit)
@@ -175,6 +176,10 @@ Item {
         pulseEnabled: row.hasLimit && !row.muted
         fillColor: (root && root.tabAccentColor) ? root.tabAccentColor(row.providerKey) : "#3daee9"
         pacePct: (row.hasLimit && root && root.metricPacePercent) ? root.metricPacePercent(row.primaryLimit) : -1
+        accessibleName: i18n("%1 usage", row.providerLabel)
+        accessibleDescription: row.resetDisplayText().length > 0
+            ? i18n("%1. %2", row.summaryText(), row.resetDisplayText())
+            : row.summaryText()
     }
 
     Text {
@@ -210,6 +215,17 @@ Item {
         text: "›"
     }
 
+    PlainToolTip {
+        id: rowStatusTip
+        parent: row
+        delay: 350
+        text: row.statusTipText
+        coordinator: root
+        enabledCondition: row.statusBad && row.statusTipText.length > 0
+        triggerHovered: rowMouse.containsMouse
+        triggerFocused: rowMouse.activeFocus
+    }
+
     ActivateArea {
         id: rowMouse
 
@@ -217,7 +233,7 @@ Item {
         Accessible.name: row.providerLabel
         Accessible.description: row.accessibleDescription()
 
-        anchors.fill: rowSurface
+        anchors.fill: parent
         hoverEnabled: true
         stepWithArrows: false
         ringRadius: rowSurface.radius

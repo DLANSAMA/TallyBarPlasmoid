@@ -209,6 +209,49 @@ function statusIsBad(status) {
     }
 }
 
+// Structured localization key for every bad status in statusIsBad(), so QML surfaces
+// render localized i18n() copy instead of raw status slugs. Healthy / unknown statuses
+// return "" so they never render as "Claude: ok".
+function statusLabelKey(status) {
+    switch (String(status || "")) {
+    case "missing-cookies":
+    case "unauthorized":
+    case "missing-oauth":
+    case "oauth-expired":
+        return "sign-in";
+    case "cookie-decrypt-failed":
+        return "cookie-error";
+    case "missing-cli":
+        return "not-installed";
+    case "missing-dependency":
+        return "missing-dependency";
+    case "wallet-locked":
+    case "wallet-state-unknown":
+        return "wallet-locked";
+    case "not-running":
+    case "no-port":
+        return "not-running";
+    case "timeout":
+        return "timed-out";
+    case "partial":
+        return "partial";
+    case "api-error":
+    case "api-empty":
+    case "error":
+    case "oauth-unavailable":
+        return "unavailable";
+    default:
+        return "";
+    }
+}
+
+// True when a provider has an active service incident (a non-empty incident.title).
+function hasActiveIncident(provider) {
+    if (!provider || !provider.incident || typeof provider.incident !== "object")
+        return false;
+    return String(provider.incident.title || "").trim().length > 0;
+}
+
 // Shell command copied by the "Copy install command" inline recovery action.
 function installCommandFor(status, providerKey) {
     const s = String(status || "");
@@ -430,8 +473,8 @@ function anyNeedsAttention(providers, enabledKeys, mutedKeys, isBudgetOverrun, n
     return false;
 }
 
-// Enabled, non-muted providers that have ever worked and are currently in a bad status,
-// preserving enabledKeys order.
+// Enabled, non-muted providers that have ever worked and are currently in a bad status
+// or have an active service incident, preserving enabledKeys order.
 function badStatusProviderKeys(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
     const map = providers || {};
     const keys = enabledKeys || [];
@@ -443,13 +486,14 @@ function badStatusProviderKeys(providers, enabledKeys, mutedKeys, neverWorkedKey
         if (!key || muted.indexOf(key) >= 0 || never.indexOf(key) >= 0)
             continue;
         const p = map[key];
-        if (p && statusIsBad(String(p.status || "")))
+        if (p && (statusIsBad(String(p.status || "")) || hasActiveIncident(p)))
             out.push(key);
     }
     return out;
 }
 
-// True when any enabled, non-muted provider that has ever worked is in a bad status.
+// True when any enabled, non-muted provider that has ever worked is in a bad status
+// or has an active service incident.
 function anyStatusBad(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
     return badStatusProviderKeys(providers, enabledKeys, mutedKeys, neverWorkedKeys).length > 0;
 }
@@ -1083,6 +1127,23 @@ function allAiProjectedMonthCost(mtd, nowDate) {
     return val / dayOfMonth * daysInMonth;
 }
 
+// Collapse multi-line stderr (including Python tracebacks) into a single plain summary line.
+function sanitizeStderr(stderr) {
+    const raw = String(stderr || "");
+    const parts = raw.split(/\r?\n/);
+    const lines = [];
+    for (let i = 0; i < parts.length; ++i) {
+        const line = parts[i].trim();
+        if (line.length > 0)
+            lines.push(line);
+    }
+    if (lines.length === 0)
+        return "";
+    if (lines.length > 1 && lines[0].indexOf("Traceback (") === 0)
+        return lines[lines.length - 1].replace(/\s+/g, " ");
+    return lines.join(" ").replace(/\s+/g, " ");
+}
+
 // Step an ISO date ("YYYY-MM-DD") by `delta` periods in day, week, or month mode.
 // Month steps anchor to day 1 so stepping from Jan 31 never skips February.
 function stepPeriodDate(baseIso, mode, delta) {
@@ -1114,6 +1175,79 @@ function isPeriodCurrent(targetIso, todayIso, mode) {
     if (mode === "month")
         return t.slice(0, 7) >= today.slice(0, 7);
     return t >= today;
+}
+
+function costHistoryCacheKey(provider, mode, dateIso) {
+    return String(provider || "") + "|" + String(mode || "") + "|" + String(dateIso || "");
+}
+
+function createCostHistoryCache(limit) {
+    const cap = Number(limit || 32);
+    return {
+        "limit": (isFinite(cap) && cap >= 1) ? Math.floor(cap) : 32,
+        "order": [],
+        "entries": {}
+    };
+}
+
+function costHistoryCacheDelete(cache, key) {
+    if (!cache || !cache.entries || !cache.order)
+        return false;
+    const existed = Object.prototype.hasOwnProperty.call(cache.entries, key);
+    if (existed)
+        delete cache.entries[key];
+    const idx = cache.order.indexOf(key);
+    if (idx >= 0)
+        cache.order.splice(idx, 1);
+    return existed;
+}
+
+// Look up a completed past period in the bounded LRU cache. Current or in-progress
+// periods are bypassed and evicted so midnight rollovers never serve stale entries.
+function costHistoryCacheGet(cache, provider, mode, dateIso, todayIso) {
+    if (!cache || !cache.entries || !cache.order)
+        return null;
+    const key = costHistoryCacheKey(provider, mode, dateIso);
+    if (isPeriodCurrent(dateIso, todayIso, mode)) {
+        costHistoryCacheDelete(cache, key);
+        return null;
+    }
+    if (!Object.prototype.hasOwnProperty.call(cache.entries, key))
+        return null;
+    const idx = cache.order.indexOf(key);
+    if (idx >= 0)
+        cache.order.splice(idx, 1);
+    cache.order.push(key);
+    return cache.entries[key];
+}
+
+// Store a completed past period response in the bounded LRU cache, evicting the
+// least recently used entry whenever capacity is exceeded.
+function costHistoryCacheSet(cache, parsed, todayIso) {
+    if (!cache || !cache.entries || !cache.order || !parsed || !parsed.ok)
+        return false;
+    const provider = String(parsed.provider || "");
+    const mode = String(parsed.mode || "");
+    const dateIso = String(parsed.date || "");
+    if (provider.length === 0 || mode.length === 0 || dateIso.length === 0)
+        return false;
+    const key = costHistoryCacheKey(provider, mode, dateIso);
+    if (isPeriodCurrent(dateIso, todayIso, mode)) {
+        costHistoryCacheDelete(cache, key);
+        return false;
+    }
+    const idx = cache.order.indexOf(key);
+    if (idx >= 0)
+        cache.order.splice(idx, 1);
+    cache.order.push(key);
+    cache.entries[key] = parsed;
+    const limit = Math.max(1, Number(cache.limit || 32));
+    while (cache.order.length > limit) {
+        const oldest = cache.order.shift();
+        if (oldest !== undefined)
+            delete cache.entries[oldest];
+    }
+    return true;
 }
 
 function csvEscapeField(value) {
@@ -1203,6 +1337,8 @@ if (typeof module !== 'undefined') {
         statusAllowedHosts: statusAllowedHosts,
         safeIncidentUrl: safeIncidentUrl,
         statusIsBad: statusIsBad,
+        statusLabelKey: statusLabelKey,
+        hasActiveIncident: hasActiveIncident,
         installCommandFor: installCommandFor,
         recoveryActionsFor: recoveryActionsFor,
         buildDiagnosticsPayload: buildDiagnosticsPayload,
@@ -1249,8 +1385,14 @@ if (typeof module !== 'undefined') {
         allAiTotals: allAiTotals,
         allAiBudgetStatus: allAiBudgetStatus,
         allAiProjectedMonthCost: allAiProjectedMonthCost,
+        sanitizeStderr: sanitizeStderr,
         stepPeriodDate: stepPeriodDate,
         isPeriodCurrent: isPeriodCurrent,
+        costHistoryCacheKey: costHistoryCacheKey,
+        createCostHistoryCache: createCostHistoryCache,
+        costHistoryCacheDelete: costHistoryCacheDelete,
+        costHistoryCacheGet: costHistoryCacheGet,
+        costHistoryCacheSet: costHistoryCacheSet,
         csvEscapeField: csvEscapeField,
         formatPeriodCsv: formatPeriodCsv
     };
