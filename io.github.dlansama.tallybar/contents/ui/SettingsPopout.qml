@@ -23,6 +23,7 @@ PlasmaCore.PopupPlasmaWindow {
                                            && budgetPresets.indexOf(root.monthlyBudgetValue()) < 0
     property bool budgetEditing: false
     property string budgetError: ""
+    property string activeTab: "display"
     property bool statusLineConfirming: false
     property string statusLineAction: "install"
     property bool statusLineCopied: false
@@ -205,8 +206,18 @@ PlasmaCore.PopupPlasmaWindow {
                 root.settingsTargetSection = "";
                 if (root.cookieSourceProviderKeys.indexOf(root.selectedProvider) >= 0)
                     settingsPopout.profileProvider = root.selectedProvider;
+                settingsPopout.selectTab("advanced");
                 settingsPopout.pendingScrollToBrowserProfiles = true;
                 Qt.callLater(settingsPopout.focusBrowserProfiles);
+            }
+        }
+
+        function onSettingsScrollToStatusLineChanged() {
+            if (settingsPopout.visible && root.settingsScrollToStatusLine) {
+                root.settingsScrollToStatusLine = false;
+                settingsPopout.pendingScrollToBrowserProfiles = false;
+                settingsPopout.selectTab("advanced");
+                Qt.callLater(settingsPopout.focusStatusLineSection);
             }
         }
     }
@@ -227,8 +238,10 @@ PlasmaCore.PopupPlasmaWindow {
             if (root.settingsScrollToStatusLine) {
                 root.settingsScrollToStatusLine = false;
                 settingsPopout.pendingScrollToBrowserProfiles = false;
+                settingsPopout.selectTab("advanced");
                 Qt.callLater(settingsPopout.focusStatusLineSection);
             } else if (targetSection === "browserProfiles") {
+                settingsPopout.selectTab("advanced");
                 settingsPopout.pendingScrollToBrowserProfiles = true;
                 Qt.callLater(settingsPopout.focusBrowserProfiles);
             } else {
@@ -241,6 +254,8 @@ PlasmaCore.PopupPlasmaWindow {
             settingsPopout.budgetError = "";
             settingsPopout.pendingReorderFocusKey = "";
             settingsPopout.pendingReorderFocusDelta = 0;
+            if (root.configError.length === 0)
+                settingsPopout.activeTab = "display";
             settingsPopout.statusLineConfirming = false;
             settingsPopout.statusLineCopied = false;
             statusLineCopiedTimer.stop();
@@ -271,6 +286,25 @@ PlasmaCore.PopupPlasmaWindow {
                 return;
             }
         }
+    }
+
+    function selectTab(tabId) {
+        if (settingsPopout.activeTab === tabId)
+            return;
+        if (tabId !== "alerts") {
+            settingsPopout.budgetEditing = false;
+            settingsPopout.budgetError = "";
+        }
+        if (tabId !== "display") {
+            settingsPopout.pendingReorderFocusKey = "";
+            settingsPopout.pendingReorderFocusDelta = 0;
+        }
+        if (tabId !== "advanced") {
+            settingsPopout.pendingScrollToBrowserProfiles = false;
+            settingsPopout.statusLineConfirming = false;
+        }
+        settingsPopout.activeTab = tabId;
+        settingsScroller.contentY = 0;
     }
 
     function startBudgetEdit() {
@@ -352,6 +386,8 @@ PlasmaCore.PopupPlasmaWindow {
     function focusStatusLineSection() {
         if (!settingsPopout.visible)
             return;
+        if (settingsPopout.activeTab !== "advanced")
+            settingsPopout.selectTab("advanced");
         settingsPopout.reveal(statusLineSection);
         statusLineConfigureChip.takeFocus();
     }
@@ -378,7 +414,7 @@ PlasmaCore.PopupPlasmaWindow {
 
     function scrollToBrowserProfiles() {
         const view = settingsScroller;
-        if (!settingsPopout.visible || view.height <= 0)
+        if (!settingsPopout.visible || settingsPopout.activeTab !== "advanced" || view.height <= 0)
             return false;
         const headerTop = browserProfilesHeader.mapToItem(view.contentItem, 0, 0).y;
         const maxY = Math.max(0, view.contentHeight - view.height);
@@ -393,6 +429,8 @@ PlasmaCore.PopupPlasmaWindow {
     function focusBrowserProfiles() {
         if (!settingsPopout.visible)
             return;
+        if (settingsPopout.activeTab !== "advanced")
+            settingsPopout.selectTab("advanced");
         const chip = settingsPopout.activeProfileChip();
         if (chip && chip.takeFocus)
             chip.takeFocus();
@@ -569,6 +607,10 @@ PlasmaCore.PopupPlasmaWindow {
 
         signal activated()
 
+        function takeFocus() {
+            toggleSwitch.takeFocus();
+        }
+
         Layout.fillWidth: true
         Layout.preferredHeight: 24
         spacing: 10
@@ -591,6 +633,7 @@ PlasmaCore.PopupPlasmaWindow {
         }
 
         ToggleSwitch {
+            id: toggleSwitch
             // Layout.preferred*, not width/height: this ToggleSwitch is a direct child of
             // the RowLayout above, which owns its geometry — setting width/height on a
             // layout-managed item is undefined behaviour (Quick.layout-positioning).
@@ -906,590 +949,658 @@ PlasmaCore.PopupPlasmaWindow {
                 }
             }
 
-            // --- Panel icon shows ----------------------------------------------
-            SectionHeader {
-                text: i18n("PANEL ICON SHOWS")
-            }
-
-            Row {
-                Layout.fillWidth: true
-                spacing: 6
-
-                Repeater {
-                    model: [{
-                        "m": "percent", "l": i18n("Bars")
-                    }, {
-                        "m": "reset", "l": i18n("Reset")
-                    }, {
-                        "m": "cost", "l": i18n("Cost")
-                    }, {
-                        "m": "pace", "l": i18n("Percent")
-                    }]
-
-                    delegate: OptionChip {
-                        required property var modelData
-
-                        width: (root.settingsWidth - 28 - 18) / 4
-                        label: modelData.l
-                        selected: root.panelModeValue() === modelData.m
-                        accessibleRole: Accessible.RadioButton
-                        accessibleName: i18n("Panel icon shows %1", modelData.l)
-                        onActivated: root.configChangeRequested({
-                            "panelDisplayMode": modelData.m
-                        })
-                    }
-                }
-            }
-
-            // --- Panel provider pin --------------------------------------------
-            SectionHeader {
-                text: i18n("PANEL PROVIDER")
-            }
-
-            Flow {
-                Layout.fillWidth: true
-                spacing: 6
-
-                Repeater {
-                    model: ["", "all"].concat(root.orderedProviderKeys())
-
-                    delegate: OptionChip {
-                        id: panelProviderChip
-                        required property var modelData
-
-                        // 4 chips per row across the settings card (28px horizontal margins, 3×6px gaps).
-                        width: (root.settingsWidth - 28 - 6 * 3) / 4
-                        chipHeight: 28
-                        labelPixelSize: 10
-                        elideLabel: true
-                        label: modelData === ""
-                            ? i18n("Auto")
-                            : (modelData === "all" ? i18n("All") : root.providerShortLabel(modelData))
-                        selected: root.panelProviderValue() === modelData
-                        accessibleRole: Accessible.RadioButton
-                        accessibleName: i18n("Panel provider %1", panelProviderChip.label)
-                        onActivated: root.configChangeRequested({
-                            "panelProvider": modelData
-                        })
-                    }
-                }
-            }
-
-            // --- Quota display mode --------------------------------------------
-            SectionHeader {
-                text: i18n("QUOTA DISPLAY")
-            }
-
-            Row {
-                Layout.fillWidth: true
-                spacing: 6
-
-                Repeater {
-                    model: [{
-                        "m": "used", "l": i18n("Used")
-                    }, {
-                        "m": "remaining", "l": i18n("Remaining")
-                    }]
-
-                    delegate: OptionChip {
-                        required property var modelData
-
-                        width: (root.settingsWidth - 28 - 6) / 2
-                        label: modelData.l
-                        selected: root.usageDisplayModeValue() === modelData.m
-                        accessibleRole: Accessible.RadioButton
-                        accessibleName: i18n("Quota display %1", modelData.l)
-                        onActivated: root.configChangeRequested({
-                            "usageDisplayMode": modelData.m
-                        })
-                    }
-                }
-            }
-
-            // --- Refresh interval (moved here from the main footer) -------------
-            SectionHeader {
-                text: i18n("REFRESH EVERY")
-            }
-
-            Row {
-                Layout.fillWidth: true
-                spacing: 5
-
-                Repeater {
-                    model: root.refreshIntervalOptions
-
-                    delegate: OptionChip {
-                        required property var modelData
-
-                        width: (root.settingsWidth - 28 - 20) / 5
-                        label: i18nc("short minutes", "%1m", modelData)
-                        selected: Number(modelData) === root.effectiveRefreshInterval()
-                        accessibleRole: Accessible.RadioButton
-                        accessibleName: i18np("Refresh every %1 minute", "Refresh every %1 minutes", modelData)
-                        onActivated: root.selectRefreshInterval(Number(modelData))
-                    }
-                }
-            }
-
-            // --- Provider visibility and order ---------------------------------
-            SectionHeader {
-                text: i18n("SHOW PROVIDERS")
-            }
-
-            Flow {
-                Layout.fillWidth: true
-                spacing: 6
-
-                Repeater {
-                    id: showProvidersRepeater
-                    model: settingsCard.orderedKeys.length
-
-                    delegate: Column {
-                        id: provTile
-                        required property int index
-                        readonly property string providerKey: String(settingsCard.orderedKeys[index] || "")
-                        readonly property var enabledKeys: root.providersValue()
-                        readonly property int enabledIndex: enabledKeys.indexOf(providerKey)
-                        readonly property bool isEnabled: enabledIndex >= 0
-                        readonly property bool showReorderPair: isEnabled && enabledKeys.length >= 2
-                        readonly property bool canMoveLeft: showReorderPair && enabledIndex > 0
-                        readonly property bool canMoveRight: showReorderPair && enabledIndex < enabledKeys.length - 1
-
-                        function focusMoveButton(delta) {
-                            if (delta < 0 && moveLeftBtn.controlEnabled) {
-                                moveLeftBtn.takeFocus();
-                                return true;
-                            }
-                            if (delta > 0 && moveRightBtn.controlEnabled) {
-                                moveRightBtn.takeFocus();
-                                return true;
-                            }
-                            if (moveLeftBtn.controlEnabled) {
-                                moveLeftBtn.takeFocus();
-                                return true;
-                            }
-                            if (moveRightBtn.controlEnabled) {
-                                moveRightBtn.takeFocus();
-                                return true;
-                            }
-                            return false;
-                        }
-
-                        // 4 provider tiles per row across the settings card (28px horizontal margins, 3×6px gaps).
-                        width: (root.settingsWidth - 28 - 6 * 3) / 4
-                        spacing: 2
-
-                        OptionChip {
-                            id: provChip
-
-                            width: provTile.width
-                            chipHeight: 28
-                            label: root.providerShortLabel(provTile.providerKey)
-                            selected: provTile.isEnabled
-                            activeColor: root.tabAccentTintColor(provTile.providerKey, 0.24)
-                            activeBorderColor: root.tabAccentTintColor(provTile.providerKey, 0.45)
-                            inactiveTextAlpha: 0.55
-                            // The protected last-on provider reads as non-deselectable.
-                            controlCursorShape: (provChip.selected && provTile.enabledKeys.length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
-                            accessibleRole: Accessible.CheckBox
-                            accessibleName: i18n("Show %1", root.providerShortLabel(provTile.providerKey))
-                            onActivated: root.toggleProvider(provTile.providerKey)
-                        }
-
-                        Row {
-                            id: reorderPairRow
-
-                            visible: provTile.showReorderPair
-                            width: provTile.width
-                            spacing: 3
-
-                            StepTargetButton {
-                                id: moveLeftBtn
-
-                                root: settingsPopout.root
-                                width: (provTile.width - 3) / 2
-                                height: root.minPointerTargetSize
-                                glyph: "‹"
-                                busy: root.configSaving
-                                controlEnabled: provTile.canMoveLeft
-                                accessibleName: i18n("Move %1 left", root.providerShortLabel(provTile.providerKey))
-                                onActivated: {
-                                    settingsPopout.pendingReorderFocusKey = provTile.providerKey;
-                                    settingsPopout.pendingReorderFocusDelta = -1;
-                                    root.moveProvider(provTile.providerKey, -1);
-                                }
-                            }
-
-                            StepTargetButton {
-                                id: moveRightBtn
-
-                                root: settingsPopout.root
-                                width: (provTile.width - 3) / 2
-                                height: root.minPointerTargetSize
-                                glyph: "›"
-                                busy: root.configSaving
-                                controlEnabled: provTile.canMoveRight
-                                accessibleName: i18n("Move %1 right", root.providerShortLabel(provTile.providerKey))
-                                onActivated: {
-                                    settingsPopout.pendingReorderFocusKey = provTile.providerKey;
-                                    settingsPopout.pendingReorderFocusDelta = 1;
-                                    root.moveProvider(provTile.providerKey, 1);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // --- Tab the widget opens on ---------------------------------------
-            SectionHeader {
-                text: i18n("OPENS ON")
-            }
-
-            Flow {
-                Layout.fillWidth: true
-                spacing: 6
-
-                Repeater {
-                    id: openOnRepeater
-                    model: settingsCard.openOnKeys.length
-
-                    delegate: OptionChip {
-                        id: openChip
-                        required property int index
-                        readonly property string targetKey: String(settingsCard.openOnKeys[index] || "all")
-
-                        // 4 chips per row across the settings card (28px horizontal margins, 3×6px gaps).
-                        width: (root.settingsWidth - 28 - 6 * 3) / 4
-                        chipHeight: 28
-                        labelPixelSize: 10
-                        elideLabel: true
-                        label: openChip.targetKey === "all" ? i18n("All") : root.providerShortLabel(openChip.targetKey)
-                        selected: root.defaultProviderValue() === openChip.targetKey
-                        accessibleRole: Accessible.RadioButton
-                        accessibleName: openChip.targetKey === "all"
-                            ? i18n("Open on All")
-                            : i18n("Open on %1", root.providerShortLabel(openChip.targetKey))
-                        // Clicking the chosen one again clears it.
-                        onActivated: root.configChangeRequested({
-                            "defaultProvider": openChip.selected ? "" : openChip.targetKey
-                        })
-                    }
-                }
-            }
-
-            // --- Mute alerts per provider --------------------------
-            SectionHeader {
-                text: i18n("MUTE ALERTS")
-            }
-
-            Flow {
-                Layout.fillWidth: true
-                spacing: 6
-
-                Repeater {
-                    model: root.allProviderKeys
-
-                    delegate: OptionChip {
-                        required property var modelData
-
-                        // 4 chips per row across the settings card (28px horizontal margins, 3×6px gaps).
-                        width: (root.settingsWidth - 28 - 6 * 3) / 4
-                        chipHeight: 28
-                        label: root.providerShortLabel(modelData)
-                        // Muted reads as the "active" (highlighted) chip here.
-                        selected: root.providerMuted(modelData)
-                        activeColor: root.accentTintColor(0.24)
-                        activeBorderColor: root.accentTintColor(0.45)
-                        inactiveTextAlpha: 0.55
-                        accessibleRole: Accessible.CheckBox
-                        accessibleName: i18n("Mute %1 alerts", root.providerShortLabel(modelData))
-                        onActivated: root.toggleMuted(modelData)
-                    }
-                }
-            }
-
+            // --- Section tabs: Display | Alerts & Budget | Advanced -------------
             Rectangle {
+                id: settingsTabBar
+
                 Layout.fillWidth: true
-                Layout.topMargin: 2
-                Layout.preferredHeight: 1
-                color: root.separatorColor(0.12)
-            }
-
-            // --- Notifications on/off + test ------------------------------------
-            ToggleRow {
-                id: notifToggle
-
-                label: i18n("Usage notifications")
-                checked: root.notificationsEnabledValue()
-                onActivated: root.configChangeRequested({
-                    "notificationsEnabled": !notifToggle.checked
-                })
-
-                Rectangle {
-                    Layout.minimumWidth: 50
-                    Layout.preferredWidth: Math.min(Math.round((root.settingsWidth - 28) * 0.45), Math.max(50, Math.ceil(testButtonLabel.implicitWidth) + 20))
-                    Layout.preferredHeight: 24
-                    radius: 7
-                    opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
-                    color: testMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.06)
-                    border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, 0.1)
-
-                    Text {
-                        id: testButtonLabel
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        anchors.verticalCenter: parent.verticalCenter
-                        horizontalAlignment: Text.AlignHCenter
-                        elide: Text.ElideRight
-                        color: root.primaryTextColor(0.82)
-                        font.family: root.uiFont
-                        font.pixelSize: 11
-                        text: i18n("Test")
-                    }
-
-                    ActivateArea {
-                        id: testMouse
-                        anchors.fill: parent
-                        enabled: root.notificationsEnabledValue()
-                        busy: root.configSaving
-                        hoverEnabled: true
-                        onActivated: {
-                            if (!root.configSaving)
-                                root.testNotificationRequested();
-                        }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: i18n("Send a test notification")
-                    }
-                }
-            }
-
-            RowLayout {
-                id: notifyErrorRow
-                Layout.fillWidth: true
-                visible: root.notificationsEnabledValue() && root.notifyError.length > 0
-                spacing: 8
-
-                AccessibleAlertText {
-                    id: notifyErrorText
-                    Layout.fillWidth: true
-                    visible: root.notifyError.length > 0
-                    color: "#fca5a5"
-                    font.family: root.uiFont
-                    font.pixelSize: 11
-                    wrapMode: Text.Wrap
-                    textFormat: Text.PlainText
-                    text: root.notifyError
-                }
-
-                Rectangle {
-                    Layout.alignment: Qt.AlignVCenter
-                    Layout.preferredWidth: Math.max(54, Math.ceil(dismissNotifyLabel.implicitWidth) + 18)
-                    Layout.preferredHeight: root.minPointerTargetSize
-                    radius: 6
-                    color: dismissNotifyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.08)
-                    border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, 0.12)
-
-                    Text {
-                        id: dismissNotifyLabel
-                        anchors.centerIn: parent
-                        color: root.primaryTextColor(0.85)
-                        font.family: root.uiFont
-                        font.pixelSize: 11
-                        font.weight: Font.Medium
-                        text: i18n("Dismiss")
-                    }
-
-                    ActivateArea {
-                        id: dismissNotifyMouse
-                        ringRadius: 6
-                        anchors.fill: parent
-                        busy: root.configSaving
-                        hoverEnabled: true
-                        onActivated: {
-                            if (root.configSaving)
-                                return;
-                            const hadFocus = dismissNotifyMouse.activeFocus;
-                            root.clearNotifyError();
-                            if (hadFocus && settingsPopout.visible)
-                                notifToggle.takeFocus();
-                        }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: i18n("Dismiss notification error")
-                    }
-                }
-            }
-
-            // --- Alert thresholds ----------------------------------------------
-            SectionHeader {
-                opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
-                text: i18n("ALERT WHEN USAGE PASSES")
-            }
-
-            Row {
-                Layout.fillWidth: true
-                spacing: 6
-                opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
-
-                Repeater {
-                    model: [80, 90, 95, 100]
-
-                    delegate: OptionChip {
-                        id: thChip
-                        required property int modelData
-
-                        width: (root.settingsWidth - 28 - 18) / 4  // fill the row like the segmented controls above
-                        chipHeight: 28
-                        label: modelData + "%"
-                        selected: root.thresholdActive(modelData)
-                        inactiveTextAlpha: 0.6
-                        controlEnabled: root.notificationsEnabledValue()
-                        // The protected last-on threshold reads as non-deselectable.
-                        controlCursorShape: (thChip.selected && root.thresholdsValue().length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
-                        accessibleRole: Accessible.CheckBox
-                        accessibleName: i18n("Alert at %1 percent usage", modelData)
-                        onActivated: root.toggleThreshold(modelData)
-                    }
-                }
-            }
-
-            // --- Quota reset alerts on/off -------------------------------------
-            ToggleRow {
-                id: resetAlertsToggle
-
-                opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
-                label: i18n("Quota reset alerts")
-                checked: root.resetAlertsEnabledValue()
-                controlEnabled: root.notificationsEnabledValue()
-                onActivated: root.configChangeRequested({
-                    "resetAlertsEnabled": !resetAlertsToggle.checked
-                })
-            }
-
-            // --- Warning pulse animation on/off --------------------------------
-            ToggleRow {
-                id: pulseToggle
-
-                label: i18n("Warning pulse animation")
-                checked: root.warningPulseEnabledValue()
-                onActivated: root.configChangeRequested({
-                    "warningPulseEnabled": !pulseToggle.checked
-                })
-            }
-
-            // --- Monthly cost budget -------------------------------------------
-            SectionHeader {
-                text: i18n("MONTHLY BUDGET")
-            }
-
-            Row {
-                Layout.fillWidth: true
-                spacing: 5
-
-                Repeater {
-                    model: [{ "v": 0, "l": i18n("Off") }, { "v": 50, "l": "$50" },
-                            { "v": 100, "l": "$100" }, { "v": 250, "l": "$250" },
-                            { "v": 500, "l": "$500" }]
-
-                    delegate: OptionChip {
-                        required property var modelData
-
-                        width: (root.settingsWidth - 28 - 20) / 5
-                        label: modelData.l
-                        selected: root.monthlyBudgetValue() === modelData.v
-                        accessibleRole: Accessible.RadioButton
-                        accessibleName: modelData.v === 0 ? i18n("No monthly budget") : i18n("Monthly budget %1", modelData.l)
-                        onActivated: {
-                            settingsPopout.budgetEditing = false;
-                            settingsPopout.budgetError = "";
-                            root.configChangeRequested({ "monthlyBudget": modelData.v });
-                        }
-                    }
-                }
-            }
-
-            // Custom… chip that morphs in place into a full-width editor with Apply/Cancel
-            // and inline validation. The chip reads selected (and shows the value) when a
-            // non-preset budget is saved.
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 4
-
-                OptionChip {
-                    id: customBudgetChip
-
-                    visible: !settingsPopout.budgetEditing
-                    Layout.preferredWidth: 84
-                    Layout.preferredHeight: 30
-                    label: settingsPopout.budgetIsCustom ? ("$" + root.monthlyBudgetValue()) : i18n("Custom…")
-                    selected: settingsPopout.budgetIsCustom
-                    accessibleRole: Accessible.Button
-                    accessibleName: settingsPopout.budgetIsCustom
-                        ? i18n("Custom monthly budget %1", "$" + root.monthlyBudgetValue())
-                        : i18n("Set a custom monthly budget")
-                    accessibleCheckable: true
-                    accessibleChecked: settingsPopout.budgetIsCustom
-                    accessibleDescription: i18n("Open the custom monthly budget editor")
-                    onActivated: settingsPopout.startBudgetEdit()
-                }
+                Layout.preferredHeight: 30
+                radius: 8
+                color: Qt.rgba(1, 1, 1, 0.04)
+                border.width: 1
+                border.color: root.separatorColor(0.12)
 
                 RowLayout {
-                    id: budgetEditorRow
+                    id: settingsTabRow
 
-                    visible: settingsPopout.budgetEditing
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    spacing: 2
+
+                    Repeater {
+                        model: [{
+                            "id": "display",
+                            "label": i18n("Display")
+                        }, {
+                            "id": "alerts",
+                            "label": i18n("Alerts & Budget")
+                        }, {
+                            "id": "advanced",
+                            "label": i18n("Advanced")
+                        }]
+
+                        delegate: Rectangle {
+                            id: settingsTab
+
+                            required property var modelData
+                            readonly property bool selected: settingsPopout.activeTab === modelData.id
+
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.preferredWidth: Math.ceil(tabLabel.implicitWidth) + 14
+                            radius: 6
+                            color: settingsTab.selected
+                                   ? root.accentTintColor(0.22)
+                                   : (tabButton.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent")
+                            border.width: settingsTab.selected ? 1 : 0
+                            border.color: root.accentTintColor(0.45)
+
+                            Text {
+                                id: tabLabel
+
+                                anchors.centerIn: parent
+                                width: Math.min(implicitWidth, Math.max(0, parent.width - 8))
+                                horizontalAlignment: Text.AlignHCenter
+                                elide: Text.ElideRight
+                                color: settingsTab.selected
+                                       ? root.primaryTextColor()
+                                       : (tabButton.containsMouse ? root.primaryTextColor(0.9) : root.mutedTextColor(0.72))
+                                font.family: root.uiFont
+                                font.pixelSize: 11
+                                font.weight: settingsTab.selected ? Font.DemiBold : Font.Medium
+                                textFormat: Text.PlainText
+                                text: modelData.label
+                            }
+
+                            AccessibleTabButton {
+                                id: tabButton
+
+                                anchors.fill: parent
+                                ringRadius: 6
+                                selected: settingsTab.selected
+                                accessibleName: modelData.label
+                                onActivated: settingsPopout.selectTab(modelData.id)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // === Tab 1: Display =================================================
+            ColumnLayout {
+                id: displayTabSection
+
+                visible: settingsPopout.activeTab === "display"
+                Layout.fillWidth: true
+                spacing: 11
+
+                // --- Panel icon shows ------------------------------------------
+                SectionHeader {
+                    text: i18n("PANEL ICON SHOWS")
+                }
+
+                Row {
                     Layout.fillWidth: true
                     spacing: 6
 
-                    Keys.onEscapePressed: (event) => {
-                        if (settingsPopout.dismissActiveTooltips()) {
-                            event.accepted = true;
-                            return;
+                    Repeater {
+                        model: [{
+                            "m": "percent", "l": i18n("Bars")
+                        }, {
+                            "m": "reset", "l": i18n("Reset")
+                        }, {
+                            "m": "cost", "l": i18n("Cost")
+                        }, {
+                            "m": "pace", "l": i18n("Percent")
+                        }]
+
+                        delegate: OptionChip {
+                            required property var modelData
+
+                            width: (root.settingsWidth - 28 - 18) / 4
+                            label: modelData.l
+                            selected: root.panelModeValue() === modelData.m
+                            accessibleRole: Accessible.RadioButton
+                            accessibleName: i18n("Panel icon shows %1", modelData.l)
+                            onActivated: root.configChangeRequested({
+                                "panelDisplayMode": modelData.m
+                            })
                         }
-                        settingsPopout.cancelBudgetEdit();
-                        event.accepted = true;
+                    }
+                }
+
+                // --- Panel provider pin ----------------------------------------
+                SectionHeader {
+                    text: i18n("PANEL PROVIDER")
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: ["", "all"].concat(root.orderedProviderKeys())
+
+                        delegate: OptionChip {
+                            id: panelProviderChip
+                            required property var modelData
+
+                            // 4 chips per row across the settings card (28px horizontal margins, 3×6px gaps).
+                            width: (root.settingsWidth - 28 - 6 * 3) / 4
+                            chipHeight: 28
+                            labelPixelSize: 10
+                            elideLabel: true
+                            label: modelData === ""
+                                ? i18n("Auto")
+                                : (modelData === "all" ? i18n("All") : root.providerShortLabel(modelData))
+                            selected: root.panelProviderValue() === modelData
+                            accessibleRole: Accessible.RadioButton
+                            accessibleName: i18n("Panel provider %1", panelProviderChip.label)
+                            onActivated: root.configChangeRequested({
+                                "panelProvider": modelData
+                            })
+                        }
+                    }
+                }
+
+                // --- Quota display mode ----------------------------------------
+                SectionHeader {
+                    text: i18n("QUOTA DISPLAY")
+                }
+
+                Row {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: [{
+                            "m": "used", "l": i18n("Used")
+                        }, {
+                            "m": "remaining", "l": i18n("Remaining")
+                        }]
+
+                        delegate: OptionChip {
+                            required property var modelData
+
+                            width: (root.settingsWidth - 28 - 6) / 2
+                            label: modelData.l
+                            selected: root.usageDisplayModeValue() === modelData.m
+                            accessibleRole: Accessible.RadioButton
+                            accessibleName: i18n("Quota display %1", modelData.l)
+                            onActivated: root.configChangeRequested({
+                                "usageDisplayMode": modelData.m
+                            })
+                        }
+                    }
+                }
+
+                // --- Refresh interval (moved here from the main footer) ---------
+                SectionHeader {
+                    text: i18n("REFRESH EVERY")
+                }
+
+                Row {
+                    Layout.fillWidth: true
+                    spacing: 5
+
+                    Repeater {
+                        model: root.refreshIntervalOptions
+
+                        delegate: OptionChip {
+                            id: refreshChip
+                            required property var modelData
+
+                            width: (root.settingsWidth - 28 - 20) / 5
+                            label: i18nc("short minutes", "%1m", modelData)
+                            selected: Number(modelData) === root.effectiveRefreshInterval()
+                            accessibleRole: Accessible.RadioButton
+                            accessibleName: i18nc("accessible refresh interval", "%1, refresh interval", refreshChip.label)
+                            accessibleDescription: i18np("Refresh every %1 minute", "Refresh every %1 minutes", modelData)
+                            onActivated: root.selectRefreshInterval(Number(modelData))
+                        }
+                    }
+                }
+
+                // --- Provider visibility and order -----------------------------
+                SectionHeader {
+                    text: i18n("SHOW PROVIDERS")
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        id: showProvidersRepeater
+                        model: settingsCard.orderedKeys.length
+
+                        delegate: Column {
+                            id: provTile
+                            required property int index
+                            readonly property string providerKey: String(settingsCard.orderedKeys[index] || "")
+                            readonly property var enabledKeys: root.providersValue()
+                            readonly property int enabledIndex: enabledKeys.indexOf(providerKey)
+                            readonly property bool isEnabled: enabledIndex >= 0
+                            readonly property bool showReorderPair: isEnabled && enabledKeys.length >= 2
+                            readonly property bool canMoveLeft: showReorderPair && enabledIndex > 0
+                            readonly property bool canMoveRight: showReorderPair && enabledIndex < enabledKeys.length - 1
+
+                            function focusMoveButton(delta) {
+                                if (delta < 0 && moveLeftBtn.controlEnabled) {
+                                    moveLeftBtn.takeFocus();
+                                    return true;
+                                }
+                                if (delta > 0 && moveRightBtn.controlEnabled) {
+                                    moveRightBtn.takeFocus();
+                                    return true;
+                                }
+                                if (moveLeftBtn.controlEnabled) {
+                                    moveLeftBtn.takeFocus();
+                                    return true;
+                                }
+                                if (moveRightBtn.controlEnabled) {
+                                    moveRightBtn.takeFocus();
+                                    return true;
+                                }
+                                return false;
+                            }
+
+                            // 4 provider tiles per row across the settings card (28px horizontal margins, 3×6px gaps).
+                            width: (root.settingsWidth - 28 - 6 * 3) / 4
+                            spacing: 2
+
+                            OptionChip {
+                                id: provChip
+
+                                width: provTile.width
+                                chipHeight: 28
+                                label: root.providerShortLabel(provTile.providerKey)
+                                selected: provTile.isEnabled
+                                activeColor: root.tabAccentTintColor(provTile.providerKey, 0.24)
+                                activeBorderColor: root.tabAccentTintColor(provTile.providerKey, 0.45)
+                                inactiveTextAlpha: 0.55
+                                // The protected last-on provider reads as non-deselectable.
+                                controlCursorShape: (provChip.selected && provTile.enabledKeys.length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
+                                accessibleRole: Accessible.CheckBox
+                                accessibleName: i18n("Show %1", root.providerShortLabel(provTile.providerKey))
+                                onActivated: root.toggleProvider(provTile.providerKey)
+                            }
+
+                            Row {
+                                id: reorderPairRow
+
+                                visible: provTile.showReorderPair
+                                width: provTile.width
+                                spacing: 3
+
+                                StepTargetButton {
+                                    id: moveLeftBtn
+
+                                    root: settingsPopout.root
+                                    width: (provTile.width - 3) / 2
+                                    height: root.minPointerTargetSize
+                                    glyph: "‹"
+                                    busy: root.configSaving
+                                    controlEnabled: provTile.canMoveLeft
+                                    accessibleName: i18n("Move %1 left", root.providerShortLabel(provTile.providerKey))
+                                    onActivated: {
+                                        settingsPopout.pendingReorderFocusKey = provTile.providerKey;
+                                        settingsPopout.pendingReorderFocusDelta = -1;
+                                        root.moveProvider(provTile.providerKey, -1);
+                                    }
+                                }
+
+                                StepTargetButton {
+                                    id: moveRightBtn
+
+                                    root: settingsPopout.root
+                                    width: (provTile.width - 3) / 2
+                                    height: root.minPointerTargetSize
+                                    glyph: "›"
+                                    busy: root.configSaving
+                                    controlEnabled: provTile.canMoveRight
+                                    accessibleName: i18n("Move %1 right", root.providerShortLabel(provTile.providerKey))
+                                    onActivated: {
+                                        settingsPopout.pendingReorderFocusKey = provTile.providerKey;
+                                        settingsPopout.pendingReorderFocusDelta = 1;
+                                        root.moveProvider(provTile.providerKey, 1);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // --- Tab the widget opens on -----------------------------------
+                SectionHeader {
+                    text: i18n("OPENS ON")
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        id: openOnRepeater
+                        model: settingsCard.openOnKeys.length
+
+                        delegate: OptionChip {
+                            id: openChip
+                            required property int index
+                            readonly property string targetKey: String(settingsCard.openOnKeys[index] || "all")
+
+                            // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
+                            width: (root.settingsWidth - 28 - 6 * 3) / 4
+                            chipHeight: 28
+                            labelPixelSize: 10
+                            elideLabel: true
+                            label: openChip.targetKey === "all" ? i18n("All") : root.providerShortLabel(openChip.targetKey)
+                            selected: root.defaultProviderValue() === openChip.targetKey
+                            accessibleRole: Accessible.RadioButton
+                            accessibleName: openChip.targetKey === "all"
+                                ? i18n("Open on All")
+                                : i18n("Open on %1", root.providerShortLabel(openChip.targetKey))
+                            // Clicking the chosen one again clears it.
+                            onActivated: root.configChangeRequested({
+                                "defaultProvider": openChip.selected ? "" : openChip.targetKey
+                            })
+                        }
+                    }
+                }
+            }
+
+            // === Tab 2: Alerts & Budget =========================================
+            ColumnLayout {
+                id: alertsTabSection
+
+                visible: settingsPopout.activeTab === "alerts"
+                Layout.fillWidth: true
+                spacing: 11
+
+                // --- Notifications on/off + test --------------------------------
+                ToggleRow {
+                    id: notifToggle
+
+                    label: i18n("Usage notifications")
+                    checked: root.notificationsEnabledValue()
+                    onActivated: root.configChangeRequested({
+                        "notificationsEnabled": !notifToggle.checked
+                    })
+
+                    Rectangle {
+                        Layout.minimumWidth: 50
+                        Layout.preferredWidth: Math.min(Math.round((root.settingsWidth - 28) * 0.45), Math.max(50, Math.ceil(testButtonLabel.implicitWidth) + 20))
+                        Layout.preferredHeight: 24
+                        radius: 7
+                        opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
+                        color: testMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.06)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.1)
+
+                        Text {
+                            id: testButtonLabel
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
+                            color: root.primaryTextColor(0.82)
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            text: i18n("Test")
+                        }
+
+                        ActivateArea {
+                            id: testMouse
+                            anchors.fill: parent
+                            enabled: root.notificationsEnabledValue()
+                            busy: root.configSaving
+                            hoverEnabled: true
+                            onActivated: {
+                                if (!root.configSaving)
+                                    root.testNotificationRequested();
+                            }
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Send a test notification")
+                        }
+                    }
+                }
+
+                RowLayout {
+                    id: notifyErrorRow
+                    Layout.fillWidth: true
+                    visible: root.notificationsEnabledValue() && root.notifyError.length > 0
+                    spacing: 8
+
+                    AccessibleAlertText {
+                        id: notifyErrorText
+                        Layout.fillWidth: true
+                        visible: root.notifyError.length > 0
+                        color: "#fca5a5"
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        text: root.notifyError
                     }
 
-                    AccessibleTextField {
-                        id: budgetField
+                    Rectangle {
+                        Layout.alignment: Qt.AlignVCenter
+                        Layout.preferredWidth: Math.max(54, Math.ceil(dismissNotifyLabel.implicitWidth) + 18)
+                        Layout.preferredHeight: root.minPointerTargetSize
+                        radius: 6
+                        color: dismissNotifyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.08)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.12)
 
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 30
-                        prefixText: "$"
-                        prefixColor: root.primaryTextColor(0.6)
-                        textColor: root.primaryTextColor()
-                        fontFamily: root.uiFont
-                        fontPixelSize: 12
-                        placeholderText: i18n("0–1,000,000")
-                        placeholderColor: root.mutedTextColor(0.60)
-                        borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : root.controlBorderColor()
-                        accessibleName: i18n("Custom monthly budget")
-                        accessibleDescription: i18n("Enter a monthly budget in US dollars between 0 and 1,000,000")
-                        errorText: settingsPopout.budgetError
-                        inputMethodHints: Qt.ImhFormattedNumbersOnly
-
-                        function commit() {
-                            if (root.configSaving)
-                                return;
-                            // Parse with the RUNTIME locale's separators, the ones the user types.
-                            const loc = Qt.locale();
-                            const v = UIHelpers.parseLocaleAmount(budgetField.text, loc.decimalPoint, loc.groupSeparator);
-                            if (isNaN(v) || v < 0 || v > 1000000) {
-                                settingsPopout.budgetError = i18n("Enter a number between 0 and 1,000,000");
-                                return;
-                            }
-                            settingsPopout.budgetError = "";
-                            settingsPopout.budgetEditing = false;
-                            root.configChangeRequested({ "monthlyBudget": v });
-                            if (settingsPopout.visible)
-                                customBudgetChip.takeFocus();
+                        Text {
+                            id: dismissNotifyLabel
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.85)
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            text: i18n("Dismiss")
                         }
 
-                        onTextEdited: settingsPopout.budgetError = ""
-                        onAccepted: budgetField.commit()
+                        ActivateArea {
+                            id: dismissNotifyMouse
+                            ringRadius: 6
+                            anchors.fill: parent
+                            busy: root.configSaving
+                            hoverEnabled: true
+                            onActivated: {
+                                if (root.configSaving)
+                                    return;
+                                const hadFocus = dismissNotifyMouse.activeFocus;
+                                root.clearNotifyError();
+                                if (hadFocus && settingsPopout.visible)
+                                    notifToggle.takeFocus();
+                            }
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Dismiss notification error")
+                        }
+                    }
+                }
+
+                // --- Alert thresholds ------------------------------------------
+                SectionHeader {
+                    opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
+                    text: i18n("ALERT WHEN USAGE PASSES")
+                }
+
+                Row {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
+
+                    Repeater {
+                        model: [80, 90, 95, 100]
+
+                        delegate: OptionChip {
+                            id: thChip
+                            required property int modelData
+
+                            width: (root.settingsWidth - 28 - 18) / 4  // fill the row like the segmented controls above
+                            chipHeight: 28
+                            label: modelData + "%"
+                            selected: root.thresholdActive(modelData)
+                            inactiveTextAlpha: 0.6
+                            controlEnabled: root.notificationsEnabledValue()
+                            // The protected last-on threshold reads as non-deselectable.
+                            controlCursorShape: (thChip.selected && root.thresholdsValue().length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
+                            accessibleRole: Accessible.CheckBox
+                            accessibleName: i18n("%1, alert threshold", thChip.label)
+                            accessibleDescription: i18n("Alert at %1 percent usage", modelData)
+                            onActivated: root.toggleThreshold(modelData)
+                        }
+                    }
+                }
+
+                // --- Quota reset alerts on/off ---------------------------------
+                ToggleRow {
+                    id: resetAlertsToggle
+
+                    opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
+                    label: i18n("Quota reset alerts")
+                    checked: root.resetAlertsEnabledValue()
+                    controlEnabled: root.notificationsEnabledValue()
+                    onActivated: root.configChangeRequested({
+                        "resetAlertsEnabled": !resetAlertsToggle.checked
+                    })
+                }
+
+                // --- Mute alerts per visible provider --------------------------
+                SectionHeader {
+                    text: i18n("MUTE ALERTS")
+                }
+
+                Flow {
+                    id: muteAlertsRow
+
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: root.providersValue()
+
+                        delegate: OptionChip {
+                            required property var modelData
+
+                            // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
+                            width: (root.settingsWidth - 28 - 6 * 3) / 4
+                            chipHeight: 28
+                            elideLabel: true
+                            label: root.providerShortLabel(modelData)
+                            // Muted reads as the "active" (highlighted) chip here.
+                            selected: root.providerMuted(modelData)
+                            activeColor: root.accentTintColor(0.24)
+                            activeBorderColor: root.accentTintColor(0.45)
+                            inactiveTextAlpha: 0.55
+                            accessibleRole: Accessible.CheckBox
+                            accessibleName: i18n("Mute %1 alerts", root.providerShortLabel(modelData))
+                            onActivated: root.toggleMuted(modelData)
+                        }
+                    }
+                }
+
+                Text {
+                    id: muteScopeHelper
+
+                    Layout.fillWidth: true
+                    Layout.topMargin: -5
+                    color: root.mutedTextColor(0.55)
+                    font.family: root.uiFont
+                    font.pixelSize: 10
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: i18n("Silences alerts and panel badges; spend still counts in All-AI totals and monthly budgets.")
+                }
+
+                // --- Warning pulse animation on/off ----------------------------
+                ToggleRow {
+                    id: pulseToggle
+
+                    label: i18n("Warning pulse animation")
+                    checked: root.warningPulseEnabledValue()
+                    onActivated: root.configChangeRequested({
+                        "warningPulseEnabled": !pulseToggle.checked
+                    })
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.12)
+                }
+
+                // --- Monthly cost budget ---------------------------------------
+                SectionHeader {
+                    text: i18n("MONTHLY BUDGET")
+                }
+
+                Row {
+                    Layout.fillWidth: true
+                    spacing: 5
+
+                    Repeater {
+                        model: [{ "v": 0, "l": i18n("Off") }, { "v": 50, "l": "$50" },
+                                { "v": 100, "l": "$100" }, { "v": 250, "l": "$250" },
+                                { "v": 500, "l": "$500" }]
+
+                        delegate: OptionChip {
+                            required property var modelData
+
+                            width: (root.settingsWidth - 28 - 20) / 5
+                            label: modelData.l
+                            selected: root.monthlyBudgetValue() === modelData.v
+                            accessibleRole: Accessible.RadioButton
+                            accessibleName: i18n("%1, monthly budget", modelData.l)
+                            accessibleDescription: modelData.v === 0 ? i18n("No monthly budget") : ""
+                            onActivated: {
+                                settingsPopout.budgetEditing = false;
+                                settingsPopout.budgetError = "";
+                                root.configChangeRequested({ "monthlyBudget": modelData.v });
+                            }
+                        }
+                    }
+                }
+
+                // Custom… chip that morphs in place into a full-width editor with Apply/Cancel
+                // and inline validation. The chip reads selected (and shows the value) when a
+                // non-preset budget is saved.
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    OptionChip {
+                        id: customBudgetChip
+
+                        visible: !settingsPopout.budgetEditing
+                        Layout.preferredWidth: 84
+                        Layout.preferredHeight: 30
+                        label: settingsPopout.budgetIsCustom ? ("$" + root.monthlyBudgetValue()) : i18n("Custom…")
+                        selected: settingsPopout.budgetIsCustom
+                        accessibleRole: Accessible.Button
+                        accessibleName: settingsPopout.budgetIsCustom
+                            ? i18n("Custom monthly budget %1", "$" + root.monthlyBudgetValue())
+                            : i18n("Set a custom monthly budget")
+                        accessibleCheckable: true
+                        accessibleChecked: settingsPopout.budgetIsCustom
+                        accessibleDescription: i18n("Open the custom monthly budget editor")
+                        onActivated: settingsPopout.startBudgetEdit()
+                    }
+
+                    RowLayout {
+                        id: budgetEditorRow
+
+                        visible: settingsPopout.budgetEditing
+                        Layout.fillWidth: true
+                        spacing: 6
+
                         Keys.onEscapePressed: (event) => {
                             if (settingsPopout.dismissActiveTooltips()) {
                                 event.accepted = true;
@@ -1498,306 +1609,753 @@ PlasmaCore.PopupPlasmaWindow {
                             settingsPopout.cancelBudgetEdit();
                             event.accepted = true;
                         }
+
+                        AccessibleTextField {
+                            id: budgetField
+
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 30
+                            prefixText: "$"
+                            prefixColor: root.primaryTextColor(0.6)
+                            textColor: root.primaryTextColor()
+                            fontFamily: root.uiFont
+                            fontPixelSize: 12
+                            placeholderText: i18n("0–1,000,000")
+                            placeholderColor: root.mutedTextColor(0.60)
+                            borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : root.controlBorderColor()
+                            accessibleName: i18n("Custom monthly budget")
+                            accessibleDescription: i18n("Enter a monthly budget in US dollars between 0 and 1,000,000")
+                            errorText: settingsPopout.budgetError
+                            inputMethodHints: Qt.ImhFormattedNumbersOnly
+
+                            function commit() {
+                                if (root.configSaving)
+                                    return;
+                                // Parse with the RUNTIME locale's separators, the ones the user types.
+                                const loc = Qt.locale();
+                                const v = UIHelpers.parseLocaleAmount(budgetField.text, loc.decimalPoint, loc.groupSeparator);
+                                if (isNaN(v) || v < 0 || v > 1000000) {
+                                    settingsPopout.budgetError = i18n("Enter a number between 0 and 1,000,000");
+                                    return;
+                                }
+                                settingsPopout.budgetError = "";
+                                settingsPopout.budgetEditing = false;
+                                root.configChangeRequested({ "monthlyBudget": v });
+                                if (settingsPopout.visible)
+                                    customBudgetChip.takeFocus();
+                            }
+
+                            onTextEdited: settingsPopout.budgetError = ""
+                            onAccepted: budgetField.commit()
+                            Keys.onEscapePressed: (event) => {
+                                if (settingsPopout.dismissActiveTooltips()) {
+                                    event.accepted = true;
+                                    return;
+                                }
+                                settingsPopout.cancelBudgetEdit();
+                                event.accepted = true;
+                            }
+                        }
+
+                        OptionChip {
+                            id: budgetApplyButton
+
+                            Layout.preferredWidth: 30
+                            Layout.preferredHeight: 30
+                            label: "✓"
+                            selected: true
+                            accessibleRole: Accessible.Button
+                            accessibleName: i18n("Apply custom monthly budget")
+                            accessibleDescription: i18n("Save the entered monthly budget")
+                            accessibleChecked: false
+                            onActivated: budgetField.commit()
+                        }
+
+                        OptionChip {
+                            id: budgetCancelButton
+
+                            Layout.preferredWidth: 30
+                            Layout.preferredHeight: 30
+                            label: "×"
+                            accessibleRole: Accessible.Button
+                            accessibleName: i18n("Cancel custom monthly budget")
+                            accessibleDescription: i18n("Discard changes and keep the current monthly budget")
+                            accessibleChecked: false
+                            onActivated: settingsPopout.cancelBudgetEdit()
+                        }
                     }
 
-                    OptionChip {
-                        id: budgetApplyButton
-
-                        Layout.preferredWidth: 30
-                        Layout.preferredHeight: 30
-                        label: "✓"
-                        selected: true
-                        accessibleRole: Accessible.Button
-                        accessibleName: i18n("Apply custom monthly budget")
-                        accessibleDescription: i18n("Save the entered monthly budget")
-                        accessibleChecked: false
-                        onActivated: budgetField.commit()
+                    AccessibleAlertText {
+                        id: budgetErrorText
+                        visible: settingsPopout.budgetEditing && settingsPopout.budgetError.length > 0
+                        Layout.fillWidth: true
+                        color: "#ff665d"
+                        font.family: root.uiFont
+                        font.pixelSize: 10
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: settingsPopout.budgetError
                     }
-
-                    OptionChip {
-                        id: budgetCancelButton
-
-                        Layout.preferredWidth: 30
-                        Layout.preferredHeight: 30
-                        label: "×"
-                        accessibleRole: Accessible.Button
-                        accessibleName: i18n("Cancel custom monthly budget")
-                        accessibleDescription: i18n("Discard changes and keep the current monthly budget")
-                        accessibleChecked: false
-                        onActivated: settingsPopout.cancelBudgetEdit()
-                    }
-                }
-
-                AccessibleAlertText {
-                    id: budgetErrorText
-                    visible: settingsPopout.budgetEditing && settingsPopout.budgetError.length > 0
-                    Layout.fillWidth: true
-                    color: "#ff665d"
-                    font.family: root.uiFont
-                    font.pixelSize: 10
-                    wrapMode: Text.WordWrap
-                    textFormat: Text.PlainText
-                    text: settingsPopout.budgetError
                 }
             }
 
-            // --- Claude Code statusLine (official fallback) ----------------------
+            // === Tab 3: Advanced ================================================
             ColumnLayout {
-                id: statusLineSection
+                id: advancedTabSection
 
+                visible: settingsPopout.activeTab === "advanced"
                 Layout.fillWidth: true
-                Layout.topMargin: 2
-                spacing: 6
+                spacing: 11
 
-                SectionHeader {
-                    text: i18n("CLAUDE CODE STATUSLINE")
-                }
+                // --- Claude Code statusLine (official fallback) -----------------
+                ColumnLayout {
+                    id: statusLineSection
 
-                RowLayout {
                     Layout.fillWidth: true
-                    spacing: 8
-
-                    Text {
-                        Layout.fillWidth: true
-                        color: settingsPopout.statusLineConfigured()
-                               ? root.primaryTextColor(0.85)
-                               : root.mutedTextColor(0.75)
-                        elide: Text.ElideRight
-                        font.family: root.uiFont
-                        font.pixelSize: 11
-                        textFormat: Text.PlainText
-                        text: root.claudeStatusLineStatusText()
-                    }
-
-                    Text {
-                        color: root.mutedTextColor(0.55)
-                        font.family: root.uiFont
-                        font.pixelSize: 10
-                        text: i18n("Official fallback")
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
+                    Layout.topMargin: 2
                     spacing: 6
 
-                    OptionChip {
-                        id: statusLineCopyChip
-
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 30
-                        elideLabel: true
-                        label: settingsPopout.statusLineCopied ? i18n("Copied") : i18n("Copy JSON")
-                        selected: settingsPopout.statusLineCopied
-                        accessibleRole: Accessible.Button
-                        accessibleName: i18n("Copy Claude Code statusLine JSON snippet")
-                        accessibleDescription: i18n("Copy a ready-to-paste statusLine snippet for ~/.claude/settings.json")
-                        accessibleChecked: false
-                        onActivated: settingsPopout.copyStatusLineJson()
+                    SectionHeader {
+                        text: i18n("CLAUDE CODE STATUSLINE")
                     }
 
-                    OptionChip {
-                        id: statusLineConfigureChip
-
+                    RowLayout {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 30
-                        elideLabel: true
-                        label: settingsPopout.statusLineConfigured()
-                               ? i18n("Remove hook…")
-                               : i18n("Configure Claude Code…")
-                        selected: !settingsPopout.statusLineConfigured() || settingsPopout.statusLineConfirming
-                        controlEnabled: !root.configSaving
-                        accessibleRole: Accessible.Button
-                        accessibleName: settingsPopout.statusLineConfigured()
-                                        ? i18n("Remove Claude Code statusLine hook")
-                                        : i18n("Configure Claude Code statusLine")
-                        accessibleDescription: settingsPopout.statusLineConfigured()
-                                               ? i18n("Review and remove TallyBar's statusLine hook from ~/.claude/settings.json")
-                                               : i18n("Review and apply TallyBar's statusLine hook to ~/.claude/settings.json")
-                        accessibleChecked: false
-                        onActivated: {
-                            if (settingsPopout.statusLineConfirming)
-                                settingsPopout.cancelStatusLineConfirm();
-                            else
-                                settingsPopout.startStatusLineConfirm(settingsPopout.statusLineConfigured() ? "remove" : "install");
+                        spacing: 8
+
+                        Text {
+                            Layout.fillWidth: true
+                            color: settingsPopout.statusLineConfigured()
+                                   ? root.primaryTextColor(0.85)
+                                   : root.mutedTextColor(0.75)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            textFormat: Text.PlainText
+                            text: root.claudeStatusLineStatusText()
+                        }
+
+                        Text {
+                            color: root.mutedTextColor(0.55)
+                            font.family: root.uiFont
+                            font.pixelSize: 10
+                            text: i18n("Official fallback")
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        OptionChip {
+                            id: statusLineCopyChip
+
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 30
+                            elideLabel: true
+                            label: settingsPopout.statusLineCopied ? i18n("Copied") : i18n("Copy JSON")
+                            selected: settingsPopout.statusLineCopied
+                            accessibleRole: Accessible.Button
+                            accessibleName: i18n("Copy Claude Code statusLine JSON snippet")
+                            accessibleDescription: i18n("Copy a ready-to-paste statusLine snippet for ~/.claude/settings.json")
+                            accessibleChecked: false
+                            onActivated: settingsPopout.copyStatusLineJson()
+                        }
+
+                        OptionChip {
+                            id: statusLineConfigureChip
+
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 30
+                            elideLabel: true
+                            label: settingsPopout.statusLineConfigured()
+                                   ? i18n("Remove hook…")
+                                   : i18n("Configure Claude Code…")
+                            selected: !settingsPopout.statusLineConfigured() || settingsPopout.statusLineConfirming
+                            controlEnabled: !root.configSaving
+                            accessibleRole: Accessible.Button
+                            accessibleName: settingsPopout.statusLineConfigured()
+                                            ? i18n("Remove Claude Code statusLine hook")
+                                            : i18n("Configure Claude Code statusLine")
+                            accessibleDescription: settingsPopout.statusLineConfigured()
+                                                   ? i18n("Review and remove TallyBar's statusLine hook from ~/.claude/settings.json")
+                                                   : i18n("Review and apply TallyBar's statusLine hook to ~/.claude/settings.json")
+                            accessibleChecked: false
+                            onActivated: {
+                                if (settingsPopout.statusLineConfirming)
+                                    settingsPopout.cancelStatusLineConfirm();
+                                else
+                                    settingsPopout.startStatusLineConfirm(settingsPopout.statusLineConfigured() ? "remove" : "install");
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        id: statusLineConfirmBox
+
+                        visible: settingsPopout.statusLineConfirming
+                        Layout.fillWidth: true
+                        implicitHeight: statusLineConfirmCol.implicitHeight + 18
+                        radius: 10
+                        color: Qt.rgba(1, 1, 1, 0.04)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.09)
+
+                        Keys.onEscapePressed: (event) => {
+                            if (settingsPopout.dismissActiveTooltips()) {
+                                event.accepted = true;
+                                return;
+                            }
+                            settingsPopout.cancelStatusLineConfirm();
+                            event.accepted = true;
+                        }
+
+                        ColumnLayout {
+                            id: statusLineConfirmCol
+
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 9
+                            spacing: 8
+
+                            Text {
+                                Layout.fillWidth: true
+                                color: root.mutedTextColor(0.75)
+                                font.family: root.uiFont
+                                font.pixelSize: 11
+                                wrapMode: Text.WordWrap
+                                textFormat: Text.PlainText
+                                text: {
+                                    const existing = settingsPopout.statusLineExistingCommand();
+                                    if (settingsPopout.statusLineAction === "remove") {
+                                        if (settingsPopout.statusLineHasExistingCustom() && existing.length > 0)
+                                            return i18n("Updates ~/.claude/settings.json and saves a .bak backup. Restores your previous statusLine command (%1).", existing);
+                                        return i18n("Removes statusLine from ~/.claude/settings.json and saves a .bak backup.");
+                                    }
+                                    if (settingsPopout.statusLineHasExistingCustom() && existing.length > 0)
+                                        return i18n("Updates ~/.claude/settings.json and saves a .bak backup. Chains your existing statusLine command (%1) via --chain.", existing);
+                                    return i18n("Updates ~/.claude/settings.json and saves a .bak backup. Chains any existing statusLine command.");
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                OptionChip {
+                                    id: statusLineApplyChip
+
+                                    Layout.preferredWidth: 72
+                                    Layout.preferredHeight: 28
+                                    chipHeight: 28
+                                    label: i18n("Apply")
+                                    selected: true
+                                    controlEnabled: !root.configSaving
+                                    accessibleRole: Accessible.Button
+                                    accessibleName: settingsPopout.statusLineAction === "remove"
+                                                    ? i18n("Apply removal of Claude Code statusLine hook")
+                                                    : i18n("Apply Claude Code statusLine configuration")
+                                    accessibleDescription: i18n("Write the updated configuration to ~/.claude/settings.json")
+                                    accessibleChecked: false
+                                    onActivated: {
+                                        const action = settingsPopout.statusLineAction;
+                                        settingsPopout.statusLineConfirming = false;
+                                        root.claudeStatusLineActionRequested(action);
+                                        if (settingsPopout.visible)
+                                            statusLineConfigureChip.takeFocus();
+                                    }
+                                }
+
+                                OptionChip {
+                                    id: statusLineCancelChip
+
+                                    Layout.preferredWidth: 72
+                                    Layout.preferredHeight: 28
+                                    chipHeight: 28
+                                    label: i18n("Cancel")
+                                    accessibleRole: Accessible.Button
+                                    accessibleName: i18n("Cancel Claude Code statusLine setup")
+                                    accessibleDescription: i18n("Close the confirmation without modifying ~/.claude/settings.json")
+                                    accessibleChecked: false
+                                    onActivated: settingsPopout.cancelStatusLineConfirm()
+                                }
+
+                                Item {
+                                    Layout.fillWidth: true
+                                }
+                            }
                         }
                     }
                 }
 
                 Rectangle {
-                    id: statusLineConfirmBox
-
-                    visible: settingsPopout.statusLineConfirming
                     Layout.fillWidth: true
-                    implicitHeight: statusLineConfirmCol.implicitHeight + 18
-                    radius: 10
-                    color: Qt.rgba(1, 1, 1, 0.04)
-                    border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, 0.09)
+                    Layout.topMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.12)
+                }
 
-                    Keys.onEscapePressed: (event) => {
-                        if (settingsPopout.dismissActiveTooltips()) {
-                            event.accepted = true;
-                            return;
-                        }
-                        settingsPopout.cancelStatusLineConfirm();
-                        event.accepted = true;
-                    }
+                // --- Per-provider data sources ----------------------------------
+                SectionHeader {
+                    text: i18n("DATA SOURCES")
+                }
 
+                ColumnLayout {
+                    id: dataSourcesSection
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    // Claude data source
                     ColumnLayout {
-                        id: statusLineConfirmCol
-
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.margins: 9
-                        spacing: 8
-
-                        Text {
-                            Layout.fillWidth: true
-                            color: root.mutedTextColor(0.75)
-                            font.family: root.uiFont
-                            font.pixelSize: 11
-                            wrapMode: Text.WordWrap
-                            textFormat: Text.PlainText
-                            text: {
-                                const existing = settingsPopout.statusLineExistingCommand();
-                                if (settingsPopout.statusLineAction === "remove") {
-                                    if (settingsPopout.statusLineHasExistingCustom() && existing.length > 0)
-                                        return i18n("Updates ~/.claude/settings.json and saves a .bak backup. Restores your previous statusLine command (%1).", existing);
-                                    return i18n("Removes statusLine from ~/.claude/settings.json and saves a .bak backup.");
-                                }
-                                if (settingsPopout.statusLineHasExistingCustom() && existing.length > 0)
-                                    return i18n("Updates ~/.claude/settings.json and saves a .bak backup. Chains your existing statusLine command (%1) via --chain.", existing);
-                                return i18n("Updates ~/.claude/settings.json and saves a .bak backup. Chains any existing statusLine command.");
-                            }
-                        }
+                        Layout.fillWidth: true
+                        spacing: 4
 
                         RowLayout {
+                            id: claudeSourceHeaderRow
                             Layout.fillWidth: true
                             spacing: 6
 
-                            OptionChip {
-                                id: statusLineApplyChip
+                            readonly property var hookInfo: root.integrationInfo("claudeStatusline")
+                            readonly property string hookStatus: (hookInfo && typeof hookInfo.status === "string")
+                                ? hookInfo.status
+                                : "not-configured"
 
-                                Layout.preferredWidth: 72
-                                Layout.preferredHeight: 28
-                                chipHeight: 28
-                                label: i18n("Apply")
-                                selected: true
-                                controlEnabled: !root.configSaving
-                                accessibleRole: Accessible.Button
-                                accessibleName: settingsPopout.statusLineAction === "remove"
-                                                ? i18n("Apply removal of Claude Code statusLine hook")
-                                                : i18n("Apply Claude Code statusLine configuration")
-                                accessibleDescription: i18n("Write the updated configuration to ~/.claude/settings.json")
-                                accessibleChecked: false
-                                onActivated: {
-                                    const action = settingsPopout.statusLineAction;
-                                    settingsPopout.statusLineConfirming = false;
-                                    root.claudeStatusLineActionRequested(action);
-                                    if (settingsPopout.visible)
-                                        statusLineConfigureChip.takeFocus();
-                                }
-                            }
-
-                            OptionChip {
-                                id: statusLineCancelChip
-
-                                Layout.preferredWidth: 72
-                                Layout.preferredHeight: 28
-                                chipHeight: 28
-                                label: i18n("Cancel")
-                                accessibleRole: Accessible.Button
-                                accessibleName: i18n("Cancel Claude Code statusLine setup")
-                                accessibleDescription: i18n("Close the confirmation without modifying ~/.claude/settings.json")
-                                accessibleChecked: false
-                                onActivated: settingsPopout.cancelStatusLineConfirm()
-                            }
-
-                            Item {
+                            Text {
                                 Layout.fillWidth: true
+                                color: root.primaryTextColor(0.86)
+                                font.family: root.uiFont
+                                font.pixelSize: 12
+                                text: i18n("Claude")
+                            }
+
+                            Text {
+                                id: claudeStatuslineHookBadge
+                                color: settingsPopout.integrationStatusColor(claudeSourceHeaderRow.hookStatus)
+                                font.family: root.uiFont
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                                textFormat: Text.PlainText
+                                text: i18n("StatusLine hook: %1", settingsPopout.integrationStatusLabel(claudeSourceHeaderRow.hookStatus))
                             }
                         }
+
+                        Row {
+                            id: claudeSourceRow
+                            Layout.fillWidth: true
+                            spacing: 5
+
+                            Repeater {
+                                model: [
+                                    { "v": "auto", "l": i18n("Auto") },
+                                    { "v": "browser", "l": i18n("Browser") },
+                                    { "v": "oauth", "l": i18n("OAuth") },
+                                    { "v": "statusline", "l": i18n("StatusLine") }
+                                ]
+
+                                delegate: OptionChip {
+                                    required property var modelData
+
+                                    width: (root.settingsWidth - 28 - 15) / 4
+                                    chipHeight: 28
+                                    elideLabel: true
+                                    label: modelData.l
+                                    selected: root.providerSourceValue("claude") === modelData.v
+                                    accessibleRole: Accessible.RadioButton
+                                    accessibleName: i18n("Claude data source: %1", modelData.l)
+                                    onActivated: root.setProviderSource("claude", modelData.v)
+                                }
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            color: root.mutedTextColor(0.55)
+                            font.family: root.uiFont
+                            font.pixelSize: 10
+                            wrapMode: Text.WordWrap
+                            text: i18n("OAuth uses Claude Code's local sign-in token. Anthropic's terms limit plan sign-in to its own apps, so OAuth is an explicit opt-in.")
+                        }
                     }
-                }
-            }
 
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.topMargin: 2
-                Layout.preferredHeight: 1
-                color: root.separatorColor(0.12)
-            }
-
-            // --- Per-provider data sources --------------------------------------
-            SectionHeader {
-                text: i18n("DATA SOURCES")
-            }
-
-            ColumnLayout {
-                id: dataSourcesSection
-                Layout.fillWidth: true
-                spacing: 8
-
-                // Claude data source
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-
-                    RowLayout {
-                        id: claudeSourceHeaderRow
+                    // Codex data source
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 6
-
-                        readonly property var hookInfo: root.integrationInfo("claudeStatusline")
-                        readonly property string hookStatus: (hookInfo && typeof hookInfo.status === "string")
-                            ? hookInfo.status
-                            : "not-configured"
+                        spacing: 4
 
                         Text {
                             Layout.fillWidth: true
                             color: root.primaryTextColor(0.86)
                             font.family: root.uiFont
                             font.pixelSize: 12
-                            text: i18n("Claude")
+                            text: i18n("Codex")
                         }
 
-                        Text {
-                            id: claudeStatuslineHookBadge
-                            color: settingsPopout.integrationStatusColor(claudeSourceHeaderRow.hookStatus)
-                            font.family: root.uiFont
-                            font.pixelSize: 10
-                            font.weight: Font.DemiBold
-                            textFormat: Text.PlainText
-                            text: i18n("StatusLine hook: %1", settingsPopout.integrationStatusLabel(claudeSourceHeaderRow.hookStatus))
+                        Row {
+                            id: codexSourceRow
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Repeater {
+                                model: [
+                                    { "v": "auto", "l": i18n("Auto") },
+                                    { "v": "cli", "l": i18n("CLI") },
+                                    { "v": "browser", "l": i18n("Browser") }
+                                ]
+
+                                delegate: OptionChip {
+                                    required property var modelData
+
+                                    width: (root.settingsWidth - 28 - 12) / 3
+                                    chipHeight: 28
+                                    elideLabel: true
+                                    label: modelData.l
+                                    selected: root.providerSourceValue("codex") === modelData.v
+                                    accessibleRole: Accessible.RadioButton
+                                    accessibleName: i18n("Codex data source: %1", modelData.l)
+                                    onActivated: root.setProviderSource("codex", modelData.v)
+                                }
+                            }
                         }
                     }
 
-                    Row {
-                        id: claudeSourceRow
+                    // Grok data source
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 5
+                        spacing: 4
 
-                        Repeater {
-                            model: [
-                                { "v": "auto", "l": i18n("Auto") },
-                                { "v": "browser", "l": i18n("Browser") },
-                                { "v": "oauth", "l": i18n("OAuth") },
-                                { "v": "statusline", "l": i18n("StatusLine") }
-                            ]
+                        Text {
+                            Layout.fillWidth: true
+                            color: root.primaryTextColor(0.86)
+                            font.family: root.uiFont
+                            font.pixelSize: 12
+                            text: i18n("Grok")
+                        }
 
-                            delegate: OptionChip {
-                                required property var modelData
+                        Row {
+                            id: grokSourceRow
+                            Layout.fillWidth: true
+                            spacing: 5
 
-                                width: (root.settingsWidth - 28 - 15) / 4
-                                chipHeight: 28
-                                elideLabel: true
-                                label: modelData.l
-                                selected: root.providerSourceValue("claude") === modelData.v
-                                accessibleRole: Accessible.RadioButton
-                                accessibleName: i18n("Claude data source: %1", modelData.l)
-                                onActivated: root.setProviderSource("claude", modelData.v)
+                            Repeater {
+                                model: [
+                                    { "v": "auto", "l": i18n("Auto") },
+                                    { "v": "billing", "l": i18n("Billing") },
+                                    { "v": "local", "l": i18n("Local log") },
+                                    { "v": "grok-bot", "l": i18n("Grok Bot") }
+                                ]
+
+                                delegate: OptionChip {
+                                    required property var modelData
+
+                                    width: (root.settingsWidth - 28 - 15) / 4
+                                    chipHeight: 28
+                                    elideLabel: true
+                                    label: modelData.l
+                                    selected: root.providerSourceValue("grok") === modelData.v
+                                    accessibleRole: Accessible.RadioButton
+                                    accessibleName: i18n("Grok data source: %1", modelData.l)
+                                    onActivated: root.setProviderSource("grok", modelData.v)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.12)
+                }
+
+                // --- Browser profiles (per-provider pinning) --------------------
+                SectionHeader {
+                    id: browserProfilesHeader
+                    text: i18n("BROWSER PROFILES")
+                }
+
+                Row {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: root.cookieSourceProviderKeys
+
+                        delegate: Rectangle {
+                            required property string modelData
+
+                            property bool sel: settingsPopout.profileProvider === modelData
+
+                            width: (root.settingsWidth - 28 - 12) / 3
+                            height: 28
+                            radius: 7
+                            color: sel ? root.tabAccentTintColor(modelData, 0.24) : (bpProvMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+                            border.width: sel ? 1 : 0
+                            border.color: root.tabAccentTintColor(modelData, 0.45)
+
+                            Text {
+                                anchors.centerIn: parent
+                                color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
+                                font.family: root.uiFont
+                                font.pixelSize: 11
+                                textFormat: Text.PlainText
+                                text: root.providerShortLabel(modelData)
+                            }
+
+                            ActivateArea {
+                                id: bpProvMouse
+                                anchors.fill: parent
+                                busy: root.configSaving
+                                hoverEnabled: true
+                                onActivated: settingsPopout.profileProvider = modelData
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.name: i18n("Browser profile for %1", root.providerShortLabel(modelData))
+                                Accessible.checked: parent.sel
+                            }
+                        }
+                    }
+                }
+
+                Grid {
+                    id: browserProfileGrid
+                    Layout.fillWidth: true
+                    columns: 2
+                    columnSpacing: 6
+                    rowSpacing: 6
+
+                    Repeater {
+                        id: browserProfileRepeater
+                        model: settingsPopout.profileOptions()
+
+                        delegate: Rectangle {
+                            id: bpChip
+                            required property var modelData
+
+                            property bool sel: settingsPopout.isProfileOptionSelected(modelData)
+
+                            function takeFocus() {
+                                bpChipMouse.forceActiveFocus(Qt.OtherFocusReason);
+                            }
+
+                            width: (root.settingsWidth - 28 - 6) / 2
+                            height: 28
+                            radius: 7
+                            color: sel ? root.tabAccentTintColor(settingsPopout.profileProvider, 0.24) : (bpChipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+                            border.width: sel ? 1 : 0
+                            border.color: root.tabAccentTintColor(settingsPopout.profileProvider, 0.45)
+
+                            Text {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.leftMargin: 9
+                                anchors.rightMargin: 9
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
+                                elide: Text.ElideRight
+                                font.family: root.uiFont
+                                font.pixelSize: 11
+                                textFormat: Text.PlainText
+                                text: modelData.label
+                            }
+
+                            PlainToolTip {
+                                id: bpChipTip
+                                parent: bpChip
+                                delay: 350
+                                text: modelData.label
+                                coordinator: settingsPopout
+                                enabledCondition: !modelData.auto
+                                triggerHovered: bpChipMouse.containsMouse
+                                triggerFocused: bpChipMouse.activeFocus
+                            }
+
+                            ActivateArea {
+                                id: bpChipMouse
+                                anchors.fill: parent
+                                busy: root.configSaving
+                                hoverEnabled: true
+                                gridColumns: 2
+                                onActivated: root.setCookieSource(
+                                    settingsPopout.profileProvider,
+                                    modelData.auto ? "auto" : {
+                                        "browser": modelData.browser,
+                                        "profile": modelData.profile
+                                    }
+                                )
+                                Keys.onPressed: (event) => {
+                                    if (event.key === Qt.Key_Escape && (bpChipTip.visible || bpChipTip.shouldShow)) {
+                                        event.accepted = true;
+                                        bpChipTip.dismiss();
+                                    }
+                                }
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.name: modelData.auto
+                                    ? i18n("Auto browser profile for %1", root.providerShortLabel(settingsPopout.profileProvider))
+                                    : i18n("Use %1 for %2", modelData.label, root.providerShortLabel(settingsPopout.profileProvider))
+                                Accessible.checked: parent.sel
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    color: root.mutedTextColor(0.55)
+                    font.family: root.uiFont
+                    font.pixelSize: 10
+                    wrapMode: Text.WordWrap
+                    text: i18n("Pinned per provider. Never switches silently.")
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.12)
+                }
+
+                // --- Claude Code sign-in fallback (off by default) --------------
+                ColumnLayout {
+                    id: signInFallbackSection
+                    readonly property bool activeForSource: root.providerSourceValue("claude") === "auto"
+
+                    Layout.fillWidth: true
+                    spacing: 4
+                    opacity: activeForSource ? 1.0 : 0.45
+
+                    ToggleRow {
+                        id: signInToggle
+
+                        label: i18n("Claude Code sign-in fallback")
+                        checked: root.claudeSignInFallbackValue()
+                        controlEnabled: signInFallbackSection.activeForSource
+                        onActivated: {
+                            if (!signInFallbackSection.activeForSource)
+                                return;
+                            root.configChangeRequested({
+                                "claudeSignInFallback": !signInToggle.checked
+                            });
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.mutedTextColor(0.55)
+                        font.family: root.uiFont
+                        font.pixelSize: 10
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: signInFallbackSection.activeForSource
+                            ? i18n("When Claude is on Auto and the browser route has no reading, ask Anthropic's usage endpoint with the access token Claude Code keeps on this computer. Anthropic's terms limit plan sign-in to its own apps, so this is off unless you turn it on.")
+                            : i18n("Only applies when Claude is on Auto.")
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.12)
+                }
+
+                // --- Read-only statusLine integrations --------------------------
+                SectionHeader {
+                    text: i18n("INTEGRATIONS")
+                }
+
+                ColumnLayout {
+                    id: integrationsSection
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: [
+                            { "key": "claudeStatusline", "title": i18n("Claude Code statusLine") },
+                            { "key": "antigravityCliStatusline", "title": i18n("Antigravity CLI statusLine") }
+                        ]
+
+                        delegate: Rectangle {
+                            id: hookCard
+                            required property var modelData
+                            readonly property var info: root.integrationInfo(modelData.key)
+                            readonly property string hookStatus: (info && typeof info.status === "string") ? info.status : "not-configured"
+
+                            Layout.fillWidth: true
+                            implicitHeight: hookColumn.implicitHeight + 14
+                            radius: 7
+                            color: Qt.rgba(1, 1, 1, 0.04)
+                            border.width: 1
+                            border.color: Qt.rgba(1, 1, 1, 0.08)
+
+                            ColumnLayout {
+                                id: hookColumn
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 7
+                                spacing: 5
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        color: root.primaryTextColor(0.9)
+                                        font.family: root.uiFont
+                                        font.pixelSize: 11
+                                        font.weight: Font.Medium
+                                        textFormat: Text.PlainText
+                                        text: hookCard.modelData.title
+                                    }
+
+                                    Text {
+                                        color: settingsPopout.integrationStatusColor(hookCard.hookStatus)
+                                        font.family: root.uiFont
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                        textFormat: Text.PlainText
+                                        text: settingsPopout.integrationStatusLabel(hookCard.hookStatus)
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideMiddle
+                                        color: root.mutedTextColor(0.58)
+                                        font.family: root.uiFont
+                                        font.pixelSize: 10
+                                        textFormat: Text.PlainText
+                                        text: settingsPopout.integrationSettingsPath(hookCard.modelData.key)
+                                    }
+
+                                    OptionChip {
+                                        id: copySnippetChip
+                                        Layout.preferredWidth: 92
+                                        Layout.preferredHeight: 26
+                                        chipHeight: 26
+                                        labelPixelSize: 10
+                                        elideLabel: true
+                                        label: settingsPopout.copiedIntegrationKey === hookCard.modelData.key
+                                            ? i18n("Copied")
+                                            : i18n("Copy snippet")
+                                        selected: settingsPopout.copiedIntegrationKey === hookCard.modelData.key
+                                        accessibleRole: Accessible.Button
+                                        accessibleName: i18n("%1, %2", copySnippetChip.label, hookCard.modelData.title)
+                                        accessibleDescription: i18n("Copy %1 setup snippet", hookCard.modelData.title)
+                                        accessibleChecked: false
+                                        onActivated: settingsPopout.copyIntegrationSnippet(
+                                            hookCard.modelData.key,
+                                            settingsPopout.integrationSnippet(hookCard.modelData.key)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1808,438 +2366,50 @@ PlasmaCore.PopupPlasmaWindow {
                         font.family: root.uiFont
                         font.pixelSize: 10
                         wrapMode: Text.WordWrap
-                        text: i18n("OAuth uses Claude Code's local sign-in token. Anthropic's terms limit plan sign-in to its own apps, so OAuth is an explicit opt-in.")
+                        text: i18n("Read-only status. Paste the copied JSON into the external settings file; TallyBar never edits files outside ~/.tallybar.")
                     }
                 }
 
-                // Codex data source
-                ColumnLayout {
+                Rectangle {
                     Layout.fillWidth: true
-                    spacing: 4
+                    Layout.topMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.12)
+                }
+
+                // --- Diagnostics -----------------------------------------------
+                SectionHeader {
+                    text: i18n("DIAGNOSTICS")
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 30
+                    radius: 7
+                    color: diagCopyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.06)
+                    border.width: 1
+                    border.color: Qt.rgba(1, 1, 1, 0.12)
 
                     Text {
-                        Layout.fillWidth: true
-                        color: root.primaryTextColor(0.86)
+                        anchors.centerIn: parent
+                        color: root.copiedFeedbackKey === "diagnostics" ? root.accentColor() : root.primaryTextColor(0.88)
                         font.family: root.uiFont
-                        font.pixelSize: 12
-                        text: i18n("Codex")
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                        textFormat: Text.PlainText
+                        text: root.copiedFeedbackKey === "diagnostics" ? i18n("Copied") : i18n("Copy diagnostics JSON")
                     }
 
-                    Row {
-                        id: codexSourceRow
-                        Layout.fillWidth: true
-                        spacing: 6
-
-                        Repeater {
-                            model: [
-                                { "v": "auto", "l": i18n("Auto") },
-                                { "v": "cli", "l": i18n("CLI") },
-                                { "v": "browser", "l": i18n("Browser") }
-                            ]
-
-                            delegate: OptionChip {
-                                required property var modelData
-
-                                width: (root.settingsWidth - 28 - 12) / 3
-                                chipHeight: 28
-                                elideLabel: true
-                                label: modelData.l
-                                selected: root.providerSourceValue("codex") === modelData.v
-                                accessibleRole: Accessible.RadioButton
-                                accessibleName: i18n("Codex data source: %1", modelData.l)
-                                onActivated: root.setProviderSource("codex", modelData.v)
-                            }
-                        }
+                    ActivateArea {
+                        id: diagCopyMouse
+                        anchors.fill: parent
+                        ringRadius: 7
+                        cursorShape: Qt.PointingHandCursor
+                        hoverEnabled: true
+                        onActivated: root.copyDiagnosticsJson()
+                        Accessible.role: Accessible.Button
+                        Accessible.name: i18n("Copy diagnostics JSON")
                     }
-                }
-
-                // Grok data source
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-
-                    Text {
-                        Layout.fillWidth: true
-                        color: root.primaryTextColor(0.86)
-                        font.family: root.uiFont
-                        font.pixelSize: 12
-                        text: i18n("Grok")
-                    }
-
-                    Row {
-                        id: grokSourceRow
-                        Layout.fillWidth: true
-                        spacing: 5
-
-                        Repeater {
-                            model: [
-                                { "v": "auto", "l": i18n("Auto") },
-                                { "v": "billing", "l": i18n("Billing") },
-                                { "v": "local", "l": i18n("Local log") },
-                                { "v": "grok-bot", "l": i18n("Grok Bot") }
-                            ]
-
-                            delegate: OptionChip {
-                                required property var modelData
-
-                                width: (root.settingsWidth - 28 - 15) / 4
-                                chipHeight: 28
-                                elideLabel: true
-                                label: modelData.l
-                                selected: root.providerSourceValue("grok") === modelData.v
-                                accessibleRole: Accessible.RadioButton
-                                accessibleName: i18n("Grok data source: %1", modelData.l)
-                                onActivated: root.setProviderSource("grok", modelData.v)
-                            }
-                        }
-                    }
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.topMargin: 2
-                Layout.preferredHeight: 1
-                color: root.separatorColor(0.12)
-            }
-
-            // --- Browser profiles (per-provider pinning) -------------------------
-            SectionHeader {
-                id: browserProfilesHeader
-                text: i18n("BROWSER PROFILES")
-            }
-
-            Row {
-                Layout.fillWidth: true
-                spacing: 6
-
-                Repeater {
-                    model: root.cookieSourceProviderKeys
-
-                    delegate: Rectangle {
-                        required property string modelData
-
-                        property bool sel: settingsPopout.profileProvider === modelData
-
-                        width: (root.settingsWidth - 28 - 12) / 3
-                        height: 28
-                        radius: 7
-                        color: sel ? root.tabAccentTintColor(modelData, 0.24) : (bpProvMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
-                        border.width: sel ? 1 : 0
-                        border.color: root.tabAccentTintColor(modelData, 0.45)
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
-                            font.family: root.uiFont
-                            font.pixelSize: 11
-                            textFormat: Text.PlainText
-                            text: root.providerShortLabel(modelData)
-                        }
-
-                        ActivateArea {
-                            id: bpProvMouse
-                            anchors.fill: parent
-                            busy: root.configSaving
-                            hoverEnabled: true
-                            onActivated: settingsPopout.profileProvider = modelData
-                            Accessible.role: Accessible.RadioButton
-                            Accessible.name: i18n("Browser profile for %1", root.providerShortLabel(modelData))
-                            Accessible.checked: parent.sel
-                        }
-                    }
-                }
-            }
-
-            Grid {
-                id: browserProfileGrid
-                Layout.fillWidth: true
-                columns: 2
-                columnSpacing: 6
-                rowSpacing: 6
-
-                Repeater {
-                    id: browserProfileRepeater
-                    model: settingsPopout.profileOptions()
-
-                    delegate: Rectangle {
-                        id: bpChip
-                        required property var modelData
-
-                        property bool sel: settingsPopout.isProfileOptionSelected(modelData)
-
-                        function takeFocus() {
-                            bpChipMouse.forceActiveFocus(Qt.OtherFocusReason);
-                        }
-
-                        width: (root.settingsWidth - 28 - 6) / 2
-                        height: 28
-                        radius: 7
-                        color: sel ? root.tabAccentTintColor(settingsPopout.profileProvider, 0.24) : (bpChipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
-                        border.width: sel ? 1 : 0
-                        border.color: root.tabAccentTintColor(settingsPopout.profileProvider, 0.45)
-
-                        Text {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.leftMargin: 9
-                            anchors.rightMargin: 9
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
-                            elide: Text.ElideRight
-                            font.family: root.uiFont
-                            font.pixelSize: 11
-                            textFormat: Text.PlainText
-                            text: modelData.label
-                        }
-
-                        PlainToolTip {
-                            id: bpChipTip
-                            parent: bpChip
-                            delay: 350
-                            text: modelData.label
-                            coordinator: settingsPopout
-                            enabledCondition: !modelData.auto
-                            triggerHovered: bpChipMouse.containsMouse
-                            triggerFocused: bpChipMouse.activeFocus
-                        }
-
-                        ActivateArea {
-                            id: bpChipMouse
-                            anchors.fill: parent
-                            busy: root.configSaving
-                            hoverEnabled: true
-                            gridColumns: 2
-                            onActivated: root.setCookieSource(
-                                settingsPopout.profileProvider,
-                                modelData.auto ? "auto" : {
-                                    "browser": modelData.browser,
-                                    "profile": modelData.profile
-                                }
-                            )
-                            Keys.onPressed: (event) => {
-                                if (event.key === Qt.Key_Escape && (bpChipTip.visible || bpChipTip.shouldShow)) {
-                                    event.accepted = true;
-                                    bpChipTip.dismiss();
-                                }
-                            }
-                            Accessible.role: Accessible.RadioButton
-                            Accessible.name: modelData.auto
-                                ? i18n("Auto browser profile for %1", root.providerShortLabel(settingsPopout.profileProvider))
-                                : i18n("Use %1 for %2", modelData.label, root.providerShortLabel(settingsPopout.profileProvider))
-                            Accessible.checked: parent.sel
-                        }
-                    }
-                }
-            }
-
-            Text {
-                Layout.fillWidth: true
-                color: root.mutedTextColor(0.55)
-                font.family: root.uiFont
-                font.pixelSize: 10
-                wrapMode: Text.WordWrap
-                text: i18n("Pinned per provider. Never switches silently.")
-            }
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.topMargin: 2
-                Layout.preferredHeight: 1
-                color: root.separatorColor(0.12)
-            }
-
-            // --- Claude Code sign-in fallback (off by default) -------------------
-            ColumnLayout {
-                id: signInFallbackSection
-                readonly property bool activeForSource: root.providerSourceValue("claude") === "auto"
-
-                Layout.fillWidth: true
-                spacing: 4
-                opacity: activeForSource ? 1.0 : 0.45
-
-                ToggleRow {
-                    id: signInToggle
-
-                    label: i18n("Claude Code sign-in fallback")
-                    checked: root.claudeSignInFallbackValue()
-                    controlEnabled: signInFallbackSection.activeForSource
-                    onActivated: {
-                        if (!signInFallbackSection.activeForSource)
-                            return;
-                        root.configChangeRequested({
-                            "claudeSignInFallback": !signInToggle.checked
-                        });
-                    }
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    color: root.mutedTextColor(0.55)
-                    font.family: root.uiFont
-                    font.pixelSize: 10
-                    wrapMode: Text.WordWrap
-                    textFormat: Text.PlainText
-                    text: signInFallbackSection.activeForSource
-                        ? i18n("When Claude is on Auto and the browser route has no reading, ask Anthropic's usage endpoint with the access token Claude Code keeps on this computer. Anthropic's terms limit plan sign-in to its own apps, so this is off unless you turn it on.")
-                        : i18n("Only applies when Claude is on Auto.")
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.topMargin: 2
-                Layout.preferredHeight: 1
-                color: root.separatorColor(0.12)
-            }
-
-            // --- Read-only statusLine integrations ------------------------------
-            SectionHeader {
-                text: i18n("INTEGRATIONS")
-            }
-
-            ColumnLayout {
-                id: integrationsSection
-                Layout.fillWidth: true
-                spacing: 6
-
-                Repeater {
-                    model: [
-                        { "key": "claudeStatusline", "title": i18n("Claude Code statusLine") },
-                        { "key": "antigravityCliStatusline", "title": i18n("Antigravity CLI statusLine") }
-                    ]
-
-                    delegate: Rectangle {
-                        id: hookCard
-                        required property var modelData
-                        readonly property var info: root.integrationInfo(modelData.key)
-                        readonly property string hookStatus: (info && typeof info.status === "string") ? info.status : "not-configured"
-
-                        Layout.fillWidth: true
-                        implicitHeight: hookColumn.implicitHeight + 14
-                        radius: 7
-                        color: Qt.rgba(1, 1, 1, 0.04)
-                        border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.08)
-
-                        ColumnLayout {
-                            id: hookColumn
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: 7
-                            spacing: 5
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideRight
-                                    color: root.primaryTextColor(0.9)
-                                    font.family: root.uiFont
-                                    font.pixelSize: 11
-                                    font.weight: Font.Medium
-                                    textFormat: Text.PlainText
-                                    text: hookCard.modelData.title
-                                }
-
-                                Text {
-                                    color: settingsPopout.integrationStatusColor(hookCard.hookStatus)
-                                    font.family: root.uiFont
-                                    font.pixelSize: 10
-                                    font.weight: Font.DemiBold
-                                    textFormat: Text.PlainText
-                                    text: settingsPopout.integrationStatusLabel(hookCard.hookStatus)
-                                }
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideMiddle
-                                    color: root.mutedTextColor(0.58)
-                                    font.family: root.uiFont
-                                    font.pixelSize: 10
-                                    textFormat: Text.PlainText
-                                    text: settingsPopout.integrationSettingsPath(hookCard.modelData.key)
-                                }
-
-                                OptionChip {
-                                    Layout.preferredWidth: 92
-                                    Layout.preferredHeight: 26
-                                    chipHeight: 26
-                                    labelPixelSize: 10
-                                    elideLabel: true
-                                    label: settingsPopout.copiedIntegrationKey === hookCard.modelData.key
-                                        ? i18n("Copied")
-                                        : i18n("Copy snippet")
-                                    selected: settingsPopout.copiedIntegrationKey === hookCard.modelData.key
-                                    accessibleRole: Accessible.Button
-                                    accessibleName: i18n("Copy %1 setup snippet", hookCard.modelData.title)
-                                    accessibleChecked: false
-                                    onActivated: settingsPopout.copyIntegrationSnippet(
-                                        hookCard.modelData.key,
-                                        settingsPopout.integrationSnippet(hookCard.modelData.key)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    color: root.mutedTextColor(0.55)
-                    font.family: root.uiFont
-                    font.pixelSize: 10
-                    wrapMode: Text.WordWrap
-                    text: i18n("Read-only status. Paste the copied JSON into the external settings file; TallyBar never edits files outside ~/.tallybar.")
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.topMargin: 2
-                Layout.preferredHeight: 1
-                color: root.separatorColor(0.12)
-            }
-
-            // --- Diagnostics ----------------------------------------------------
-            SectionHeader {
-                text: i18n("DIAGNOSTICS")
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 30
-                radius: 7
-                color: diagCopyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.06)
-                border.width: 1
-                border.color: Qt.rgba(1, 1, 1, 0.12)
-
-                Text {
-                    anchors.centerIn: parent
-                    color: root.copiedFeedbackKey === "diagnostics" ? root.accentColor() : root.primaryTextColor(0.88)
-                    font.family: root.uiFont
-                    font.pixelSize: 11
-                    font.weight: Font.Medium
-                    textFormat: Text.PlainText
-                    text: root.copiedFeedbackKey === "diagnostics" ? i18n("Copied") : i18n("Copy diagnostics JSON")
-                }
-
-                ActivateArea {
-                    id: diagCopyMouse
-                    anchors.fill: parent
-                    ringRadius: 7
-                    cursorShape: Qt.PointingHandCursor
-                    hoverEnabled: true
-                    onActivated: root.copyDiagnosticsJson()
-                    Accessible.role: Accessible.Button
-                    Accessible.name: i18n("Copy diagnostics JSON")
                 }
             }
         }
@@ -2256,8 +2426,9 @@ PlasmaCore.PopupPlasmaWindow {
             radius: width / 2
             visible: settingsScroller.interactive
             color: Qt.rgba(1, 1, 1, (settingsScroller.moving || settingsHover.hovered) ? 0.32 : 0.24)
-            // macOS overlay scrollbar: hidden at rest, fades in on scroll or hover.
-            opacity: (settingsScroller.moving || settingsHover.hovered) ? 0.85 : 0
+            // Subtle overlay scrollbar: visible at rest whenever overflow makes the view
+            // interactive (e.g. high DPI scaling), brightening on scroll or hover.
+            opacity: (settingsScroller.moving || settingsHover.hovered) ? 0.85 : 0.35
 
             Behavior on opacity {
                 NumberAnimation {
