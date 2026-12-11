@@ -153,9 +153,34 @@ PlasmaCore.PopupPlasmaWindow {
     // False until a key is used in this window: ActivateArea hides its focus ring until then,
     // so the control focused on open doesn't look like a selected chip to a mouse user.
     property bool keyNavigating: false
+    property var _tooltips: []
     property string pendingReorderFocusKey: ""
     property int pendingReorderFocusDelta: 0
     property bool pendingScrollToBrowserProfiles: false
+
+    function registerTooltip(tip) {
+        if (tip && settingsPopout._tooltips.indexOf(tip) < 0)
+            settingsPopout._tooltips.push(tip);
+    }
+
+    function unregisterTooltip(tip) {
+        const idx = settingsPopout._tooltips.indexOf(tip);
+        if (idx >= 0)
+            settingsPopout._tooltips.splice(idx, 1);
+    }
+
+    function dismissActiveTooltips() {
+        let dismissedAny = false;
+        const list = settingsPopout._tooltips.slice();
+        for (let i = 0; i < list.length; ++i) {
+            const tip = list[i];
+            if (tip && (tip.visible || tip.shouldShow)) {
+                tip.dismiss();
+                dismissedAny = true;
+            }
+        }
+        return dismissedAny;
+    }
 
     Connections {
         target: root
@@ -531,6 +556,10 @@ PlasmaCore.PopupPlasmaWindow {
         focus: true
 
         Keys.onEscapePressed: (event) => {
+            if (settingsPopout.dismissActiveTooltips()) {
+                event.accepted = true;
+                return;
+            }
             root.settingsDrawerOpen = false;
             event.accepted = true;
         }
@@ -586,8 +615,10 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("Settings")
                 }
 
-                Text {
+                AccessibleAlertText {
+                    id: savingLabel
                     visible: root.configSaving
+                    active: root.configSaving && settingsPopout.visible
                     color: root.mutedTextColor(0.6)
                     font.family: root.uiFont
                     font.pixelSize: 11
@@ -633,10 +664,14 @@ PlasmaCore.PopupPlasmaWindow {
                 }
 
                 PlainToolTip {
+                    id: configErrorTip
                     parent: configErrorCard
                     delay: 300
                     text: root.configError
-                    visible: configErrorHover.hovered && root.configError.length > 0
+                    coordinator: settingsPopout
+                    enabledCondition: configErrorCard.visible && root.configError.length > 0
+                    triggerHovered: configErrorHover.hovered
+                    triggerFocused: false
                 }
 
                 ColumnLayout {
@@ -1285,6 +1320,10 @@ PlasmaCore.PopupPlasmaWindow {
                     spacing: 6
 
                     Keys.onEscapePressed: (event) => {
+                        if (settingsPopout.dismissActiveTooltips()) {
+                            event.accepted = true;
+                            return;
+                        }
                         settingsPopout.cancelBudgetEdit();
                         event.accepted = true;
                     }
@@ -1327,6 +1366,10 @@ PlasmaCore.PopupPlasmaWindow {
                         onTextEdited: settingsPopout.budgetError = ""
                         onAccepted: budgetField.commit()
                         Keys.onEscapePressed: (event) => {
+                            if (settingsPopout.dismissActiveTooltips()) {
+                                event.accepted = true;
+                                return;
+                            }
                             settingsPopout.cancelBudgetEdit();
                             event.accepted = true;
                         }
@@ -1631,6 +1674,7 @@ PlasmaCore.PopupPlasmaWindow {
                             parent: bpChip
                             delay: 350
                             text: modelData.label
+                            coordinator: settingsPopout
                             enabledCondition: !modelData.auto
                             triggerHovered: bpChipMouse.containsMouse
                             triggerFocused: bpChipMouse.activeFocus

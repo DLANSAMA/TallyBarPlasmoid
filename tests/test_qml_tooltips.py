@@ -7,10 +7,40 @@ REPO = Path(__file__).parent.parent
 UI = REPO / "io.github.dlansama.tallybar" / "contents" / "ui"
 
 
+def _plain_tooltip_blocks(src: str):
+    """Yield the brace-delimited body of every ``PlainToolTip { ... }`` in ``src``."""
+    for m in re.finditer(r"\bPlainToolTip\s*\{", src):
+        depth, i = 1, m.end()
+        while i < len(src) and depth:
+            depth += {"{": 1, "}": -1}.get(src[i], 0)
+            i += 1
+        yield src[m.end():i - 1]
+
+
+def _top_level_body(body: str) -> str:
+    """Strip nested brace blocks so regexes inspect only direct properties."""
+    out = []
+    depth = 0
+    for ch in body:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            out.append(ch)
+    return "".join(out)
+
+
 def test_plain_tooltip_supports_focus_hover_persistence_and_dismiss():
     src = (UI / "components" / "PlainToolTip.qml").read_text(encoding="utf-8")
+    assert "property var coordinator: null" in src
+    assert "registerTooltip" in src
+    assert "unregisterTooltip" in src
+    assert "Component.onCompleted:" in src
+    assert "Component.onDestruction:" in src
     assert "property bool triggerHovered" in src
     assert "property bool triggerFocused" in src
+    assert "property bool enabledCondition" in src
     assert "property bool dismissed" in src
     assert "function dismiss()" in src
     assert "HoverHandler {" in src
@@ -18,12 +48,40 @@ def test_plain_tooltip_supports_focus_hover_persistence_and_dismiss():
     assert "text: tip.text" in src
 
 
+def test_no_plain_tooltip_overrides_visible_directly():
+    visible_offenders = []
+    missing_bindings = []
+    count = 0
+    for path in sorted(UI.rglob("*.qml")):
+        src = path.read_text(encoding="utf-8")
+        for idx, body in enumerate(_plain_tooltip_blocks(src), 1):
+            count += 1
+            top = _top_level_body(body)
+            rel = path.relative_to(REPO)
+            if re.search(r"^\s*visible\s*:", top, re.M):
+                visible_offenders.append(f"{rel} (PlainToolTip #{idx})")
+            for prop in ("triggerHovered", "triggerFocused", "coordinator"):
+                if not re.search(rf"^\s*{prop}\s*:", top, re.M):
+                    missing_bindings.append(f"{rel} (PlainToolTip #{idx}) missing `{prop}:`")
+    assert count >= 8, f"Expected at least 8 PlainToolTip instances, found {count}"
+    assert not visible_offenders, "Direct visible: override on PlainToolTip:\n" + "\n".join(visible_offenders)
+    assert not missing_bindings, "PlainToolTip missing required bindings:\n" + "\n".join(missing_bindings)
+
+
+def test_provider_header_binds_tooltip_coordinator_without_local_escape():
+    src = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
+    assert "coordinator: root" in src
+    assert "triggerHovered: refreshProviderMouse.containsMouse" in src
+    assert "triggerFocused: refreshProviderMouse.activeFocus" in src
+    assert "Qt.Key_Escape" not in src
+
+
 def test_provider_tab_bar_binds_tooltip_to_hover_focus_and_escape():
     src = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
     assert "triggerHovered: tabMouse.containsMouse" in src
     assert "triggerFocused: tabMouse.keyboardFocused" in src
-    assert "Qt.Key_Escape" in src
-    assert "tabTip.dismiss()" in src
+    assert src.count("coordinator: root") == 4
+    assert "Qt.Key_Escape" not in src
     assert "providerTab.statusTipText" in src
     assert "Accessible.description:" in src
 
@@ -32,8 +90,8 @@ def test_action_footer_binds_tooltip_to_hover_focus_and_escape():
     src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
     assert "triggerHovered: quickActionMouse.containsMouse" in src
     assert "triggerFocused: quickActionMouse.keyboardFocused" in src
-    assert "Qt.Key_Escape" in src
-    assert "quickActionTip.dismiss()" in src
+    assert src.count("coordinator: root") == 2
+    assert "Qt.Key_Escape" not in src
 
 
 def test_cost_section_supports_keyboard_window_cycling_and_escape():
@@ -42,12 +100,64 @@ def test_cost_section_supports_keyboard_window_cycling_and_escape():
     assert "readonly property string activeWindow:" in src
     assert "Qt.Key_Up" in src
     assert "Qt.Key_Down" in src
-    assert "Qt.Key_Escape" in src
-    assert "costTip.dismiss()" in src
+    assert "Qt.Key_Escape" not in src
+    assert "coordinator: root" in src
     assert "triggerHovered: costMouse.containsMouse" in src
     assert "triggerFocused: costMouse.keyboardFocused" in src
     assert "Layout.preferredHeight: visible ? root.costSectionHeight() : 0" in src
     assert "costSection.tipText" in src
+
+
+def test_full_representation_centralizes_tooltip_dismissal_and_degraded_banner_a11y():
+    src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "focus: true" in src
+    assert "function registerTooltip(tip)" in src
+    assert "function unregisterTooltip(tip)" in src
+    assert "function dismissActiveTooltips()" in src
+    esc = re.search(r"Keys\.onEscapePressed:\s*\(event\)\s*=>\s*\{(.*?)\n    \}", src, re.S)
+    assert esc, "FullRepresentation must handle top-level Keys.onEscapePressed"
+    assert "root.dismissActiveTooltips()" in esc.group(1)
+    assert "event.accepted = true" in esc.group(1)
+
+    assert "readonly property int degradedBannerHeight: (root.degradedBannerExpanded ? root.degradedBannerExpandedHeight : root.degradedBannerStripHeight) + 8" in src
+    assert "id: degradedBannerToggle" in src
+    assert "Accessible.role: Accessible.Button" in src
+    assert "Accessible.name: root.degradedText()" in src
+    assert "enabledCondition: degradedBanner.visible && !root.degradedBannerExpanded && root.degradedText().length > 0" in src
+    assert "triggerHovered: degradedBannerHover.hovered" in src
+    assert "triggerFocused: degradedBannerToggle.keyboardFocused" in src
+    assert "coordinator: root" in src
+
+
+def test_settings_popout_centralizes_tooltip_dismissal():
+    src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert "function registerTooltip(tip)" in src
+    assert "function unregisterTooltip(tip)" in src
+    assert "function dismissActiveTooltips()" in src
+    assert "coordinator: settingsPopout" in src
+    assert "triggerHovered: configErrorHover.hovered" in src
+
+    card_esc = re.search(
+        r"id:\s*settingsCard\b.*?Keys\.onEscapePressed:\s*\(event\)\s*=>\s*\{(.*?)\n        \}",
+        src,
+        re.S,
+    )
+    assert card_esc, "settingsCard must handle Keys.onEscapePressed"
+    card_body = card_esc.group(1)
+    assert card_body.index("settingsPopout.dismissActiveTooltips()") < card_body.index("root.settingsDrawerOpen = false")
+
+    budget_esc_bodies = []
+    for m in re.finditer(r"Keys\.onEscapePressed:\s*\(event\)\s*=>\s*\{", src):
+        depth, i = 1, m.end()
+        while i < len(src) and depth:
+            depth += {"{": 1, "}": -1}.get(src[i], 0)
+            i += 1
+        body = src[m.end():i - 1]
+        if "settingsPopout.cancelBudgetEdit()" in body:
+            budget_esc_bodies.append(body)
+    assert len(budget_esc_bodies) >= 2, "budgetEditorRow and budgetField must both handle Escape"
+    for body in budget_esc_bodies:
+        assert body.index("settingsPopout.dismissActiveTooltips()") < body.index("settingsPopout.cancelBudgetEdit()")
 
 
 def test_cost_popout_chart_tip_hover_escape_and_keyboard_buckets():
