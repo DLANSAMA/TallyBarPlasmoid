@@ -2954,6 +2954,38 @@ Item {
     // costPopout below), so the widget keeps its normal size when it opens.
     readonly property bool drawerExpanded: root.costDrawerOpen && root.hasCostSection()
 
+    function inMetricsContent(item) {
+        for (let it = item; it; it = it.parent) {
+            if (it === metricsContent)
+                return true;
+        }
+        return false;
+    }
+
+    function revealMetricsItem(item) {
+        if (!item || !metricsScroller.interactive || metricsScroller.height <= 0)
+            return;
+        const top = item.mapToItem(metricsScroller.contentItem, 0, 0).y;
+        if (top < metricsScroller.contentY)
+            metricsScroller.contentY = Math.max(0, top - 8);
+        else if (top + item.height > metricsScroller.contentY + metricsScroller.height)
+            metricsScroller.contentY = Math.min(
+                Math.max(0, metricsScroller.contentHeight - metricsScroller.height),
+                top + item.height - metricsScroller.height + 8
+            );
+    }
+
+    Connections {
+        target: root.Window.window
+
+        function onActiveFocusItemChanged() {
+            const win = root.Window.window;
+            const item = win ? win.activeFocusItem : null;
+            if (item && root.inMetricsContent(item))
+                root.revealMetricsItem(item);
+        }
+    }
+
     implicitWidth: root.contentWidth
     implicitHeight: root.popupFitHeight
     Layout.minimumWidth: root.contentWidth
