@@ -22,6 +22,7 @@ Item {
     property bool statusBad: (root && root.tabStatusBad) ? root.tabStatusBad(providerKey) : false
     property string providerLabel: String(provider.label || ((root && root.tabLabel) ? root.tabLabel(providerKey) : providerKey))
     property string statusCue: (root && root.overviewStatusCue) ? root.overviewStatusCue(providerKey) : ""
+    readonly property string statusTipText: (root && root.tabStatusMessage) ? root.tabStatusMessage(row.providerKey) : ""
 
     function summaryText() {
         if (!row.hasLimit)
@@ -212,6 +213,17 @@ Item {
         font.family: (root && root.uiFont) ? root.uiFont : ""
         font.pixelSize: 13
         text: "›"
+    }
+
+    PlainToolTip {
+        id: rowStatusTip
+        parent: row
+        delay: 350
+        text: row.statusTipText
+        coordinator: root
+        enabledCondition: row.statusBad && row.statusTipText.length > 0
+        triggerHovered: rowMouse.containsMouse
+        triggerFocused: rowMouse.activeFocus
     }
 
     ActivateArea {

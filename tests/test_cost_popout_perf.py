@@ -270,7 +270,6 @@ def test_settings_popout_gates_hidden_repeaters_and_uses_indexed_delegates():
 
     for prop, gate in (
         ("orderedKeys", r"settingsPopout\.visible\s*\?\s*root\.orderedProviderKeys\(\)\s*:\s*\[\]"),
-        ("reorderButtons", r"settingsPopout\.visible\s*\?\s*root\.providerReorderButtons\(\)\s*:\s*\[\]"),
         ("openOnKeys", r'settingsPopout\.visible\s*\?\s*\["all"\]\.concat\(root\.orderedProviderKeys\(\)\)\s*:\s*\[\]'),
     ):
         assert re.search(rf"readonly\s+property\s+var\s+{prop}\s*:\s*{gate}", code), (
@@ -279,7 +278,6 @@ def test_settings_popout_gates_hidden_repeaters_and_uses_indexed_delegates():
 
     for model_expr in (
         "settingsCard.orderedKeys.length",
-        "settingsCard.reorderButtons.length",
         "settingsCard.openOnKeys.length",
     ):
         m = re.search(r"Repeater\s*\{(?:\s*id:\s*\w+\s*)?\s*model:\s*" + re.escape(model_expr) + r"\b", code)
@@ -389,8 +387,8 @@ def test_settings_and_action_footer_runtime_probe_hidden_repeaters_and_delegate_
         if (settingsPops.length !== 1) return { error: "settingsPopout not found: " + settingsPops.length };
         const spop = settingsPops[0];
         const spRepeaters = findAll(spop.mainItem, (o) => o.count !== undefined && o.itemAt !== undefined, []);
-        // Repeaters 3, 4, 5 are SHOW PROVIDERS, reorder buttons, and OPENS ON.
-        const gatedSettingsRepeaters = spRepeaters.slice(3, 6);
+        // Repeaters 3 and 4 are SHOW PROVIDERS (with paired reorder buttons) and OPENS ON.
+        const gatedSettingsRepeaters = spRepeaters.slice(3, 5);
         const spCounts = () => gatedSettingsRepeaters.map((r) => r.count);
 
         const breakdowns = findAll(root, (o) => o.entries !== undefined && o.spacing === 0 && o.visible !== undefined, []);
@@ -452,8 +450,8 @@ def test_settings_and_action_footer_runtime_probe_hidden_repeaters_and_delegate_
     assert "TypeError" not in proc.stderr and "ReferenceError" not in proc.stderr, proc.stderr[-600:]
     res = json.loads(lines[-1].split("PROBE ", 1)[1])[0]
     assert "error" not in res, res
-    assert res["settingsHiddenInit"] == [0, 0, 0]
-    assert res["settingsHiddenAfterRefresh"] == [0, 0, 0]
+    assert res["settingsHiddenInit"] == [0, 0]
+    assert res["settingsHiddenAfterRefresh"] == [0, 0]
     assert res["breakdownHiddenInit"] == 0
     assert res["breakdownHiddenAfterRefresh"] == 0
     assert res["qaReused"] is True

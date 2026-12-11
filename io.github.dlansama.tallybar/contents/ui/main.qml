@@ -55,6 +55,8 @@ PlasmoidItem {
     property string pendingRefreshProvider: ""
     property string configError: ""
     property string notifyError: ""
+    // Last attempted config write so Retry can replay it after a failure without re-toggling.
+    property var lastConfigWrite: null
     property bool costHistoryLoading: false
     property string costHistoryError: ""
     property var costHistoryData: null
@@ -206,6 +208,7 @@ PlasmoidItem {
         if (root.configSaving)
             return ;
 
+        root.lastConfigWrite = { "kind": "claudeStatusLine", "action": action };
         root.configSaving = true;
         root.pendingConfigHadCookieSources = false;
         root.configError = "";
@@ -217,6 +220,7 @@ PlasmoidItem {
         if (root.configSaving)
             return ;
 
+        root.lastConfigWrite = { "kind": "interval", "minutes": Number(minutes) };
         root.configSaving = true;
         root.pendingConfigHadCookieSources = false;
         root.configError = "";
@@ -235,11 +239,31 @@ PlasmoidItem {
         if (root.configSaving)
             return ;
 
+        root.lastConfigWrite = { "kind": "config", "payload": JSON.parse(JSON.stringify(obj || ({}))) };
         root.configSaving = true;
         root.pendingConfigHadCookieSources = !!(obj && obj.cookieSources !== undefined);
         root.configError = "";
         configWatchdog.restart();
         configExecutable.exec(root.setConfigCommand(obj));
+    }
+
+    function retryLastConfigWrite() {
+        if (root.configSaving || !root.lastConfigWrite)
+            return ;
+        if (root.lastConfigWrite.kind === "interval")
+            root.writeRefreshInterval(root.lastConfigWrite.minutes);
+        else if (root.lastConfigWrite.kind === "config")
+            root.writeConfig(root.lastConfigWrite.payload);
+        else if (root.lastConfigWrite.kind === "claudeStatusLine")
+            root.runClaudeStatusLineAction(root.lastConfigWrite.action);
+    }
+
+    function clearConfigError() {
+        root.configError = "";
+    }
+
+    function clearNotifyError() {
+        root.notifyError = "";
     }
 
     function costHistoryCommand(provider, mode, dateIso, seq) {
@@ -302,8 +326,9 @@ PlasmoidItem {
 
     function parseBackendResponse(context, exitCode, stdout, stderr) {
         if (exitCode !== 0) {
+            const cleaned = UIHelpers.sanitizeStderr(stderr);
             return {
-                "error": stderr.length > 0 ? stderr.trim() : i18n("%1 exited with %2", context, exitCode),
+                "error": cleaned.length > 0 ? cleaned : i18n("%1 exited with %2", context, exitCode),
                 "parsed": null
             };
         }
@@ -536,22 +561,55 @@ PlasmoidItem {
         return UIHelpers.isRemainingUsageMode(root.telemetry);
     }
 
+    function statusLabel(status) {
+        switch (UIHelpers.statusLabelKey(status)) {
+        case "sign-in":
+            return i18n("Sign-in needed");
+        case "cookie-error":
+            return i18n("Cookie decryption failed");
+        case "not-installed":
+            return i18n("Not installed");
+        case "missing-dependency":
+            return i18n("PyGObject missing");
+        case "wallet-locked":
+            return i18n("KWallet locked");
+        case "not-running":
+            return i18n("Not running");
+        case "timed-out":
+            return i18n("Timed out");
+        case "partial":
+            return i18n("Partial data");
+        case "unavailable":
+            return i18n("Unavailable");
+        default:
+            return "";
+        }
+    }
+
     function tooltipText() {
         const _ = root.nowTick;  // re-evaluate with the shared tick
         if (root.selectedProvider === "all") {
-            if (root.loading)
-                return i18n("Refreshing usage");
             const showRemaining = root.showRemainingUsage();
             const tabs = root.activeProviders || [];
             let lines = [i18n("All Providers")];
+            let hasAnyReading = false;
             for (let i = 0; i < tabs.length; ++i) {
                 const key = tabs[i];
                 const p = root.providerData(key);
                 const primary = UIHelpers.providerPrimaryLimit(p);
+                const incTitle = UIHelpers.hasActiveIncident(p) ? String(p.incident.title || "").trim() : "";
                 if (!primary) {
-                    lines.push((p.label || key) + ": " + root.providerStatusText(key, p));
+                    const keyMsg = root.localizedStatusKey ? root.localizedStatusKey(key, p.messageKey, p.label) : "";
+                    const msg = keyMsg || String(p.message || "").trim();
+                    const statusText = root.statusLabel(String(p.status || ""));
+                    const extra = msg.length > 0 ? msg : statusText;
+                    const fallback = incTitle.length > 0
+                        ? (extra.length > 0 ? i18n("%1 · %2", incTitle, extra) : incTitle)
+                        : (extra.length > 0 ? extra : i18n("No usage data"));
+                    lines.push((p.label || key) + ": " + fallback);
                     continue;
                 }
+                hasAnyReading = true;
                 const pct = Math.max(0, Math.min(100, Number(primary.percent || 0)));
                 const metric = showRemaining
                     ? i18n("%1% left", UIHelpers.displayQuotaPercent(pct, true))
@@ -562,17 +620,34 @@ PlasmoidItem {
                     line = i18n("%1 · %2", line, reset);
                 if (p.stale === true)
                     line = i18n("%1 (cached)", line);
+                if (incTitle.length > 0)
+                    line = i18n("%1 · %2", line, incTitle);
                 lines.push(line);
+            }
+            if (root.loading) {
+                if (!hasAnyReading)
+                    return i18n("Refreshing usage");
+                lines.push(i18n("Refreshing…"));
             }
             return lines.join("\n");
         }
         const provider = root.providerData(root.selectedProvider);
         const limits = provider.limits || [];
-        if (root.loading && (root.refreshingProvider === "" || root.refreshingProvider === root.selectedProvider))
-            return i18n("Refreshing %1 usage", provider.label);
+        const isRefreshing = root.loading && (root.refreshingProvider === "" || root.refreshingProvider === root.selectedProvider);
+        const incTitle = UIHelpers.hasActiveIncident(provider) ? String(provider.incident.title || "").trim() : "";
 
-        if (limits.length === 0)
-            return provider.label + ": " + root.providerStatusText(root.selectedProvider, provider);
+        if (limits.length === 0) {
+            if (isRefreshing)
+                return i18n("Refreshing %1 usage", provider.label);
+            const keyMsg = root.localizedStatusKey ? root.localizedStatusKey(root.selectedProvider, provider.messageKey, provider.label) : "";
+            const msg = keyMsg || String(provider.message || "").trim();
+            const statusText = root.statusLabel(String(provider.status || ""));
+            const extra = msg.length > 0 ? msg : statusText;
+            const detail = incTitle.length > 0
+                ? (extra.length > 0 ? i18n("%1 · %2", incTitle, extra) : incTitle)
+                : (extra.length > 0 ? extra : i18n("No usage data"));
+            return provider.label + ": " + detail;
+        }
 
         // One line per usage window — "<label> <pct>% · <reset>" — so the tooltip
         // shows the pace/reset breakdown for the selected provider without opening the popup.
@@ -593,11 +668,15 @@ PlasmoidItem {
                 line += " · " + reset;
             lines.push(line);
         }
+        if (incTitle.length > 0)
+            lines.push(incTitle);
         // A carried-forward / logged reading says how old it really is.
         if (provider.stale === true) {
             const age = UIHelpers.readingAgeSeconds(provider, root.telemetry ? root.telemetry.timestamp : "", Date.now());
             lines.push(age >= 0 ? i18n("Cached reading · updated %1", root.agoText(age)) : i18n("Cached reading"));
         }
+        if (isRefreshing)
+            lines.push(i18n("Refreshing…"));
         return lines.join("\n");
     }
 
@@ -1234,6 +1313,9 @@ PlasmoidItem {
                         const nextSources = JSON.stringify(parsed.config.providerSources || ({}));
                         root.telemetry = root.telemetryWithConfig(parsed.config);
                         root.configWriteSeq++;
+                        root.lastConfigWrite = null;
+                        if (parsed.config.notificationsEnabled === false)
+                            root.notifyError = "";
                         // Re-sync after a config write too (the fetch paths already do):
                         // if the user just hid the SELECTED provider, this re-points
                         // selectedProvider to a visible tab so the body/tab/popout/icon
@@ -1248,6 +1330,7 @@ PlasmoidItem {
                     } else if (parsed && parsed.claudeStatusLine) {
                         root.telemetry = root.telemetryWithClaudeStatusLine(parsed.claudeStatusLine);
                         root.configWriteSeq++;
+                        root.lastConfigWrite = null;
                     }
                 } catch (e) {
                     console.error("io.github.dlansama.tallybar: failed to parse/process config JSON in configExecutable: " + e + "\n" + e.stack);
@@ -1353,6 +1436,15 @@ PlasmoidItem {
         }
         onClaudeStatusLineActionRequested: (action) => {
             root.runClaudeStatusLineAction(action);
+        }
+        onRetryConfigWriteRequested: () => {
+            root.retryLastConfigWrite();
+        }
+        onClearConfigErrorRequested: () => {
+            root.clearConfigError();
+        }
+        onClearNotifyErrorRequested: () => {
+            root.clearNotifyError();
         }
         onTestNotificationRequested: () => {
             root.notifyError = "";

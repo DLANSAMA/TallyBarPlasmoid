@@ -1351,7 +1351,10 @@ def carry_forward_provider_last_good(provider: dict[str, Any], cached: Any, key:
 
 _COST_EXPORT_KEYS = (
     "costToday", "cost7d", "cost30d", "tokensToday", "tokens7d", "tokens30d",
-    "burnRatePerDay", "projectedMonthlyCost", "modelBreakdown", "modelBreakdown7d", "modelBreakdown1d",
+    "burnRatePerDay", "projectedMonthlyCost",
+    "modelBreakdown", "modelBreakdown7d", "modelBreakdown1d",
+    "projectBreakdown", "projectBreakdown7d", "projectBreakdown1d",
+    "sessionBreakdown", "sessionBreakdown7d", "sessionBreakdown1d",
     "typeBreakdown", "stale", "staleAsOf",
 )
 
@@ -1363,6 +1366,8 @@ def cost_export(
     date_from: dt.date | None = None,
     date_to: dt.date | None = None,
     granularity: str = "day",
+    group_by: str = "provider",
+    project: str | None = None,
     live_summaries_authoritative: bool = False,
 ) -> dict[str, Any]:
     """Project a snapshot down to a clean per-provider cost/token summary for the
@@ -1371,6 +1376,18 @@ def cost_export(
     out: dict[str, Any] = {"generatedAt": snapshot.get("timestamp"), "providers": {}}
     total_cost30 = total_burn = 0.0
     live_summaries: dict[str, Any] = {}
+    project_q = project.strip().lower() if isinstance(project, str) and project.strip() else None
+
+    def _matches_project(row: Any) -> bool:
+        if project_q is None:
+            return True
+        if not isinstance(row, dict):
+            return False
+        return (
+            project_q in str(row.get("project") or "").lower()
+            or project_q in str(row.get("path") or "").lower()
+        )
+
     for name, prov_data in (snapshot.get("providers") or {}).items():
         if provider is not None and name != provider:
             continue
@@ -1381,6 +1398,14 @@ def cost_export(
         entry = {k: cost.get(k) for k in _COST_EXPORT_KEYS if k in cost}
         if not entry:
             continue
+        if project_q is not None:
+            for bkey in (
+                "projectBreakdown", "projectBreakdown7d", "projectBreakdown1d",
+                "sessionBreakdown", "sessionBreakdown7d", "sessionBreakdown1d",
+            ):
+                bval = entry.get(bkey)
+                if isinstance(bval, list):
+                    entry[bkey] = [r for r in bval if _matches_project(r)]
         out["providers"][name] = entry
         total_cost30 += float(cost.get("cost30d") or 0.0)
         total_burn += float(cost.get("burnRatePerDay") or 0.0)
@@ -1400,16 +1425,36 @@ def cost_export(
                 out["degraded"] = True
                 out["degradedReason"] = reason
                 break
-    if date_from is not None or date_to is not None:
+    target_providers = [provider] if provider is not None else list(PROVIDER_ORDER)
+    authoritative = bool(live_summaries_authoritative and not out.get("degraded"))
+    if group_by != "provider" or project_q is not None:
         _load_lazy_symbol("collect_cost_history_rows")
-        target_providers = [provider] if provider is not None else list(PROVIDER_ORDER)
+        rows = collect_cost_history_rows(
+            target_providers,
+            date_from=date_from,
+            date_to=date_to,
+            granularity=granularity,
+            live_summaries=live_summaries,
+            group_by=group_by,
+            project=project,
+            live_summaries_authoritative=authoritative,
+        )
+        out["groupBy"] = group_by
+        if project_q is not None:
+            out["projectFilter"] = project
+        out["rows"] = rows
+        if project_q is not None:
+            out["totals"]["tokens"] = sum(int(r.get("tokens") or 0) for r in rows)
+            out["totals"]["cost_usd"] = round(sum(float(r.get("cost_usd") or 0.0) for r in rows), 6)
+    elif date_from is not None or date_to is not None:
+        _load_lazy_symbol("collect_cost_history_rows")
         out["history"] = collect_cost_history_rows(
             target_providers,
             date_from=date_from,
             date_to=date_to,
             granularity=granularity,
             live_summaries=live_summaries,
-            live_summaries_authoritative=bool(live_summaries_authoritative and not out.get("degraded")),
+            live_summaries_authoritative=authoritative,
         )
     return out
 
@@ -2518,6 +2563,14 @@ def _exc_detail(exc: BaseException) -> str:
     return f"{exc.__class__.__name__}: {str(exc)}"
 
 
+def _format_cli_error(exc: BaseException) -> str:
+    """Collapse a CLI error (including OSError) into a single plain stderr line."""
+    if isinstance(exc, OSError) and exc.strerror:
+        detail = f"{exc.strerror}: {exc.filename}" if exc.filename else str(exc.strerror)
+        return " ".join(detail.split())
+    return " ".join(str(exc).split())
+
+
 def _finite(obj: Any) -> Any:
     """``obj`` with every NaN/Infinity float replaced by None (JSON null)."""
     _load_lazy_symbol("math")
@@ -2638,11 +2691,10 @@ def _run_set_config(raw_json: str, pretty: bool) -> int:
         if not isinstance(updates, dict):
             raise ValueError("--set-config expects a JSON object")
         config = update_config_values(updates)
-    except (ValueError, json.JSONDecodeError, TimeoutError) as exc:
-        # TimeoutError is raised by update_config_values on config-lock contention
-        # (another --set-config/--set-refresh-interval writer holding .config.lock) —
-        # map it to the same clean non-zero exit instead of an uncaught traceback.
-        print(str(exc), file=sys.stderr)
+    except (ValueError, json.JSONDecodeError, TimeoutError, OSError) as exc:
+        # TimeoutError (config-lock contention) and OSError (permissions, full disk)
+        # map to the same single-line stderr message and exit code 2 instead of a traceback.
+        print(_format_cli_error(exc), file=sys.stderr)
         return 2
     print(json.dumps(
         {"ok": True, "config": public_config(config, _cached_providers_for_config(config))},
@@ -2654,10 +2706,10 @@ def _run_set_config(raw_json: str, pretty: bool) -> int:
 def _run_set_refresh_interval(minutes: float, pretty: bool) -> int:
     try:
         config = update_refresh_interval(minutes)
-    except (ValueError, TimeoutError) as exc:
-        # TimeoutError is raised by update_refresh_interval on config-lock contention —
-        # map it to the same clean non-zero exit instead of an uncaught traceback.
-        print(str(exc), file=sys.stderr)
+    except (ValueError, TimeoutError, OSError) as exc:
+        # TimeoutError (config-lock contention) and OSError (permissions, full disk)
+        # map to the same single-line stderr message and exit code 2 instead of a traceback.
+        print(_format_cli_error(exc), file=sys.stderr)
         return 2
     print(json.dumps(
         {"ok": True, "config": public_config(config, _cached_providers_for_config(config))},
@@ -2915,6 +2967,8 @@ def main() -> int:
     parser.add_argument("--from", dest="date_from", type=str, default=None, help="start date (YYYY-MM-DD, inclusive) for --cost history filtering")
     parser.add_argument("--to", dest="date_to", type=str, default=None, help="end date (YYYY-MM-DD, inclusive) for --cost history filtering")
     parser.add_argument("--granularity", choices=("day", "month"), default="day", help="row granularity for --cost CSV/date-filtered export (day or month)")
+    parser.add_argument("--group-by", dest="group_by", choices=("provider", "project", "session"), default="provider", help="group --cost output by provider (default), project, or session")
+    parser.add_argument("--project", type=str, default=None, help="filter --cost output to a project name or path substring (case-insensitive)")
     parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, resetAlertsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, providerSources, refreshIntervalMinutes) and exit")
     parser.add_argument("--install-claude-statusline", action="store_true", help="explicitly configure ~/.claude/settings.json to run TallyBar's packaged Claude Code statusLine script (creates .bak backup) and exit")
     parser.add_argument("--remove-claude-statusline", action="store_true", help="explicitly remove TallyBar's Claude Code statusLine hook from ~/.claude/settings.json (restoring any chained command) and exit")
@@ -3014,8 +3068,10 @@ def main() -> int:
                 date_to=date_to,
                 granularity=args.granularity,
                 live_summaries=live_summaries,
+                group_by=args.group_by,
+                project=args.project,
             )
-            sys.stdout.write(format_cost_csv(rows))
+            sys.stdout.write(format_cost_csv(rows, group_by=args.group_by))
             return 0
 
         _load_lazy_symbol("asyncio")
@@ -3034,6 +3090,8 @@ def main() -> int:
             date_from=date_from,
             date_to=date_to,
             granularity=args.granularity,
+            group_by=args.group_by,
+            project=args.project,
             live_summaries_authoritative=not fatal,
         )
         print(_dump_json(export, args.pretty))
