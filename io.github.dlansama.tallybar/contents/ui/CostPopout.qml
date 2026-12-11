@@ -327,6 +327,11 @@ PlasmaCore.PopupPlasmaWindow {
             event.accepted = true;
         }
 
+        Keys.onPressed: (event) => {
+            if (root && root.handlePopupShortcut)
+                root.handlePopupShortcut(event, costPopout);
+        }
+
         property bool copiedVisible: false
 
         Timer {

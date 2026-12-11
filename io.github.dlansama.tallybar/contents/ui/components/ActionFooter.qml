@@ -314,6 +314,12 @@ ColumnLayout {
                     required property int index
                     readonly property var action: quickActionStrip.actionRows[index] || ({})
                     readonly property bool isBusy: root.loading && String(quickAction.action.command || "") === "refresh"
+                    readonly property string shortcutText: String(quickAction.action.shortcut || "")
+                    readonly property string tooltipText: quickAction.isBusy
+                        ? i18n("Refreshing…")
+                        : (quickAction.shortcutText.length > 0
+                            ? i18n("%1 (%2)", quickAction.action.label || "", quickAction.shortcutText)
+                            : (quickAction.action.label || ""))
 
                     width: 38
                     height: parent.height
@@ -322,7 +328,7 @@ ColumnLayout {
                         id: quickActionTip
                         parent: quickAction
                         delay: 450
-                        text: quickAction.isBusy ? i18n("Refreshing…") : (quickAction.action.label || "")
+                        text: quickAction.tooltipText
                         coordinator: root
                         triggerHovered: quickActionMouse.containsMouse
                         triggerFocused: quickActionMouse.keyboardFocused
@@ -360,7 +366,9 @@ ColumnLayout {
                         Accessible.name: quickAction.isBusy ? i18n("Refreshing…") : (quickAction.action.label || "")
                         Accessible.description: quickAction.isBusy
                             ? i18n("A refresh is already in progress")
-                            : i18n("Execute quick action: %1", quickAction.action.label || "")
+                            : (quickAction.shortcutText.length > 0
+                                ? i18n("Execute quick action: %1. Shortcut: %2", quickAction.action.label || "", quickAction.shortcutText)
+                                : i18n("Execute quick action: %1", quickAction.action.label || ""))
                         Accessible.checkable: quickAction.action.command === "settings"
                         Accessible.checked: quickAction.action.command === "settings" && root.settingsDrawerOpen
 

@@ -1211,7 +1211,8 @@ def test_action_footer_disables_only_refresh_while_loading():
     src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
     assert 'readonly property bool isBusy: root.loading && String(quickAction.action.command || "") === "refresh"' in src
     assert "Layout.preferredHeight: 44" in src
-    assert 'text: quickAction.isBusy ? i18n("Refreshing…") : (quickAction.action.label || "")' in src
+    assert 'readonly property string tooltipText: quickAction.isBusy' in src
+    assert 'text: quickAction.tooltipText' in src
     assert re.search(r"ActivateArea\s*\{\s*id:\s*quickActionMouse\b", src)
     assert "busy: quickAction.isBusy" in src
     assert "enabled: !quickAction.isBusy" not in src
