@@ -380,12 +380,11 @@ PlasmaCore.PopupPlasmaWindow {
         }
     }
 
-    component SectionHeader: Text {
+    component SectionHeader: AccessibleHeading {
         color: settingsPopout.root.mutedTextColor(0.55)
         font.family: settingsPopout.root.uiFont
         font.pixelSize: settingsPopout.root.scaledPx(10)
         font.weight: Font.DemiBold
-        textFormat: Text.PlainText
     }
 
     component OptionChip: Rectangle {
@@ -616,7 +615,7 @@ PlasmaCore.PopupPlasmaWindow {
                 Layout.fillWidth: true
                 Layout.preferredHeight: root.scaledPx(24)
 
-                Text {
+                AccessibleHeading {
                     Layout.fillWidth: true
                     color: root.primaryTextColor()
                     font.family: root.displayFont
@@ -1456,12 +1455,8 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
             // --- Browser profiles (per-provider pinning) -------------------------
-            Text {
+            SectionHeader {
                 id: browserProfilesHeader
-                color: root.mutedTextColor(0.55)
-                font.family: root.uiFont
-                font.pixelSize: root.scaledPx(10)
-                font.weight: Font.DemiBold
                 text: i18n("BROWSER PROFILES")
             }
 

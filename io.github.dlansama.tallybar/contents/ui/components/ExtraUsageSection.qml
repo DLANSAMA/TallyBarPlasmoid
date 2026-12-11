@@ -44,29 +44,26 @@ Item {
         text: i18n("Extra usage")
     }
 
-    Rectangle {
+    UsageProgressBar {
         id: extraTrack
 
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: extraTitle.bottom
         anchors.topMargin: 8
-        height: 5
-        radius: 2.5
-        color: root.neutralUsageColor(0.2)
+        root: extraUsageSection.root
+        pct: extraUsageSection.barPct
+        barPct: extraUsageSection.barPct
+        pulseEnabled: false
+        fillColor: root.accentColor()
+        accessibleName: i18n("Extra usage")
+        accessibleDescription: extraPercent.text.length > 0
+            ? i18n("%1. %2", root.extraUsageDetail(), extraPercent.text)
+            : root.extraUsageDetail()
         // Keep the geometry (the detail text anchors to extraTrack.bottom and the
         // section height mirror) but don't paint an empty track when
         // there's no real limit behind it.
         visible: extraUsageSection.hasBar
-
-        Rectangle {
-            anchors.verticalCenter: parent.verticalCenter
-            height: parent.height
-            width: extraUsageSection.barPct > 0 ? Math.max(parent.height, parent.width * extraUsageSection.barPct / 100) : 0
-            radius: parent.radius
-            color: root.accentColor()
-            opacity: root.usageOpacityFromPercent(extraUsageSection.barPct, 0.72, 0.96)
-        }
     }
 
     Text {

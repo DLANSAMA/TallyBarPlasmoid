@@ -2359,6 +2359,92 @@ def test_settings_option_chips_quota_display_and_custom_budget_a11y():
     assert re.search(r"accessibleDescription\s*:\s*i18n\(", custom)
 
 
+def test_usage_progress_bar_uses_qqc2_progress_bar_and_is_reused():
+    bar = (UI / "components" / "UsageProgressBar.qml").read_text(encoding="utf-8")
+    assert "import QtQuick.Controls as QQC2" in bar
+    assert re.search(r"\bQQC2\.ProgressBar\s*\{", bar)
+    assert "from: 0" in bar
+    assert "to: 100" in bar
+    assert "value: bar.barPct" in bar
+    assert "padding: 0" in bar
+    assert "property real barHeight:" in bar
+    assert 'property string accessibleName: ""' in bar
+    assert 'property string accessibleDescription: ""' in bar
+    assert "Accessible.role: Accessible.ProgressBar" in bar
+    assert "Accessible.name: bar.accessibleName" in bar
+    assert "Accessible.description: bar.accessibleDescription" in bar
+    assert "background: Rectangle {" in bar
+    assert "contentItem: Item {" in bar
+
+    for rel_path, bar_id in (
+        ("components/UsageLimitCard.qml", "track"),
+        ("components/OverviewProviderRow.qml", "track"),
+        ("components/ExtraUsageSection.qml", "extraTrack"),
+        ("components/ActionFooter.qml", "budgetTrack"),
+    ):
+        src = (UI / rel_path).read_text(encoding="utf-8")
+        block = _qml_block(src, rf"UsageProgressBar\s*\{{\s*id:\s*{bar_id}\b")
+        assert "accessibleName:" in block, f"{rel_path}:{bar_id} missing accessibleName"
+        assert "accessibleDescription:" in block, f"{rel_path}:{bar_id} missing accessibleDescription"
+        if bar_id in ("extraTrack", "budgetTrack"):
+            assert "pulseEnabled: false" in block, f"{rel_path}:{bar_id} must set pulseEnabled: false"
+            assert not re.search(rf"Rectangle\s*\{{\s*id:\s*{bar_id}\b", src)
+
+
+def test_tab_strips_expose_page_tab_list_and_provider_tab_session_usage():
+    provider_tabs = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    tab_row = _object_block_for_id(provider_tabs, "tabRow")
+    assert "Accessible.role: Accessible.PageTabList" in tab_row
+    assert re.search(r"Accessible\.name:\s*i18n\(", tab_row)
+
+    # Decorative 2px mini session bar is ignored for accessibility.
+    mini_bar = re.search(r"Rectangle\s*\{[^{}]*height:\s*2\b[^{}]*radius:\s*height / 2", provider_tabs, re.S)
+    assert mini_bar and "Accessible.ignored: true" in mini_bar.group(0)
+
+    # Provider tabs surface formatted session usage percentage in tabMouse.accessibleDescription.
+    assert "UIHelpers.displayQuotaPercent(" in provider_tabs
+    assert "root.providerHasUsageLimit" in provider_tabs
+    assert 'i18n("%1% used"' in provider_tabs
+    assert 'i18n("%1% left"' in provider_tabs
+    tab_mouse = _qml_block(provider_tabs, r"AccessibleTabButton\s*\{\s*id:\s*tabMouse\b")
+    assert "providerTab.sessionUsageText" in tab_mouse
+
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    period_row = _object_block_for_id(cost, "periodTabRow")
+    assert "Accessible.role: Accessible.PageTabList" in period_row
+    assert re.search(r"Accessible\.name:\s*i18n\(", period_row)
+
+
+def test_accessible_heading_component_and_all_headings():
+    heading = (UI / "components" / "AccessibleHeading.qml").read_text(encoding="utf-8")
+    assert re.search(r"\bText\s*\{", heading)
+    assert "textFormat: Text.PlainText" in heading
+    assert "Accessible.role: Accessible.Heading" in heading
+    assert "Accessible.name: text" in heading
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert re.search(r"\bcomponent\s+SectionHeader\s*:\s*AccessibleHeading\s*\{", settings)
+    section_headers = re.findall(r"\bSectionHeader\s*\{", settings)
+    assert len(section_headers) == 12, f"expected 12 SectionHeader uses in SettingsPopout.qml, got {len(section_headers)}"
+    for expected in ('i18n("QUOTA DISPLAY")', 'i18n("BROWSER PROFILES")'):
+        assert re.search(rf"SectionHeader\s*\{{[^}}]*text:\s*{re.escape(expected)}\s*\}}", settings, re.S)
+    settings_direct_headings = re.findall(r"(?<!:\s)\bAccessibleHeading\s*\{", settings)
+    assert len(settings_direct_headings) == 1
+    assert re.search(r'AccessibleHeading\s*\{[^}]*text:\s*i18n\("Settings"\)', settings, re.S)
+
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    cost_headings = re.findall(r"\bAccessibleHeading\s*\{", cost)
+    assert len(cost_headings) == 3, f"expected 3 AccessibleHeading uses in CostPopout.qml, got {len(cost_headings)}"
+    assert re.search(r'AccessibleHeading\s*\{[^}]*text:\s*i18n\("Token usage"\)', cost, re.S)
+    assert re.search(r'AccessibleHeading\s*\{[^}]*i18n\("BY TYPE · TODAY"\)', cost, re.S)
+    assert re.search(r"AccessibleHeading\s*\{[^}]*text:\s*root\.costModelBreakdownHeader\(\)", cost, re.S)
+
+    header = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
+    provider_headings = re.findall(r"\bAccessibleHeading\s*\{", header)
+    assert len(provider_headings) == 1
+    assert re.search(r"AccessibleHeading\s*\{[^}]*text:\s*root\.headerTitleText\(\)", header, re.S)
+
+
 def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
     """addProviderButton sits inside tabRow, chevrons occupy 24px gutters with tooltips, and focus reveals items."""
     tab_bar = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")

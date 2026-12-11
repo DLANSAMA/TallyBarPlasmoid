@@ -357,7 +357,7 @@ PlasmaCore.PopupPlasmaWindow {
                     Layout.fillWidth: true
                     spacing: 1
 
-	                        Text {
+	                        AccessibleHeading {
 	                            Layout.fillWidth: true
 	                            color: root.primaryTextColor()
 	                            elide: Text.ElideRight
@@ -415,6 +415,10 @@ PlasmaCore.PopupPlasmaWindow {
                     Layout.preferredHeight: root.scaledPx(26)
 
                     RowLayout {
+                        id: periodTabRow
+
+                        Accessible.role: Accessible.PageTabList
+                        Accessible.name: i18n("Token usage period")
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.top: parent.top
                         anchors.bottom: parent.bottom
@@ -1722,13 +1726,12 @@ PlasmaCore.PopupPlasmaWindow {
                         visible: tokenCard.typeRows.length > 0
                     }
 
-                    Text {
+                    AccessibleHeading {
                         Layout.fillWidth: true
                         color: root.mutedTextColor(0.55)
                         font.family: root.uiFont
                         font.pixelSize: root.scaledPx(10)
                         font.weight: Font.DemiBold
-                        textFormat: Text.PlainText
                         text: root.costTypePeriod() === "today"
                             ? i18n("BY TYPE · TODAY")
                             : (root.costTypePeriod() === "7d"
@@ -1841,14 +1844,13 @@ PlasmaCore.PopupPlasmaWindow {
                     visible: tokenCard.modelRows.length > 0
                 }
 
-                Text {
+                AccessibleHeading {
                     Layout.fillWidth: true
                     color: root.mutedTextColor(0.55)
                     elide: Text.ElideRight
                     font.family: root.uiFont
                     font.pixelSize: root.scaledPx(10)
                     font.weight: Font.DemiBold
-                    textFormat: Text.PlainText
                     text: root.costModelBreakdownHeader()
                     visible: tokenCard.modelRows.length > 0
                 }

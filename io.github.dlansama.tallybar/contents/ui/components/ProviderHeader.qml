@@ -17,7 +17,7 @@ Item {
         return true;
     }
 
-    Text {
+    AccessibleHeading {
         id: headerTitle
         anchors.left: parent.left
         anchors.right: refreshProviderButton.left
@@ -30,7 +30,6 @@ Item {
         font.family: root.displayFont
         font.pixelSize: root.scaledPx(13)
         font.weight: Font.DemiBold
-        textFormat: Text.PlainText
         text: root.headerTitleText()
     }
 
