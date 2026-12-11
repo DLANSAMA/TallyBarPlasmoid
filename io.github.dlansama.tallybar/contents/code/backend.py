@@ -2910,8 +2910,18 @@ def _collect_once_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         diags_raw = snapshot.get("diagnostics")
         diags = diags_raw if isinstance(diags_raw, dict) else {}
         cost_ok = not (diags.get("cost_summary_timeout") or diags.get("cost_summary_error"))
-        snapshot["notifications"] = compute_notifications(snapshot.get("providers") or {}, snapshot.get("config") or {},
-                                                          cost_available=cost_ok, prior_providers=prior_providers)
+        # Non-JSON CLI/Waybar runs never deliver desktop notifications, so they must not
+        # consume one-shot alerts in notify_state.json out from under the Plasma widget.
+        # → tests/test_cli_modes.py::test_non_json_formats_do_not_mutate_notify_state
+        if getattr(args, "format", "json") == "json":
+            snapshot["notifications"] = compute_notifications(
+                snapshot.get("providers") or {},
+                snapshot.get("config") or {},
+                cost_available=cost_ok,
+                prior_providers=prior_providers,
+            )
+        else:
+            snapshot["notifications"] = []
         diags["neverWorked"] = never_worked_providers(snapshot.get("providers") or {}, prior_providers)
         snapshot["diagnostics"] = diags
     except (KeyboardInterrupt, SystemExit):
@@ -2987,7 +2997,11 @@ def main() -> int:
         return _run_screen_locked_skip(pretty=False, omit_charts="--omit-charts" in argv)
 
     _load_lazy_symbol("argparse")
-    parser = argparse.ArgumentParser(description="TallyBar Plasma telemetry backend")
+    prog_name = os.environ.get("TALLYBAR_PROG") or None
+    parser = argparse.ArgumentParser(
+        prog=prog_name,
+        description="TallyBar Plasma telemetry backend",
+    )
     parser.add_argument("--version", action="store_true", help="print the widget version and build commit, then exit")
     parser.add_argument("--once", action="store_true", help="print one telemetry snapshot")
     parser.add_argument("--watch", nargs="?", const=60.0, default=None, type=float, metavar="SECONDS", help="refresh snapshots in a loop (default 60s, minimum 10s)")
@@ -2995,6 +3009,15 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=12.0, help="per-provider timeout in seconds")
     parser.add_argument("--no-network", action="store_true", help="skip remote dashboard API calls")
     parser.add_argument("--background", action="store_true", help="skip credential actions that can trigger GUI prompts")
+    parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help=(
+            "allow GUI credential prompts (disables default --background)"
+            if prog_name == "tallybar"
+            else argparse.SUPPRESS
+        ),
+    )
     parser.add_argument("--pretty", action="store_true", help="pretty-print JSON")
     parser.add_argument("--no-color", action="store_true", help="disable ANSI color styling in terminal output")
     parser.add_argument("--omit-charts", action="store_true", help="omit per-provider chart arrays from stdout JSON (disk snapshot keeps them)")
@@ -3015,6 +3038,24 @@ def main() -> int:
     parser.add_argument("--install-claude-statusline", action="store_true", help="explicitly configure ~/.claude/settings.json to run TallyBar's packaged Claude Code statusLine script (creates .bak backup) and exit")
     parser.add_argument("--remove-claude-statusline", action="store_true", help="explicitly remove TallyBar's Claude Code statusLine hook from ~/.claude/settings.json (restoring any chained command) and exit")
     args = parser.parse_args()
+    if args.interactive:
+        args.background = False
+
+    selected_modes: list[str] = []
+    if args.last_snapshot:
+        selected_modes.append("--cached/--last-snapshot")
+    if args.cost:
+        selected_modes.append("--cost")
+    if args.watch is not None:
+        selected_modes.append("--watch")
+    if args.once:
+        selected_modes.append("--once")
+    if len(selected_modes) > 1:
+        print(
+            f"conflicting mode flags: {', '.join(selected_modes)} cannot be combined",
+            file=sys.stderr,
+        )
+        return 2
 
     if args.version:
         print(version_line())
