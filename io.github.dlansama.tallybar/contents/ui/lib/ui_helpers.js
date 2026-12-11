@@ -1127,6 +1127,23 @@ function allAiProjectedMonthCost(mtd, nowDate) {
     return val / dayOfMonth * daysInMonth;
 }
 
+// Collapse multi-line stderr (including Python tracebacks) into a single plain summary line.
+function sanitizeStderr(stderr) {
+    const raw = String(stderr || "");
+    const parts = raw.split(/\r?\n/);
+    const lines = [];
+    for (let i = 0; i < parts.length; ++i) {
+        const line = parts[i].trim();
+        if (line.length > 0)
+            lines.push(line);
+    }
+    if (lines.length === 0)
+        return "";
+    if (lines.length > 1 && lines[0].indexOf("Traceback (") === 0)
+        return lines[lines.length - 1].replace(/\s+/g, " ");
+    return lines.join(" ").replace(/\s+/g, " ");
+}
+
 // Step an ISO date ("YYYY-MM-DD") by `delta` periods in day, week, or month mode.
 // Month steps anchor to day 1 so stepping from Jan 31 never skips February.
 function stepPeriodDate(baseIso, mode, delta) {
@@ -1368,6 +1385,7 @@ if (typeof module !== 'undefined') {
         allAiTotals: allAiTotals,
         allAiBudgetStatus: allAiBudgetStatus,
         allAiProjectedMonthCost: allAiProjectedMonthCost,
+        sanitizeStderr: sanitizeStderr,
         stepPeriodDate: stepPeriodDate,
         isPeriodCurrent: isPeriodCurrent,
         costHistoryCacheKey: costHistoryCacheKey,

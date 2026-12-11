@@ -135,7 +135,7 @@ def test_settings_popout_centralizes_tooltip_dismissal():
     assert "function unregisterTooltip(tip)" in src
     assert "function dismissActiveTooltips()" in src
     assert "coordinator: settingsPopout" in src
-    assert "triggerHovered: saveFailedHover.hovered" in src
+    assert "triggerHovered: configErrorHover.hovered" in src
 
     card_esc = re.search(
         r"id:\s*settingsCard\b.*?Keys\.onEscapePressed:\s*\(event\)\s*=>\s*\{(.*?)\n        \}",
