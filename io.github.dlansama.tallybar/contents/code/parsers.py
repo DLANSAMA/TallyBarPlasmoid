@@ -14,6 +14,30 @@ import math
 import re
 from typing import Any
 
+# Strip ANSI/ECMA-48 escape sequences (CSI, OSC, DCS/SOS/PM/APC, 2-byte/nF ESC)
+# including 8-bit C1 introducers and unterminated string sequences before removing
+# remaining C0/C1 control code points.
+_TERMINAL_ESCAPE_RE = re.compile(
+    r"(?:"
+    r"\x1b\[[0-?]*[ -/]*(?:[@-~]|$)"
+    r"|\x9b[0-?]*[ -/]*(?:[@-~]|$)"
+    r"|(?:\x1b\]|\x9d).*?(?:\x07|\x1b\\|\x9c|$)"
+    r"|(?:\x1b[PX^_]|[\x90\x98\x9e\x9f]).*?(?:\x1b\\|\x9c|$)"
+    r"|\x1b[ -/]*[0-~]"
+    r")",
+    re.DOTALL,
+)
+_WHITESPACE_CTRL_RE = re.compile(r"[\t\n\x0b\x0c\r]+")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+
+
+def sanitize_terminal_text(value: str) -> str:
+    """Strip ANSI escape sequences and C0/C1 control characters while preserving UTF-8 text."""
+    cleaned = _TERMINAL_ESCAPE_RE.sub("", value)
+    cleaned = _WHITESPACE_CTRL_RE.sub(" ", cleaned)
+    cleaned = _CONTROL_CHARS_RE.sub("", cleaned)
+    return " ".join(cleaned.split())
+
 
 def as_dict(value: Any, default: Any = None) -> dict[str, Any]:
     """Narrow an arbitrary payload value to a dict.
@@ -34,7 +58,7 @@ def relative_reset(value: str) -> str:
     try:
         reset = dt.datetime.fromisoformat(value)
     except Exception:
-        return value
+        return sanitize_terminal_text(value)
     now = dt.datetime.now(dt.UTC)
     if reset.tzinfo is None:
         reset = reset.replace(tzinfo=dt.UTC)
@@ -515,7 +539,10 @@ def parse_claude_usage(data: Any, session_window: bool = True) -> list[dict[str,
         if group in seen_model_groups:
             continue
         seen_model_groups.add(group)
-        model_windows.append((group.replace("_", " ").title(), value))
+        model_label = sanitize_terminal_text(group.replace("_", " ").title())
+        if not model_label:
+            continue
+        model_windows.append((model_label, value))
 
     # A match for one model's window must not short-circuit another's, since a
     # payload can carry several simultaneously (independent per-model caps).
@@ -549,13 +576,17 @@ def parse_claude_usage(data: Any, session_window: bool = True) -> list[dict[str,
             if isinstance(scope, dict):
                 model_scope = scope.get("model")
                 if isinstance(model_scope, dict):
-                    label = str(model_scope.get("display_name") or model_scope.get("displayName") or "").strip()
+                    label = sanitize_terminal_text(
+                        str(model_scope.get("display_name") or model_scope.get("displayName") or "")
+                    )
                 if not label:
                     surface = scope.get("surface")
                     if isinstance(surface, dict):
-                        label = str(surface.get("display_name") or surface.get("displayName") or "").strip()
+                        label = sanitize_terminal_text(
+                            str(surface.get("display_name") or surface.get("displayName") or "")
+                        )
                     elif isinstance(surface, str):
-                        label = surface.strip()
+                        label = sanitize_terminal_text(surface)
             session_like = "session" in kind or group == "session"
             if not label:
                 label = "Session" if session_like else "Weekly"
@@ -882,13 +913,14 @@ def parse_antigravity_quota_summary(data: Any) -> list[dict[str, Any]]:
     for grp in groups:
         if not isinstance(grp, dict):
             continue
-        display = str(grp.get("displayName") or "").lower()
+        display_raw = sanitize_terminal_text(str(grp.get("displayName") or ""))
+        display = display_raw.lower()
         if "gemini" in display:
             short = "Gemini"
         elif "claude" in display or "gpt" in display or "3p" in display:
             short = "Claude · GPT"
         else:
-            short = (grp.get("displayName") or "Models")
+            short = display_raw or "Models"
         buckets = grp.get("buckets")
         if not isinstance(buckets, list):
             continue
@@ -930,10 +962,11 @@ def extract_limits_from_json(data: Any, preferred_labels: tuple[str, ...] = ()) 
         if not (0 <= percent <= 1000):
             return
         percent = max(0.0, min(100.0, percent))
-        normalized = label.strip().replace("_", " ").title() or "Usage"
+        normalized = sanitize_terminal_text(label).replace("_", " ").title() or "Usage"
+        clean_reset = sanitize_terminal_text(reset)
         if any(existing["label"] == normalized for existing in limits):
             return
-        limits.append({"label": normalized, "percent": percent, "reset": reset, "unit": unit})
+        limits.append({"label": normalized, "percent": percent, "reset": clean_reset, "unit": unit})
 
     def walk(node: Any, label: str = "Usage", depth: int = 0) -> None:
         # The depth cap bounds recursion on a pathologically nested response (the
@@ -1230,15 +1263,18 @@ _COPILOT_PLAN_NAMES = {
 
 
 def copilot_plan_name(value: Any) -> str | None:
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str):
         return None
-    key = value.strip().lower().replace("-", "_").replace(" ", "_")
+    cleaned = sanitize_terminal_text(value)
+    if not cleaned:
+        return None
+    key = cleaned.lower().replace("-", "_").replace(" ", "_")
     if key in _COPILOT_PLAN_NAMES:
         return _COPILOT_PLAN_NAMES[key]
-    tier = normalize_tier(value)
+    tier = normalize_tier(cleaned)
     if tier:
         return tier
-    return value.strip().replace("_", " ").replace("-", " ").title()
+    return cleaned.replace("_", " ").replace("-", " ").title()
 
 
 def _iso_date_or_datetime(value: Any) -> str:
@@ -1340,15 +1376,18 @@ _CURSOR_PLAN_NAMES = {
 
 
 def cursor_plan_name(value: Any) -> str | None:
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str):
         return None
-    key = value.strip().lower().replace("-", "_").replace(" ", "_")
+    cleaned = sanitize_terminal_text(value)
+    if not cleaned:
+        return None
+    key = cleaned.lower().replace("-", "_").replace(" ", "_")
     if key in _CURSOR_PLAN_NAMES:
         return _CURSOR_PLAN_NAMES[key]
-    tier = normalize_tier(value)
+    tier = normalize_tier(cleaned)
     if tier:
         return tier
-    return value.strip().replace("_", " ").replace("-", " ").title()
+    return cleaned.replace("_", " ").replace("-", " ").title()
 
 
 def _format_cents_usd(cents: float) -> str:

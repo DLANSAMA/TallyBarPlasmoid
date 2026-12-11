@@ -442,3 +442,212 @@ def test_makefile_install_cli_and_remove(tmp_path):
     )
     assert remove_proc.returncode == 0, remove_proc.stderr
     assert not launcher.exists()
+
+
+# ---------------------------------------------------------------------------
+# ANSI escape and control-character sanitization tests
+# ---------------------------------------------------------------------------
+
+_DISALLOWED_CTRL_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
+
+
+def _assert_no_terminal_controls(text: str, *, allow_newlines: bool = False) -> None:
+    assert "\x1b" not in text, f"raw ESC remained in output: {text!r}"
+    pattern = _DISALLOWED_CTRL_RE if allow_newlines else re.compile(r"[\x00-\x1f\x7f-\x9f]")
+    match = pattern.search(text)
+    assert match is None, f"disallowed control char {match.group(0)!r} in output: {text!r}"
+
+
+def test_sanitize_terminal_text_strips_escapes_and_preserves_utf8():
+    import parsers
+
+    # OSC (BEL, ST, unterminated), CSI, SGR, DCS, 2-byte ESC, C1 CSI/OSC, C0 controls
+    assert parsers.sanitize_terminal_text("\x1b]0;evil title\x07Visible") == "Visible"
+    assert parsers.sanitize_terminal_text("\x1b]0;evil title\x1b\\Visible") == "Visible"
+    assert parsers.sanitize_terminal_text("Before\x1b]0;unterminated") == "Before"
+    assert parsers.sanitize_terminal_text("\x1b[2JINERT_RESET") == "INERT_RESET"
+    assert parsers.sanitize_terminal_text("\x1b[31mINERT_LABEL\x1b[0m") == "INERT_LABEL"
+    assert parsers.sanitize_terminal_text("\x1bP1$r0m\x1b\\AfterDCS") == "AfterDCS"
+    assert parsers.sanitize_terminal_text("Before\x1bPunterminated") == "Before"
+    assert parsers.sanitize_terminal_text("\x1bcReset") == "Reset"
+    assert parsers.sanitize_terminal_text("\x9b31mC1CSI\x9b0m") == "C1CSI"
+    assert parsers.sanitize_terminal_text("\x9d0;c1osc\x9cC1OSC") == "C1OSC"
+    assert parsers.sanitize_terminal_text("foo\r\nbar\x08baz\x00") == "foo barbaz"
+
+    # Valid non-ASCII UTF-8 characters remain intact.
+    utf8_sample = "Claude · GPT — Pro… 日本語モデル"
+    assert parsers.sanitize_terminal_text(utf8_sample) == utf8_sample
+
+
+def test_parsers_strip_ansi_and_controls_from_untrusted_strings():
+    import parsers
+    from providers import codex, grok_bot
+
+    claude_limits = parsers.parse_claude_usage({
+        "limits": [{
+            "kind": "weekly_scoped",
+            "percent": 42,
+            "resets_at": "\x1b[2JINERT_RESET\r\x08",
+            "scope": {"model": {"display_name": "\x1b[31mINERT_LABEL\x1b[0m"}},
+        }],
+    })
+    assert len(claude_limits) == 1
+    assert claude_limits[0]["label"] == "INERT_LABEL"
+    assert claude_limits[0]["reset"] == "INERT_RESET"
+    _assert_no_terminal_controls(claude_limits[0]["label"])
+    _assert_no_terminal_controls(claude_limits[0]["reset"])
+
+    assert parsers.relative_reset("\x1b]0;title\x07in 5m\r\x08") == "in 5m"
+    assert codex.codex_plan_name("\x1b[31mcustom_plan\x1b[0m\x08") == "Custom Plan"
+    assert parsers.cursor_plan_name("\x1b]0;evil\x07custom_plan\r") == "Custom Plan"
+    assert parsers.copilot_plan_name("\x9b31mcustom_plan\x9b0m") == "Custom Plan"
+    assert grok_bot.grok_bot_tier({"grokPlanLabel": "\x1b]0;INERT_GROK\x07SuperPlan\x08"}) == "SuperPlan"
+    assert parsers.cursor_plan_name("\x1b]0;only-osc\x07") is None
+
+    ag_lanes = parsers.parse_antigravity_quota_summary({
+        "groups": [{
+            "displayName": "\x1b[31m日本語 · Custom\x1b[0m",
+            "buckets": [{"window": "5h", "remainingFraction": 0.5, "resetTime": "\x1b[2Jsoon"}],
+        }]
+    })
+    assert ag_lanes[0]["label"] == "日本語 · Custom"
+    assert ag_lanes[0]["reset"] == "soon"
+
+    json_limits = parsers.extract_limits_from_json({
+        "custom_\x1b[31mquota\x1b[0m": {"percent": 25, "reset": "\x9d0;x\x9c5m"}
+    })
+    assert json_limits[0]["label"] == "Custom Quota"
+    assert json_limits[0]["reset"] == "5m"
+
+
+def test_cli_formatters_strip_untrusted_ansi_and_preserve_intentional_color():
+    poisoned = {
+        "ok": False,
+        "timestamp": "\x1b]0;ts\x072026-bad-ts\r\x08",
+        "providers": {
+            "claude": {
+                "label": "\x1b]0;title\x07Claude · 日本語\x08",
+                "tier": "\x1b[31mSuperPlan\x1b[0m",
+                "status": "ok",
+                "limits": [{
+                    "label": "\x1b[31mINERT_LABEL\x1b[0m",
+                    "percent": 42.0,
+                    "reset": "\x1b[2JINERT_RESET\r",
+                }],
+                "costSummary": {"today": "Today: \x9b31m$1.23\x9b0m"},
+            },
+            "codex": {
+                "label": "\x9d0;osc\x9cCodex",
+                "tier": "\x1bP1$r0m\x1b\\Plus",
+                "status": "\x1b[31mapi-error\x1b[0m",
+                "message": "bad\x1b[2J\r\nmsg\x08!",
+                "limits": [],
+            },
+        },
+        "diagnostics": {"fatal": "\x1b]0;boom\x07FatalError\x08"},
+    }
+
+    plain_table = cli_format.format_table(poisoned, color=False)
+    _assert_no_terminal_controls(plain_table, allow_newlines=True)
+    assert "Claude · 日本語" in plain_table
+    assert "SuperPlan" in plain_table
+    assert "INERT_LABEL 42%" in plain_table
+    assert "INERT_RESET" in plain_table
+    assert "$1.23" in plain_table
+    assert "2026-bad-ts" in plain_table
+    assert "api-error: bad msg!" in plain_table
+    assert "Warning: FatalError" in plain_table
+
+    colored_table = cli_format.format_table(poisoned, color=True)
+    assert ANSI_RE.search(colored_table)
+    assert ANSI_RE.sub("", colored_table) == plain_table
+
+    plain_status = cli_format.format_statusline(poisoned, color=False)
+    _assert_no_terminal_controls(plain_status, allow_newlines=False)
+    assert "Claude · 日本語 42%" in plain_status
+    assert "Codex err" in plain_status
+
+    colored_status = cli_format.format_statusline(poisoned, color=True)
+    assert ANSI_RE.search(colored_status)
+    assert ANSI_RE.sub("", colored_status) == plain_status
+
+    waybar_raw = cli_format.format_waybar(poisoned)
+    _assert_no_terminal_controls(waybar_raw, allow_newlines=False)
+    waybar = json.loads(waybar_raw)
+    _assert_no_terminal_controls(waybar["text"], allow_newlines=False)
+    _assert_no_terminal_controls(waybar["tooltip"], allow_newlines=True)
+    assert "INERT_LABEL" in waybar["tooltip"]
+
+    # Provider not-found echoes also sanitize the provider argument.
+    evil_provider = "\x1b]0;pwn\x07bad\r\x08"
+    _assert_no_terminal_controls(cli_format.format_table(poisoned, provider=evil_provider, color=False))
+    _assert_no_terminal_controls(cli_format.format_statusline(poisoned, provider=evil_provider, color=False))
+    wb_missing = json.loads(cli_format.format_waybar(poisoned, provider=evil_provider))
+    _assert_no_terminal_controls(wb_missing["tooltip"])
+
+
+def test_backend_last_snapshot_no_color_strips_ansi_sequences(tmp_path):
+    import parsers
+    from providers import grok_bot
+
+    claude_limits = parsers.parse_claude_usage({
+        "limits": [{
+            "kind": "weekly_scoped",
+            "percent": 42,
+            "resets_at": "\x1b[2JINERT_RESET",
+            "scope": {"model": {"display_name": "\x1b[31mINERT_LABEL\x1b[0m"}},
+        }]
+    })
+    grok_tier = grok_bot.grok_bot_tier({"grokPlanLabel": "\x1b]0;INERT_GROK\x07SuperPlan"})
+
+    snapshot = {
+        "ok": True,
+        "timestamp": "2026-03-15T14:22:08-04:00",
+        "providers": {
+            "claude": {
+                "label": "\x1b]0;evil\x07Claude",
+                "status": "ok",
+                "tier": grok_tier,
+                "limits": claude_limits,
+            },
+            "grok": {
+                "label": "Grok",
+                "status": "ok",
+                "tier": "\x1b]0;INERT_GROK\x07SuperPlan",
+                "limits": [{"label": "\x1b[31mWeekly\x1b[0m", "percent": 57.0, "reset": "\x1b[2J2d"}],
+            },
+        },
+        "diagnostics": {"fatal": "\x9b31mDegraded\x9b0m"},
+    }
+
+    home = tmp_path / "home"
+    tallybar_dir = home / ".tallybar"
+    tallybar_dir.mkdir(parents=True)
+    (tallybar_dir / "last_snapshot.json").write_text(json.dumps(snapshot), encoding="utf-8")
+
+    env = _isolated_env(home, NO_COLOR="1", TERM="dumb")
+    backend_py = CODE_DIR / "backend.py"
+
+    for fmt in ("table", "statusline", "waybar"):
+        proc = subprocess.run(
+            [sys.executable, str(backend_py), "--last-snapshot", "--format", fmt, "--no-color"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+        )
+        assert proc.returncode == 0, proc.stderr
+        _assert_no_terminal_controls(proc.stdout, allow_newlines=True)
+        if fmt == "table":
+            assert "INERT_LABEL" in proc.stdout
+            assert "INERT_RESET" in proc.stdout
+            assert "SuperPlan" in proc.stdout
+            assert "Warning: Degraded" in proc.stdout
+        elif fmt == "statusline":
+            assert "Claude 42%" in proc.stdout
+        else:
+            wb = json.loads(proc.stdout)
+            _assert_no_terminal_controls(wb["text"], allow_newlines=False)
+            _assert_no_terminal_controls(wb["tooltip"], allow_newlines=True)
+            assert "INERT_LABEL" in wb["tooltip"]
+

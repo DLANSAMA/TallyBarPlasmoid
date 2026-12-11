@@ -8,15 +8,15 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import sys
 from typing import Any, TextIO
 
 from accounting.formatting import compact_token_count, compact_usd, numeric_value, parse_timestamp
+from parsers import _TERMINAL_ESCAPE_RE, sanitize_terminal_text
 
 _DEFAULT_PROVIDER_ORDER = ("codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor")
 
-_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_ANSI_RE = _TERMINAL_ESCAPE_RE
 _ANSI_RESET = "\x1b[0m"
 _ANSI_BOLD = "\x1b[1m"
 _ANSI_DIM = "\x1b[2m"
@@ -51,6 +51,10 @@ def should_use_color(no_color: bool = False, stream: TextIO | None = None) -> bo
         return bool(target.isatty())
     except Exception:
         return False
+
+
+def _sanitize_terminal_text(text: str) -> str:
+    return sanitize_terminal_text(text)
 
 
 def _strip_ansi(text: str) -> str:
@@ -137,7 +141,7 @@ def _color_percent(text: str, percent: float, *, color: bool) -> str:
 def _format_reset(reset_raw: Any) -> str:
     if not isinstance(reset_raw, str):
         return "-"
-    text = reset_raw.strip()
+    text = _sanitize_terminal_text(reset_raw)
     if not text:
         return "-"
     if text.lower().startswith("resets "):
@@ -156,7 +160,7 @@ def _extract_limit_cells(pdata: dict[str, Any], *, color: bool) -> tuple[str, st
     other_lims: list[dict[str, Any]] = []
 
     for lim in limits:
-        label = str(lim.get("label") or "").strip()
+        label = _sanitize_terminal_text(str(lim.get("label") or ""))
         lower = label.lower()
         if session_lim is None and any(tok in lower for tok in ("session", "5h", "5-hour", "daily")):
             session_lim = lim
@@ -176,7 +180,7 @@ def _extract_limit_cells(pdata: dict[str, Any], *, color: bool) -> tuple[str, st
         pct = _finite_float(lim.get("percent"))
         if pct is None:
             return "-"
-        label = str(lim.get("label") or "").strip()
+        label = _sanitize_terminal_text(str(lim.get("label") or ""))
         pct_str = _percent_text(pct)
         if label and label.lower() not in default_labels:
             display = f"{label} {pct_str}"
@@ -212,29 +216,30 @@ def _provider_today_cost(pdata: dict[str, Any]) -> tuple[float | None, int | Non
         return cost_today, tokens_today, usd
 
     today_str = cost.get("today")
-    if isinstance(today_str, str) and today_str.strip():
-        cleaned = today_str.strip()
-        if cleaned.lower().startswith("today:"):
-            cleaned = cleaned[6:].strip()
-        return None, tokens_today, cleaned or "-"
+    if isinstance(today_str, str):
+        cleaned = _sanitize_terminal_text(today_str)
+        if cleaned:
+            if cleaned.lower().startswith("today:"):
+                cleaned = cleaned[6:].strip()
+            return None, tokens_today, cleaned or "-"
 
     return None, tokens_today, "-"
 
 
 def _truncate(text: str, limit: int = 52) -> str:
-    clean = " ".join(text.split())
+    clean = _sanitize_terminal_text(text)
     if len(clean) <= limit:
         return clean
     return clean[: limit - 1].rstrip() + "…"
 
 
 def _format_status_cell(pdata: dict[str, Any], *, color: bool) -> str:
-    status = str(pdata.get("status") or "unknown").strip() or "unknown"
+    status = _sanitize_terminal_text(str(pdata.get("status") or "unknown")) or "unknown"
     if status == "ok":
         label = "ok (cached)" if pdata.get("cached") else "ok"
         return _style(label, _ANSI_GREEN, color=color)
 
-    msg = str(pdata.get("message") or "").strip()
+    msg = _sanitize_terminal_text(str(pdata.get("message") or ""))
     detail = f"{status}: {_truncate(msg)}" if msg else status
     tone = _ANSI_YELLOW if status in ("not-running", "api-empty") else _ANSI_RED
     return _style(detail, tone, color=color)
@@ -245,8 +250,8 @@ def _format_timestamp_header(snapshot: dict[str, Any]) -> str:
     parsed = parse_timestamp(ts_raw)
     if parsed is not None:
         ts_str = parsed.strftime("%Y-%m-%d %H:%M:%S")
-    elif isinstance(ts_raw, str) and ts_raw.strip():
-        ts_str = ts_raw.strip()
+    elif isinstance(ts_raw, str):
+        ts_str = _sanitize_terminal_text(ts_raw) or "unknown time"
     else:
         ts_str = "unknown time"
 
@@ -274,7 +279,7 @@ def format_table(
     selected = _select_providers(snapshot, provider=provider)
     if not selected:
         if provider is not None:
-            return f"Provider '{provider}' not found in snapshot."
+            return f"Provider '{_sanitize_terminal_text(provider)}' not found in snapshot."
         return "No providers available in snapshot."
 
     headers = ("Provider", "Plan", "Session", "Weekly", "Reset", "Today", "Status")
@@ -283,8 +288,8 @@ def format_table(
     any_cost = False
 
     for key, pdata in selected:
-        label = str(pdata.get("label") or key.title())
-        tier = str(pdata.get("tier") or "-").strip() or "-"
+        label = _sanitize_terminal_text(str(pdata.get("label") or "")) or _sanitize_terminal_text(key.title()) or "-"
+        tier = _sanitize_terminal_text(str(pdata.get("tier") or "")) or "-"
         session_cell, weekly_cell, reset_cell, _ = _extract_limit_cells(pdata, color=color)
         cost_today, _, today_cell = _provider_today_cost(pdata)
         if cost_today is not None:
@@ -320,7 +325,9 @@ def format_table(
 
     diags = snapshot.get("diagnostics")
     if isinstance(diags, dict) and diags.get("fatal"):
-        lines.append(_style(f"Warning: {diags['fatal']}", _ANSI_RED, color=color))
+        fatal_msg = _sanitize_terminal_text(str(diags["fatal"]))
+        if fatal_msg:
+            lines.append(_style(f"Warning: {fatal_msg}", _ANSI_RED, color=color))
 
     return "\n".join(lines)
 
@@ -341,15 +348,16 @@ def format_statusline(
 
     selected = _select_providers(snapshot, provider=provider)
     if not selected:
-        return f"tallybar: no data ({provider})" if provider else "tallybar: no data"
+        safe_provider = _sanitize_terminal_text(provider) if provider else ""
+        return f"tallybar: no data ({safe_provider})" if safe_provider else "tallybar: no data"
 
     segments: list[str] = []
     total_today = 0.0
     any_cost = False
 
     for key, pdata in selected:
-        label = str(pdata.get("label") or key.title())
-        status = str(pdata.get("status") or "unknown").strip() or "unknown"
+        label = _sanitize_terminal_text(str(pdata.get("label") or "")) or _sanitize_terminal_text(key.title()) or "-"
+        status = _sanitize_terminal_text(str(pdata.get("status") or "unknown")) or "unknown"
         cost_today, _, _ = _provider_today_cost(pdata)
         if cost_today is not None:
             total_today += max(0.0, cost_today)
@@ -394,11 +402,12 @@ def format_waybar(
 
     selected = _select_providers(snapshot, provider=provider)
     if not selected:
+        safe_provider = _sanitize_terminal_text(provider) if provider else ""
         payload = {
             "text": "tallybar: --",
             "tooltip": (
-                f"Provider '{provider}' not found in snapshot."
-                if provider
+                f"Provider '{safe_provider}' not found in snapshot."
+                if provider is not None
                 else "No providers available in snapshot."
             ),
             "class": "inactive",
@@ -411,7 +420,7 @@ def format_waybar(
     max_pct: float | None = None
     has_error = False
     for _, pdata in selected:
-        status = str(pdata.get("status") or "unknown").strip()
+        status = _sanitize_terminal_text(str(pdata.get("status") or "unknown"))
         if status != "ok":
             has_error = True
         for lim in _primary_limits(pdata):

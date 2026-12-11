@@ -38,6 +38,7 @@ from parsers import (
     connect_timestamp_iso as _timestamp_iso,
     parse_cursor_spend_limit_usage as map_grok_bot_on_demand,
     relative_reset,
+    sanitize_terminal_text,
 )
 
 GROK_BOT_SECRETS_PATH = Path.home() / ".config" / "Grok Bot" / "sand-secrets.json"
@@ -327,7 +328,7 @@ def grok_bot_tier(usage: Any) -> str | None:
 
     def text(key: str) -> str:
         value = usage.get(key)
-        return value.strip() if isinstance(value, str) else ""
+        return sanitize_terminal_text(value) if isinstance(value, str) else ""
 
     # X Subscription accounts get the product name in grokPlanLabel and the plan
     # ("Premium") in cursorPlanName.
