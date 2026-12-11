@@ -226,3 +226,28 @@ def test_scrub_leaves_benign_dots_colons_and_bare_token_names_unchanged():
     )
     for text in benign_cases:
         assert scrub_credentials(text) == text
+
+
+def test_scrub_redacts_cookie_headers_and_next_auth_session_tokens():
+    err = (
+        "HTTP 401 failed with Cookie: custom_auth=topsecret_val_1; "
+        "__Secure-next-auth.session-token=chatgpt_tok_987654; "
+        "__cf_bm=cloudflare_opaque_xyz"
+    )
+    out = scrub_credentials(err)
+    assert "topsecret_val_1" not in out
+    assert "chatgpt_tok_987654" not in out
+    assert "cloudflare_opaque_xyz" not in out
+    assert "custom_auth=[REDACTED]" in out
+    assert "__Secure-next-auth.session-token=[REDACTED]" in out
+    assert "__cf_bm=[REDACTED]" in out
+
+    standalone = scrub_credentials(
+        "expired __Secure-next-auth.session-token.0=chunk_secret_abc in request"
+    )
+    assert "chunk_secret_abc" not in standalone
+    assert "__Secure-next-auth.session-token.0=[REDACTED]" in standalone
+
+    set_cookie = scrub_credentials("Set-Cookie: oai-did=device_secret_123; Path=/; HttpOnly")
+    assert "device_secret_123" not in set_cookie
+    assert "oai-did=[REDACTED]" in set_cookie
