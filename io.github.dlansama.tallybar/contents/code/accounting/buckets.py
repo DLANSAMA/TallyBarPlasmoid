@@ -228,6 +228,45 @@ def model_breakdown_rows(model_costs: dict[str, dict[str, Any]] | None, limit: i
     return rows[:limit]
 
 
+def project_breakdown_rows(project_costs: dict[str, dict[str, Any]] | None, limit: int = 6) -> list[dict[str, Any]]:
+    """Turn a {key: {project, path, cost, tokens}} accumulator into a top-N list sorted by cost
+    descending."""
+    if not project_costs:
+        return []
+    rows = [
+        {
+            "project": str(v.get("project") or name),
+            "path": str(v.get("path") or v.get("project") or name),
+            "cost": round(float(v.get("cost", 0.0)), 6),
+            "tokens": int(v.get("tokens", 0)),
+        }
+        for name, v in project_costs.items()
+        if (float(v.get("cost", 0.0)) > 0.0 or int(v.get("tokens", 0)) > 0)
+    ]
+    rows.sort(key=lambda r: (r["cost"], r["tokens"]), reverse=True)
+    return rows[:limit]
+
+
+def session_breakdown_rows(session_costs: dict[str, dict[str, Any]] | None, limit: int = 6) -> list[dict[str, Any]]:
+    """Turn a {sid: {session, project, path, cost, tokens}} accumulator into a top-N list sorted
+    by cost descending."""
+    if not session_costs:
+        return []
+    rows = [
+        {
+            "session": str(v.get("session") or sid),
+            "project": str(v.get("project") or ""),
+            "path": str(v.get("path") or ""),
+            "cost": round(float(v.get("cost", 0.0)), 6),
+            "tokens": int(v.get("tokens", 0)),
+        }
+        for sid, v in session_costs.items()
+        if (float(v.get("cost", 0.0)) > 0.0 or int(v.get("tokens", 0)) > 0)
+    ]
+    rows.sort(key=lambda r: (r["cost"], r["tokens"]), reverse=True)
+    return rows[:limit]
+
+
 def buckets_model_costs(buckets: dict[Any, dict[str, Any]] | None) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     if not buckets:
@@ -262,6 +301,12 @@ def token_summary(
     model_costs: dict[str, dict[str, Any]] | None = None,
     model_costs_7d: dict[str, dict[str, Any]] | None = None,
     model_costs_1d: dict[str, dict[str, Any]] | None = None,
+    project_costs: dict[str, dict[str, Any]] | None = None,
+    project_costs_7d: dict[str, dict[str, Any]] | None = None,
+    project_costs_1d: dict[str, dict[str, Any]] | None = None,
+    session_costs: dict[str, dict[str, Any]] | None = None,
+    session_costs_7d: dict[str, dict[str, Any]] | None = None,
+    session_costs_1d: dict[str, dict[str, Any]] | None = None,
     estimated_output_tokens: int = 0,
     type_split: dict[str, dict[str, dict[str, Any]]] | None = None,
     now: dt.datetime | None = None,
@@ -287,6 +332,12 @@ def token_summary(
     model_rows = model_breakdown_rows(model_costs)
     model_rows_7d = model_breakdown_rows(model_costs_7d)
     model_rows_1d = model_breakdown_rows(model_costs_1d)
+    project_rows = project_breakdown_rows(project_costs)
+    project_rows_7d = project_breakdown_rows(project_costs_7d)
+    project_rows_1d = project_breakdown_rows(project_costs_1d)
+    session_rows = session_breakdown_rows(session_costs)
+    session_rows_7d = session_breakdown_rows(session_costs_7d)
+    session_rows_1d = session_breakdown_rows(session_costs_1d)
 
     raw: dict[str, Any] = {
         "costToday": round(float(today_cost), 6),
@@ -301,6 +352,12 @@ def token_summary(
         "modelBreakdown": model_rows,
         "modelBreakdown7d": model_rows_7d,
         "modelBreakdown1d": model_rows_1d,
+        "projectBreakdown": project_rows,
+        "projectBreakdown7d": project_rows_7d,
+        "projectBreakdown1d": project_rows_1d,
+        "sessionBreakdown": session_rows,
+        "sessionBreakdown7d": session_rows_7d,
+        "sessionBreakdown1d": session_rows_1d,
     }
     if type_split is not None:
         raw["typeBreakdown"] = type_breakdown(type_split["today"], type_split["7d"],
