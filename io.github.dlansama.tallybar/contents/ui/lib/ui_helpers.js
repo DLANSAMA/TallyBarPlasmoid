@@ -836,6 +836,48 @@ function validateManualCookieHeader(raw) {
     return { "ok": true, "error": "", "cookieCount": count };
 }
 
+function normalizeCookieSourceKey(entry) {
+    if (entry === "manual")
+        return "manual";
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+        const browser = String(entry.browser || "").trim();
+        const profile = String(entry.profile || "").trim();
+        if (browser.length > 0 && profile.length > 0)
+            return browser + "\0" + profile;
+    }
+    return "auto";
+}
+
+function changedCookieSourceProviders(prevConfig, nextConfig) {
+    const prevSources = (prevConfig && prevConfig.cookieSources && typeof prevConfig.cookieSources === "object")
+        ? prevConfig.cookieSources : ({});
+    const nextSources = (nextConfig && nextConfig.cookieSources && typeof nextConfig.cookieSources === "object")
+        ? nextConfig.cookieSources : ({});
+    const keys = [];
+    const seen = {};
+    const prevKeys = Object.keys(prevSources);
+    for (let i = 0; i < prevKeys.length; ++i) {
+        if (!seen[prevKeys[i]]) {
+            seen[prevKeys[i]] = true;
+            keys.push(prevKeys[i]);
+        }
+    }
+    const nextKeys = Object.keys(nextSources);
+    for (let i = 0; i < nextKeys.length; ++i) {
+        if (!seen[nextKeys[i]]) {
+            seen[nextKeys[i]] = true;
+            keys.push(nextKeys[i]);
+        }
+    }
+    const changed = [];
+    for (let i = 0; i < keys.length; ++i) {
+        const key = keys[i];
+        if (normalizeCookieSourceKey(prevSources[key]) !== normalizeCookieSourceKey(nextSources[key]))
+            changed.push(key);
+    }
+    return changed;
+}
+
 function availableBrowserStores(telemetry) {
     const d = telemetry && telemetry.diagnostics ? telemetry.diagnostics : null;
     const browser = d && d.browser ? d.browser : null;
@@ -1227,6 +1269,7 @@ if (typeof module !== 'undefined') {
         cookieSourceForProvider: cookieSourceForProvider,
         manualCookieStatusForProvider: manualCookieStatusForProvider,
         validateManualCookieHeader: validateManualCookieHeader,
+        changedCookieSourceProviders: changedCookieSourceProviders,
         availableBrowserStores: availableBrowserStores,
         formatBrowserProfile: formatBrowserProfile,
         formatBrowserChipLabel: formatBrowserChipLabel,

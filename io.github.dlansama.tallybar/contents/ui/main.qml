@@ -50,6 +50,9 @@ PlasmoidItem {
     readonly property int popupRefreshDebounceMs: 20000
     property string lastError: ""
     property bool configSaving: false
+    property bool pendingConfigHadCookieSources: false
+    // Provider key (or "all") queued for refresh when --set-config finishes while root.loading is true.
+    property string pendingRefreshProvider: ""
     property string configError: ""
     property string pendingManualRefreshProvider: ""
     property string notifyError: ""
@@ -185,6 +188,7 @@ PlasmoidItem {
             return ;
 
         root.configSaving = true;
+        root.pendingConfigHadCookieSources = false;
         root.configError = "";
         configWatchdog.restart();
         configExecutable.exec(root.configCommand(minutes));
@@ -202,6 +206,7 @@ PlasmoidItem {
             return ;
 
         root.configSaving = true;
+        root.pendingConfigHadCookieSources = !!(obj && obj.cookieSources !== undefined);
         root.configError = "";
         root.pendingManualRefreshProvider = "";
         configWatchdog.restart();
@@ -631,6 +636,34 @@ PlasmoidItem {
         executable.exec(root.backendCommand(true, key));
     }
 
+    function scheduleCookieSourceRefresh(changedProviders) {
+        if (!changedProviders || changedProviders.length === 0)
+            return;
+        const target = changedProviders.length === 1 ? String(changedProviders[0]) : "all";
+        if (root.loading) {
+            if (root.pendingRefreshProvider === "" || root.pendingRefreshProvider === target)
+                root.pendingRefreshProvider = target;
+            else
+                root.pendingRefreshProvider = "all";
+            return;
+        }
+        if (target === "all")
+            root.refresh();
+        else
+            root.refreshProvider(target);
+    }
+
+    function drainPendingRefresh() {
+        if (root.loading || root.pendingRefreshProvider === "")
+            return;
+        const nextProvider = root.pendingRefreshProvider;
+        root.pendingRefreshProvider = "";
+        if (nextProvider === "all")
+            root.refresh();
+        else
+            root.refreshProvider(nextProvider);
+    }
+
     // A foreground refresh (no --background) so a locked KWallet pops its native
     // unlock dialog; the normal onNewData path paints full data once the user unlocks.
     // Guarded by the same `loading` flag. The refreshWatchdog may fire while the dialog
@@ -674,6 +707,7 @@ PlasmoidItem {
                 const sources = executable.connectedSources.slice();
                 for (let i = 0; i < sources.length; ++i)
                     executable.disconnectSource(sources[i]);
+                root.drainPendingRefresh();
             }
         }
     }
@@ -686,6 +720,7 @@ PlasmoidItem {
             if (root.configSaving) {
                 console.warn("io.github.dlansama.tallybar config watchdog fired; forcing configSaving=false");
                 root.configSaving = false;
+                root.pendingConfigHadCookieSources = false;
                 if (root.configError === "")
                     root.configError = i18n("Backend did not respond in time");
                 // Same as refreshWatchdog: onNewData never fired, so drop the hung
@@ -841,6 +876,7 @@ PlasmoidItem {
                     root.lastError = i18n("JSON processing failed: %1", e.message);
                 }
             }
+            root.drainPendingRefresh();
         }
     }
 
@@ -1123,9 +1159,12 @@ PlasmoidItem {
             const stdout = data["stdout"] || "";
             const stderr = data["stderr"] || "";
             const exitCode = Number(data["exit code"] || 0);
+            const hadCookieSources = root.pendingConfigHadCookieSources;
+            const prevConfig = root.telemetry && root.telemetry.config ? root.telemetry.config : null;
             configWatchdog.stop();
             configExecutable.disconnectSource(sourceName);
             root.configSaving = false;
+            root.pendingConfigHadCookieSources = false;
             
             const result = root.parseBackendResponse("config", exitCode, stdout, stderr);
             const refreshProv = root.pendingManualRefreshProvider;
@@ -1144,10 +1183,14 @@ PlasmoidItem {
                         // selectedProvider to a visible tab so the body/tab/popout/icon
                         // follow immediately instead of orphaning until the next refresh.
                         root.syncActiveProviders();
-                        if (prevSources !== nextSources)
+                        if (prevSources !== nextSources) {
                             Qt.callLater(root.refresh);
-                        else if (refreshProv.length > 0 && !root.loading)
-                            root.refreshProvider(refreshProv);
+                        } else if (refreshProv.length > 0) {
+                            root.scheduleCookieSourceRefresh([refreshProv]);
+                        } else if (hadCookieSources) {
+                            const changed = UIHelpers.changedCookieSourceProviders(prevConfig, parsed.config);
+                            root.scheduleCookieSourceRefresh(changed);
+                        }
                     }
                 } catch (e) {
                     console.error("io.github.dlansama.tallybar: failed to parse/process config JSON in configExecutable: " + e + "\n" + e.stack);
