@@ -35,11 +35,13 @@ def _is_timeout_exc(exc: Exception) -> bool:
 
 
 GEMINI_DOMAINS = ("gemini.google.com", "google.com", "accounts.google.com")
+GEMINI_PRIMARY_DOMAINS = ("gemini.google.com",)
 GEMINI_USAGE_URL = "https://gemini.google.com/usage"
 GEMINI_BATCH_URL = "https://gemini.google.com/_/BardChatUi/data/batchexecute"
 GEMINI_USAGE_INFO_RPC = "jSf9Qc"  # BardFrontendService.GetUsageInfo
 GEMINI_QUOTA_RPC = "qpEbW"  # BardFrontendService.CheckGeminiQuota
 GOOGLE_ONE_DOMAINS = ("one.google.com", "google.com", "accounts.google.com")
+GOOGLE_ONE_PRIMARY_DOMAINS = ("one.google.com",)
 GOOGLE_ONE_ACTIVITY_URL = "https://one.google.com/ai/activity"
 GOOGLE_ONE_BATCH_URL = "https://one.google.com/_/SubscriptionsManagementUi/data/batchexecute"
 GOOGLE_ONE_CREDITS_RPC = "DrWK4"
@@ -270,12 +272,26 @@ def _run_batchexecute_provider(
     signin_fallback_url: str | None = None,
     plain_messages: dict[str, str] | None = None,
     pinned_store: tuple[str, str] | None = None,
+    preferred_profile: str | None = None,
+    primary_domains: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     plain = plain_messages or {}
-    if not has_session_cookies(cookies, domains, pinned_store=pinned_store):
+    if not has_session_cookies(
+        cookies,
+        domains,
+        pinned_store=pinned_store,
+        preferred_profile=preferred_profile,
+        primary_domains=primary_domains,
+    ):
         return result
 
-    jar = cookiejar_for_domains(cookies, domains, pinned_store=pinned_store)
+    jar = cookiejar_for_domains(
+        cookies,
+        domains,
+        pinned_store=pinned_store,
+        preferred_profile=preferred_profile,
+        primary_domains=primary_domains,
+    )
 
     cached = load_tokens_fn()
     if cached is not None:
@@ -391,8 +407,16 @@ def _run_batchexecute_provider(
 def run_gemini_web(
     cookies: list[BrowserCookie],
     timeout: float,
-    pinned_store: tuple[str, str] | None = None,
+    pinned_store: tuple[str, str] | str | None = None,
+    *,
+    preferred_profile: str | None = None,
 ) -> dict[str, Any]:
+    actual_pinned: tuple[str, str] | None = None
+    actual_preferred: str | None = preferred_profile
+    if isinstance(pinned_store, str):
+        actual_preferred = pinned_store
+    else:
+        actual_pinned = pinned_store
     # gemini.google.com never returns the tier; apply_cost_summaries propagates it.
     # → tests/test_providers.py::test_gemini_web_result_never_carries_a_tier
     return _run_batchexecute_provider(
@@ -407,6 +431,9 @@ def run_gemini_web(
             "limits": [],
         },
         domains=GEMINI_DOMAINS,
+        pinned_store=actual_pinned,
+        preferred_profile=actual_preferred,
+        primary_domains=GEMINI_PRIMARY_DOMAINS,
         page_url=GEMINI_USAGE_URL,
         rpc_id=GEMINI_USAGE_INFO_RPC,
         service_name="Gemini",
@@ -429,7 +456,6 @@ def run_gemini_web(
             "page-empty": "Couldn't read Gemini usage from the page",
             "parse-error": "Couldn't read Gemini usage response",
         },
-        pinned_store=pinned_store,
     )
 
 
@@ -519,7 +545,9 @@ def google_one_credit_fresh(prev: Any) -> dict[str, Any] | None:
 def run_google_one_credits(
     cookies: list[BrowserCookie],
     timeout: float,
-    pinned_store: tuple[str, str] | None = None,
+    pinned_store: tuple[str, str] | str | None = None,
+    *,
+    preferred_profile: str | None = None,
 ) -> dict[str, Any]:
     """Fetch the Google One AI credit balance via the DrWK4 batchexecute RPC.
 
@@ -527,6 +555,12 @@ def run_google_one_credits(
     real Ultra/Pro AI credit pool, used to replace the misleading Code Assist
     "Pro" prompt/flow figures in the Antigravity section.
     """
+    actual_pinned: tuple[str, str] | None = None
+    actual_preferred: str | None = preferred_profile
+    if isinstance(pinned_store, str):
+        actual_preferred = pinned_store
+    else:
+        actual_pinned = pinned_store
     return _run_batchexecute_provider(
         cookies,
         timeout,
@@ -538,6 +572,9 @@ def run_google_one_credits(
             "creditBalance": None,
         },
         domains=GOOGLE_ONE_DOMAINS,
+        pinned_store=actual_pinned,
+        preferred_profile=actual_preferred,
+        primary_domains=GOOGLE_ONE_PRIMARY_DOMAINS,
         page_url=GOOGLE_ONE_ACTIVITY_URL,
         rpc_id=GOOGLE_ONE_CREDITS_RPC,
         service_name="Google One",
@@ -552,7 +589,6 @@ def run_google_one_credits(
         parse_fn=parse_google_one_credits,
         is_valid_fn=lambda v: v is not None,
         build_ok_fn=_google_one_ok_result,
-        pinned_store=pinned_store,
     )
 
 

@@ -61,6 +61,7 @@ PlasmoidItem {
     readonly property int popupRefreshDebounceMs: 20000
     property string lastError: ""
     property bool configSaving: false
+    property bool refreshAfterConfigSave: false
     property bool pendingConfigHadCookieSources: false
     // Provider key (or "all") queued for refresh when --set-config finishes while root.loading is true.
     property string pendingRefreshProvider: ""
@@ -237,6 +238,7 @@ PlasmoidItem {
 
         root.lastConfigWrite = { "kind": "interval", "minutes": Number(minutes) };
         root.configSaving = true;
+        root.refreshAfterConfigSave = false;
         root.pendingConfigHadCookieSources = false;
         root.configError = "";
         configWatchdog.restart();
@@ -256,6 +258,7 @@ PlasmoidItem {
 
         root.lastConfigWrite = { "kind": "config", "payload": JSON.parse(JSON.stringify(obj || ({}))) };
         root.configSaving = true;
+        root.refreshAfterConfigSave = !!(obj && obj.browserProfile !== undefined);
         root.pendingConfigHadCookieSources = !!(obj && obj.cookieSources !== undefined);
         root.configError = "";
         root.pendingManualRefreshProvider = "";
@@ -837,6 +840,7 @@ PlasmoidItem {
             if (root.configSaving) {
                 console.warn("io.github.dlansama.tallybar config watchdog fired; forcing configSaving=false");
                 root.configSaving = false;
+                root.refreshAfterConfigSave = false;
                 root.pendingConfigHadCookieSources = false;
                 if (root.configError === "")
                     root.configError = i18n("Backend did not respond in time");
@@ -1340,6 +1344,8 @@ PlasmoidItem {
             const prevConfig = root.telemetry && root.telemetry.config ? root.telemetry.config : null;
             configWatchdog.stop();
             configExecutable.disconnectSource(sourceName);
+            const shouldRefresh = root.refreshAfterConfigSave;
+            root.refreshAfterConfigSave = false;
             root.configSaving = false;
             root.pendingConfigHadCookieSources = false;
             
@@ -1364,6 +1370,17 @@ PlasmoidItem {
                         // follow immediately instead of orphaning until the next refresh.
                         root.syncActiveProviders();
                         if (prevSources !== nextSources) {
+                            if (root.loading) {
+                                root.pendingRefreshAfterLoad = true;
+                            } else {
+                                Qt.callLater(function() {
+                                    if (root.loading)
+                                        root.pendingRefreshAfterLoad = true;
+                                    else
+                                        root.refresh();
+                                });
+                            }
+                        } else if (shouldRefresh) {
                             if (root.loading) {
                                 root.pendingRefreshAfterLoad = true;
                             } else {

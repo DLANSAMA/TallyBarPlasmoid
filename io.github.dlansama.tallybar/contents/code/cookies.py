@@ -985,24 +985,54 @@ def host_matches_any(host: str, domains: tuple[str, ...]) -> bool:
     return False
 
 
+def format_profile_id(browser: str, profile: str) -> str:
+    """Canonical ``<browser>:<profile>`` identifier persisted in ``config.browserProfile``."""
+    return f"{browser}:{profile}"
+
+
+def parse_profile_id(profile_id: str | None) -> tuple[str, str] | None:
+    """Parse a canonical ``<browser>:<profile>`` identifier, or return None if empty/invalid."""
+    if not isinstance(profile_id, str):
+        return None
+    cleaned = profile_id.strip()
+    if not cleaned or len(cleaned) > 256 or "\n" in cleaned or "\r" in cleaned or "\x00" in cleaned:
+        return None
+    browser, sep, profile = cleaned.partition(":")
+    if not sep or not browser or not profile:
+        return None
+    return browser, profile
+
+
 def select_session_cookies(
     cookies: list[BrowserCookie],
     domains: tuple[str, ...],
     now: float | None = None,
     pinned_store: tuple[str, str] | None = None,
+    preferred_profile: str | None = None,
+    primary_domains: tuple[str, ...] | None = None,
 ) -> list[BrowserCookie]:
     """The cookies to authenticate ``domains`` with: unexpired, and all from ONE browser
-    profile — either the explicitly ``pinned_store`` (with zero fallback if absent/expired)
-    or, in Auto mode, the one used most recently for these domains.
+    profile.
 
-    A login session lives in one profile, so profiles are never merged. Profile choice =
-    the latest ``last_used_unix`` among its matching cookies; ties (or stores without
-    access times) fall back to the most cookies, then discovery order."""
+    A login session lives in one profile, so profiles are never merged. When
+    ``pinned_store`` or ``preferred_profile`` (``<browser>:<profile>``) is set, only cookies
+    from that profile are eligible (never silently falling back to another profile).
+    Otherwise, when ``primary_domains`` is given, candidate profiles are ranked by latest
+    ``last_used_unix`` on ``primary_domains`` first before falling back to the full domain
+    set, cookie count, and discovery order — while still returning all matching cookies from
+    the winning profile."""
     current = time.time() if now is None else now
     normalized_domains = _normalize_domains(domains)
+    effective_pin: tuple[str, str] | None = pinned_store
+    if effective_pin is None:
+        raw_pin = preferred_profile.strip() if isinstance(preferred_profile, str) else ""
+        if raw_pin:
+            effective_pin = parse_profile_id(raw_pin)
+            if effective_pin is None:
+                return []
     stores: dict[tuple[str, str], list[BrowserCookie]] = {}
     for item in cookies:
-        if pinned_store is not None and (item.browser, item.profile) != pinned_store:
+        if effective_pin is not None and (item.browser, item.profile) != effective_pin:
             continue
         if not _host_matches_normalized(item.host, normalized_domains):
             continue
@@ -1011,14 +1041,24 @@ def select_session_cookies(
         stores.setdefault((item.browser, item.profile), []).append(item)
     if not stores:
         return []
-    if pinned_store is not None:
-        return stores.get(pinned_store, [])
+    if effective_pin is not None:
+        return stores.get(effective_pin, [])
     order = list(stores)
+    normalized_primary = _normalize_domains(primary_domains) if primary_domains else ()
 
-    def rank(key: tuple[str, str]) -> tuple[float, int, int]:
+    def rank(key: tuple[str, str]) -> tuple[int, float, int, float, int, int]:
         items = stores[key]
+        if normalized_primary:
+            primary_items = [c for c in items if _host_matches_normalized(c.host, normalized_primary)]
+            has_primary = 1 if primary_items else 0
+            primary_last = max((c.last_used_unix or 0.0) for c in primary_items) if primary_items else 0.0
+            primary_count = len(primary_items)
+        else:
+            has_primary = 0
+            primary_last = 0.0
+            primary_count = 0
         last = max((c.last_used_unix or 0.0) for c in items)
-        return (last, len(items), -order.index(key))
+        return (has_primary, primary_last, primary_count, last, len(items), -order.index(key))
 
     return stores[max(order, key=rank)]
 
@@ -1062,18 +1102,36 @@ def has_session_cookies(
     cookies: list[BrowserCookie],
     domains: tuple[str, ...],
     pinned_store: tuple[str, str] | None = None,
+    preferred_profile: str | None = None,
+    primary_domains: tuple[str, ...] | None = None,
 ) -> bool:
-    """True when the pinned (or some) profile holds unexpired cookies for ``domains``."""
-    return bool(select_session_cookies(cookies, domains, pinned_store=pinned_store))
+    """True when the pinned (or some eligible) profile holds unexpired cookies for ``domains``."""
+    return bool(
+        select_session_cookies(
+            cookies,
+            domains,
+            pinned_store=pinned_store,
+            preferred_profile=preferred_profile,
+            primary_domains=primary_domains,
+        )
+    )
 
 
 def cookiejar_for_domains(
     cookies: list[BrowserCookie],
     domains: tuple[str, ...],
     pinned_store: tuple[str, str] | None = None,
+    preferred_profile: str | None = None,
+    primary_domains: tuple[str, ...] | None = None,
 ) -> CookieJar:
     jar = CookieJar(policy=DefaultCookiePolicy(strict_ns_domain=DefaultCookiePolicy.DomainStrictNonDomain))
-    for item in select_session_cookies(cookies, domains, pinned_store=pinned_store):
+    for item in select_session_cookies(
+        cookies,
+        domains,
+        pinned_store=pinned_store,
+        preferred_profile=preferred_profile,
+        primary_domains=primary_domains,
+    ):
         host = item.host.lower()
         if item.name.startswith("__Host-"):
             domain = host.lstrip(".")
@@ -1186,6 +1244,7 @@ async def collect_browser_sessions(
     timeout: float,
     background: bool = False,
     only_stores: set[tuple[str, str]] | None = None,
+    preferred_profile: str | None = None,
 ) -> tuple[list[BrowserCookie], dict[str, Any]]:
     import asyncio
     from io_helpers import to_daemon_thread
@@ -1202,9 +1261,24 @@ async def collect_browser_sessions(
         "generativelanguage.googleapis.com",
     )
     all_chromium, all_gecko, available_stores = await to_daemon_thread(_discover_all_stores, home)
-    if only_stores is not None:
-        chromium_stores = [s for s in all_chromium if (s.browser, s.profile) in only_stores]
-        gecko_stores = [s for s in all_gecko if (s.browser, s.profile) in only_stores]
+    available_profiles: list[dict[str, str]] = [
+        {
+            "id": format_profile_id(item["browser"], item["profile"]),
+            "browser": item["browser"],
+            "profile": item["profile"],
+        }
+        for item in available_stores
+    ]
+
+    raw_pin = preferred_profile.strip() if isinstance(preferred_profile, str) else ""
+    pinned = parse_profile_id(raw_pin) if raw_pin else None
+    effective_only_stores = only_stores
+    if effective_only_stores is None and raw_pin:
+        effective_only_stores = {pinned} if pinned is not None else set()
+
+    if effective_only_stores is not None:
+        chromium_stores = [s for s in all_chromium if (s.browser, s.profile) in effective_only_stores]
+        gecko_stores = [s for s in all_gecko if (s.browser, s.profile) in effective_only_stores]
     else:
         chromium_stores = all_chromium
         gecko_stores = all_gecko
@@ -1280,7 +1354,7 @@ async def collect_browser_sessions(
                     }
         else:
             passwords = {}
-            skip_reason = "no Chromium stores pinned" if only_stores is not None else "no Chromium stores found"
+            skip_reason = "no Chromium stores pinned" if effective_only_stores is not None else "no Chromium stores found"
             keyring_diagnostics = {
                 "available": False,
                 "status": "skipped",
@@ -1337,4 +1411,6 @@ async def collect_browser_sessions(
         "stores": stats,
         "availableStores": available_stores,
         "matchedCookies": len(cookies),
+        "availableProfiles": available_profiles,
+        "selectedProfile": format_profile_id(*pinned) if pinned is not None else "",
     }

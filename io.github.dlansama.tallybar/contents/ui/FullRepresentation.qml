@@ -1228,18 +1228,25 @@ Item {
     // Actionable hint for a missing-cookies state: name the pinned browser profile when set,
     // or the most recently active Chromium/Gecko profile in Auto mode.
     function cookieHint() {
+        const pinned = root.browserProfileValue();
         const target = UIHelpers.resolveCookieHintTarget(root.telemetry, root.selectedProvider);
         if (root.refreshingProvider.length > 0 && root.refreshingProvider === root.selectedProvider) {
-            return target
-                ? i18n("Refreshing %1 from %2…", root.tabLabel(root.selectedProvider), target.label)
+            const label = pinned.length > 0 ? root.browserProfileDisplayLabel(pinned) : (target ? target.label : "");
+            return label.length > 0
+                ? i18n("Refreshing %1 from %2…", root.tabLabel(root.selectedProvider), label)
                 : i18n("Refreshing %1…", root.tabLabel(root.selectedProvider));
         }
         const site = root.providerLoginSite(root.selectedProvider);
         let hint = "";
-        if (!target)
-            hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser (native, Flatpak, or Snap).", site);
-        else
-            hint = i18n("Sign in to %1 in %2, then refresh.", site, target.label);
+        if (pinned.length > 0) {
+            const label = root.browserProfileDisplayLabel(pinned);
+            hint = i18n("Sign in to %1 in %2, or switch browser profiles in Settings.", site, label);
+        } else {
+            if (!target)
+                hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser (native, Flatpak, or Snap).", site);
+            else
+                hint = i18n("Sign in to %1 in %2, then refresh.", site, target.label);
+        }
         if (root.selectedProvider === "codex")
             return hint + " " + i18n("Or install the Codex CLI and run codex login.");
         return hint;
@@ -2606,6 +2613,57 @@ Item {
     }
     function claudeSignInFallbackValue() {
         return root.configValue("claudeSignInFallback", false) === true;
+    }
+    function browserProfileValue() {
+        return String(root.configValue("browserProfile", "")).trim();
+    }
+    function browserProfileDisplayLabel(profileId) {
+        const raw = String(profileId || "").trim();
+        if (raw.length === 0)
+            return i18n("Auto");
+        const sep = raw.indexOf(":");
+        if (sep > 0 && sep < raw.length - 1)
+            return raw.slice(0, sep) + " · " + raw.slice(sep + 1);
+        return raw;
+    }
+    function browserProfileOptions() {
+        const out = [{
+            "id": "",
+            "label": i18n("Auto")
+        }];
+        const seen = ({ "": true });
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const browser = d && d.browser ? d.browser : null;
+        const list = browser && browser.availableProfiles ? browser.availableProfiles : [];
+        for (let i = 0; i < list.length; ++i) {
+            const item = list[i];
+            if (!item)
+                continue;
+            const b = String(item.browser || "").trim();
+            const p = String(item.profile || "").trim();
+            const id = String(item.id || (b && p ? (b + ":" + p) : "")).trim();
+            if (id.length === 0 || seen[id])
+                continue;
+            seen[id] = true;
+            out.push({
+                "id": id,
+                "label": p.length > 0 ? (b + " · " + p) : (b || id)
+            });
+        }
+        const pinned = root.browserProfileValue();
+        if (pinned.length > 0 && !seen[pinned]) {
+            out.push({
+                "id": pinned,
+                "label": root.browserProfileDisplayLabel(pinned)
+            });
+        }
+        return out;
+    }
+    function browserProfileCaption() {
+        const pinned = root.browserProfileValue();
+        if (pinned.length > 0)
+            return i18n("Reads Gemini, Claude, and Codex cookies only from %1.", root.browserProfileDisplayLabel(pinned));
+        return i18n("Automatically selects the most recently used browser profile.");
     }
     function providerSourcesValue() {
         const s = root.configValue("providerSources", ({}));

@@ -2674,10 +2674,11 @@ def test_accessible_heading_component_and_all_headings():
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert re.search(r"\bcomponent\s+SectionHeader\s*:\s*AccessibleHeading\s*\{", settings)
     section_headers = re.findall(r"\bSectionHeader\s*\{", settings)
-    assert len(section_headers) == 15, f"expected 15 SectionHeader uses in SettingsPopout.qml, got {len(section_headers)}"
+    assert len(section_headers) == 16, f"expected 16 SectionHeader uses in SettingsPopout.qml, got {len(section_headers)}"
     for expected in (
         'i18n("PANEL PROVIDER")',
         'i18n("QUOTA DISPLAY")',
+        'i18n("BROWSER PROFILE")',
         'i18n("CLAUDE CODE STATUSLINE")',
         'i18n("BROWSER PROFILES")',
         'i18n("KEYBOARD SHORTCUTS")',
