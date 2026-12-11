@@ -3,6 +3,40 @@
 // Imported by FullRepresentation.qml (`import "lib/ui_helpers.js" as UIHelpers`).
 
 const CANONICAL_LABEL_KEYS = ["session", "weekly", "plan", "credits", "on-demand"];
+const ALL_PROVIDER_KEYS = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"];
+
+function isRemainingUsageMode(telemetry) {
+    const cfg = telemetry && telemetry.config;
+    return !!(cfg && String(cfg.usageDisplayMode || "used") === "remaining");
+}
+
+function mutedProviders(telemetry) {
+    const cfg = telemetry && telemetry.config;
+    return cfg && Array.isArray(cfg.mutedProviders) ? cfg.mutedProviders : [];
+}
+
+function neverWorkedProviders(telemetry) {
+    const d = telemetry && telemetry.diagnostics;
+    const list = d && d.neverWorked;
+    const out = [];
+    if (list) {
+        for (let i = 0; i < list.length; ++i)
+            out.push(list[i]);
+    }
+    return out;
+}
+
+function isProviderNeverWorked(telemetry, providerKey) {
+    const d = telemetry && telemetry.diagnostics;
+    const list = d && d.neverWorked;
+    if (!list)
+        return false;
+    for (let i = 0; i < list.length; ++i) {
+        if (list[i] === providerKey)
+            return true;
+    }
+    return false;
+}
 
 // Canonical label key ("session", "weekly", "plan", "credits", "on-demand") from a limit
 // object or (labelKey, fallbackLabel) pair, or "" for brand/model labels left untranslated.
@@ -127,6 +161,105 @@ function statusIsBad(status) {
     default:
         return false;
     }
+}
+
+// Shell command copied by the "Copy install command" inline recovery action.
+function installCommandFor(status, providerKey) {
+    const s = String(status || "");
+    const p = String(providerKey || "");
+    if (s === "missing-dependency")
+        return "sudo pacman -S python-gobject  # Arch | sudo apt install python3-gi  # Debian/Ubuntu | sudo dnf install python3-gobject  # Fedora";
+    if (s === "missing-cli") {
+        if (p === "codex")
+            return "npm install -g @openai/codex && codex login";
+        if (p === "grok")
+            return "grok";
+        if (p === "antigravity")
+            return "agy";
+        return "";
+    }
+    if (s === "unauthorized" && p === "codex")
+        return "codex login";
+    return "";
+}
+
+// Data-driven recovery actions for every status in statusIsBad. Returns an ordered array of
+// action IDs (primary first, optional secondary second) from:
+// "unlock", "signin", "retry", "copy-install", "status-page", "settings".
+function recoveryActionsFor(status, providerKey, signInHint) {
+    const s = String(status || "");
+    if (!statusIsBad(s))
+        return [];
+    const p = String(providerKey || "");
+    const terminalSignIn = String(signInHint || "") === "terminal";
+    const hasBrowserLogin = !terminalSignIn && providerLoginUrl(p).length > 0;
+
+    switch (s) {
+    case "wallet-locked":
+    case "wallet-state-unknown":
+        return ["unlock", "retry"];
+    case "missing-cookies":
+        return hasBrowserLogin ? ["signin", "retry"] : ["retry", "settings"];
+    case "unauthorized":
+        if (hasBrowserLogin)
+            return ["signin", "retry"];
+        if (installCommandFor(s, p).length > 0)
+            return ["copy-install", "retry"];
+        return ["retry", "settings"];
+    case "missing-dependency":
+        return ["copy-install", "retry"];
+    case "missing-cli":
+        return installCommandFor(s, p).length > 0 ? ["copy-install", "retry"] : ["retry", "settings"];
+    case "cookie-decrypt-failed":
+    case "not-running":
+    case "no-port":
+    case "missing-oauth":
+    case "oauth-expired":
+    case "oauth-unavailable":
+        return ["retry", "settings"];
+    case "timeout":
+    case "api-error":
+    case "api-empty":
+    case "partial":
+    case "error":
+        return ["retry", "status-page"];
+    default:
+        return ["retry"];
+    }
+}
+
+// Build a credential-scrubbed diagnostics payload for bug reports from the current widget state.
+// Only includes already-scrubbed backend diagnostics and safe per-provider status metadata.
+function buildDiagnosticsPayload(telemetry, lastError, configError, selectedProvider) {
+    const snap = telemetry && typeof telemetry === "object" ? telemetry : {};
+    const rawProviders = snap.providers && typeof snap.providers === "object" ? snap.providers : {};
+    const providers = {};
+    for (const key in rawProviders) {
+        if (!Object.prototype.hasOwnProperty.call(rawProviders, key))
+            continue;
+        const p = rawProviders[key];
+        if (!p || typeof p !== "object")
+            continue;
+        providers[key] = {
+            "status": String(p.status || ""),
+            "source": String(p.source || ""),
+            "message": String(p.message || ""),
+            "stale": p.stale === true,
+            "fetchedAt": p.fetchedAt ? String(p.fetchedAt) : "",
+            "staleAsOf": p.staleAsOf ? String(p.staleAsOf) : "",
+            "tier": p.tier ? String(p.tier) : "",
+            "limitCount": p.limits && p.limits.length ? Number(p.limits.length) : 0
+        };
+    }
+    return {
+        "ok": Boolean(snap.ok),
+        "timestamp": String(snap.timestamp || ""),
+        "selectedProvider": String(selectedProvider || ""),
+        "lastError": String(lastError || ""),
+        "configError": String(configError || ""),
+        "diagnostics": snap.diagnostics && typeof snap.diagnostics === "object" ? snap.diagnostics : {},
+        "providers": providers
+    };
 }
 
 // The limit rows that are real capacity windows — everything except the extra-usage /
@@ -328,6 +461,17 @@ function compactUsd(value) {
     return "$" + v.toFixed(2);
 }
 
+function formatLocaleUsd(value, decimals, locale) {
+    const n = Number(value || 0);
+    const amount = isFinite(n) ? Math.max(0, n) : 0;
+    const d = (decimals === undefined || decimals === null) ? 2 : Math.max(0, Math.floor(Number(decimals) || 0));
+    if (locale && typeof locale === "object")
+        return "$" + amount.toLocaleString(locale, "f", d);
+    if (typeof locale === "string" && locale.length > 0)
+        return "$" + amount.toLocaleString(locale, { "minimumFractionDigits": d, "maximumFractionDigits": d });
+    return "$" + amount.toFixed(d);
+}
+
 // A percent the UI rounds itself: never "100" for a value below 100 (99.6 reads 99, as in the
 // backend's text), so a bar that is not full never claims it is. No upper clamp, so a budget
 // percent over 100 stays as it is.
@@ -459,6 +603,34 @@ function resetParts(limit, nowMs) {
     if (hours > 0)
         return { "kind": "hm", "days": 0, "hours": hours, "minutes": minutes, "text": "" };
     return { "kind": "m", "days": 0, "hours": 0, "minutes": minutes, "text": "" };
+}
+
+// Localized reset countdown text using resetParts(limit, nowMs).
+// Parameter is named `i18n` so `make pot` (xgettext) extracts all reset strings here.
+function formatResetText(limit, nowMs, i18n) {
+    if (typeof i18n !== "function") {
+        i18n = function(template) {
+            let out = String(template || "");
+            for (let i = 1; i < arguments.length; ++i)
+                out = out.split("%" + i).join(String(arguments[i]));
+            return out;
+        };
+    }
+    if (limit && String(limit.resetKey || "") === "monthly-credit-pool")
+        return i18n("Monthly credit pool");
+    const ts = (nowMs === undefined || nowMs === null) ? Date.now() : nowMs;
+    const p = resetParts(limit, ts);
+    if (p.kind === "due")
+        return i18n("Reset due");
+    if (p.kind === "dh")
+        return i18n("Resets in %1d %2h", p.days, p.hours);
+    if (p.kind === "hm")
+        return i18n("Resets in %1h %2m", p.hours, p.minutes);
+    if (p.kind === "m")
+        return i18n("Resets in %1m", p.minutes);
+    if (p.kind === "raw" && p.text.trim() === "Monthly credit pool")
+        return i18n("Monthly credit pool");
+    return p.text;
 }
 
 // Structured short duration parts matching parsers.short_duration for QML i18n() formatting.
@@ -865,12 +1037,39 @@ function csvEscapeField(value) {
 }
 
 // Serialize the displayed CostPopout period buckets as RFC 4180 CSV with header
-// `date,provider,tokens,cost_usd`.
-function formatPeriodCsv(providerKey, mode, buckets, dateIso) {
+// `date,provider,tokens,cost_usd`. Returns "" when no data rows exist and no
+// aggregate summary is provided. When `aggregateSummary` has non-zero totals
+// (archived day or v1 month without per-bucket rows), emits one summary row.
+function formatPeriodCsv(providerKey, mode, buckets, dateIso, aggregateSummary) {
     const prov = String(providerKey || "");
     const list = buckets || [];
     const lines = ["date,provider,tokens,cost_usd"];
     const dayPrefix = String(dateIso || "").slice(0, 10);
+    if (aggregateSummary && typeof aggregateSummary === "object") {
+        const rawTokens = aggregateSummary.totalTokens !== undefined
+            ? aggregateSummary.totalTokens
+            : aggregateSummary.tokens;
+        const rawCost = aggregateSummary.totalCost !== undefined
+            ? aggregateSummary.totalCost
+            : aggregateSummary.cost;
+        const aggTokens = Math.round(Number(rawTokens || 0));
+        const aggCost = Number(rawCost || 0);
+        const hasTokens = isFinite(aggTokens) && aggTokens > 0;
+        const hasCost = isFinite(aggCost) && aggCost > 0;
+        if (hasTokens || hasCost) {
+            let aggDate = String(aggregateSummary.date || "");
+            if (aggDate.length === 0)
+                aggDate = mode === "month" ? dayPrefix.slice(0, 7) : dayPrefix;
+            const costText = isFinite(aggCost) ? aggCost.toFixed(6) : "0.000000";
+            lines.push([
+                csvEscapeField(aggDate),
+                csvEscapeField(prov),
+                String(isFinite(aggTokens) ? aggTokens : 0),
+                costText
+            ].join(","));
+            return lines.join("\r\n") + "\r\n";
+        }
+    }
     const pad = function(n) { return n < 10 ? "0" + n : String(n); };
     for (let i = 0; i < list.length; ++i) {
         const b = list[i];
@@ -895,11 +1094,18 @@ function formatPeriodCsv(providerKey, mode, buckets, dateIso) {
             costText
         ].join(","));
     }
+    if (lines.length <= 1)
+        return "";
     return lines.join("\r\n") + "\r\n";
 }
 
 if (typeof module !== 'undefined') {
     module.exports = {
+        ALL_PROVIDER_KEYS: ALL_PROVIDER_KEYS,
+        isRemainingUsageMode: isRemainingUsageMode,
+        mutedProviders: mutedProviders,
+        neverWorkedProviders: neverWorkedProviders,
+        isProviderNeverWorked: isProviderNeverWorked,
         canonicalLabelKey: canonicalLabelKey,
         tabLabel: tabLabel,
         providerShortLabel: providerShortLabel,
@@ -908,6 +1114,9 @@ if (typeof module !== 'undefined') {
         dashboardUrl: dashboardUrl,
         statusUrl: statusUrl,
         statusIsBad: statusIsBad,
+        installCommandFor: installCommandFor,
+        recoveryActionsFor: recoveryActionsFor,
+        buildDiagnosticsPayload: buildDiagnosticsPayload,
         usageLimits: usageLimits,
         budgetOverrun: budgetOverrun,
         needsAttention: needsAttention,
@@ -921,12 +1130,14 @@ if (typeof module !== 'undefined') {
         normalizedCostLine: normalizedCostLine,
         costLineValue: costLineValue,
         compactUsd: compactUsd,
+        formatLocaleUsd: formatLocaleUsd,
         displayPercent: displayPercent,
         displayQuotaPercent: displayQuotaPercent,
         formatQuotaPercent: formatQuotaPercent,
         parseIsoMs: parseIsoMs,
         relativeReset: relativeReset,
         resetParts: resetParts,
+        formatResetText: formatResetText,
         durationParts: durationParts,
         resetText: resetText,
         staleAsOfMs: staleAsOfMs,

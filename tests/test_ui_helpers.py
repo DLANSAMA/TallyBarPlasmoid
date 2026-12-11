@@ -235,6 +235,86 @@ def test_status_is_bad_is_not_re_inlined_in_qml():
             f"{qml.name} re-implements statusIsBad instead of delegating to ui_helpers.js")
 
 
+ALL_BAD_STATUSES = [
+    "missing-cookies", "cookie-decrypt-failed", "missing-cli", "missing-dependency", "unauthorized",
+    "api-error", "api-empty", "partial", "error", "timeout",
+    "wallet-locked", "wallet-state-unknown", "not-running", "no-port",
+    "missing-oauth", "oauth-expired", "oauth-unavailable",
+]
+VALID_RECOVERY_ACTIONS = {"unlock", "signin", "retry", "copy-install", "status-page", "settings"}
+
+
+@pytest.mark.parametrize("status", ALL_BAD_STATUSES)
+def test_recovery_actions_cover_all_bad_statuses(status):
+    for provider in ("claude", "codex", "gemini", "antigravity", "grok"):
+        actions = _run_js_fn("recoveryActionsFor", status, provider, "")
+        assert len(actions) >= 1, (status, provider, actions)
+        assert set(actions).issubset(VALID_RECOVERY_ACTIONS), (status, provider, actions)
+
+
+@pytest.mark.parametrize("status", ["ok", "loading", "idle", "cookies-ready", ""])
+def test_recovery_actions_empty_for_healthy_statuses(status):
+    assert _run_js_fn("recoveryActionsFor", status, "claude", "") == []
+
+
+def test_recovery_actions_specific_mappings():
+    assert _run_js_fn("recoveryActionsFor", "wallet-locked", "claude", "") == ["unlock", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "wallet-state-unknown", "grok", "") == ["unlock", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "missing-cookies", "claude", "") == ["signin", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "missing-cookies", "grok", "") == ["retry", "settings"]
+    assert _run_js_fn("recoveryActionsFor", "cookie-decrypt-failed", "claude", "") == ["retry", "settings"]
+    assert _run_js_fn("recoveryActionsFor", "unauthorized", "codex", "terminal") == ["copy-install", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "unauthorized", "codex", "") == ["signin", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "missing-dependency", "claude", "") == ["copy-install", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "missing-cli", "codex", "") == ["copy-install", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "not-running", "antigravity", "") == ["retry", "settings"]
+    assert _run_js_fn("recoveryActionsFor", "timeout", "claude", "") == ["retry", "status-page"]
+    assert _run_js_fn("recoveryActionsFor", "api-error", "gemini", "") == ["retry", "status-page"]
+
+
+def test_install_command_for():
+    dep_cmd = _run_js_fn("installCommandFor", "missing-dependency", "claude")
+    assert "python-gobject" in dep_cmd and "python3-gi" in dep_cmd and "python3-gobject" in dep_cmd
+    assert "codex login" in _run_js_fn("installCommandFor", "missing-cli", "codex")
+    assert _run_js_fn("installCommandFor", "unauthorized", "codex") == "codex login"
+    assert _run_js_fn("installCommandFor", "timeout", "claude") == ""
+
+
+def test_build_diagnostics_payload_keeps_safe_metadata_only():
+    telemetry = {
+        "ok": True,
+        "timestamp": "2026-03-15T14:22:08-04:00",
+        "diagnostics": {"fatal": "connection timed out", "neverWorked": ["gemini"]},
+        "providers": {
+            "claude": {
+                "status": "timeout",
+                "source": "browser",
+                "message": "Timed out",
+                "stale": True,
+                "fetchedAt": "2026-03-15T14:00:00Z",
+                "tier": "Pro",
+                "limits": [{"label": "Session", "percent": 40}],
+                "cookies": "secret_session_cookie",
+                "token": "sk-ant-secret",
+            }
+        },
+    }
+    payload = _run_js_fn(
+        "buildDiagnosticsPayload", telemetry, "refresh failed details", "permission denied", "claude"
+    )
+    assert payload["ok"] is True
+    assert payload["selectedProvider"] == "claude"
+    assert payload["lastError"] == "refresh failed details"
+    assert payload["configError"] == "permission denied"
+    assert payload["diagnostics"] == telemetry["diagnostics"]
+    claude = payload["providers"]["claude"]
+    assert claude["status"] == "timeout"
+    assert claude["limitCount"] == 1
+    assert "cookies" not in claude and "token" not in claude
+    serialized = json.dumps(payload)
+    assert "secret_session_cookie" not in serialized and "sk-ant-secret" not in serialized
+
+
 def test_local_iso_date():
     import datetime as dt
     # Noon local time cannot shift across a calendar boundary in any timezone.
@@ -443,4 +523,49 @@ def test_bad_status_provider_keys_and_any_status_bad_delegation():
     import re
     m = re.search(r"function anyStatusBad\([^)]*\)\s*\{(.*?)\n\}", src, re.S)
     assert m and "badStatusProviderKeys(" in m.group(1)
+
+
+def test_format_period_csv_empty_suppression_and_aggregate_archive():
+    # Empty buckets (or month buckets with no in-month cells) suppress header-only CSV.
+    assert _run_js_fn("formatPeriodCsv", "claude", "day", [], "2026-03-05") == ""
+    assert _run_js_fn("formatPeriodCsv", "claude", "week", None, "2026-03-05") == ""
+    assert _run_js_fn(
+        "formatPeriodCsv",
+        "claude",
+        "month",
+        [{"date": "2026-02-28", "inMonth": False, "tokens": 99, "cost": 1.0}],
+        "2026-03-01",
+    ) == ""
+    # Aggregate summary with zero totals still suppresses header-only CSV.
+    assert _run_js_fn(
+        "formatPeriodCsv",
+        "claude",
+        "day",
+        [],
+        "2026-03-05",
+        {"totalTokens": 0, "totalCost": 0},
+    ) == ""
+
+    # Aggregate-only archived day emits header + single YYYY-MM-DD summary row.
+    day_csv = _run_js_fn(
+        "formatPeriodCsv",
+        "claude",
+        "day",
+        [],
+        "2026-01-18",
+        {"totalTokens": 30000, "totalCost": 3.0},
+    )
+    assert day_csv == "date,provider,tokens,cost_usd\r\n2026-01-18,claude,30000,3.000000\r\n"
+
+    # Aggregate-only archived v1 month emits header + single YYYY-MM summary row.
+    month_csv = _run_js_fn(
+        "formatPeriodCsv",
+        "antigravity",
+        "month",
+        [],
+        "2026-01-15",
+        {"totalTokens": 50000, "totalCost": 4.5},
+    )
+    assert month_csv == "date,provider,tokens,cost_usd\r\n2026-01,antigravity,50000,4.500000\r\n"
+
 

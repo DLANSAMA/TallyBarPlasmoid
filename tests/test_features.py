@@ -174,13 +174,14 @@ def test_notifications_gap_rearms_100_not_90(tmp_path, monkeypatch):
 
 
 def test_notifications_genuine_reset_rearms_both(tmp_path, monkeypatch):
-    # A genuine window reset drops usage to ~0, clearing both keys' gaps. A later climb
-    # re-fires (at the highest crossed threshold, 100).
+    # A genuine window reset drops usage to ~0, clearing both keys' gaps and emitting one
+    # quota-reset alert. A later climb re-fires (at the highest crossed threshold, 100).
     monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
     cfg = {"notificationsEnabled": True, "notificationThresholds": [90, 100]}
 
     assert [n["threshold"] for n in backend.compute_notifications(_limit_provider(100), cfg)] == [100]
-    assert backend.compute_notifications(_limit_provider(2), cfg) == []
+    reset_out = backend.compute_notifications(_limit_provider(2), cfg)
+    assert [n["kind"] for n in reset_out] == ["quota-reset"]
 
     again = backend.compute_notifications(_limit_provider(100), cfg)
     assert [n["threshold"] for n in again] == [100]
@@ -192,6 +193,7 @@ def test_update_config_values_whitelist_and_validate(tmp_path, monkeypatch):
 
     out = backend.update_config_values({
         "notificationsEnabled": False,
+        "resetAlertsEnabled": False,
         "warningPulseEnabled": False,
         "panelDisplayMode": "cost",
         "usageDisplayMode": "remaining",
@@ -199,11 +201,20 @@ def test_update_config_values_whitelist_and_validate(tmp_path, monkeypatch):
         "bogusKey": "ignored",
     })
     assert out["notificationsEnabled"] is False
+    assert out["resetAlertsEnabled"] is False
     assert out["warningPulseEnabled"] is False
     assert out["panelDisplayMode"] == "cost"
     assert out["usageDisplayMode"] == "remaining"
     assert out["notificationThresholds"] == [80, 95]
     assert "bogusKey" not in out
+
+    # resetAlertsEnabled coerces truthy/falsy values to bool and persists across loads.
+    out_reset_on = backend.update_config_values({"resetAlertsEnabled": 1})
+    assert out_reset_on["resetAlertsEnabled"] is True
+    assert backend.load_config()["resetAlertsEnabled"] is True
+    out_reset_off = backend.update_config_values({"resetAlertsEnabled": 0})
+    assert out_reset_off["resetAlertsEnabled"] is False
+    assert backend.load_config()["resetAlertsEnabled"] is False
 
     # warningPulseEnabled coerces truthy/falsy values to bool and persists across loads.
     out_pulse_on = backend.update_config_values({"warningPulseEnabled": 1})
@@ -230,10 +241,12 @@ def test_update_config_values_whitelist_and_validate(tmp_path, monkeypatch):
     # public_config surfaces the new keys with defaults when absent.
     pub = backend.public_config({})
     assert pub["notificationsEnabled"] is True
+    assert pub["resetAlertsEnabled"] is True
     assert pub["warningPulseEnabled"] is True
     assert pub["panelDisplayMode"] == "percent"
     assert pub["usageDisplayMode"] == "used"
     assert pub["notificationThresholds"] == list(backend.DEFAULT_NOTIFY_THRESHOLDS)
+    assert backend.public_config({"resetAlertsEnabled": False})["resetAlertsEnabled"] is False
     assert backend.public_config({"warningPulseEnabled": False})["warningPulseEnabled"] is False
     assert backend.public_config({"usageDisplayMode": "remaining"})["usageDisplayMode"] == "remaining"
     assert backend.public_config({"usageDisplayMode": "invalid"})["usageDisplayMode"] == "used"
@@ -967,6 +980,171 @@ def test_budget_alert_hysteresis_holds_in_5_point_rearm_gap(tmp_path, monkeypatc
     # Drop below 95% (100 - 5) -> re-arms 100% (while 80% stays armed); climb to 101% re-fires 100%.
     assert run(94.0) == []
     assert [n["threshold"] for n in run(101.0)] == [100]
+
+
+# --- Quota-reset alerts -----------------------------------------------------
+
+def test_quota_reset_arms_at_100_even_without_100_threshold_and_fires_once(tmp_path, monkeypatch):
+    state_path = tmp_path / "notify_state.json"
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", state_path)
+    # 100% is NOT in notificationThresholds, yet reaching 100% must still arm the depleted key.
+    cfg = {"notificationsEnabled": True, "notificationThresholds": [80, 90]}
+
+    def live_codex(pct):
+        return {"codex": {"label": "Codex", "status": "ok",
+                          "limits": [{"label": "Session", "percent": pct}]}}
+
+    first = backend.compute_notifications(live_codex(100), cfg)
+    assert [n["kind"] for n in first] == ["usage-threshold"]
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert "depleted|codex|Session" in state["fired"]
+
+    # Staying at 100% emits nothing.
+    assert backend.compute_notifications(live_codex(100), cfg) == []
+
+    # First live refresh at or below _RESET_RECOVERY_MAX_PCT emits one quota-reset alert and disarms.
+    reset_out = backend.compute_notifications(live_codex(5), cfg)
+    assert len(reset_out) == 1
+    n = reset_out[0]
+    assert n["kind"] == "quota-reset"
+    assert n["provider"] == "codex"
+    assert n["providerLabel"] == "Codex"
+    assert n["label"] == "Session"
+    assert n["percent"] == 5.0
+    assert n["urgency"] == "normal"
+    assert "quota reset" in n["title"]
+    state_after = json.loads(state_path.read_text(encoding="utf-8"))
+    assert "depleted|codex|Session" not in state_after["fired"]
+
+    # Subsequent low refreshes do not re-emit.
+    assert backend.compute_notifications(live_codex(0), cfg) == []
+
+
+def test_quota_reset_holds_on_rolling_dip_stale_or_timeout(tmp_path, monkeypatch):
+    state_path = tmp_path / "notify_state.json"
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", state_path)
+    cfg = {"notificationsEnabled": True, "notificationThresholds": [90, 100]}
+
+    def live(pct):
+        return {"claude": {"label": "Claude", "status": "ok",
+                           "limits": [{"label": "Session", "percent": pct}]}}
+
+    backend.compute_notifications(live(100), cfg)
+    assert "depleted|claude|Session" in json.loads(state_path.read_text())["fired"]
+
+    # Rolling-window dip (95%, 85%, 25%): no reset alert, depleted key stays armed.
+    for dip in (95, 85, 25):
+        assert backend.compute_notifications(live(dip), cfg) == []
+        assert "depleted|claude|Session" in json.loads(state_path.read_text())["fired"]
+
+    # Stale provider reading at 0%: no reset alert, depleted key stays armed.
+    stale_prov = {"claude": {"label": "Claude", "status": "ok", "stale": True,
+                             "limits": [{"label": "Session", "percent": 0}]}}
+    assert backend.compute_notifications(stale_prov, cfg) == []
+    assert "depleted|claude|Session" in json.loads(state_path.read_text())["fired"]
+
+    # Stale limit lane at 0%: no reset alert, depleted key stays armed.
+    stale_lim = {"claude": {"label": "Claude", "status": "ok",
+                            "limits": [{"label": "Session", "percent": 0, "stale": True}]}}
+    assert backend.compute_notifications(stale_lim, cfg) == []
+    assert "depleted|claude|Session" in json.loads(state_path.read_text())["fired"]
+
+    # Provider timeout (empty limits): no reset alert, depleted key stays armed.
+    timeout_prov = {"claude": {"label": "Claude", "status": "timeout", "limits": []}}
+    reset_notifs = [n for n in backend.compute_notifications(timeout_prov, cfg) if n["kind"] == "quota-reset"]
+    assert reset_notifs == []
+    assert "depleted|claude|Session" in json.loads(state_path.read_text())["fired"]
+
+    # Genuine live reset to 0% now fires once.
+    out = backend.compute_notifications(live(0), cfg)
+    assert [n["kind"] for n in out] == ["quota-reset"]
+    assert "depleted|claude|Session" not in json.loads(state_path.read_text())["fired"]
+
+
+def test_quota_reset_holds_when_muted_or_hidden_and_skips_extra_usage(tmp_path, monkeypatch):
+    state_path = tmp_path / "notify_state.json"
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", state_path)
+    cfg = {"notificationsEnabled": True, "notificationThresholds": [90, 100]}
+
+    provs_100 = {
+        "claude": {"label": "Claude", "status": "ok", "limits": [
+            {"label": "Session", "percent": 100},
+            {"label": "Extra usage", "percent": 100, "isExtraUsage": True},
+        ]},
+    }
+    backend.compute_notifications(provs_100, cfg)
+    fired = json.loads(state_path.read_text())["fired"]
+    assert "depleted|claude|Session" in fired
+    assert "depleted|claude|Extra usage" not in fired
+
+    provs_0 = {
+        "claude": {"label": "Claude", "status": "ok", "limits": [
+            {"label": "Session", "percent": 0},
+            {"label": "Extra usage", "percent": 0, "isExtraUsage": True},
+        ]},
+    }
+    # Muted provider holds depleted key untouched.
+    assert backend.compute_notifications(provs_0, {**cfg, "mutedProviders": ["claude"]}) == []
+    assert "depleted|claude|Session" in json.loads(state_path.read_text())["fired"]
+
+    # Hidden provider holds depleted key untouched.
+    assert backend.compute_notifications(provs_0, {**cfg, "providers": ["codex"]}) == []
+    assert "depleted|claude|Session" in json.loads(state_path.read_text())["fired"]
+
+
+def test_quota_reset_disabled_tracks_state_without_replay(tmp_path, monkeypatch):
+    state_path = tmp_path / "notify_state.json"
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", state_path)
+
+    def live(pct):
+        return {"codex": {"label": "Codex", "status": "ok",
+                          "limits": [{"label": "Session", "percent": pct}]}}
+
+    cfg_off = {"notificationsEnabled": True, "resetAlertsEnabled": False, "notificationThresholds": [90, 100]}
+    cfg_on = {"notificationsEnabled": True, "resetAlertsEnabled": True, "notificationThresholds": [90, 100]}
+
+    # Hit 100% while reset alerts are off -> depleted key is still armed.
+    backend.compute_notifications(live(100), cfg_off)
+    assert "depleted|codex|Session" in json.loads(state_path.read_text())["fired"]
+
+    # Reset to 0% while reset alerts are off -> suppressed, and depleted key is disarmed.
+    assert backend.compute_notifications(live(0), cfg_off) == []
+    assert "depleted|codex|Session" not in json.loads(state_path.read_text())["fired"]
+
+    # Re-enabling reset alerts does NOT replay the past reset.
+    assert backend.compute_notifications(live(0), cfg_on) == []
+
+    # Same when notificationsEnabled itself is False.
+    notif_off = {"notificationsEnabled": False, "resetAlertsEnabled": True, "notificationThresholds": [90, 100]}
+    assert backend.compute_notifications(live(100), notif_off) == []
+    assert "depleted|codex|Session" in json.loads(state_path.read_text())["fired"]
+    assert backend.compute_notifications(live(0), notif_off) == []
+    assert "depleted|codex|Session" not in json.loads(state_path.read_text())["fired"]
+    assert backend.compute_notifications(live(0), cfg_on) == []
+
+
+def test_quota_reset_distinguishes_window_lanes(tmp_path, monkeypatch):
+    state_path = tmp_path / "notify_state.json"
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", state_path)
+    cfg = {"notificationsEnabled": True, "notificationThresholds": [90, 100]}
+
+    def ag(five_h, weekly):
+        return {"antigravity": {"label": "Antigravity", "status": "ok", "limits": [
+            {"label": "Gemini", "window": "5h", "percent": five_h},
+            {"label": "Gemini", "window": "weekly", "percent": weekly},
+        ]}}
+
+    backend.compute_notifications(ag(100, 100), cfg)
+    fired = json.loads(state_path.read_text())["fired"]
+    assert "depleted|antigravity|Gemini|5h" in fired
+    assert "depleted|antigravity|Gemini|weekly" in fired
+
+    # Only the 5h lane resets; weekly stays armed.
+    out = backend.compute_notifications(ag(0, 100), cfg)
+    assert len(out) == 1 and out[0]["kind"] == "quota-reset"
+    fired_after = json.loads(state_path.read_text())["fired"]
+    assert "depleted|antigravity|Gemini|5h" not in fired_after
+    assert "depleted|antigravity|Gemini|weekly" in fired_after
 
 
 def test_token_summary_emits_cost_month_to_date():

@@ -211,9 +211,9 @@ def test_duration_parts_structured_output():
 def test_limit_card_and_panel_read_the_live_countdown():
     assert "limitResetText(modelData)" in (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
     assert "UIHelpers.resetParts(" in (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
-    assert "UIHelpers.resetParts(" in (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "UIHelpers.formatResetText(" in (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     main = (UI / "main.qml").read_text(encoding="utf-8")
-    assert "UIHelpers.resetParts(" in main and 'limit.reset || ""' not in main
+    assert "UIHelpers.formatResetText(" in main and 'limit.reset || ""' not in main
 
 
 def test_qml_localization_invariants_and_pot_coverage():
@@ -232,7 +232,10 @@ def test_qml_localization_invariants_and_pot_coverage():
     assert 'i18nc("short minutes", "%1m", modelData)' in settings
 
     # make pot extracts the .pot from these sources.
-    ui_src = "\n".join(f.read_text(encoding="utf-8") for f in UI.rglob("*.qml"))
+    ui_src = "\n".join(
+        f.read_text(encoding="utf-8")
+        for f in (*UI.rglob("*.qml"), *(UI / "lib").glob("*.js"))
+    )
     pot_src = (REPO / "po" / "plasma_applet_io.github.dlansama.tallybar.pot").read_text(encoding="utf-8")
     for expected in (
         'msgid "Reset due"',
@@ -692,6 +695,35 @@ def test_compact_empty_state_prints_a_failed_refresh_once_and_keeps_the_status_h
     assert mode == "full" and msg == err and strip == ""
 
 
+def test_empty_state_uses_activate_area_and_data_driven_recovery():
+    src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    assert not re.search(r"\bMouseArea\s*\{", src)
+    assert "ActivateArea {" in src
+    assert "root.emptyStateRecoveryActions()" in src
+    assert "root.emptyStateShowsHideTab()" in src
+    assert 'root.triggerRecoveryAction("hide-tab")' in src
+
+
+def test_degraded_banner_expands_inline_with_untruncated_error_and_actions():
+    src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    full_fn = re.search(r"function degradedFullText\(\)\s*\{(.*?)\n    \}", src, re.S)
+    assert full_fn and ".slice(0, 80)" not in full_fn.group(1)
+    assert "property bool degradedBannerExpanded: false" in src
+    assert "degradedBannerExpandedHeight" in src
+    assert "root.copyToClipboard(root.degradedFullText()" in src
+    assert "root.refreshRequested()" in src
+    assert "TextEdit {" in src and "id: clipboardHelper" in src
+
+
+def test_settings_popout_displays_config_error_and_diagnostics_copy():
+    src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert 'i18n("Save failed: %1", root.configError)' in src
+    assert 'root.copyToClipboard(root.configError, "config-error")' in src
+    assert 'i18n("DIAGNOSTICS")' in src
+    assert 'i18n("Copy diagnostics JSON")' in src
+    assert "root.copyDiagnosticsJson()" in src
+
+
 # ---- browser profile pinning & cookieHint ----------------------------------------------
 
 def test_cookie_hint_target_prefers_pinned_profile_with_display_name():
@@ -752,7 +784,8 @@ def test_empty_state_has_change_profile_button_that_opens_settings():
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     assert 'i18n("Change profile")' in empty_qml
     assert "root.openProfileSettings(" in empty_qml
-    assert "root.openExternalUrlSafe(root.providerLoginUrl(root.selectedProvider))" in empty_qml
+    assert "root.triggerRecoveryAction(" in empty_qml
+    assert "root.providerLoginUrl(root.selectedProvider)" in full_qml
     assert "function openProfileSettings(" in full_qml and "root.settingsDrawerOpen = true;" in full_qml
     assert "emptyStateShowsChangeProfile()" in full_qml
 
@@ -936,11 +969,10 @@ def test_degraded_banner_has_plain_tooltip_and_inline_action_chip():
 def test_empty_state_has_keyboard_accessible_retry_button_and_lockstep_height():
     empty_qml = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    assert "id: retryButton" in empty_qml
-    assert "visible: root.emptyStateShowsRetry()" in empty_qml
-    assert re.search(r"ActivateArea\s*\{\s*id:\s*retryMouse\b", empty_qml)
-    assert "busy: root.loading" in empty_qml
-    assert "onActivated: root.refreshRequested()" in empty_qml
+    assert "id: recoveryRow" in empty_qml
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*actionMouse\b", empty_qml)
+    assert "busy: actionButton.isBusy" in empty_qml
+    assert "onActivated: root.triggerRecoveryAction(actionButton.modelData)" in empty_qml
     assert "Accessible.role: Accessible.Button" in empty_qml
     assert "function emptyStateShowsRetry()" in full_qml
     assert "root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0" in full_qml
@@ -1115,18 +1147,18 @@ def test_action_footer_disables_only_refresh_while_loading():
 
 def test_empty_state_disables_unlock_button_while_loading():
     src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
-    unlock = re.search(r"Rectangle\s*\{\s*id:\s*unlockButton\b.*?\n    \}", src, re.S)
-    assert unlock, "unlockButton block not found"
-    body = unlock.group(0)
-    assert "Layout.preferredHeight: 32" in body
-    assert "opacity: root.loading ?" in body
+    action_btn = re.search(r"Rectangle\s*\{\s*id:\s*actionButton\b.*?\n            \}", src, re.S)
+    assert action_btn, "actionButton block not found"
+    body = action_btn.group(0)
+    assert "height: 32" in body
+    assert 'actionButton.modelData === "unlock"' in body
+    assert "opacity: actionButton.isBusy ?" in body
     assert "textFormat: Text.PlainText" in body
-    assert 'text: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")' in body
-    assert re.search(r"ActivateArea\s*\{\s*id:\s*unlockMouse\b", body)
-    assert "busy: root.loading" in body
-    assert "enabled: !root.loading" not in body
-    assert "activeFocusOnTab: !root.loading" not in body
-    assert 'Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Unlock KWallet")' in body
+    assert 'i18n("Refreshing…")' in body
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*actionMouse\b", body)
+    assert "busy: actionButton.isBusy" in body
+    assert "enabled: !actionButton.isBusy" not in body
+    assert "activeFocusOnTab: !actionButton.isBusy" not in body
 
 
 def test_degraded_banner_action_chip_disabled_while_loading():
@@ -1167,10 +1199,10 @@ def test_settings_error_reopen_is_guarded_and_surfaces_in_degraded_strip_and_pop
 
     popout = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", popout)
-    detail = re.search(r"AccessibleAlertText\s*\{\s*id:\s*configErrorDetail\b(.*?)\n            \}", popout, re.S)
+    detail = re.search(r"AccessibleAlertText\s*\{\s*id:\s*configErrorDetail\b(.*?)\n                    \}", popout, re.S)
     assert detail, "configErrorDetail AccessibleAlertText block not found"
     assert "textFormat: Text.PlainText" in detail.group(1)
-    assert "text: root.configError" in detail.group(1)
+    assert "root.configError" in detail.group(1)
     assert 'accessibleName: i18n("Save failed: %1", root.configError)' in detail.group(1)
     assert "PlainToolTip {" in popout and "HoverHandler {" in popout
 
@@ -1480,5 +1512,77 @@ def test_probe_extra_usage_section_remaining_mode_idle_and_credit_only(tmp_path)
     assert credit_state["percentVisible"] is False
     assert credit_state["percentText"] == ""
     assert scroller is not None and scroller[0] is False, scroller
+
+
+def test_ui_helpers_consolidated_provider_and_telemetry_lookups():
+    keys = _node(UI_HELPERS_JS, "console.log(JSON.stringify(m.ALL_PROVIDER_KEYS))")
+    assert keys == ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+
+    # isRemainingUsageMode handles null/missing telemetry/config cleanly
+    assert _js("isRemainingUsageMode", None) is False
+    assert _js("isRemainingUsageMode", {}) is False
+    assert _js("isRemainingUsageMode", {"config": None}) is False
+    assert _js("isRemainingUsageMode", {"config": {"usageDisplayMode": "used"}}) is False
+    assert _js("isRemainingUsageMode", {"config": {"usageDisplayMode": "remaining"}}) is True
+
+    # mutedProviders guards null telemetry/config and non-array values
+    assert _js("mutedProviders", None) == []
+    assert _js("mutedProviders", {}) == []
+    assert _js("mutedProviders", {"config": {"mutedProviders": "codex"}}) == []
+    assert _js("mutedProviders", {"config": {"mutedProviders": ["codex", "grok"]}}) == ["codex", "grok"]
+
+    # neverWorkedProviders and isProviderNeverWorked guard null telemetry/diagnostics
+    assert _js("neverWorkedProviders", None) == []
+    assert _js("neverWorkedProviders", {"diagnostics": None}) == []
+    tel = {"diagnostics": {"neverWorked": ["copilot", "cursor"]}}
+    assert _js("neverWorkedProviders", tel) == ["copilot", "cursor"]
+    assert _js("isProviderNeverWorked", None, "copilot") is False
+    assert _js("isProviderNeverWorked", {}, "copilot") is False
+    assert _js("isProviderNeverWorked", tel, "copilot") is True
+    assert _js("isProviderNeverWorked", tel, "claude") is False
+
+
+def test_ui_helpers_format_reset_text():
+    now = NOW_MS
+    dh = {"reset": "Resets in 9h 0m", "resetAt": (NOW + dt.timedelta(days=2, hours=5, minutes=30)).isoformat()}
+    hm = {"reset": "Resets in 9h 0m", "resetAt": (NOW + dt.timedelta(hours=2, minutes=5)).isoformat()}
+    m = {"reset": "", "resetAt": (NOW + dt.timedelta(minutes=12, seconds=40)).isoformat()}
+    due = {"reset": "Resets in 1m", "resetAt": (NOW - dt.timedelta(seconds=5)).isoformat()}
+
+    # Default passthrough fallback when i18n is omitted
+    assert _js("formatResetText", dh, now) == "Resets in 2d 5h"
+    assert _js("formatResetText", hm, now) == "Resets in 2h 5m"
+    assert _js("formatResetText", m, now) == "Resets in 12m"
+    assert _js("formatResetText", due, now) == "Reset due"
+    assert _js("formatResetText", {"resetKey": "monthly-credit-pool"}, now) == "Monthly credit pool"
+    assert _js("formatResetText", {"reset": "Monthly credit pool"}, now) == "Monthly credit pool"
+    assert _js("formatResetText", {"reset": "Enterprise spend limit"}, now) == "Enterprise spend limit"
+    assert _js("formatResetText", None, now) == ""
+    assert _js("formatResetText", {}, now) == ""
+
+    # Custom i18n callback receives exact message templates and positional args
+    translated = _node(
+        UI_HELPERS_JS,
+        "const [lim, now] = process.argv.slice(2).map(JSON.parse);"
+        "const calls = [];"
+        "const fakeI18n = (tpl, ...rest) => { calls.push([tpl, ...rest]); return 'TR:' + tpl + ':' + rest.join(','); };"
+        "const out = m.formatResetText(lim, now, fakeI18n);"
+        "console.log(JSON.stringify({ out, calls }));",
+        hm,
+        now,
+    )
+    assert translated == {"out": "TR:Resets in %1h %2m:2,5", "calls": [["Resets in %1h %2m", 2, 5]]}
+
+
+def test_ui_helpers_format_locale_usd():
+    assert _js("formatLocaleUsd", 12.345, 2) == "$12.35"
+    assert _js("formatLocaleUsd", 50, 0) == "$50"
+    assert _js("formatLocaleUsd", 0, 2) == "$0.00"
+    assert _js("formatLocaleUsd", -7.5, 2) == "$0.00"
+    assert _js("formatLocaleUsd", None, 2) == "$0.00"
+    assert _js("formatLocaleUsd", "not-a-number", 2) == "$0.00"
+    assert _js("formatLocaleUsd", 12.5) == "$12.50"
+    assert _js("formatLocaleUsd", 1234.5, 2, "en-US") == "$1,234.50"
+
 
 
