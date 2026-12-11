@@ -27,9 +27,14 @@ MouseArea {
     // SettingsPopout / CostPopout; main-popup controls pass `root` because Plasma owns
     // the popup window).
     property var keyNavHost: null
+    // Optional replacement control to focus if this ActivateArea loses activeFocus
+    // because it (or an ancestor) becomes hidden or disabled.
+    property Item focusFallback: null
     property bool busy: false
     property int idleCursorShape: Qt.PointingHandCursor
     property bool lastActivatedByKeyboard: false
+    property bool _hadActiveFocus: false
+    property bool _handoffScheduled: false
     // Untyped on purpose: the window is whatever hosts the control, and only flyouts
     // define `keyNavigating` directly on the Window.
     readonly property var hostWindow: Window.window
@@ -46,6 +51,55 @@ MouseArea {
             host.keyNavigating = used;
         if (area.hostWindow && area.hostWindow.lastInputKeyboard !== undefined)
             area.hostWindow.lastInputKeyboard = used;
+    }
+
+    function isItemFocusable(item) {
+        if (!item || !item.visible || !item.enabled)
+            return false;
+        for (let it = item.parent; it; it = it.parent) {
+            if (!it.visible || !it.enabled)
+                return false;
+        }
+        return true;
+    }
+
+    function isContainerFocusFallback(item) {
+        if (!item)
+            return true;
+        if (area.hostWindow && (item === area.hostWindow.contentItem
+                                || (area.hostWindow.mainItem !== undefined && item === area.hostWindow.mainItem)))
+            return true;
+        if (area.navHost && item === area.navHost)
+            return true;
+        if (!item.activeFocusOnTab) {
+            for (let it = area.parent; it; it = it.parent) {
+                if (it === item)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    function handoffFocus() {
+        area._handoffScheduled = false;
+        if (area.activeFocus || area.isItemFocusable(area))
+            return false;
+        const win = area.hostWindow;
+        const host = area.navHost;
+        if (!win || !win.visible || win.active === false)
+            return false;
+        if (host && (host.visible === false || host.hostExpanded === false || host.active === false))
+            return false;
+        const cur = win.activeFocusItem;
+        if (cur && area.isItemFocusable(cur) && !area.isContainerFocusFallback(cur))
+            return false;
+        if (area.focusFallback && area.focusFallback !== area && area.isItemFocusable(area.focusFallback)) {
+            area.focusFallback.forceActiveFocus(Qt.OtherFocusReason);
+            return true;
+        }
+        if (host && host.restoreFocusOrFallback)
+            return host.restoreFocusOrFallback(null) === true;
+        return false;
     }
 
     // Collect sibling ActivateAreas inside the same Row/Grid container in visual order,
@@ -110,8 +164,19 @@ MouseArea {
                           || Accessible.role === Accessible.RadioButton
                           || Accessible.role === Accessible.PageTab
     onActiveFocusChanged: {
-        if (!area.activeFocus)
+        if (area.activeFocus) {
+            area._hadActiveFocus = true;
+            area._handoffScheduled = false;
+        } else {
             area.pointerFocused = false;
+            if (area._hadActiveFocus) {
+                area._hadActiveFocus = false;
+                if (!area._handoffScheduled) {
+                    area._handoffScheduled = true;
+                    Qt.callLater(area.handoffFocus);
+                }
+            }
+        }
     }
     onClicked: (mouse) => {
         if (area.busy)

@@ -491,7 +491,7 @@ Item {
         return provider.limits || [];
     }
 
-    function usageLimits() {
+    readonly property var cachedUsageLimits: {
         const limits = root.providerLimits();
         let rows = [];
         for (let i = 0; i < limits.length; ++i) {
@@ -499,6 +499,10 @@ Item {
                 rows.push(limits[i]);
         }
         return rows;
+    }
+
+    function usageLimits() {
+        return root.cachedUsageLimits;
     }
 
     function extraUsageLimit() {
@@ -551,12 +555,20 @@ Item {
         return Qt.rgba(c.r, c.g, c.b, alpha);
     }
 
+    readonly property string highestPressureKey: {
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        const enabled = root.overviewProviders();
+        return UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProvidersValue());
+    }
+
+    readonly property string currentAccentColor: root.tabAccentColor(root.selectedProvider)
+
     // The popup paints its own fixed dark "glass" background (NoBackground), so colors
     // are a fixed light palette — PlasmaCore.Theme does not exist in Plasma 6 and throws
     // a silent TypeError. Per-provider accents come from the backend; the pre-telemetry
     // fallback lives in lib/format.js (Fmt.providerAccent), shared with CompactRepresentation.
     function accentColor() {
-        return root.tabAccentColor(root.selectedProvider);
+        return root.currentAccentColor;
     }
 
     function accentTextColor() {
@@ -567,8 +579,7 @@ Item {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         if (providerKey === "all") {
             const enabled = root.overviewProviders();
-            const best = UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProvidersValue())
-                || (enabled.length > 0 ? enabled[0] : "claude");
+            const best = root.highestPressureKey || (enabled.length > 0 ? enabled[0] : "claude");
             const bp = providers[best] || {};
             return bp.accentColor || Fmt.providerAccent(best);
         }
@@ -591,11 +602,15 @@ Item {
         return 54;
     }
 
-    function switcherTabs() {
+    readonly property var cachedSwitcherTabs: {
         const source = root.tabs || [];
         if (source.length === 0)
             return [];
         return source.length >= 2 ? ["all"].concat(source) : source;
+    }
+
+    function switcherTabs() {
+        return root.cachedSwitcherTabs;
     }
 
     readonly property int switcherAddButtonWidth: 34
@@ -680,8 +695,7 @@ Item {
     function providerSessionPercent(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         if (providerKey === "all") {
-            const enabled = root.overviewProviders();
-            const best = UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProvidersValue());
+            const best = root.highestPressureKey;
             return best ? UIHelpers.providerWorstPercent(providers[best]) : 0;
         }
         const primary = UIHelpers.providerPrimaryLimit(providers[providerKey]);
@@ -691,8 +705,7 @@ Item {
     function providerHasUsageLimit(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         if (providerKey === "all") {
-            const enabled = root.overviewProviders();
-            const best = UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProvidersValue());
+            const best = root.highestPressureKey;
             return best ? UIHelpers.usageLimits(providers[best] && providers[best].limits).length > 0 : false;
         }
         const provider = providers[providerKey] || ({});
@@ -959,24 +972,28 @@ Item {
     }
 
     // Whether a provider is in scope for All-AI totals and budget tracking: enabled in
-    // config.providers and not muted in config.mutedProviders.
+    // config.providers (muted visible providers remain included).
     function providerInBudgetScope(key) {
-        return UIHelpers.providerInBudgetScope(key, root.providersValue(), root.mutedProvidersValue());
+        return UIHelpers.providerInBudgetScope(key, root.providersValue());
     }
 
     // Cross-provider "All AI" cost totals — summed from in-scope providers' costSummary,
-    // excluding hidden and muted providers, with per-provider breakdown entries sorted by
-    // spend descending. Guarded so a provider with no costSummary is skipped, never a throw.
+    // excluding hidden providers (muted visible providers remain included), with per-provider
+    // breakdown entries sorted by spend descending. Guarded so a provider with no costSummary
+    // is skipped, never a throw.
     // mtd = true month-to-date (sum of inMonth calendar buckets), matching the budget.
-    function allAiTotals() {
+    readonly property var cachedAllAiTotals: {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         return UIHelpers.allAiTotals(
             providers,
             root.providersValue(),
-            root.mutedProvidersValue(),
             root.monthlyBudgetValue(),
             root.tabAccentColor
         );
+    }
+
+    function allAiTotals() {
+        return root.cachedAllAiTotals;
     }
 
     function allAiProjectedMonthCost() {
@@ -1617,7 +1634,30 @@ Item {
     // A provider tab whose live status is bad or that has an active service incident while
     // it may still show cached limits — the message is otherwise invisible, so the tab gets
     // a warning glyph + tooltip.
+    readonly property var cachedTabStatusBad: {
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        const enabled = root.overviewProviders();
+        const muted = root.mutedProvidersValue();
+        const neverWorked = enabled.filter(root.providerNeverWorked);
+        const map = {};
+        for (let i = 0; i < enabled.length; ++i) {
+            const key = enabled[i];
+            const p = providers[key];
+            if (!p || muted.indexOf(key) >= 0 || neverWorked.indexOf(key) >= 0) {
+                map[key] = false;
+            } else if (root.providerIncident(key) !== null) {
+                map[key] = true;
+            } else {
+                map[key] = root.statusIsBad(String(p.status || ""));
+            }
+        }
+        map["all"] = UIHelpers.anyStatusBad(providers, enabled, muted, neverWorked);
+        return map;
+    }
+
     function tabStatusBad(providerKey) {
+        if (root.cachedTabStatusBad && Object.prototype.hasOwnProperty.call(root.cachedTabStatusBad, providerKey))
+            return root.cachedTabStatusBad[providerKey];
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         if (providerKey === "all")
             return UIHelpers.anyStatusBad(providers, root.overviewProviders(), root.mutedProvidersValue(),
@@ -2408,11 +2448,8 @@ Item {
         if (!event)
             return false;
         const editingText = root.isTextInputFocused(sourceWindow);
-        const isPlainRefresh = event.key === Qt.Key_R && event.modifiers === Qt.NoModifier;
         const isRefresh = event.matches(StandardKey.Refresh)
-            || (event.key === Qt.Key_R && event.modifiers === Qt.ControlModifier)
-            || (event.key === Qt.Key_F5 && event.modifiers === Qt.NoModifier)
-            || (!editingText && isPlainRefresh);
+            || (event.key === Qt.Key_R && event.modifiers === Qt.ControlModifier);
         if (isRefresh) {
             event.accepted = true;
             root.keyNavigating = true;
@@ -2427,7 +2464,7 @@ Item {
                 root.toggleSettingsPopout(true);
             return true;
         }
-        if (!editingText && event.modifiers === Qt.NoModifier && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
+        if (!editingText && (event.modifiers === Qt.AltModifier || event.modifiers === Qt.ControlModifier) && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
             event.accepted = true;
             root.keyNavigating = true;
             if (!event.isAutoRepeat) {
@@ -2733,7 +2770,7 @@ Item {
         const common = [{
             "label": i18n("Refresh Now"),
             "shortLabel": i18n("Refresh"),
-            "shortcut": i18n("R"),
+            "shortcut": i18n("Ctrl+R"),
             "icon": "view-refresh",
             "command": "refresh"
         }, {
@@ -3655,6 +3692,8 @@ Item {
                         id: degradedBannerToggle
                         anchors.fill: parent
                         visible: !root.degradedBannerExpanded
+                        keyNavHost: root
+                        focusFallback: degradedBannerCollapse
                         ringRadius: 5
                         ringColor: root.accentColor()
                         cursorShape: Qt.PointingHandCursor
@@ -3701,6 +3740,7 @@ Item {
                     ActivateArea {
                         id: degradedActionMouse
                         anchors.fill: parent
+                        keyNavHost: root
                         busy: root.loading
                         hoverEnabled: true
                         stepWithArrows: false
@@ -3758,7 +3798,10 @@ Item {
                     }
 
                     ActivateArea {
+                        id: degradedBannerCollapse
                         anchors.fill: parent
+                        keyNavHost: root
+                        focusFallback: degradedBannerToggle
                         ringRadius: 4
                         ringColor: root.accentColor()
                         cursorShape: Qt.PointingHandCursor
@@ -3794,6 +3837,7 @@ Item {
                         ActivateArea {
                             id: bannerRetryMouse
                             anchors.fill: parent
+                            keyNavHost: root
                             busy: root.loading
                             ringRadius: 12
                             ringColor: root.accentColor()
@@ -3827,6 +3871,7 @@ Item {
                         ActivateArea {
                             id: bannerCopyMouse
                             anchors.fill: parent
+                            keyNavHost: root
                             ringRadius: 12
                             ringColor: root.accentColor()
                             cursorShape: Qt.PointingHandCursor

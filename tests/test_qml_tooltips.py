@@ -300,7 +300,7 @@ def test_settings_browser_profile_chips_bind_tooltip_to_hover_focus_and_escape()
 
 def test_contextual_shortcut_hints_use_plain_tooltips_and_i18n():
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    assert '"shortcut": i18n("R")' in full
+    assert '"shortcut": i18n("Ctrl+R")' in full
     assert '"shortcut": i18n("Ctrl+,")' in full
 
     footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
@@ -308,11 +308,11 @@ def test_contextual_shortcut_hints_use_plain_tooltips_and_i18n():
     assert 'i18n("Execute quick action: %1. Shortcut: %2", quickAction.action.label || "", quickAction.shortcutText)' in footer
 
     header = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
-    assert 'i18n("Refresh %1 (%2)", root.providerData().label, i18n("R"))' in header
-    assert 'i18n("Refresh usage data for %1. Shortcut: %2", root.providerData().label, i18n("R"))' in header
+    assert 'i18n("Refresh %1 (%2)", root.providerData().label, i18n("Ctrl+R"))' in header
+    assert 'i18n("Refresh usage data for %1. Shortcut: %2", root.providerData().label, i18n("Ctrl+R"))' in header
 
     tabs = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
-    assert "readonly property string shortcutKey: providerTab.index < 9 ? String(providerTab.index + 1) : \"\"" in tabs
+    assert 'readonly property string shortcutKey: providerTab.index < 9 ? i18n("Alt+%1", providerTab.index + 1) : ""' in tabs
     assert 'i18n("%1 (%2)", root.tabLabel(providerTab.providerKey), providerTab.shortcutKey)' in tabs
     assert "enabledCondition: providerTab.hasStatusTip || providerTab.shortcutKey.length > 0" in tabs
     assert 'i18n("Shortcut: %1", providerTab.shortcutKey)' in tabs
