@@ -15,13 +15,8 @@ import pytest
 
 import accounting
 from accounting import log_parsers as lp
-from accounting.buckets import (
-    bucket_add, buckets_model_costs, empty_hourly_token_buckets, empty_monthly_token_buckets,
-    empty_type_split, empty_weekly_token_buckets, hourly_token_usage, monthly_token_usage,
-    token_summary, type_split_add, weekly_token_usage,
-)
 from accounting.formatting import parse_timestamp
-from accounting.pricing import DEFAULT_MODEL_FOR_PROVIDER, usage_split
+from accounting.pricing import DEFAULT_MODEL_FOR_PROVIDER
 
 _NOW = dt.datetime(2026, 5, 28, 12, 0, 0, tzinfo=dt.timezone.utc)
 _PRICES = {"input": 3.0, "output": 15.0, "cache_write": 3.75, "cache_write_1h": 6.0,
@@ -34,17 +29,9 @@ def _reference_summary(root: Path, now: dt.datetime):
     """local_claude_token_summary as a fold over every record of every file, in walk
     order: the definition the cached states must reproduce."""
     current = now.astimezone()
-    today = current.date()
     thirty_days_ago = dt.datetime.combine(current.date() - dt.timedelta(days=29), dt.time.min).astimezone()
     month_start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     history_start = min(thirty_days_ago, month_start)
-    today_tokens = month_tokens = 0
-    today_cost = month_cost = 0.0
-    split_today, split_week, split_month = empty_type_split(), empty_type_split(), empty_type_split()
-    model_costs: dict = {}
-    daily = empty_weekly_token_buckets(current)
-    monthly_buckets = empty_monthly_token_buckets(current)
-    hourly = empty_hourly_token_buckets(current)
     best: dict = {}
     keyless: list = []
     final_requests: set = set()
@@ -85,36 +72,13 @@ def _reference_summary(root: Path, now: dt.datetime):
             estimated_output += estimate - entry["out"]
         entry["usage"] = {**entry["usage"], "output_tokens": estimate}
         entry["out"] = estimate
-    for entry in (*best.values(), *keyless):
-        model, timestamp = entry["model"], entry["timestamp"]
-        split = usage_split(entry["usage"], model)
-        tokens, cost = split.tokens, split.cost
-        day_key = timestamp.date().isoformat()
-        if timestamp >= thirty_days_ago:
-            month_tokens += tokens
-            month_cost += cost
-            type_split_add(split_month, split)
-            slot = model_costs.setdefault(str(model), {"cost": 0.0, "tokens": 0})
-            slot["cost"] += cost
-            slot["tokens"] += tokens
-        if day_key in daily:
-            bucket_add(daily[day_key], tokens, cost, model)
-            type_split_add(split_week, split)
-        if day_key in monthly_buckets and monthly_buckets[day_key].get("inMonth"):
-            bucket_add(monthly_buckets[day_key], tokens, cost, model)
-        if timestamp.date() == today:
-            today_tokens += tokens
-            today_cost += cost
-            type_split_add(split_today, split)
-            bucket_add(hourly[timestamp.hour], tokens, cost, model)
-    return token_summary(today_tokens, month_tokens, "local-claude-logs", today_cost, month_cost,
-                         now=current,
-                         type_split={"today": split_today, "7d": split_week, "30d": split_month},
-                         daily=weekly_token_usage(daily), monthly=monthly_token_usage(monthly_buckets),
-                         hourly=hourly_token_usage(hourly), model_costs=model_costs,
-                         model_costs_7d=buckets_model_costs(daily),
-                         model_costs_1d=daily.get(today.isoformat(), {}).get("models"),
-                         estimated_output_tokens=estimated_output)
+    acc = lp._SummaryAccumulator(now)
+    lp._accumulate_claude_records(
+        acc,
+        ((e["usage"], e["model"], int(e["timestamp"].timestamp()), e["out"])
+         for e in (*best.values(), *keyless)),
+    )
+    return acc.build("local-claude-logs", estimated_output_tokens=estimated_output)
 
 
 def _line(rng, ts, key=None, out=None, final=None, model=None, keyless=False):
@@ -778,3 +742,76 @@ def test_compaction_fallback_compacts_underestimated_payload(tmp_path, monkeypat
     assert json.loads((cache / "claude_logs.hot.json").read_text())["files"] == {}
     assert str(path) in json.loads((cache / "claude_logs.m2026-05.json").read_text())["files"]
     assert str(path) in json.loads((cache / "claude_logs.idx.json").read_text())["files"]
+
+
+def test_index_reads_4_and_5_element_rows_and_writes_lo_on_compaction_and_rebuild(tmp_path, monkeypatch):
+    root = tmp_path / "projects"
+    rng = random.Random(77)
+    p = root / "proj" / "sess.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    ts_lo = dt.datetime(2026, 1, 10, 10, 0, 0, tzinfo=dt.timezone.utc)
+    ts_hi = dt.datetime(2026, 5, 10, 12, 0, 0, tzinfo=dt.timezone.utc)
+    p.write_text(_line(rng, ts_lo, key="k-lo") + "\n" + _line(rng, ts_hi, key="k-hi") + "\n", encoding="utf-8")
+
+    cache = tmp_path / "cache"
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        monkeypatch.setattr(lp, "_CLAUDE_HOT_LIMIT", 1)
+        truth = _summary(root, cache)
+
+    idx_path = cache / "claude_logs.idx.json"
+    idx_files = json.loads(idx_path.read_text())["files"]
+    row = idx_files[str(p)]
+    assert len(row) == 5
+    assert row[0] == "m2026-05"
+    assert row[3] == int(ts_hi.timestamp())
+    assert row[4] == int(ts_lo.timestamp())
+
+    # Legacy 4-element index row loads cleanly without invalidating cache and returns lo=None.
+    legacy_idx = {str(p): row[:4]}
+    idx_path.write_text(lp._ClaudeLogStore._dump(legacy_idx), encoding="utf-8")
+    store4 = lp._ClaudeLogStore(cache / "claude_logs.json", root)
+    store4.load()
+    assert not store4.index_dirty
+    assert store4.peek_bounds(str(p)) == (None, int(ts_hi.timestamp()))
+    assert store4.loaded_buckets == set()
+
+    # Delete idx -> rebuild from monthly shards populates 5-element rows with lo.
+    idx_path.unlink()
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        assert _summary(root, cache) == truth
+    rebuilt = json.loads(idx_path.read_text())["files"][str(p)]
+    assert len(rebuilt) == 5
+    assert rebuilt[3] == int(ts_hi.timestamp())
+    assert rebuilt[4] == int(ts_lo.timestamp())
+
+
+def test_peek_bounds_handles_whole_hot_delta_and_cold_without_opening_shards(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    store = lp._ClaudeLogStore(cache / "claude_logs.json", tmp_path / "projects")
+    store.index["cold5"] = ["m2026-01", 1, 10, 2000, 1000]
+    store.index["cold4"] = ["m2026-01", 1, 10, 2000]
+    store.index["cold_empty4"] = ["m0000-00", 1, 10, None]
+    store.index["delta5"] = ["m2026-01", 1, 10, 2000, 1000]
+    store.index["delta4"] = ["m2026-01", 1, 10, 2000]
+    store.hot_raw["whole"] = {"mtime": 1, "size": 10, "off": 10, "fp": 1,
+                              "s": {"g": {}, "k": [], "lo": 3000, "hi": 4000}}
+    store.hot_raw["delta5"] = {"mtime": 2, "size": 20, "off": 20, "fp": 2, "base": 10, "bfp": 1,
+                               "s": {"g": {}, "k": [], "lo": 900, "hi": 5000}}
+    store.hot_raw["delta4"] = {"mtime": 2, "size": 20, "off": 20, "fp": 2, "base": 10, "bfp": 1,
+                               "s": {"g": {}, "k": [], "lo": 2500, "hi": 5000}}
+    store.hot_raw["cold_empty4"] = {"mtime": 2, "size": 20, "off": 20, "fp": 2, "base": 10, "bfp": 1,
+                                    "s": {"g": {}, "k": [], "lo": 2500, "hi": 5000}}
+    store.hot_raw["orphan_delta"] = {"mtime": 2, "size": 20, "off": 20, "fp": 2, "base": 10, "bfp": 1,
+                                     "s": {"g": {}, "k": [], "lo": 2500, "hi": 5000}}
+
+    assert store.peek_bounds("cold5") == (1000, 2000)
+    assert store.peek_bounds("cold4") == (None, 2000)
+    assert store.peek_bounds("whole") == (3000, 4000)
+    assert store.peek_bounds("delta5") == (900, 5000)
+    assert store.peek_bounds("delta4") == (None, 5000)
+    assert store.peek_bounds("cold_empty4") == (2500, 5000)
+    assert store.peek_bounds("orphan_delta") is None
+    assert store.peek_bounds("missing") is None
+    assert store.loaded_buckets == set()
+

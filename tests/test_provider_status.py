@@ -104,6 +104,131 @@ def test_parse_statuspage_summary_indicator_fallback_and_non_https_shortlink():
     assert inc2 is not None and inc2["url"] == "https://status.claude.com/"
 
 
+def test_parse_statuspage_summary_component_filter_ignores_unrelated_github_incidents():
+    payload = {
+        "page": {"url": "https://www.githubstatus.com", "updated_at": "2026-12-09T12:00:00Z"},
+        "status": {"indicator": "major", "description": "Partial System Outage"},
+        "components": [
+            {"name": "Actions", "status": "major_outage", "updated_at": "2026-12-09T12:00:00Z"},
+            {"name": "Pages", "status": "degraded_performance", "updated_at": "2026-12-09T12:00:00Z"},
+            {"name": "Copilot", "status": "operational", "updated_at": "2026-12-09T11:00:00Z"},
+        ],
+        "incidents": [
+            {
+                "name": "Incident with GitHub Actions",
+                "status": "investigating",
+                "impact": "major",
+                "updated_at": "2026-12-09T12:05:00Z",
+                "shortlink": "https://stspg.io/actions",
+                "components": [{"name": "Actions", "status": "major_outage"}],
+            },
+            {
+                "name": "GitHub Pages build delays",
+                "status": "monitoring",
+                "impact": "minor",
+                "updated_at": "2026-12-09T12:06:00Z",
+                "shortlink": "https://stspg.io/pages",
+                "components": [],
+            },
+        ],
+    }
+    assert (
+        provider_status.parse_statuspage_summary(
+            payload,
+            "https://www.githubstatus.com/",
+            component_names=("copilot",),
+        )
+        is None
+    )
+
+
+def test_parse_statuspage_summary_component_filter_matches_copilot_incident_and_name_fallback():
+    component_payload = {
+        "page": {"url": "https://www.githubstatus.com", "updated_at": "2026-12-09T12:00:00Z"},
+        "status": {"indicator": "major", "description": "Partial System Outage"},
+        "incidents": [
+            {
+                "name": "Incident with GitHub Actions",
+                "status": "investigating",
+                "impact": "critical",
+                "updated_at": "2026-12-09T12:10:00Z",
+                "shortlink": "https://stspg.io/actions",
+                "components": [{"name": "Actions", "status": "major_outage"}],
+            },
+            {
+                "name": "Degraded completions in Copilot",
+                "status": "investigating",
+                "impact": "minor",
+                "updated_at": "2026-12-09T12:05:00Z",
+                "shortlink": "https://stspg.io/copilot",
+                "components": [{"name": "Copilot", "status": "degraded_performance"}],
+            },
+        ],
+    }
+    inc = provider_status.parse_statuspage_summary(
+        component_payload,
+        "https://www.githubstatus.com/",
+        component_names=("copilot",),
+    )
+    assert inc == {
+        "level": "minor",
+        "title": "Degraded completions in Copilot",
+        "updatedAt": "2026-12-09T12:05:00Z",
+        "url": "https://stspg.io/copilot",
+    }
+
+    # Early incident with empty components list falls back to case-insensitive name match,
+    # and impact="none" does not inherit an unrelated page-wide major indicator.
+    empty_components_payload = {
+        "page": {"url": "https://www.githubstatus.com", "updated_at": "2026-12-09T12:00:00Z"},
+        "status": {"indicator": "major", "description": "Partial System Outage"},
+        "incidents": [
+            {
+                "name": "Investigating GitHub COPILOT chat errors",
+                "status": "investigating",
+                "impact": "none",
+                "updated_at": "2026-12-09T12:08:00Z",
+                "shortlink": "https://stspg.io/copilot-early",
+                "components": [],
+            },
+        ],
+    }
+    inc2 = provider_status.parse_statuspage_summary(
+        empty_components_payload,
+        "https://www.githubstatus.com/",
+        component_names=("copilot",),
+    )
+    assert inc2 == {
+        "level": "minor",
+        "title": "Investigating GitHub COPILOT chat errors",
+        "updatedAt": "2026-12-09T12:08:00Z",
+        "url": "https://stspg.io/copilot-early",
+    }
+
+
+def test_parse_statuspage_summary_component_filter_falls_back_to_degraded_component():
+    payload = {
+        "page": {"url": "https://www.githubstatus.com", "updated_at": "2026-12-09T12:00:00Z"},
+        "status": {"indicator": "major", "description": "Partial System Outage"},
+        "components": [
+            {"name": "Actions", "status": "major_outage", "updated_at": "2026-12-09T12:12:00Z"},
+            {"name": "Copilot", "status": "degraded_performance", "updated_at": "2026-12-09T12:10:00Z"},
+        ],
+        "incidents": [],
+    }
+    inc = provider_status.parse_statuspage_summary(
+        payload,
+        "https://www.githubstatus.com/",
+        component_names=("copilot",),
+    )
+    assert inc == {
+        "level": "minor",
+        "title": "Copilot: Degraded Performance",
+        "updatedAt": "2026-12-09T12:10:00Z",
+        "url": "https://www.githubstatus.com",
+    }
+
+
 def test_parse_google_apps_incidents_filters_product_and_active_state():
     fallback = "https://www.google.com/appsstatus/dashboard/products/npdyhgECDJ6tB66MxXyo/history"
     payload = [
@@ -230,13 +355,15 @@ async def test_poll_provider_statuses_maps_all_five_providers_and_caches_atomica
         incidents, err = await provider_status.poll_provider_statuses(timeout=3.0)
 
     assert err is None
-    # Three hosts fetched (Google shared between gemini & antigravity; xAI has no feed)
-    assert len(calls) == 3
+    # Five hosts fetched (Google shared between gemini & antigravity; xAI has no feed)
+    assert len(calls) == 5
     assert incidents["claude"]["title"] == "Elevated API errors on Claude"
     assert incidents["gemini"]["title"] == "Gemini API degraded"
     assert incidents["antigravity"]["title"] == "Gemini API degraded"
     assert "codex" not in incidents
     assert "grok" not in incidents
+    assert "copilot" not in incidents
+    assert "cursor" not in incidents
 
     # Cache file written atomically at 0600
     assert provider_status.STATUS_CACHE_PATH.is_file()
@@ -330,7 +457,7 @@ async def test_failed_status_host_is_negatively_cached_but_still_reported():
     with patch.object(provider_status, "_fetch_public_json", side_effect=_fake_fetch):
         _, err = await provider_status.poll_provider_statuses(timeout=1.0)
     assert err is not None and "status.openai.com" in err
-    assert len(calls) == 3
+    assert len(calls) == 5
 
     calls.clear()
     with patch.object(provider_status, "_fetch_public_json", side_effect=_fake_fetch):
@@ -342,7 +469,7 @@ async def test_failed_status_host_is_negatively_cached_but_still_reported():
     with patch.object(provider_status.time, "time", return_value=later), \
             patch.object(provider_status, "_fetch_public_json", side_effect=_fake_fetch):
         await provider_status.poll_provider_statuses(timeout=1.0)
-    assert len(calls) == 3
+    assert len(calls) == 5
 
 
 # ---------------------------------------------------------------------------
@@ -583,6 +710,78 @@ async def test_poll_provider_statuses_filters_feeds_and_preserves_untargeted_cac
 
 
 @pytest.mark.asyncio
+async def test_poll_provider_statuses_copilot_and_cursor_scoped_and_filtered():
+    assert provider_status.has_status_feeds({"copilot"}) is True
+    assert provider_status.has_status_feeds({"cursor"}) is True
+
+    calls: list[str] = []
+
+    def _fake_fetch(url: str, timeout: float):
+        calls.append(url)
+        if "www.githubstatus.com" in url:
+            return {
+                "page": {"url": "https://www.githubstatus.com", "updated_at": "2026-12-09T12:00:00Z"},
+                "status": {"indicator": "major", "description": "Partial System Outage"},
+                "components": [
+                    {"name": "Actions", "status": "major_outage", "updated_at": "2026-12-09T12:00:00Z"},
+                    {"name": "Copilot", "status": "partial_outage", "updated_at": "2026-12-09T12:02:00Z"},
+                ],
+                "incidents": [
+                    {
+                        "name": "Actions workflow delays",
+                        "status": "investigating",
+                        "impact": "major",
+                        "updated_at": "2026-12-09T12:01:00Z",
+                        "shortlink": "https://stspg.io/actions",
+                        "components": [{"name": "Actions", "status": "major_outage"}],
+                    },
+                ],
+            }
+        if "status.cursor.com" in url:
+            return {
+                "page": {"url": "https://status.cursor.com", "updated_at": "2026-12-09T12:00:00Z"},
+                "status": {"indicator": "minor", "description": "Degraded Performance"},
+                "incidents": [
+                    {
+                        "name": "Elevated Tab completion latency",
+                        "status": "investigating",
+                        "impact": "minor",
+                        "updated_at": "2026-12-09T12:04:00Z",
+                        "shortlink": "https://stspg.io/cursor1",
+                    },
+                ],
+            }
+        return {"status": {"indicator": "none"}, "incidents": []}
+
+    with patch.object(provider_status, "_fetch_public_json", side_effect=_fake_fetch):
+        copilot_inc, copilot_err = await provider_status.poll_provider_statuses(providers={"copilot"})
+    assert copilot_err is None
+    assert calls == ["https://www.githubstatus.com/api/v2/summary.json"]
+    assert copilot_inc == {
+        "copilot": {
+            "level": "major",
+            "title": "Copilot: Partial Outage",
+            "updatedAt": "2026-12-09T12:02:00Z",
+            "url": "https://www.githubstatus.com",
+        }
+    }
+
+    calls.clear()
+    with patch.object(provider_status, "_fetch_public_json", side_effect=_fake_fetch):
+        cursor_inc, cursor_err = await provider_status.poll_provider_statuses(providers={"cursor"})
+    assert cursor_err is None
+    assert calls == ["https://status.cursor.com/api/v2/summary.json"]
+    assert cursor_inc == {
+        "cursor": {
+            "level": "minor",
+            "title": "Elevated Tab completion latency",
+            "updatedAt": "2026-12-09T12:04:00Z",
+            "url": "https://stspg.io/cursor1",
+        }
+    }
+
+
+@pytest.mark.asyncio
 async def test_build_snapshot_grok_single_provider_skips_status_http_and_preserves_incidents(monkeypatch):
     monkeypatch.setattr(backend, "poll_provider_statuses", provider_status.poll_provider_statuses)
 
@@ -723,10 +922,16 @@ def test_full_representation_incident_strip_contracts():
     assert re.search(r"Accessible\.name:\s*i18n\(", banner_block)
 
 
-def test_readme_documents_all_three_status_hosts():
+def test_readme_documents_all_five_status_hosts():
     readme = (REPO / "README.md").read_text(encoding="utf-8")
     section = readme[readme.index("### Hosts contacted"):readme.index("## Development")]
-    for host in ("status.claude.com", "status.openai.com", "www.google.com"):
+    for host in (
+        "status.claude.com",
+        "status.openai.com",
+        "www.google.com",
+        "www.githubstatus.com",
+        "status.cursor.com",
+    ):
         assert f"`{host}`" in section, f"{host} missing from README Hosts contacted table"
         line = next(ln for ln in section.splitlines() if f"`{host}`" in ln)
         assert "no credentials sent" in line.lower(), f"{host} row must note no credentials sent: {line}"
