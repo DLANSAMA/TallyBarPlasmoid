@@ -32,6 +32,31 @@ PlasmaCore.PopupPlasmaWindow {
     // False until a key is used in this window: ActivateArea hides its focus ring until then,
     // so the tab focused on open doesn't show a focus ring to a mouse user.
     property bool keyNavigating: false
+    property var _tooltips: []
+
+    function registerTooltip(tip) {
+        if (tip && costPopout._tooltips.indexOf(tip) < 0)
+            costPopout._tooltips.push(tip);
+    }
+
+    function unregisterTooltip(tip) {
+        const idx = costPopout._tooltips.indexOf(tip);
+        if (idx >= 0)
+            costPopout._tooltips.splice(idx, 1);
+    }
+
+    function dismissActiveTooltips() {
+        let dismissedAny = false;
+        const list = costPopout._tooltips.slice();
+        for (let i = 0; i < list.length; ++i) {
+            const tip = list[i];
+            if (tip && (tip.visible || tip.shouldShow)) {
+                tip.dismiss();
+                dismissedAny = true;
+            }
+        }
+        return dismissedAny;
+    }
 
     // Close when the popout loses focus (click on the body/elsewhere) so it
     // behaves like a normal flyout. costDrawerOpen is the single source of truth.
@@ -260,7 +285,8 @@ PlasmaCore.PopupPlasmaWindow {
         focus: true
 
         Keys.onEscapePressed: (event) => {
-            if (chartArea.tipShown || chartTipTimer.running || chartArea.expandedKey.length > 0 || hourStepperRow.anyTipActive) {
+            const dismissedRegistered = costPopout.dismissActiveTooltips();
+            if (dismissedRegistered || chartArea.tipShown || chartTipTimer.running || chartArea.expandedKey.length > 0 || hourStepperRow.anyTipActive) {
                 chartTipTimer.stop();
                 chartTipHideTimer.stop();
                 chartArea.expandedKey = "";
@@ -323,7 +349,7 @@ PlasmaCore.PopupPlasmaWindow {
                     Layout.fillWidth: true
                     spacing: 1
 
-	                        Text {
+	                        AccessibleHeading {
 	                            Layout.fillWidth: true
 	                            color: root.primaryTextColor()
 	                            elide: Text.ElideRight
@@ -333,15 +359,19 @@ PlasmaCore.PopupPlasmaWindow {
 	                            text: i18n("Token usage")
 	                        }
 
-                    Text {
+                    AccessibleAlertText {
+                        id: costSubtitleLabel
+
                         Layout.fillWidth: true
                         color: root.mutedTextColor(0.64)
-	                            elide: Text.ElideRight
-	                            font.family: root.uiFont
-	                            font.pixelSize: 11
-	                            textFormat: Text.PlainText
-	                            text: costPopout.visible ? root.costGraphSubtitle() : ""
-	                        }
+                        elide: Text.ElideRight
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        textFormat: Text.PlainText
+                        text: costPopout.visible ? root.costGraphSubtitle() : ""
+                        hideWhenInactive: false
+                        active: root.drawerExpanded
+                    }
 
                 }
 
@@ -377,6 +407,10 @@ PlasmaCore.PopupPlasmaWindow {
                     Layout.preferredHeight: 26
 
                     RowLayout {
+                        id: periodTabRow
+
+                        Accessible.role: Accessible.PageTabList
+                        Accessible.name: i18n("Token usage period")
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.top: parent.top
                         anchors.bottom: parent.bottom
@@ -1528,6 +1562,7 @@ PlasmaCore.PopupPlasmaWindow {
                             parent: prevHourButton
                             delay: 450
                             text: i18n("Previous hour")
+                            coordinator: costPopout
                             triggerHovered: prevHourButton.hovered
                             triggerFocused: costPopout.keyNavigating && prevHourButton.controlFocused
                             enabledCondition: hourStepperRow.hasHours
@@ -1568,6 +1603,7 @@ PlasmaCore.PopupPlasmaWindow {
                             parent: inspectHourButton
                             delay: 450
                             text: i18n("Inspect %1 breakdown", hourStepperRow.activeHourLabel)
+                            coordinator: costPopout
                             triggerHovered: inspectHourButton.hovered
                             triggerFocused: costPopout.keyNavigating && inspectHourButton.controlFocused
                             enabledCondition: hourStepperRow.hasHours
@@ -1604,6 +1640,7 @@ PlasmaCore.PopupPlasmaWindow {
                             parent: nextHourButton
                             delay: 450
                             text: i18n("Next hour")
+                            coordinator: costPopout
                             triggerHovered: nextHourButton.hovered
                             triggerFocused: costPopout.keyNavigating && nextHourButton.controlFocused
                             enabledCondition: hourStepperRow.hasHours
@@ -1639,6 +1676,7 @@ PlasmaCore.PopupPlasmaWindow {
                             parent: copyHourButton
                             delay: 450
                             text: i18n("Copy hourly breakdown")
+                            coordinator: costPopout
                             triggerHovered: copyHourButton.hovered
                             triggerFocused: costPopout.keyNavigating && copyHourButton.controlFocused
                             enabledCondition: hourStepperRow.hasHours
@@ -1844,13 +1882,12 @@ PlasmaCore.PopupPlasmaWindow {
                         visible: tokenCard.typeRows.length > 0
                     }
 
-                    Text {
+                    AccessibleHeading {
                         Layout.fillWidth: true
                         color: root.mutedTextColor(0.55)
                         font.family: root.uiFont
                         font.pixelSize: 10
                         font.weight: Font.DemiBold
-                        textFormat: Text.PlainText
                         text: root.costTypePeriod() === "today"
                             ? i18n("BY TYPE · TODAY")
                             : (root.costTypePeriod() === "7d"
@@ -1963,14 +2000,13 @@ PlasmaCore.PopupPlasmaWindow {
                     visible: tokenCard.modelRows.length > 0
                 }
 
-                Text {
+                AccessibleHeading {
                     Layout.fillWidth: true
                     color: root.mutedTextColor(0.55)
                     elide: Text.ElideRight
                     font.family: root.uiFont
                     font.pixelSize: 10
                     font.weight: Font.DemiBold
-                    textFormat: Text.PlainText
                     text: root.costModelBreakdownHeader()
                     visible: tokenCard.modelRows.length > 0
                 }
