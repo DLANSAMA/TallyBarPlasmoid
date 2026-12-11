@@ -247,6 +247,8 @@ Item {
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
     signal configChangeRequested(var changes)
+    signal manualCookieImportRequested(string provider)
+    signal manualCookieClearRequested(string provider)
     signal claudeStatusLineActionRequested(string action)
     signal retryConfigWriteRequested()
     signal clearConfigErrorRequested()
@@ -490,7 +492,7 @@ Item {
         return provider.limits || [];
     }
 
-    function usageLimits() {
+    readonly property var cachedUsageLimits: {
         const limits = root.providerLimits();
         let rows = [];
         for (let i = 0; i < limits.length; ++i) {
@@ -498,6 +500,10 @@ Item {
                 rows.push(limits[i]);
         }
         return rows;
+    }
+
+    function usageLimits() {
+        return root.cachedUsageLimits;
     }
 
     function extraUsageLimit() {
@@ -512,7 +518,30 @@ Item {
     function hasExtraUsage() {
         if (root.isAllView())
             return false;
-        return root.extraUsageDetail().length > 0;
+        const provider = root.providerData();
+        const creditBalance = provider.creditBalance;
+        const balanceAmount = creditBalance ? Number(creditBalance.amount) : NaN;
+        if (creditBalance && isFinite(balanceAmount) && balanceAmount > 0)
+            return true;
+
+        const extraLimit = root.extraUsageLimit();
+        if (extraLimit) {
+            const used = Number(extraLimit.used);
+            const cap = Number(extraLimit.limit);
+            if (extraLimit.used !== undefined && extraLimit.limit !== undefined && isFinite(used) && isFinite(cap) && cap > 0)
+                return true;
+            const reset = String(extraLimit.reset || "").trim();
+            if (String(extraLimit.resetKey || "") === "monthly-credit-pool" || reset.length > 0)
+                return true;
+            if (extraLimit.percent !== undefined && extraLimit.percent !== null && isFinite(Number(extraLimit.percent)))
+                return true;
+        }
+
+        const prepaidCents = Number(provider.prepaidSpentCents);
+        if (provider.prepaidSpentCents !== undefined && provider.prepaidSpentCents !== null && isFinite(prepaidCents) && prepaidCents > 0)
+            return true;
+
+        return String(provider.formattedExtraUsageDetail || provider.extraUsageText || "").trim().length > 0;
     }
 
     function safePercent(value) {
@@ -550,24 +579,31 @@ Item {
         return Qt.rgba(c.r, c.g, c.b, alpha);
     }
 
+    readonly property string highestPressureKey: {
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        const enabled = root.overviewProviders();
+        return UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProvidersValue());
+    }
+
+    readonly property string currentAccentColor: root.tabAccentColor(root.selectedProvider)
+
     // The popup paints its own fixed dark "glass" background (NoBackground), so colors
     // are a fixed light palette — PlasmaCore.Theme does not exist in Plasma 6 and throws
     // a silent TypeError. Per-provider accents come from the backend; the pre-telemetry
     // fallback lives in lib/format.js (Fmt.providerAccent), shared with CompactRepresentation.
     function accentColor() {
-        return root.tabAccentColor(root.selectedProvider);
+        return root.currentAccentColor;
     }
 
-    function accentTextColor() {
-        return Fmt.accentTextColor(root.accentColor());
+    function accentTextColor(minContrast) {
+        return Fmt.accentTextColor(root.accentColor(), minContrast);
     }
 
     function tabAccentColor(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         if (providerKey === "all") {
             const enabled = root.overviewProviders();
-            const best = UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProvidersValue())
-                || (enabled.length > 0 ? enabled[0] : "claude");
+            const best = root.highestPressureKey || (enabled.length > 0 ? enabled[0] : "claude");
             const bp = providers[best] || {};
             return bp.accentColor || Fmt.providerAccent(best);
         }
@@ -590,11 +626,15 @@ Item {
         return 54;
     }
 
-    function switcherTabs() {
+    readonly property var cachedSwitcherTabs: {
         const source = root.tabs || [];
         if (source.length === 0)
             return [];
         return source.length >= 2 ? ["all"].concat(source) : source;
+    }
+
+    function switcherTabs() {
+        return root.cachedSwitcherTabs;
     }
 
     readonly property int switcherAddButtonWidth: 34
@@ -679,8 +719,7 @@ Item {
     function providerSessionPercent(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         if (providerKey === "all") {
-            const enabled = root.overviewProviders();
-            const best = UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProvidersValue());
+            const best = root.highestPressureKey;
             return best ? UIHelpers.providerWorstPercent(providers[best]) : 0;
         }
         const primary = UIHelpers.providerPrimaryLimit(providers[providerKey]);
@@ -690,8 +729,7 @@ Item {
     function providerHasUsageLimit(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         if (providerKey === "all") {
-            const enabled = root.overviewProviders();
-            const best = UIHelpers.highestPressureProviderKey(providers, enabled, root.mutedProvidersValue());
+            const best = root.highestPressureKey;
             return best ? UIHelpers.usageLimits(providers[best] && providers[best].limits).length > 0 : false;
         }
         const provider = providers[providerKey] || ({});
@@ -958,24 +996,28 @@ Item {
     }
 
     // Whether a provider is in scope for All-AI totals and budget tracking: enabled in
-    // config.providers and not muted in config.mutedProviders.
+    // config.providers (muted visible providers remain included).
     function providerInBudgetScope(key) {
-        return UIHelpers.providerInBudgetScope(key, root.providersValue(), root.mutedProvidersValue());
+        return UIHelpers.providerInBudgetScope(key, root.providersValue());
     }
 
     // Cross-provider "All AI" cost totals — summed from in-scope providers' costSummary,
-    // excluding hidden and muted providers, with per-provider breakdown entries sorted by
-    // spend descending. Guarded so a provider with no costSummary is skipped, never a throw.
+    // excluding hidden providers (muted visible providers remain included), with per-provider
+    // breakdown entries sorted by spend descending. Guarded so a provider with no costSummary
+    // is skipped, never a throw.
     // mtd = true month-to-date (sum of inMonth calendar buckets), matching the budget.
-    function allAiTotals() {
+    readonly property var cachedAllAiTotals: {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         return UIHelpers.allAiTotals(
             providers,
             root.providersValue(),
-            root.mutedProvidersValue(),
             root.monthlyBudgetValue(),
             root.tabAccentColor
         );
+    }
+
+    function allAiTotals() {
+        return root.cachedAllAiTotals;
     }
 
     function allAiProjectedMonthCost() {
@@ -1623,7 +1665,30 @@ Item {
     // A provider tab whose live status is bad or that has an active service incident while
     // it may still show cached limits — the message is otherwise invisible, so the tab gets
     // a warning glyph + tooltip.
+    readonly property var cachedTabStatusBad: {
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        const enabled = root.overviewProviders();
+        const muted = root.mutedProvidersValue();
+        const neverWorked = enabled.filter(root.providerNeverWorked);
+        const map = {};
+        for (let i = 0; i < enabled.length; ++i) {
+            const key = enabled[i];
+            const p = providers[key];
+            if (!p || muted.indexOf(key) >= 0 || neverWorked.indexOf(key) >= 0) {
+                map[key] = false;
+            } else if (root.providerIncident(key) !== null) {
+                map[key] = true;
+            } else {
+                map[key] = root.statusIsBad(String(p.status || ""));
+            }
+        }
+        map["all"] = UIHelpers.anyStatusBad(providers, enabled, muted, neverWorked);
+        return map;
+    }
+
     function tabStatusBad(providerKey) {
+        if (root.cachedTabStatusBad && Object.prototype.hasOwnProperty.call(root.cachedTabStatusBad, providerKey))
+            return root.cachedTabStatusBad[providerKey];
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         if (providerKey === "all")
             return UIHelpers.anyStatusBad(providers, root.overviewProviders(), root.mutedProvidersValue(),
@@ -1715,10 +1780,10 @@ Item {
     // The cost block's title, marked "as of" when the backend kept previous totals because
     // the cost scan timed out.
     function costTitleText(cost) {
-        const _ = root.nowTick;
         const title = String(cost.title || "") || i18n("Cost");
         if (!cost.stale)
             return title;
+        const _ = root.nowTick;
         const at = UIHelpers.parseIsoMs(cost.staleAsOf);
         if (isNaN(at))
             return i18n("%1 · stale", title);
@@ -2062,14 +2127,20 @@ Item {
     }
 
     // Optional YYYY-MM-DD override for offscreen render baselines (tools/preview/screenshot.qml);
-    // empty in the live widget so local today advances automatically via nowTick.
+    // empty in the live widget so local today advances only when localTodayIso rolls over.
     property string todayOverride: ""
+    property string localTodayIso: UIHelpers.localIsoDate(Date.now())
+
+    function syncLocalTodayIso() {
+        const next = UIHelpers.localIsoDate(Date.now());
+        if (next !== root.localTodayIso)
+            root.localTodayIso = next;
+    }
 
     function todayIsoDate() {
-        const _ = root.nowTick;
         if (root.todayOverride && root.todayOverride.length > 0)
             return root.todayOverride;
-        return UIHelpers.localIsoDate(Date.now());
+        return root.localTodayIso;
     }
 
     function monthGraphName() {
@@ -2577,6 +2648,9 @@ Item {
     function cookieSourceFor(providerKey) {
         return UIHelpers.cookieSourceForProvider(root.telemetry, providerKey);
     }
+    function manualCookieStatusFor(providerKey) {
+        return UIHelpers.manualCookieStatusForProvider(root.telemetry, providerKey);
+    }
     function setCookieSource(providerKey, source) {
         const next = root.cookieSourcesValue();
         next[providerKey] = source;
@@ -2860,6 +2934,7 @@ Item {
     // Bumped every 30 s by main.qml so updatedText() and reset countdowns advance
     // between refreshes (defaults to 0 for standalone previews without main.qml).
     property int nowTick: 0
+    onNowTickChanged: root.syncLocalTodayIso()
 
     // The last background refresh was skipped because the screen was locked, so the
     // painted snapshot is deliberately stale ("paused"), not a failure.
@@ -2869,28 +2944,36 @@ Item {
     }
 
     // Age in seconds of the reading the selected provider shows, or -1 without a usable
-    // timestamp. A stale (carried / logged) provider ages from its own fetch time: the
-    // snapshot's timestamp is fresh whenever the OTHER providers refreshed.
-    function snapshotAgeSeconds() {
-        const _ = root.nowTick;  // register the per-minute tick as a binding dependency
+    // timestamp. Computed once per tick and shared by snapshotAgeSeconds(), stalenessLevel(),
+    // updatedText(), and ProviderHeader so UIHelpers.readingAgeSeconds() runs once per tick.
+    readonly property real currentSnapshotAgeSeconds: {
+        const _ = root.nowTick;  // register the 30 s tick as a binding dependency
         const p = root.isAllView() ? null : root.providerData();
         return UIHelpers.readingAgeSeconds(p, root.telemetry ? root.telemetry.timestamp : "", Date.now());
+    }
+
+    function snapshotAgeSeconds() {
+        return root.currentSnapshotAgeSeconds;
     }
 
     function isSelectedProviderRefreshing() {
         return root.loading && (root.refreshingProvider === "" || root.refreshingProvider === root.selectedProvider);
     }
 
-    // 0 = fresh, 1 = stale (older than ~2× the refresh interval). Keyed off nowTick so it
-    // advances while the popup is open. While loading we treat data as fresh (a refresh is
+    // 0 = fresh, 1 = stale (older than ~2× the refresh interval). Keyed off currentSnapshotAgeSeconds
+    // so it advances while the popup is open. While loading we treat data as fresh (a refresh is
     // already in flight). Cache paints keep their original timestamp, so age is honest.
-    function stalenessLevel() {
+    readonly property int currentStalenessLevel: {
         if (root.isSelectedProviderRefreshing())
             return 0;
-        const secs = root.snapshotAgeSeconds();
+        const secs = root.currentSnapshotAgeSeconds;
         if (secs < 0)
             return 0;
         return secs > root.currentRefreshInterval() * 2 * 60 ? 1 : 0;
+    }
+
+    function stalenessLevel() {
+        return root.currentStalenessLevel;
     }
 
     // Per-provider staleness: the backend's carry_forward_provider_last_good replaces a
@@ -3031,7 +3114,7 @@ Item {
 
     Keys.onPressed: (event) => {
         root.keyNavigating = true;
-        if (event.matches(StandardKey.Refresh) || (event.key === Qt.Key_R && event.modifiers === Qt.NoModifier)) {
+        if (event.matches(StandardKey.Refresh) || (event.key === Qt.Key_R && event.modifiers === Qt.ControlModifier)) {
             event.accepted = true;
             if (!event.isAutoRepeat && !root.loading)
                 root.refreshRequested();
@@ -3039,7 +3122,7 @@ Item {
             event.accepted = true;
             if (!event.isAutoRepeat)
                 root.toggleSettingsPopout(true);
-        } else if (event.modifiers === Qt.NoModifier && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
+        } else if ((event.modifiers === Qt.AltModifier || event.modifiers === Qt.ControlModifier) && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
             event.accepted = true;
             if (!event.isAutoRepeat) {
                 const tabs = root.switcherTabs();
@@ -3052,6 +3135,7 @@ Item {
         }
     }
     onTelemetryChanged: {
+        root.syncLocalTodayIso();
         if (root.costDrawerOpen && !root.hasCostSection())
             root.costDrawerOpen = false;
         if (root.degradedText().length === 0)
@@ -3641,6 +3725,8 @@ Item {
                         id: degradedBannerToggle
                         anchors.fill: parent
                         visible: !root.degradedBannerExpanded
+                        keyNavHost: root
+                        focusFallback: degradedBannerCollapse
                         ringRadius: 5
                         ringColor: root.accentColor()
                         cursorShape: Qt.PointingHandCursor
@@ -3687,6 +3773,7 @@ Item {
                     ActivateArea {
                         id: degradedActionMouse
                         anchors.fill: parent
+                        keyNavHost: root
                         busy: root.loading
                         hoverEnabled: true
                         stepWithArrows: false
@@ -3744,7 +3831,10 @@ Item {
                     }
 
                     ActivateArea {
+                        id: degradedBannerCollapse
                         anchors.fill: parent
+                        keyNavHost: root
+                        focusFallback: degradedBannerToggle
                         ringRadius: 4
                         ringColor: root.accentColor()
                         cursorShape: Qt.PointingHandCursor
@@ -3780,6 +3870,7 @@ Item {
                         ActivateArea {
                             id: bannerRetryMouse
                             anchors.fill: parent
+                            keyNavHost: root
                             busy: root.loading
                             ringRadius: 12
                             ringColor: root.accentColor()
@@ -3813,6 +3904,7 @@ Item {
                         ActivateArea {
                             id: bannerCopyMouse
                             anchors.fill: parent
+                            keyNavHost: root
                             ringRadius: 12
                             ringColor: root.accentColor()
                             cursorShape: Qt.PointingHandCursor

@@ -207,7 +207,7 @@ def test_collect_browser_sessions_publishes_available_profiles_and_skips_unpinne
     read_firefox_calls: list[str] = []
     kwallet_calls = 0
 
-    def fake_kwallet(background):
+    def fake_kwallet(client_cls, background, families=None):
         nonlocal kwallet_calls
         kwallet_calls += 1
         return {}, {"available": True, "status": "ok"}
@@ -236,7 +236,7 @@ def test_collect_browser_sessions_publishes_available_profiles_and_skips_unpinne
 
     monkeypatch.setattr(cookies_mod, "discover_cookie_stores", lambda home: [store_work, store_personal])
     monkeypatch.setattr(cookies_mod, "discover_gecko_cookie_stores", lambda home: [ff_store])
-    monkeypatch.setattr(cookies_mod, "_open_kwallet_and_collect_passwords", fake_kwallet)
+    monkeypatch.setattr(cookies_mod, "_collect_keyring_passwords", fake_kwallet)
     monkeypatch.setattr(cookies_mod, "read_chromium_cookies", fake_read_chromium)
     monkeypatch.setattr(cookies_mod, "read_firefox_cookies", fake_read_firefox)
 

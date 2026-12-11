@@ -3,11 +3,15 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import email.utils
+import functools
+import http.client
 import json
 import re
 import socket
+import ssl
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.cookiejar import CookieJar
 from typing import Any
@@ -60,9 +64,26 @@ def scrub_credentials(text: str) -> str:
     text = re.sub(r"(?i)(?<![\w-])__secure-[0-9]?p?(?:sid|apisid)\w*=[^&\s\"';]+",
                   "__Secure-[REDACTED]", text)
     text = re.sub(r"(?i)\b(s?sid|hsid|s?apisid|osid)=[^&\s\"';]+", r"\1=[REDACTED]", text)
+    # ChatGPT / NextAuth session cookies (including chunked .0/.1 parts).
+    text = re.sub(
+        r"(?i)(?<![\w-])(__secure-next-auth\.session-token(?:\.\d+)?)=[^&\s\"';]+",
+        r"\1=[REDACTED]",
+        text,
+    )
     # JWTs (eyJ header . eyJ payload . sig) — e.g. the Antigravity id_token. Linear, no backtracking.
     text = re.sub(r"eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+",
                   "[REDACTED-JWT]", text)
+    # Any remaining raw values inside Cookie: / Set-Cookie: headers (preserving already-redacted markers).
+    def _redact_cookie_header(match: re.Match[str]) -> str:
+        prefix, body = match.group(1), match.group(2)
+        redacted = re.sub(
+            r"([!#$%&'*+\-.^_`|~0-9A-Za-z]+)=(?!\[REDACTED)(?:[^;\r\n]*)",
+            r"\1=[REDACTED]",
+            body,
+        )
+        return prefix + redacted
+
+    text = re.sub(r"(?i)(\b(?:set-)?cookie\s*:\s*)([^\r\n]+)", _redact_cookie_header, text)
     return text
 
 
@@ -216,6 +237,141 @@ def http_text(
     except urllib.error.HTTPError as exc:
         raw = exc.read(MAX_TEXT_ERROR_BYTES)
         return int(exc.code), raw.decode("utf-8", errors="replace")
+
+
+_STALE_SOCKET_ERRORS = (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError)
+
+
+@functools.lru_cache(maxsize=1)
+def _verified_ssl_context() -> ssl.SSLContext:
+    """Cached verified TLS client context with hostname checking and CERT_REQUIRED."""
+    context = ssl.create_default_context()
+    context.check_hostname = True
+    context.verify_mode = ssl.CERT_REQUIRED
+    return context
+
+
+def _uses_https_proxy(host: str) -> bool:
+    """True when the environment configures an HTTPS proxy that applies to ``host``."""
+    proxies = urllib.request.getproxies()
+    if not (proxies.get("https") or proxies.get("all")):
+        return False
+    return not urllib.request.proxy_bypass(host)
+
+
+class HttpsKeepAliveSession:
+    """Single-thread HTTP/1.1 keep-alive HTTPS session backed by ``http.client.HTTPSConnection``.
+
+    Reuses one verified TLS connection across serial requests to the same ``(host, port)``,
+    refuses non-``https://`` URLs before opening a socket or proxy fallback, never follows
+    ``3xx`` redirects, enforces ``MAX_TEXT_BODY_BYTES`` / ``MAX_TEXT_ERROR_BYTES``, retries
+    once on stale keep-alive disconnects, and delegates to ``http_text`` when an HTTPS proxy
+    applies.
+
+    NOT thread-safe: scope each instance to a single refresh call on one thread.
+    """
+
+    def __init__(self, *, ssl_context: ssl.SSLContext | None = None) -> None:
+        self._conn: http.client.HTTPSConnection | None = None
+        self._origin: tuple[str, int] | None = None
+        self._ssl_context = ssl_context
+
+    def close(self) -> None:
+        conn = self._conn
+        self._conn = None
+        self._origin = None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def __enter__(self) -> HttpsKeepAliveSession:
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    def _ensure_connection(
+        self,
+        host: str,
+        port: int | None,
+        timeout: float,
+    ) -> http.client.HTTPSConnection:
+        origin = (host, port if port is not None else 443)
+        if self._conn is not None and self._origin != origin:
+            self.close()
+        if self._conn is None:
+            context = self._ssl_context if self._ssl_context is not None else _verified_ssl_context()
+            self._conn = http.client.HTTPSConnection(
+                host,
+                port=port,
+                timeout=timeout,
+                context=context,
+            )
+            self._origin = origin
+        else:
+            self._conn.timeout = timeout
+            if self._conn.sock is not None:
+                self._conn.sock.settimeout(timeout)
+        return self._conn
+
+    def request_text(
+        self,
+        url: str,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+        body: bytes | None = None,
+        timeout: float = 15.0,
+    ) -> tuple[int, str]:
+        _require_https(url)
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname or ""
+        if not host:
+            raise ValueError(f"missing host in request URL: {url[:60]!r}")
+        if _uses_https_proxy(host):
+            return http_text(url, CookieJar(), timeout, method=method, body=body, headers=headers)
+
+        port = parsed.port
+        origin = (host, port if port is not None else 443)
+        target = parsed.path or "/"
+        if parsed.query:
+            target = f"{target}?{parsed.query}"
+
+        req_headers = dict(headers) if headers else {}
+        lower_keys = {k.lower() for k in req_headers}
+        if "accept" not in lower_keys:
+            req_headers["Accept"] = "*/*"
+        if "user-agent" not in lower_keys:
+            req_headers["User-Agent"] = "Mozilla/5.0 TallyBar Plasma/0.1"
+        if "connection" not in lower_keys:
+            req_headers["Connection"] = "keep-alive"
+
+        for attempt in range(2):
+            reusing = self._conn is not None and self._origin == origin
+            try:
+                conn = self._ensure_connection(host, port, timeout)
+                conn.request(method, target, body=body, headers=req_headers)
+                response = conn.getresponse()
+                status = int(response.status)
+                cap = MAX_TEXT_BODY_BYTES if 200 <= status < 300 else MAX_TEXT_ERROR_BYTES
+                raw = response.read(cap + 1)
+                truncated = len(raw) > cap
+                if truncated:
+                    raw = raw[:cap]
+                conn_hdr = (response.getheader("Connection") or "").lower()
+                if truncated or getattr(response, "will_close", False) or "close" in conn_hdr:
+                    self.close()
+                return status, raw.decode("utf-8", errors="replace")
+            except _STALE_SOCKET_ERRORS:
+                self.close()
+                if reusing and attempt == 0:
+                    continue
+                raise
+            except Exception:
+                self.close()
+                raise
+        raise RuntimeError("unreachable")
 
 
 async def http_json_async(

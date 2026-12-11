@@ -14,6 +14,9 @@ UI = REPO / "io.github.dlansama.tallybar" / "contents" / "ui"
 COST_POPOUT = UI / "CostPopout.qml"
 SETTINGS_POPOUT = UI / "SettingsPopout.qml"
 ACTION_FOOTER = UI / "components" / "ActionFooter.qml"
+PROVIDER_HEADER = UI / "components" / "ProviderHeader.qml"
+OVERVIEW_ROW = UI / "components" / "OverviewProviderRow.qml"
+MAIN_QML = UI / "main.qml"
 FULL_REP = UI / "FullRepresentation.qml"
 MOCK = REPO / "tools" / "preview" / "mock-telemetry.json"
 
@@ -387,8 +390,8 @@ def test_settings_and_action_footer_runtime_probe_hidden_repeaters_and_delegate_
         if (settingsPops.length !== 1) return { error: "settingsPopout not found: " + settingsPops.length };
         const spop = settingsPops[0];
         const spRepeaters = findAll(spop.mainItem, (o) => o.count !== undefined && o.itemAt !== undefined, []);
-        // Repeaters 3 and 4 are SHOW PROVIDERS (with paired reorder buttons) and OPENS ON.
-        const gatedSettingsRepeaters = spRepeaters.slice(3, 5);
+        // Repeaters 5 and 6 are SHOW PROVIDERS (with paired reorder buttons) and OPENS ON (after the settings tab bar and PANEL PROVIDER).
+        const gatedSettingsRepeaters = spRepeaters.slice(5, 7);
         const spCounts = () => gatedSettingsRepeaters.map((r) => r.count);
 
         const breakdowns = findAll(root, (o) => o.entries !== undefined && o.spacing === 0 && o.visible !== undefined, []);
@@ -457,3 +460,165 @@ def test_settings_and_action_footer_runtime_probe_hidden_repeaters_and_delegate_
     assert res["qaReused"] is True
     assert all(c > 0 for c in res["settingsOpenCounts"])
     assert res["settingsReused"] is True
+
+
+def test_main_qml_demand_gated_timer_and_surface_scoped_ticks():
+    code = _strip_comments(MAIN_QML.read_text(encoding="utf-8"))
+
+    # Surface-scoped tick properties and compact hover mirror.
+    for prop in (
+        r"property\s+int\s+popupTick\s*:\s*0",
+        r"property\s+int\s+tooltipTick\s*:\s*0",
+        r"property\s+int\s+panelTick\s*:\s*0",
+        r"property\s+bool\s+compactHovered\s*:\s*false",
+        r"readonly\s+property\s+bool\s+panelResetModeActive\s*:",
+    ):
+        assert re.search(prop, code), f"main.qml missing `{prop}`"
+
+    # Horizontal reset mode excludes vertical panels via PlasmaCore.Types.Vertical.
+    assert 'mode === "reset" && Plasmoid.formFactor !== PlasmaCore.Types.Vertical' in code
+
+    # 30-second timer is gated on expanded, compactHovered, or panelResetModeActive.
+    m = re.search(r"Timer\s*\{\s*id:\s*displayTickTimer\b", code)
+    assert m, "main.qml missing displayTickTimer"
+    timer_body = _extract_block(code, code.index("{", m.start()))
+    assert re.search(r"interval:\s*30000\b", timer_body)
+    assert re.search(
+        r"running:\s*root\.expanded\s*\|\|\s*root\.compactHovered\s*\|\|\s*root\.panelResetModeActive\b",
+        timer_body,
+    )
+    assert re.search(r"if\s*\(\s*root\.expanded\s*\)\s*root\.popupTick\s*=\s*root\.popupTick\s*\+\s*1", timer_body)
+    assert re.search(r"if\s*\(\s*root\.compactHovered\s*\)\s*root\.tooltipTick\s*=\s*root\.tooltipTick\s*\+\s*1", timer_body)
+    assert re.search(r"if\s*\(\s*root\.panelResetModeActive\s*\)\s*root\.panelTick\s*=\s*root\.panelTick\s*\+\s*1", timer_body)
+
+    # Immediate tick bump on entering each active surface.
+    assert re.search(r"onCompactHoveredChanged:\s*\{\s*if\s*\(\s*root\.compactHovered\s*\)\s*root\.tooltipTick\s*=\s*root\.tooltipTick\s*\+\s*1;", code)
+    assert re.search(r"onPanelResetModeActiveChanged:\s*\{\s*if\s*\(\s*root\.panelResetModeActive\s*\)\s*root\.panelTick\s*=\s*root\.panelTick\s*\+\s*1;", code)
+    expanded_m = re.search(r"onExpandedChanged:\s*\{", code)
+    assert expanded_m, "main.qml missing onExpandedChanged"
+    expanded_body = _extract_block(code, expanded_m.end() - 1)
+    assert "root.popupTick = root.popupTick + 1" in expanded_body
+
+    # Distinct tick bindings to tooltip, compactRepresentation, and fullRepresentation.
+    tooltip_bodies = _function_bodies(code, "tooltipText")
+    assert len(tooltip_bodies) == 1 and "root.tooltipTick" in tooltip_bodies[0]
+    assert "root.nowTick" not in tooltip_bodies[0]
+    reset_bodies = _function_bodies(code, "formatResetText")
+    assert len(reset_bodies) == 1 and "root.tooltipTick" in reset_bodies[0]
+    assert "toolTipSubText: root.tooltipText()" in code
+
+    compact_m = re.search(r"compactRepresentation:\s*CompactRepresentation\s*\{", code)
+    assert compact_m, "main.qml missing compactRepresentation"
+    compact_body = _extract_block(code, compact_m.end() - 1)
+    assert "nowTick: root.panelTick" in compact_body
+    assert re.search(r"onHoveredChanged:\s*\{\s*root\.compactHovered\s*=\s*hovered;", compact_body)
+
+    full_m = re.search(r"fullRepresentation:\s*FullRepresentation\s*\{", code)
+    assert full_m, "main.qml missing fullRepresentation"
+    full_body = _extract_block(code, full_m.end() - 1)
+    assert "nowTick: root.popupTick" in full_body
+
+
+def test_full_rep_and_components_eliminate_redundant_tick_work():
+    full = _strip_comments(FULL_REP.read_text(encoding="utf-8"))
+    header = _strip_comments(PROVIDER_HEADER.read_text(encoding="utf-8"))
+    overview_row = _strip_comments(OVERVIEW_ROW.read_text(encoding="utf-8"))
+
+    # 1. Cached localTodayIso updated on onNowTickChanged and onTelemetryChanged only on change.
+    assert "property string localTodayIso: UIHelpers.localIsoDate(Date.now())" in full
+    sync_bodies = _function_bodies(full, "syncLocalTodayIso")
+    assert len(sync_bodies) == 1
+    assert "next !== root.localTodayIso" in sync_bodies[0]
+    assert "root.localTodayIso = next" in sync_bodies[0]
+    assert re.search(r"onNowTickChanged:\s*root\.syncLocalTodayIso\(\)", full)
+    on_tel_m = re.search(r"onTelemetryChanged:\s*\{", full)
+    assert on_tel_m and "root.syncLocalTodayIso()" in _extract_block(full, on_tel_m.end() - 1)
+    today_bodies = _function_bodies(full, "todayIsoDate")
+    assert len(today_bodies) == 1
+    assert "root.todayOverride" in today_bodies[0]
+    assert "root.localTodayIso" in today_bodies[0]
+    assert "root.nowTick" not in today_bodies[0]
+
+    # 2. Structural hasExtraUsage() decoupled from extraUsageDetail() and nowTick.
+    extra_bodies = _function_bodies(full, "hasExtraUsage")
+    assert len(extra_bodies) == 1
+    assert "extraUsageDetail" not in extra_bodies[0]
+    assert "formatExpirationDuration" not in extra_bodies[0]
+    assert "nowTick" not in extra_bodies[0]
+    assert "creditBalance" in extra_bodies[0] and "extraUsageLimit" in extra_bodies[0]
+
+    # 3. Stale-guarded costTitleText() returns title before reading root.nowTick.
+    cost_title_bodies = _function_bodies(full, "costTitleText")
+    assert len(cost_title_bodies) == 1
+    stale_idx = cost_title_bodies[0].index("if (!cost.stale)")
+    tick_idx = cost_title_bodies[0].index("root.nowTick")
+    assert stale_idx < tick_idx, "costTitleText() must check !cost.stale before reading root.nowTick"
+
+    # 4. Single-pass snapshot age via currentSnapshotAgeSeconds / currentStalenessLevel.
+    assert "readonly property real currentSnapshotAgeSeconds:" in full
+    assert "readonly property int currentStalenessLevel:" in full
+    assert full.count("UIHelpers.readingAgeSeconds(") == 1
+    assert "root.currentStalenessLevel > 0" in header
+    assert "root.stalenessLevel()" not in header
+
+    # 5. OverviewProviderRow caches resetText once per tick.
+    assert "readonly property string resetText: row.resetDisplayText()" in overview_row
+    assert overview_row.count("row.resetDisplayText(") == 1
+    assert "text: row.resetText" in overview_row
+    desc_bodies = _function_bodies(overview_row, "accessibleDescription")
+    assert len(desc_bodies) == 1 and "row.resetText" in desc_bodies[0]
+
+
+def test_demand_gated_tick_and_cached_date_runtime_probe(tmp_path):
+    """Runtime probe verifying same-day nowTick does not alter todayIsoDate/popupFitHeight and compact hover/reset ticks work."""
+    qml6 = shutil.which("qml6")
+    if qml6 is None or os.environ.get("CI"):
+        pytest.skip("qml6/QtQuick not available; runtime probe skipped")
+
+    snap_path = tmp_path / "snap.json"
+    snap_path.write_text(MOCK.read_text(encoding="utf-8"), encoding="utf-8")
+
+    mk = (REPO / "Makefile").read_text(encoding="utf-8")
+    shot = re.search(r"^SHOT_ENV := ((?:.*\\\n)*.*)$", mk, re.M).group(1)
+    qml_env = re.search(r"^QML_ENV := (.+)$", mk, re.M).group(1)
+    shot = shot.replace("\\\n", " ").replace("$(QML_ENV)", qml_env).replace("$(CURDIR)", str(REPO))
+    env = dict(os.environ, **dict(t.split("=", 1) for t in shot.split()))
+
+    probe_expr = """(function(root) {
+        let localDateChanges = 0;
+        let fitHeightChanges = 0;
+        root.localTodayIsoChanged.connect(() => { localDateChanges += 1; });
+        root.popupFitHeightChanged.connect(() => { fitHeightChanges += 1; });
+
+        const todayBefore = root.todayIsoDate();
+        const fitBefore = root.popupFitHeight;
+        for (let i = 0; i < 5; ++i)
+            root.nowTick = root.nowTick + 1;
+
+        return {
+            todayUnchanged: root.todayIsoDate() === todayBefore,
+            fitUnchanged: root.popupFitHeight === fitBefore,
+            localDateChanges: localDateChanges,
+            fitHeightChanges: fitHeightChanges,
+            ageIsNumber: typeof root.currentSnapshotAgeSeconds === "number"
+        };
+    })(item)"""
+
+    proc = subprocess.run(
+        [qml6, "tools/preview/probe.qml", "--", f"snapshot={snap_path}", "provider=claude",
+         f"expr={json.dumps([probe_expr])}"],
+        cwd=REPO, env=env, capture_output=True, text=True, timeout=120,
+    )
+    lines = [ln for ln in proc.stderr.splitlines() + proc.stdout.splitlines() if "PROBE " in ln]
+    if "probe: expression failed" in proc.stderr:
+        pytest.fail(proc.stderr[-600:])
+    if not lines:
+        pytest.skip(f"probe unavailable here: {proc.stderr[-200:]}")
+    assert "TypeError" not in proc.stderr and "ReferenceError" not in proc.stderr, proc.stderr[-600:]
+    res = json.loads(lines[-1].split("PROBE ", 1)[1])[0]
+    assert res["todayUnchanged"] is True
+    assert res["fitUnchanged"] is True
+    assert res["localDateChanges"] == 0
+    assert res["fitHeightChanges"] == 0
+    assert res["ageIsNumber"] is True
+

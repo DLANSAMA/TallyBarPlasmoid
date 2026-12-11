@@ -526,8 +526,8 @@ def test_all_ai_totals_matches_scalar_cost_month_to_date_and_legacy_buckets():
             "costSummary": {"cost30d": 60.0, "costMonthToDate": 20.0},
         },
     }
-    res_legacy = _run_js_fn("allAiTotals", legacy, ["claude", "codex"], [], 200.0)
-    res_scalar = _run_js_fn("allAiTotals", scalar_only, ["claude", "codex"], [], 200.0)
+    res_legacy = _run_js_fn("allAiTotals", legacy, ["claude", "codex"], 200.0)
+    res_scalar = _run_js_fn("allAiTotals", scalar_only, ["claude", "codex"], 200.0)
     assert res_scalar["mtd"] == res_legacy["mtd"] == 100.0
     assert res_scalar["m30"] == res_legacy["m30"] == 180.0
     assert [(e["key"], e["mtd"], e["sharePct"]) for e in res_scalar["entries"]] == [
@@ -758,4 +758,51 @@ def test_format_period_csv_empty_suppression_and_aggregate_archive():
     )
     assert month_csv == "date,provider,tokens,cost_usd\r\n2026-01,antigravity,50000,4.500000\r\n"
 
+
+def test_manual_cookie_ui_helpers_source_status_and_validation():
+    telemetry = {
+        "config": {
+            "cookieSources": {"claude": "manual", "gemini": "auto"},
+            "manualCookieStatus": {
+                "claude": {
+                    "configured": True,
+                    "cookieCount": 2,
+                    "updatedAt": "2026-12-10T23:00:00Z",
+                },
+                "gemini": {"configured": False, "cookieCount": 0, "updatedAt": ""},
+            },
+        },
+        "diagnostics": {
+            "browser": {
+                "availableStores": [
+                    {"browser": "Chrome", "profile": "Default", "displayName": "Default"},
+                ],
+            },
+        },
+    }
+    assert _run_js_fn("cookieSourceForProvider", telemetry, "claude") == "manual"
+    assert _run_js_fn("cookieSourceForProvider", telemetry, "gemini") == "auto"
+    assert _run_js_fn("resolveCookieHintTarget", telemetry, "claude") is None
+    assert _run_js_fn("manualCookieStatusForProvider", telemetry, "claude") == {
+        "configured": True,
+        "cookieCount": 2,
+        "updatedAt": "2026-12-10T23:00:00Z",
+    }
+    assert _run_js_fn("manualCookieStatusForProvider", telemetry, "codex") == {
+        "configured": False,
+        "cookieCount": 0,
+        "updatedAt": "",
+    }
+
+    assert _run_js_fn("validateManualCookieHeader", "sessionKey=sk-ant-123; __cf_bm=abc") == {
+        "ok": True,
+        "error": "",
+        "cookieCount": 2,
+    }
+    assert _run_js_fn("validateManualCookieHeader", "Cookie: SID=abc; HSID=def")["ok"] is True
+    assert _run_js_fn("validateManualCookieHeader", "")["error"] == "empty"
+    assert _run_js_fn("validateManualCookieHeader", "Cookie:   ")["error"] == "empty"
+    assert _run_js_fn("validateManualCookieHeader", "not-a-cookie")["error"] == "malformed"
+    assert _run_js_fn("validateManualCookieHeader", "a=1\r\nX-Test: 1")["error"] == "control-chars"
+    assert _run_js_fn("validateManualCookieHeader", "a=" + ("x" * 33000))["error"] == "too-large"
 

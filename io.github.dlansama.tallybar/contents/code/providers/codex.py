@@ -20,6 +20,7 @@ from parsers import (
     as_dict,
     extract_limits_from_json,
     normalize_tier,
+    sanitize_terminal_text,
 )
 
 
@@ -60,7 +61,8 @@ CODEX_PLAN_NAMES = {
 
 def codex_plan_name(plan_type: str) -> str:
     """Display name for a ChatGPT planType id; an unknown one keeps its words title-cased."""
-    key = plan_type.strip().lower().replace("-", "_")
+    cleaned = sanitize_terminal_text(plan_type)
+    key = cleaned.lower().replace("-", "_")
     return (CODEX_PLAN_NAMES.get(key) or normalize_tier(key)
             or key.replace("_", " ").title())
 # A malformed stream can't grow the RPC read buffer past _RPC_BUFFER_CAP chars; on overflow
