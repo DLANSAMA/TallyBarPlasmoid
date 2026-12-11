@@ -1490,10 +1490,7 @@ Item {
 
     function incidentBannerUrl() {
         const inc = root.providerIncident(root.selectedProvider);
-        const url = inc ? String(inc.url || "").trim() : "";
-        if (url.indexOf("https://") === 0)
-            return url;
-        return UIHelpers.statusUrl(root.selectedProvider);
+        return UIHelpers.safeIncidentUrl(inc ? inc.url : "", root.selectedProvider);
     }
 
     // A provider tab whose live status is bad or that has an active service incident while
