@@ -5,23 +5,22 @@ at runtime (Plasma runs the script from that dir) and in tests. Stdlib only.
 """
 from __future__ import annotations
 
-import asyncio
 import fcntl
 import json
 import os
-import re
-import stat
-import tempfile
-import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import asyncio
+    import re
 
 # Orphaned atomic-write temps take two shapes: a bare ``mkstemp`` leftover (``tmp`` + 8
 # random chars, from a crashed default-prefix mkstemp) and the current atomic_write_text
 # recipe's ``<name>.<random>.tmp`` (prefix=name+'.', suffix='.tmp'). Match ONLY these — never
 # .bak/.corrupt/.json or any other file.
-_MKSTEMP_ORPHAN_RE = re.compile(r"tmp\w{8}")
+_MKSTEMP_ORPHAN_RE: re.Pattern[str] | None = None
 
 
 def sweep_stale_temp_files(dirs, max_age_seconds: int = 86400, only_prefix: str | None = None) -> int:
@@ -41,6 +40,13 @@ def sweep_stale_temp_files(dirs, max_age_seconds: int = 86400, only_prefix: str 
 
     A crashed atomic write (interpreter kill between mkstemp and os.replace) leaves these temps
     behind. Called early in the --once refresh to keep ~/.tallybar tidy."""
+    global _MKSTEMP_ORPHAN_RE
+    import stat
+
+    if only_prefix is None and _MKSTEMP_ORPHAN_RE is None:
+        import re
+        _MKSTEMP_ORPHAN_RE = re.compile(r"tmp\w{8}")
+    orphan_re = _MKSTEMP_ORPHAN_RE
     removed = 0
     cutoff = time.time() - max_age_seconds
     for d in dirs:
@@ -55,7 +61,7 @@ def sweep_stale_temp_files(dirs, max_age_seconds: int = 86400, only_prefix: str 
                     if only_prefix is not None:
                         if not (name.startswith(only_prefix) and name.endswith(".tmp")):
                             continue
-                    elif not (_MKSTEMP_ORPHAN_RE.fullmatch(name) or name.endswith(".tmp")):
+                    elif not ((orphan_re is not None and orphan_re.fullmatch(name)) or name.endswith(".tmp")):
                         continue
                     st = os.lstat(entry.path)
                     if not stat.S_ISREG(st.st_mode):
@@ -144,6 +150,8 @@ def atomic_write_text(path: Path | str, text: str, mode: int = 0o600, *, fsync: 
             d.chmod(0o700)
         except OSError:
             pass
+    import tempfile
+
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
     try:
         os.chmod(tmp, mode)
@@ -232,6 +240,9 @@ def to_daemon_thread(func: Any, *args: Any) -> asyncio.Future[Any]:
     which turns slow providers into spurious ``timeout`` statuses.
     -> tests/test_io_durability.py::test_to_daemon_thread_burst_runs_concurrently
     """
+    import asyncio
+    import threading
+
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[Any] = loop.create_future()
 

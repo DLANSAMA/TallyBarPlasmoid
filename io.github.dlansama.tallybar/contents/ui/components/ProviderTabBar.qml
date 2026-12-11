@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import "../lib/ui_helpers.js" as UIHelpers
 
 Item {
     id: providerDock
@@ -115,6 +116,9 @@ Item {
         Row {
             id: tabRow
 
+            Accessible.role: Accessible.PageTabList
+            Accessible.name: i18n("Providers")
+
             // Center the row when all tabs fit; left-align inside the Flickable when overflowing.
             x: width < tabFlickable.width ? (tabFlickable.width - width) / 2 : 0
             height: tabFlickable.height
@@ -140,6 +144,14 @@ Item {
                     readonly property real sessionBarPct: (root && root.showRemainingUsage && root.showRemainingUsage())
                         ? ((root.providerHasUsageLimit && root.providerHasUsageLimit(providerKey)) ? Math.max(0, 100 - sessionPct) : 0)
                         : sessionPct
+                    readonly property bool hasSessionUsage: !!(root && root.providerHasUsageLimit && root.providerHasUsageLimit(providerKey))
+                    readonly property string sessionUsageText: {
+                        if (!providerTab.hasSessionUsage)
+                            return "";
+                        const showRem = !!(root && root.showRemainingUsage && root.showRemainingUsage());
+                        const pctText = UIHelpers.displayQuotaPercent(providerTab.sessionPct, showRem);
+                        return showRem ? i18n("%1% left", pctText) : i18n("%1% used", pctText);
+                    }
                     readonly property real tabContentWidth: Math.max(root.switcherTabWidth(providerKey), 54)
                     readonly property bool hasStatusTip: root.tabStatusBad(providerTab.providerKey) || root.providerMuted(providerTab.providerKey)
                     readonly property string statusTipText: root.providerMuted(providerTab.providerKey)
@@ -157,6 +169,7 @@ Item {
                         parent: providerTab
                         delay: 350
                         text: providerTab.statusTipText
+                        coordinator: root
                         enabledCondition: providerTab.hasStatusTip
                         triggerHovered: tabMouse.containsMouse
                         triggerFocused: tabMouse.keyboardFocused
@@ -180,6 +193,7 @@ Item {
                         // the provider's session percent, shown on every tab so usage is
                         // legible before selecting. Selected tab reads brightest.
                         Rectangle {
+                            Accessible.ignored: true
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
@@ -284,9 +298,14 @@ Item {
                         activateOnArrowStep: true
                         selected: providerTab.selected
                         accessibleName: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
-                        accessibleDescription: providerTab.hasStatusTip && providerTab.statusTipText.length > 0
-                            ? i18n("Switch to the %1 provider tab. %2", root.tabLabel(providerTab.providerKey), providerTab.statusTipText)
-                            : i18n("Switch to the %1 provider tab", root.tabLabel(providerTab.providerKey))
+                        accessibleDescription: {
+                            const parts = [i18n("Switch to the %1 provider tab", root.tabLabel(providerTab.providerKey))];
+                            if (providerTab.sessionUsageText.length > 0)
+                                parts.push(providerTab.sessionUsageText);
+                            if (providerTab.hasStatusTip && providerTab.statusTipText.length > 0)
+                                parts.push(providerTab.statusTipText);
+                            return parts.join(". ");
+                        }
                         Accessible.description: tabMouse.accessibleDescription
                         onActiveFocusChanged: {
                             if (tabMouse.activeFocus)
@@ -295,12 +314,6 @@ Item {
                         onActivated: {
                             root.costDrawerOpen = false;
                             root.providerRequested(providerTab.providerKey);
-                        }
-                        Keys.onPressed: (event) => {
-                            if (event.key === Qt.Key_Escape && (tabTip.visible || tabTip.shouldShow)) {
-                                event.accepted = true;
-                                tabTip.dismiss();
-                            }
                         }
                     }
                 }
@@ -318,6 +331,7 @@ Item {
                     parent: addProviderButton
                     delay: 350
                     text: i18n("Add provider")
+                    coordinator: root
                     triggerHovered: addMouse.containsMouse
                     triggerFocused: addMouse.keyboardFocused
                 }
@@ -367,12 +381,6 @@ Item {
                             providerDock.ensureItemVisible(addProviderButton);
                     }
                     onActivated: root.toggleSettingsPopout(addMouse.lastActivatedByKeyboard)
-                    Keys.onPressed: (event) => {
-                        if (event.key === Qt.Key_Escape && (addProviderTip.visible || addProviderTip.shouldShow)) {
-                            event.accepted = true;
-                            addProviderTip.dismiss();
-                        }
-                    }
                 }
             }
         }
