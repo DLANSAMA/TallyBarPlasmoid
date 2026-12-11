@@ -184,6 +184,45 @@ def test_cost_popout_chart_tip_hover_escape_and_keyboard_buckets():
     assert src.count("activeFocusOnTab:") >= 3
 
 
+def test_overview_provider_row_binds_tooltip_to_hover_focus_and_escape():
+    src = (UI / "components" / "OverviewProviderRow.qml").read_text(encoding="utf-8")
+    assert "readonly property string statusTipText:" in src
+    assert "root.tabStatusMessage(row.providerKey)" in src
+    assert "PlainToolTip {" in src
+    assert "coordinator: root" in src
+    assert "enabledCondition: row.statusBad && row.statusTipText.length > 0" in src
+    assert "triggerHovered: rowMouse.containsMouse" in src
+    assert "triggerFocused: rowMouse.activeFocus" in src
+    assert "Qt.Key_Escape" not in src
+    assert "Accessible.description:" in src
+    assert "row.statusTipText" in src
+
+
+def test_incident_and_degraded_banners_use_plain_tooltip_contract_without_visible_override():
+    src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    incident_block = re.search(r"Rectangle\s*\{\s*id:\s*incidentBanner\b.*?\n        \}", src, re.S)
+    assert incident_block, "incidentBanner block not found"
+    inc = incident_block.group(0)
+    assert "PlainToolTip {" in inc
+    assert "id: incidentTip" in inc
+    assert "coordinator: root" in inc
+    assert "triggerHovered: incidentMouse.containsMouse" in inc
+    assert "triggerFocused: incidentMouse.activeFocus" in inc
+    assert "enabledCondition: root.incidentBannerText().length > 0" in inc
+    assert not re.search(r"PlainToolTip\s*\{[^}]*\bvisible\s*:", inc, re.S)
+
+    degraded_block = re.search(r"Rectangle\s*\{\s*id:\s*degradedBanner\b.*?\n        \}", src, re.S)
+    assert degraded_block, "degradedBanner block not found"
+    deg = degraded_block.group(0)
+    assert "PlainToolTip {" in deg
+    assert "id: degradedBannerTip" in deg
+    assert "coordinator: root" in deg
+    assert "triggerHovered: degradedBannerHover.hovered" in deg
+    assert "triggerFocused: degradedBannerToggle.keyboardFocused" in deg
+    assert "enabledCondition: degradedBanner.visible && !root.degradedBannerExpanded && root.degradedText().length > 0" in deg
+    assert not re.search(r"PlainToolTip\s*\{[^}]*\bvisible\s*:", deg, re.S)
+
+
 def test_settings_browser_profile_chips_bind_tooltip_to_hover_focus_and_escape():
     src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert "id: bpChipTip" in src

@@ -1445,6 +1445,31 @@ Item {
         return UIHelpers.statusIsBad(status);
     }
 
+    function statusLabel(status) {
+        switch (UIHelpers.statusLabelKey(status)) {
+        case "sign-in":
+            return i18n("Sign-in needed");
+        case "cookie-error":
+            return i18n("Cookie decryption failed");
+        case "not-installed":
+            return i18n("Not installed");
+        case "missing-dependency":
+            return i18n("PyGObject missing");
+        case "wallet-locked":
+            return i18n("KWallet locked");
+        case "not-running":
+            return i18n("Not running");
+        case "timed-out":
+            return i18n("Timed out");
+        case "partial":
+            return i18n("Partial data");
+        case "unavailable":
+            return i18n("Unavailable");
+        default:
+            return "";
+        }
+    }
+
     function providerIncident(providerKey) {
         const key = providerKey !== undefined ? providerKey : root.selectedProvider;
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
@@ -1533,7 +1558,9 @@ Item {
                 const k = enabled[i];
                 if (root.tabStatusBad(k)) {
                     const p = providers[k] || {};
-                    msgs.push((p.label || root.tabLabel(k)) + ": " + root.providerStatusSummary(k, p));
+                    const detail = root.tabStatusMessage(k);
+                    if (detail.length > 0)
+                        msgs.push((p.label || root.tabLabel(k)) + ": " + detail);
                 }
             }
             return msgs.join("\n");
@@ -1544,13 +1571,15 @@ Item {
         const inc = root.providerIncident(providerKey);
         const incTitle = inc ? String(inc.title || "").trim() : "";
         const statusBad = root.statusIsBad(String(p.status || ""));
-        if (incTitle.length > 0 && statusBad) {
-            const msg = root.providerStatusSummary(providerKey, p);
-            return msg ? (incTitle + " · " + msg) : incTitle;
-        }
+        const keyMsg = statusBad && root.localizedMessageKey ? root.localizedMessageKey(providerKey, p) : "";
+        const statusFallback = statusBad
+            ? (keyMsg || String(p.message || "").trim() || root.statusLabel(String(p.status || "")))
+            : "";
+        if (incTitle.length > 0 && statusFallback.length > 0)
+            return incTitle + " · " + statusFallback;
         if (incTitle.length > 0)
             return incTitle;
-        return root.providerStatusSummary(providerKey, p);
+        return statusFallback;
     }
 
     // The cost block's title, marked "as of" when the backend kept previous totals because
@@ -3250,6 +3279,17 @@ Item {
                 Accessible.role: Accessible.Link
                 Accessible.name: i18n("Service incident: %1. Open status page.", root.incidentBannerText())
                 onActivated: root.openExternalUrlSafe(root.incidentBannerUrl())
+            }
+
+            PlainToolTip {
+                id: incidentTip
+                parent: incidentBanner
+                delay: 300
+                text: root.incidentBannerText()
+                coordinator: root
+                enabledCondition: root.incidentBannerText().length > 0
+                triggerHovered: incidentMouse.containsMouse
+                triggerFocused: incidentMouse.activeFocus
             }
         }
 
