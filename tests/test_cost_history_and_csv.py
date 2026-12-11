@@ -1173,3 +1173,180 @@ def test_cli_cost_json_reuses_authoritative_live_summaries_and_sealed_archives(m
     capsys.readouterr()
     assert scan_calls == [("claude", dt.date(2026, 5, 1), dt.date(2026, 5, 20))]
 
+
+def test_claude_cached_records_lane_aggregation_matches_per_request_usage_split(monkeypatch, tmp_path):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache_dir)
+
+    base_ts = int(dt.datetime(2026, 3, 15, 14, 10, tzinfo=dt.timezone.utc).timestamp())
+    # Folded state with multiple requests sharing (day, hour, model) across standard,
+    # long-context (>200K prompt), fast-mode, advisor, malformed non-dict, and negative-unsplit records.
+    grouped: dict[str, list] = {
+        "std-1": [base_ts, "claude-sonnet-4-5-20250929", {"input_tokens": 1200, "output_tokens": 400, "cache_read_input_tokens": 500}, base_ts, base_ts, 1, None],
+        "std-2": [base_ts + 10, "claude-sonnet-4-5-20250929", {"input_tokens": 2300, "output_tokens": 600, "cache_creation_input_tokens": 800}, base_ts + 10, base_ts + 10, 1, None],
+        "std-3": [base_ts + 20, "claude-sonnet-4-5-20250929", {"input_tokens": 900, "output_tokens": 300, "cache_creation_input_tokens": 1000, "cache_creation": {"ephemeral_1h_input_tokens": 400, "ephemeral_5m_input_tokens": 600}}, base_ts + 20, base_ts + 20, 1, None],
+        "long-1": [base_ts + 30, "claude-sonnet-4-5-20250929", {"input_tokens": 150_000, "cache_read_input_tokens": 80_000, "output_tokens": 1200}, base_ts + 30, base_ts + 30, 1, None],
+        "long-2": [base_ts + 40, "claude-sonnet-4-5-20250929", {"input_tokens": 160_000, "cache_read_input_tokens": 70_000, "output_tokens": 900}, base_ts + 40, base_ts + 40, 1, None],
+        "fast-1": [base_ts + 50, "claude-opus-4-6", {"input_tokens": 1500, "output_tokens": 500, "speed": "fast"}, base_ts + 50, base_ts + 50, 1, None],
+        "fast-2": [base_ts + 60, "claude-opus-4-6", {"input_tokens": 2500, "output_tokens": 700, "speed": "fast"}, base_ts + 60, base_ts + 60, 1, None],
+        "adv-1": [base_ts + 70, "claude-sonnet-4-5-20250929", {"input_tokens": 1000, "output_tokens": 200, "advisor": [["claude-opus-4-6", {"input_tokens": 4000, "output_tokens": 350}]]}, base_ts + 70, base_ts + 70, 1, None],
+        "adv-2": [base_ts + 80, "claude-sonnet-4-5-20250929", {"input_tokens": 1100, "output_tokens": 250, "advisor": [["claude-opus-4-6", {"input_tokens": 3000, "output_tokens": 250}]]}, base_ts + 80, base_ts + 80, 1, None],
+        "malformed-1": [base_ts + 90, "claude-sonnet-4-5-20250929", "not-a-dict", base_ts + 90, base_ts + 90, 1, None],
+        "neg-unsplit-1": [base_ts + 100, "claude-sonnet-4-5-20250929", {"input_tokens": 500, "output_tokens": 200, "total_tokens": 100}, base_ts + 100, base_ts + 100, 1, None],
+    }
+    state = {"g": grouped, "k": [], "lo": base_ts, "hi": base_ts + 100}
+    hot_path = cache_dir / "claude_logs.hot.json"
+    hot_path.write_text(
+        lpmod._ClaudeLogStore._dump({
+            str(tmp_path / "projects" / "demo" / "sess.jsonl"): {
+                "mtime": 1,
+                "size": 1,
+                "off": 1,
+                "fp": 0,
+                "s": state,
+            }
+        }),
+        encoding="utf-8",
+    )
+
+    got_rows = chmod._iter_claude_cached_records(dt.date(2026, 3, 1), dt.date(2026, 3, 31))
+
+    # Reference: per-request usage_split via _iter_claude_priced_parts.
+    folded_records, _ = lpmod._fold_claude_states([state])
+    expected_rows = [
+        (day_key, hour, split.tokens, split.cost, str(part_model))
+        for _t, day_key, hour, part_model, split in lpmod._iter_claude_priced_parts(
+            folded_records, start_iso="2026-03-01", end_iso="2026-03-31"
+        )
+        if split.tokens > 0 or split.cost > 0.0
+    ]
+
+    assert len(got_rows) < len(expected_rows)
+    assert sum(r[2] for r in got_rows) == sum(r[2] for r in expected_rows)
+    assert abs(sum(r[3] for r in got_rows) - sum(r[3] for r in expected_rows)) < 1e-9
+
+    got_by_bucket: dict[tuple[str, int, str], list[float]] = {}
+    for d, h, tok, c, m in got_rows:
+        slot = got_by_bucket.setdefault((d, h, m), [0, 0.0])
+        slot[0] += tok
+        slot[1] += c
+    exp_by_bucket: dict[tuple[str, int, str], list[float]] = {}
+    for d, h, tok, c, m in expected_rows:
+        slot = exp_by_bucket.setdefault((d, h, m), [0, 0.0])
+        slot[0] += tok
+        slot[1] += c
+
+    assert set(got_by_bucket.keys()) == set(exp_by_bucket.keys())
+    for key in exp_by_bucket:
+        assert got_by_bucket[key][0] == exp_by_bucket[key][0]
+        assert abs(got_by_bucket[key][1] - exp_by_bucket[key][1]) < 1e-9
+
+
+def test_collect_cost_history_rows_claude_multi_gap_loads_store_once_and_skips_sealed_shard(monkeypatch, tmp_path):
+    arc_path = tmp_path / "cost_archive.json"
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", arc_path)
+    _build_claude_compacted_store(
+        tmp_path,
+        monkeypatch,
+        [
+            ("proj/jan.jsonl", [(dt.datetime(2026, 1, 15, 12, 0, tzinfo=dt.timezone.utc), "r-jan", 1000, 500)]),
+            ("proj/feb.jsonl", [(dt.datetime(2026, 2, 15, 12, 0, tzinfo=dt.timezone.utc), "r-feb", 2000, 500)]),
+            ("proj/mar.jsonl", [(dt.datetime(2026, 3, 15, 12, 0, tzinfo=dt.timezone.utc), "r-mar", 3000, 500)]),
+        ],
+    )
+    arc_path.write_text(json.dumps({
+        "version": 2,
+        "months": {
+            "2026-02": {
+                "sealed": True,
+                "claude": {
+                    "cost": 2.5,
+                    "tokens": 9999,
+                    "days": {"2026-02-15": {"cost": 2.5, "tokens": 9999}},
+                },
+            },
+        },
+    }))
+
+    load_calls = 0
+    real_load = lpmod._ClaudeLogStore.load
+
+    def tracked_load(self):
+        nonlocal load_calls
+        load_calls += 1
+        return real_load(self)
+
+    opened: list[str] = []
+    real_read = lpmod._ClaudeLogStore._read
+    monkeypatch.setattr(lpmod._ClaudeLogStore, "load", tracked_load)
+    monkeypatch.setattr(
+        lpmod._ClaudeLogStore,
+        "_read",
+        staticmethod(lambda path: (opened.append(Path(path).name), real_read(path))[1]),
+    )
+
+    rows = chmod.collect_cost_history_rows(
+        ["claude"],
+        date_from=dt.date(2026, 1, 1),
+        date_to=dt.date(2026, 3, 31),
+        now=dt.datetime(2026, 4, 15, 12, 0, tzinfo=dt.timezone.utc),
+    )
+
+    assert load_calls == 1
+    shard_reads = {n for n in opened if n.startswith("claude_logs.m")}
+    assert shard_reads == {"claude_logs.m2026-01.json", "claude_logs.m2026-03.json"}
+    assert [(r["date"], r["tokens"]) for r in rows] == [
+        ("2026-01-15", 1500),
+        ("2026-02-15", 9999),
+        ("2026-03-15", 3500),
+    ]
+
+
+def test_query_cost_history_unsealed_claude_month_with_live_overlap_loads_store_once(monkeypatch, tmp_path):
+    arc_path = tmp_path / "cost_archive.json"
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", arc_path)
+    _build_claude_compacted_store(
+        tmp_path,
+        monkeypatch,
+        [
+            ("proj/feb.jsonl", [(dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.timezone.utc), "r-feb", 1000, 500)]),
+        ],
+    )
+    arc_path.write_text(json.dumps({
+        "version": 2,
+        "months": {
+            "2026-02": {
+                "partial": True,
+                "claude": {
+                    "cost": 0.10,
+                    "tokens": 500,
+                    "days": {"2026-02-10": {"cost": 0.10, "tokens": 500}},
+                },
+            },
+        },
+    }))
+
+    load_calls = 0
+    real_load = lpmod._ClaudeLogStore.load
+
+    def tracked_load(self):
+        nonlocal load_calls
+        load_calls += 1
+        return real_load(self)
+
+    monkeypatch.setattr(lpmod._ClaudeLogStore, "load", tracked_load)
+
+    res = chmod.query_cost_history(
+        "claude",
+        "month",
+        dt.date(2026, 2, 15),
+        now=dt.datetime(2026, 6, 15, 12, 0, tzinfo=dt.timezone.utc),
+    )
+
+    assert load_calls == 1
+    assert res["fromArchive"] is False
+    assert res["partial"] is True
+    assert res["totalTokens"] == 1500
+
+
