@@ -1006,6 +1006,12 @@ PlasmoidItem {
                 "body": i18n("%1 usage has passed %2% (%3%).", label, threshold, pct)
             };
         }
+        if (kind === "quota-reset") {
+            return {
+                "title": i18n("%1: %2 quota reset", plabel, label),
+                "body": i18n("%1 usage reset (%2% used) — ready to resume.", label, pct)
+            };
+        }
         if (kind === "budget-threshold") {
             const mtdText = root.formatNotificationUsd(n.mtd, 2);
             const budgetText = root.formatNotificationUsd(n.budget, 0);
