@@ -819,6 +819,177 @@ def test_secret_service_foreground_unlocks_locked_collection_and_scrubs_errors()
     assert "Unlock" in methods
 
 
+def test_secret_service_batches_getall_and_getsecrets_within_budget():
+    from crypto import SecretServiceClient
+
+    mock_gio = MagicMock()
+    mock_glib = _make_mock_glib()
+    mock_bus = MagicMock()
+    mock_gio.bus_get_sync.return_value = mock_bus
+
+    session_path = "/org/freedesktop/secrets/session/s1"
+    items = {
+        "/org/freedesktop/secrets/collection/login/1": ({"application": "chrome"}, "Chrome Safe Storage", b"chrome-pw"),
+        "/org/freedesktop/secrets/collection/login/2": ({"application": "brave"}, "Brave Safe Storage", b"brave-pw"),
+        "/org/freedesktop/secrets/collection/login/3": ({"application": "electron"}, "Electron Safe Storage", list(b"electron-pw")),
+        "/org/freedesktop/secrets/collection/login/4": ({"application": "antigravity"}, "Antigravity Safe Storage", b"anti-pw"),
+        "/org/freedesktop/secrets/collection/login/5": ({"application": "chromium"}, "Chromium Safe Storage", b"chromium-pw"),
+        "/org/freedesktop/secrets/collection/login/6": ({}, "Custom Safe Storage", b"generic-pw"),
+    }
+
+    def call_sync(service, path, iface, method, args, res_type, flags, timeout, cancellable):
+        assert service == "org.freedesktop.secrets"
+        if method == "OpenSession":
+            return MagicMock(unpack=lambda: ("", session_path))
+        if method == "Get" and iface == "org.freedesktop.DBus.Properties":
+            prop_iface, prop_name = args[1]
+            if prop_iface == "org.freedesktop.Secret.Collection" and prop_name == "Locked":
+                return MagicMock(unpack=lambda: (False,))
+            raise AssertionError(f"Unexpected per-property Get call: {path} {prop_iface}.{prop_name}")
+        if method == "SearchItems":
+            return MagicMock(unpack=lambda: (list(items.keys()), []))
+        if method == "GetAll" and iface == "org.freedesktop.DBus.Properties":
+            assert args == ("(s)", ("org.freedesktop.Secret.Item",))
+            attrs, label, _secret = items[path]
+            return MagicMock(unpack=lambda a=attrs, l=label: ({"Locked": False, "Attributes": a, "Label": l},))
+        if method == "GetSecrets" and iface == "org.freedesktop.Secret.Service":
+            req_paths, req_session = args[1]
+            assert req_session == session_path
+            assert list(req_paths) == list(items.keys())
+            return MagicMock(
+                unpack=lambda: ({p: (session_path, b"", items[p][2], "text/plain") for p in req_paths},)
+            )
+        if method == "Close":
+            return MagicMock(unpack=lambda: ())
+        raise AssertionError(f"Unexpected D-Bus call: {path} {iface}.{method} {args}")
+
+    mock_bus.call_sync.side_effect = call_sync
+
+    with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=mock_gio, GLib=mock_glib)}):
+        with SecretServiceClient(background=True) as client:
+            passwords = client.safe_storage_passwords()
+
+    assert passwords["chrome"] == [b"chrome-pw"]
+    assert passwords["brave"] == [b"brave-pw"]
+    assert passwords["electron"] == [b"electron-pw"]
+    assert passwords["antigravity"] == [b"anti-pw"]
+    assert passwords["chromium"] == [b"chromium-pw"]
+    assert set(passwords["generic"]) == {
+        b"chrome-pw", b"brave-pw", b"electron-pw", b"anti-pw", b"chromium-pw", b"generic-pw"
+    }
+
+    methods = [c.args[3] for c in mock_bus.call_sync.call_args_list]
+    assert methods[-1] == "Close"
+    before_close = methods[:-1]
+    assert len(before_close) <= 10
+    assert before_close.count("OpenSession") == 1
+    assert before_close.count("Get") == 1
+    assert before_close.count("SearchItems") == 1
+    assert before_close.count("GetAll") == 6
+    assert before_close.count("GetSecrets") == 1
+    assert "GetSecret" not in before_close
+    assert "Unlock" not in before_close
+
+
+def test_secret_service_check_collections_queries_default_locked_once():
+    from crypto import SecretServiceClient
+
+    mock_gio = MagicMock()
+    mock_glib = _make_mock_glib()
+    mock_bus = MagicMock()
+    mock_gio.bus_get_sync.return_value = mock_bus
+
+    default_path = "/org/freedesktop/secrets/aliases/default"
+    login_path = "/org/freedesktop/secrets/collection/login"
+    locked_queries: list[str] = []
+
+    def call_sync(service, path, iface, method, args, res_type, flags, timeout, cancellable):
+        if method == "OpenSession":
+            return MagicMock(unpack=lambda: ("", "/org/freedesktop/secrets/session/s1"))
+        if method == "Get" and iface == "org.freedesktop.DBus.Properties":
+            prop_iface, prop_name = args[1]
+            if prop_iface == "org.freedesktop.Secret.Collection" and prop_name == "Locked":
+                locked_queries.append(path)
+                return MagicMock(unpack=lambda: (True,))
+            if prop_iface == "org.freedesktop.Secret.Service" and prop_name == "Collections":
+                return MagicMock(unpack=lambda: ([default_path, login_path],))
+        if method == "Close":
+            return MagicMock(unpack=lambda: ())
+        raise AssertionError(f"Unexpected D-Bus call: {path} {iface}.{method}")
+
+    mock_bus.call_sync.side_effect = call_sync
+
+    with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=mock_gio, GLib=mock_glib)}):
+        with SecretServiceClient(background=True) as client:
+            assert client.status == "wallet-locked"
+            assert client.locked is True
+            assert client.available is False
+
+    assert locked_queries.count(default_path) == 1
+    assert locked_queries == [default_path, login_path]
+
+
+def test_kwallet_safe_storage_passwords_filters_by_families():
+    mock_gio = MagicMock()
+    mock_glib = _make_mock_glib()
+    mock_bus = MagicMock()
+    mock_gio.bus_get_sync.return_value = mock_bus
+
+    folder_entries = {
+        "Chrome Keys": [("Chrome Safe Storage", "chrome-pw")],
+        "Brave Keys": [("Brave Safe Storage", "brave-pw")],
+        "Vivaldi Keys": [("Vivaldi Safe Storage", "vivaldi-pw")],
+        "Electron Keys": [("Electron Safe Storage", "electron-pw")],
+    }
+    entry_list_folders: list[str] = []
+    read_password_folders: list[str] = []
+
+    def call_sync(service, path, iface, method, args, res_type, flags, timeout, cancellable):
+        if method == "isEnabled":
+            return MagicMock(unpack=lambda: (True,))
+        if method == "localWallet":
+            return MagicMock(unpack=lambda: ("kdewallet",))
+        if method == "isOpen":
+            return MagicMock(unpack=lambda: (True,))
+        if method == "open":
+            return MagicMock(unpack=lambda: (42,))
+        if method == "folderList":
+            return MagicMock(unpack=lambda: (list(folder_entries.keys()),))
+        if method == "entryList":
+            folder = args[1][1]
+            entry_list_folders.append(folder)
+            return MagicMock(unpack=lambda f=folder: ([e[0] for e in folder_entries[f]],))
+        if method == "readPassword":
+            folder, entry = args[1][1], args[1][2]
+            read_password_folders.append(folder)
+            return MagicMock(unpack=lambda p=dict(folder_entries[folder])[entry]: (p,))
+        if method == "close":
+            return MagicMock(unpack=lambda: (0,))
+        raise AssertionError(f"Unexpected D-Bus call: {method}")
+
+    mock_bus.call_sync.side_effect = call_sync
+
+    with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=mock_gio, GLib=mock_glib)}):
+        with KWalletClient(background=True) as client:
+            filtered = client.safe_storage_passwords(families={"chrome"})
+            assert filtered["chrome"] == [b"chrome-pw"]
+            assert filtered["brave"] == []
+            assert filtered["vivaldi"] == []
+            assert filtered["electron"] == []
+            assert entry_list_folders == ["Chrome Keys"]
+            assert read_password_folders == ["Chrome Keys"]
+
+            entry_list_folders.clear()
+            read_password_folders.clear()
+            unfiltered = client.safe_storage_passwords()
+            assert unfiltered["chrome"] == [b"chrome-pw"]
+            assert unfiltered["brave"] == [b"brave-pw"]
+            assert unfiltered["vivaldi"] == [b"vivaldi-pw"]
+            assert unfiltered["electron"] == [b"electron-pw"]
+            assert set(entry_list_folders) == set(folder_entries.keys())
+            assert set(read_password_folders) == set(folder_entries.keys())
+
+
 def test_kwallet_client_handles_session_bus_error_and_scrubs_credentials():
     mock_gio = MagicMock()
     mock_glib = _make_mock_glib()
