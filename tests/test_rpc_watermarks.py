@@ -14,8 +14,11 @@ Covers:
 """
 
 import datetime as dt
+import http.server
 import json
+import threading
 import time
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -193,36 +196,32 @@ def test_deadline_pre_list_returns_empty():
 
 
 def test_deadline_partial_harvest():
-    """Deadline expires after the first metadata call → prefix harvested + marked; rest unmarked."""
-    cid1 = "aaaa-first"
-    cid2 = "bbbb-second"
+    """Deadline expires after the first wave → completed cascades harvested + marked; later waves unmarked."""
+    cids = [f"cid-{i:02d}" for i in range(agmod._RPC_METADATA_WORKERS * 3)]
 
-    # Monotonically-increasing fake time: before the metadata call the clock is well before the
-    # deadline; after the first metadata call the clock jumps past it so cid2 is not queried.
+    # Thread-safe fake clock: stays before deadline until the first metadata call completes,
+    # then jumps past the deadline so later worker waves abort without querying remaining cascades.
+    lock = threading.Lock()
     call_count = {"n": 0}
-    deadline = 100.0  # absolute fake-clock value
-    clock = [90.0]    # starts well before deadline
+    deadline = 100.0
+    clock = [90.0]
 
     def _mock_time():
-        # Return current clock value; advance by 1 on each call so multiple checks progress.
-        v = clock[0]
-        clock[0] += 1
-        return v
+        with lock:
+            return clock[0]
 
     def _timed_post(url, token, metadata, per_call):
         if "GetAllCascadeTrajectories" in url:
             return 200, {"trajectorySummaries": {
-                cid1: {"lastModifiedTime": _LMT_A},
-                cid2: {"lastModifiedTime": _LMT_B},
+                cid: {"lastModifiedTime": _LMT_A} for cid in cids
             }}
         if "GetAvailableModels" in url:
             return 200, {"response": {"models": {}}}  # display-name lookup, not a metadata call
-        call_count["n"] += 1
-        if call_count["n"] == 1:
-            # Advance clock past deadline so the next cascade-loop iteration aborts.
-            clock[0] = deadline + 10
-            return 200, {"generatorMetadata": [_gen(1)]}
-        return 200, {"generatorMetadata": [_gen(2)]}
+        with lock:
+            call_count["n"] += 1
+            if call_count["n"] == 1:
+                clock[0] = deadline + 10.0
+        return 200, {"generatorMetadata": [_gen(1)]}
 
     with patch.object(agmod, "find_antigravity_processes", return_value=_fake_processes()), \
          patch.object(agmod, "antigravity_ports", side_effect=_fake_ports), \
@@ -233,10 +232,11 @@ def test_deadline_partial_harvest():
             3.0, known={}, deadline=deadline
         )
 
-    # cid1 was harvested and marked; cid2 should have been aborted by the deadline.
-    assert cid1 in usage
-    assert cid1 in marks
-    assert cid2 not in marks
+    # At least one cascade from the first wave was harvested and marked, while later waves
+    # were aborted by the deadline and left unmarked.
+    assert 1 <= len(marks) <= agmod._RPC_METADATA_WORKERS
+    assert set(usage.keys()) == set(marks.keys())
+    assert len(marks) < len(cids)
 
 
 def test_missing_lmt_always_queried():
@@ -534,3 +534,283 @@ def test_undated_entries_take_the_real_date(monkeypatch, tmp_path):
     entries = json.loads((tmp_path / "ledger.json").read_text())["entries"]
     assert (entries[f"{undated}#0"]["d"], entries[f"{undated}#0"]["h"]) == (yesterday, 22)
     assert (entries[f"{dated}#0"]["d"], entries[f"{dated}#0"]["h"]) == (today.isoformat(), 3)
+
+
+# --- Loopback HTTP/1.1 parallel harvest & persistent connection tests ---------------------
+
+class _CountingHTTPServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, server_address, RequestHandlerClass):
+        self.tcp_connections = 0
+        self._conn_lock = threading.Lock()
+        super().__init__(server_address, RequestHandlerClass)
+
+    def get_request(self):
+        req, addr = super().get_request()
+        with self._conn_lock:
+            self.tcp_connections += 1
+        return req, addr
+
+
+def _start_loopback_server(handler_cls):
+    server = _CountingHTTPServer(("127.0.0.1", 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server
+
+
+def test_loopback_parallel_harvest_100_cascades_reuses_connections_within_budget():
+    """100 cascades over HTTP/1.1 finish well within 4.0 s and reuse <= workers + 1 TCP sockets."""
+    all_cids = [f"cascade-{i:03d}" for i in range(100)]
+    unchanged_cids = set(all_cids[:5])
+    failing_cids = set(all_cids[5:7])
+    expected_ok_cids = set(all_cids[7:])
+    expected_token = "loopback-csrf-token"
+
+    requested_meta: list[str] = []
+    seen_tokens: list[str] = []
+    meta_lock = threading.Lock()
+
+    class _RpcHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):  # noqa: N802
+            content_len = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(content_len) if content_len else b"{}"
+            body = json.loads(raw.decode("utf-8"))
+            with meta_lock:
+                seen_tokens.append(self.headers.get("X-Codeium-Csrf-Token", ""))
+
+            if self.path.endswith("/GetAllCascadeTrajectories"):
+                payload = {
+                    "trajectorySummaries": {
+                        cid: {"lastModifiedTime": _LMT_A} for cid in all_cids
+                    }
+                }
+                status = 200
+            elif self.path.endswith("/GetAvailableModels"):
+                payload = {
+                    "response": {
+                        "models": {
+                            "m1": {
+                                "model": "MODEL_PLACEHOLDER_M133",
+                                "displayName": "Gemini Test Model",
+                            }
+                        }
+                    }
+                }
+                status = 200
+            elif self.path.endswith("/GetCascadeTrajectoryGeneratorMetadata"):
+                cid = body.get("cascadeId", "")
+                with meta_lock:
+                    requested_meta.append(cid)
+                time.sleep(0.025)  # 95 * 25ms = 2.38s serial vs ~0.35s across 8 workers
+                if cid in failing_cids:
+                    status = 500
+                    payload = {"error": "transient failure"}
+                else:
+                    idx = int(cid.rsplit("-", 1)[1])
+                    status = 200
+                    payload = {"generatorMetadata": [_gen(idx, tokens=100 + idx)]}
+            else:
+                status = 404
+                payload = {}
+
+            encoded = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def log_message(self, *args):
+            pass
+
+    server = _start_loopback_server(_RpcHandler)
+    port = server.server_address[1]
+    known = {cid: _LMT_A for cid in unchanged_cids}
+    try:
+        started = time.monotonic()
+        with patch.object(agmod, "find_antigravity_processes", return_value=[(9999, expected_token, "http")]), \
+             patch.object(agmod, "antigravity_ports", return_value=([port], {})):
+            harvest = agmod.collect_antigravity_rpc_usage(4.0, known=known, deadline=time.time() + 4.0)
+        elapsed = time.monotonic() - started
+
+        assert elapsed < 4.0
+        assert server.tcp_connections <= agmod._RPC_METADATA_WORKERS + 1
+        assert len(harvest.listed) == 100
+        assert harvest.listing_complete is True
+        assert set(requested_meta) == expected_ok_cids | failing_cids
+        assert all(tok == expected_token for tok in seen_tokens)
+        assert set(harvest.usage.keys()) == expected_ok_cids
+        assert set(harvest.marks.keys()) == unchanged_cids | expected_ok_cids
+        for cid in failing_cids:
+            assert cid not in harvest.marks
+            assert cid not in harvest.usage
+        sample = harvest.usage["cascade-010"][0]
+        assert sample["model_display"] == "Gemini Test Model"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_loopback_stale_keepalive_reconnects_once():
+    """A stale keep-alive disconnect triggers one reconnect; persistent disconnects raise."""
+    state = {"reqs_on_first_conn": 0}
+    lock = threading.Lock()
+
+    class _StaleKeepAliveHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):  # noqa: N802
+            content_len = int(self.headers.get("Content-Length") or "0")
+            if content_len:
+                self.rfile.read(content_len)
+            with lock:
+                state["reqs_on_first_conn"] += 1
+                req_num = state["reqs_on_first_conn"]
+            if self.path == "/drop-always":
+                self.close_connection = True
+                return
+            if req_num == 2:
+                # Simulate server closing an idle keep-alive socket without sending a response.
+                self.close_connection = True
+                return
+            encoded = json.dumps({"ok": True, "req": req_num}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def log_message(self, *args):
+            pass
+
+    server = _start_loopback_server(_StaleKeepAliveHandler)
+    port = server.server_address[1]
+    session = agmod._LocalRpcSession()
+    try:
+        st1, data1 = session.post(f"http://127.0.0.1:{port}/ok", "tok", {"a": 1}, 3.0)
+        assert st1 == 200 and data1["ok"] is True
+        st2, data2 = session.post(f"http://127.0.0.1:{port}/ok", "tok", {"a": 2}, 3.0)
+        assert st2 == 200 and data2["ok"] is True
+        assert server.tcp_connections == 2
+
+        # Persistent disconnect on a fresh connection must fail instead of looping.
+        with pytest.raises(Exception):
+            session.post(f"http://127.0.0.1:{port}/drop-always", "tok", {"a": 3}, 3.0)
+    finally:
+        session.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_loopback_session_refuses_redirects_and_omits_empty_csrf():
+    """_LocalRpcSession never follows 3xx responses and omits X-Codeium-Csrf-Token when empty."""
+    target_hits: list[str] = []
+
+    class _RedirectAndCsrfHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):  # noqa: N802
+            content_len = int(self.headers.get("Content-Length") or "0")
+            if content_len:
+                self.rfile.read(content_len)
+            if self.path == "/target":
+                target_hits.append("POST")
+                encoded = b'{"ok": true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+                return
+            if self.path == "/redirect":
+                self.send_response(302)
+                self.send_header("Location", "/target")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            encoded = json.dumps({
+                "hasCsrf": "X-Codeium-Csrf-Token" in self.headers,
+                "csrf": self.headers.get("X-Codeium-Csrf-Token", ""),
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def log_message(self, *args):
+            pass
+
+    server = _start_loopback_server(_RedirectAndCsrfHandler)
+    port = server.server_address[1]
+    session = agmod._LocalRpcSession()
+    try:
+        st, data = session.post(f"http://127.0.0.1:{port}/echo", "", {}, 3.0)
+        assert st == 200 and data == {"hasCsrf": False, "csrf": ""}
+
+        st, data = session.post(f"http://127.0.0.1:{port}/echo", "secret", {}, 3.0)
+        assert st == 200 and data == {"hasCsrf": True, "csrf": "secret"}
+
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            session.post(f"http://127.0.0.1:{port}/redirect", "secret", {}, 3.0)
+        assert exc.value.code == 302
+        assert target_hits == []
+    finally:
+        session.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_loopback_deadline_partial_harvest():
+    """Real loopback harvest stops promptly at the deadline and returns a partial harvest."""
+    all_cids = [f"slow-{i:02d}" for i in range(40)]
+
+    class _SlowRpcHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):  # noqa: N802
+            content_len = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(content_len) if content_len else b"{}"
+            body = json.loads(raw.decode("utf-8"))
+            if self.path.endswith("/GetAllCascadeTrajectories"):
+                payload = {"trajectorySummaries": {cid: {"lastModifiedTime": _LMT_A} for cid in all_cids}}
+            elif self.path.endswith("/GetAvailableModels"):
+                payload = {"response": {"models": {}}}
+            else:
+                time.sleep(0.06)
+                idx = int(body.get("cascadeId", "slow-00").rsplit("-", 1)[1])
+                payload = {"generatorMetadata": [_gen(idx)]}
+            encoded = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def log_message(self, *args):
+            pass
+
+    server = _start_loopback_server(_SlowRpcHandler)
+    port = server.server_address[1]
+    try:
+        started = time.monotonic()
+        with patch.object(agmod, "find_antigravity_processes", return_value=[(9999, "tok", "http")]), \
+             patch.object(agmod, "antigravity_ports", return_value=([port], {})):
+            harvest = agmod.collect_antigravity_rpc_usage(4.0, known={}, deadline=time.time() + 0.18)
+        elapsed = time.monotonic() - started
+
+        assert elapsed < 1.0
+        assert 1 <= len(harvest.marks) < len(all_cids)
+        assert set(harvest.usage.keys()) == set(harvest.marks.keys())
+    finally:
+        server.shutdown()
+        server.server_close()

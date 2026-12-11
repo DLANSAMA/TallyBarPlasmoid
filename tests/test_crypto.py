@@ -285,3 +285,204 @@ def test_kwallet_opera_folder_maps_to_opera_bucket():
         passwords = client.safe_storage_passwords()
     assert b"opera-key" in passwords["opera"]
     assert b"opera-key" in passwords["generic"]
+
+
+def _make_mock_glib():
+    mock_glib = MagicMock()
+    mock_glib.Variant.side_effect = lambda sig, val: (sig, val)
+    mock_glib.VariantType.new.side_effect = lambda sig: sig
+    return mock_glib
+
+
+def test_secret_service_client_not_available_without_pygobject():
+    from crypto import SecretServiceClient
+
+    with patch.dict("sys.modules", {"gi": None}):
+        client = SecretServiceClient()
+        assert client.available is False
+        assert client.status == "unavailable"
+        assert client.diagnostics()["missingDependency"] == "PyGObject"
+
+
+def test_secret_service_reads_unlocked_chrome_libsecret_items_and_buckets_by_family():
+    from crypto import SecretServiceClient
+
+    mock_gio = MagicMock()
+    mock_glib = _make_mock_glib()
+    mock_bus = MagicMock()
+    mock_gio.bus_get_sync.return_value = mock_bus
+
+    item_chrome = "/org/freedesktop/secrets/collection/login/1"
+    item_brave = "/org/freedesktop/secrets/collection/login/2"
+    item_electron = "/org/freedesktop/secrets/collection/login/3"
+    item_antigravity = "/org/freedesktop/secrets/collection/login/4"
+    item_chromium = "/org/freedesktop/secrets/collection/login/5"
+    item_other = "/org/freedesktop/secrets/collection/login/6"
+    session_path = "/org/freedesktop/secrets/session/s1"
+
+    attrs_map = {
+        item_chrome: ({"application": "chrome"}, "Chrome Safe Storage", b"chrome-pw"),
+        item_brave: ({"application": "brave"}, "Brave Safe Storage", b"brave-pw"),
+        item_electron: ({"application": "electron"}, "Electron Safe Storage", list(b"electron-pw")),
+        item_antigravity: ({"application": "antigravity"}, "Antigravity Safe Storage", b"anti-pw"),
+        item_chromium: ({"application": "chromium"}, "Chromium Safe Storage", b"chromium-pw"),
+        item_other: ({}, "Custom Safe Storage", b"generic-pw"),
+    }
+
+    def call_sync(service, path, iface, method, args, res_type, flags, timeout, cancellable):
+        assert service == "org.freedesktop.secrets"
+        if method == "OpenSession":
+            assert args == ("(sv)", ("plain", ("s", "")))
+            return MagicMock(unpack=lambda: ("", session_path))
+        if method == "Get" and iface == "org.freedesktop.DBus.Properties":
+            prop_iface, prop_name = args[1]
+            if prop_iface == "org.freedesktop.Secret.Collection" and prop_name == "Locked":
+                return MagicMock(unpack=lambda: (False,))
+            if prop_iface == "org.freedesktop.Secret.Item" and prop_name == "Locked":
+                return MagicMock(unpack=lambda: (False,))
+            if prop_iface == "org.freedesktop.Secret.Item" and prop_name == "Attributes":
+                return MagicMock(unpack=lambda p=path: (attrs_map[p][0],))
+            if prop_iface == "org.freedesktop.Secret.Item" and prop_name == "Label":
+                return MagicMock(unpack=lambda p=path: (attrs_map[p][1],))
+        if method == "SearchItems":
+            assert args == ("(a{ss})", ({"xdg:schema": "chrome_libsecret_os_crypt_password_v2"},))
+            return MagicMock(unpack=lambda: (list(attrs_map.keys()), []))
+        if method == "GetSecret":
+            return MagicMock(unpack=lambda p=path: ((session_path, b"", attrs_map[p][2], "text/plain"),))
+        if method == "Close":
+            return MagicMock(unpack=lambda: ())
+        raise AssertionError(f"Unexpected D-Bus call: {path} {iface}.{method} {args}")
+
+    mock_bus.call_sync.side_effect = call_sync
+
+    with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=mock_gio, GLib=mock_glib)}):
+        with SecretServiceClient(background=True) as client:
+            assert client.available is True
+            assert client.status == "ok"
+            passwords = client.safe_storage_passwords()
+            diag = client.diagnostics(passwords)
+
+    assert passwords["chrome"] == [b"chrome-pw"]
+    assert passwords["brave"] == [b"brave-pw"]
+    assert passwords["electron"] == [b"electron-pw"]
+    assert passwords["antigravity"] == [b"anti-pw"]
+    assert passwords["chromium"] == [b"chromium-pw"]
+    assert set(passwords["generic"]) == {
+        b"chrome-pw", b"brave-pw", b"electron-pw", b"anti-pw", b"chromium-pw", b"generic-pw"
+    }
+    assert diag["available"] is True
+    assert diag["safeStorageKeys"]["chrome"] == 1
+    # Passwords must never appear in diagnostics.
+    assert "chrome-pw" not in str(diag)
+    assert "electron-pw" not in str(diag)
+    # Session Close was called on exit and Unlock was never called.
+    methods = [c.args[3] for c in mock_bus.call_sync.call_args_list]
+    assert "Close" in methods
+    assert "Unlock" not in methods
+
+
+def test_secret_service_background_locked_collection_skips_unlock():
+    from crypto import SecretServiceClient
+
+    mock_gio = MagicMock()
+    mock_glib = _make_mock_glib()
+    mock_bus = MagicMock()
+    mock_gio.bus_get_sync.return_value = mock_bus
+
+    def call_sync(service, path, iface, method, args, res_type, flags, timeout, cancellable):
+        if method == "OpenSession":
+            return MagicMock(unpack=lambda: ("", "/org/freedesktop/secrets/session/s1"))
+        if method == "Get":
+            prop_iface, prop_name = args[1]
+            if prop_iface == "org.freedesktop.Secret.Collection" and prop_name == "Locked":
+                return MagicMock(unpack=lambda: (True,))
+            if prop_iface == "org.freedesktop.Secret.Service" and prop_name == "Collections":
+                return MagicMock(unpack=lambda: (["/org/freedesktop/secrets/collection/login"],))
+        if method == "Close":
+            return MagicMock(unpack=lambda: ())
+        raise AssertionError(f"Unexpected D-Bus call: {path} {iface}.{method}")
+
+    mock_bus.call_sync.side_effect = call_sync
+
+    with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=mock_gio, GLib=mock_glib)}):
+        with SecretServiceClient(background=True) as client:
+            assert client.status == "wallet-locked"
+            assert client.locked is True
+            assert client.available is False
+            passwords = client.safe_storage_passwords()
+
+    assert all(v == [] for v in passwords.values())
+    methods = [c.args[3] for c in mock_bus.call_sync.call_args_list]
+    assert "Unlock" not in methods
+    assert "Prompt" not in methods
+
+
+def test_secret_service_background_locked_items_skips_unlock():
+    from crypto import SecretServiceClient
+
+    mock_gio = MagicMock()
+    mock_glib = _make_mock_glib()
+    mock_bus = MagicMock()
+    mock_gio.bus_get_sync.return_value = mock_bus
+
+    def call_sync(service, path, iface, method, args, res_type, flags, timeout, cancellable):
+        if method == "OpenSession":
+            return MagicMock(unpack=lambda: ("", "/org/freedesktop/secrets/session/s1"))
+        if method == "Get":
+            prop_iface, prop_name = args[1]
+            if prop_iface == "org.freedesktop.Secret.Collection" and prop_name == "Locked":
+                return MagicMock(unpack=lambda: (False,))
+        if method == "SearchItems":
+            return MagicMock(unpack=lambda: ([], ["/org/freedesktop/secrets/collection/login/9"]))
+        if method == "Close":
+            return MagicMock(unpack=lambda: ())
+        raise AssertionError(f"Unexpected D-Bus call: {path} {iface}.{method}")
+
+    mock_bus.call_sync.side_effect = call_sync
+
+    with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=mock_gio, GLib=mock_glib)}):
+        with SecretServiceClient(background=True) as client:
+            passwords = client.safe_storage_passwords()
+            diag = client.diagnostics(passwords)
+
+    assert diag["status"] == "wallet-locked"
+    assert diag["locked"] is True
+    assert all(v == [] for v in passwords.values())
+    methods = [c.args[3] for c in mock_bus.call_sync.call_args_list]
+    assert "Unlock" not in methods
+
+
+def test_secret_service_foreground_unlocks_locked_collection_and_scrubs_errors():
+    from crypto import SecretServiceClient
+
+    mock_gio = MagicMock()
+    mock_glib = _make_mock_glib()
+    mock_bus = MagicMock()
+    mock_gio.bus_get_sync.return_value = mock_bus
+
+    def call_sync(service, path, iface, method, args, res_type, flags, timeout, cancellable):
+        if method == "OpenSession":
+            return MagicMock(unpack=lambda: ("", "/org/freedesktop/secrets/session/s1"))
+        if method == "Get":
+            prop_iface, prop_name = args[1]
+            if prop_iface == "org.freedesktop.Secret.Collection" and prop_name == "Locked":
+                return MagicMock(unpack=lambda: (True,))
+            if prop_iface == "org.freedesktop.Secret.Service" and prop_name == "Collections":
+                return MagicMock(unpack=lambda: (["/org/freedesktop/secrets/collection/login"],))
+        if method == "Unlock":
+            raise RuntimeError("D-Bus error Bearer supersecret-token-12345")
+        if method == "Close":
+            return MagicMock(unpack=lambda: ())
+        raise AssertionError(f"Unexpected D-Bus call: {path} {iface}.{method}")
+
+    mock_bus.call_sync.side_effect = call_sync
+
+    with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=mock_gio, GLib=mock_glib)}):
+        with SecretServiceClient(background=False) as client:
+            diag = client.diagnostics()
+
+    assert diag["status"] == "wallet-locked"
+    assert "supersecret-token-12345" not in diag["message"]
+    assert "Bearer [REDACTED]" in diag["message"]
+    methods = [c.args[3] for c in mock_bus.call_sync.call_args_list]
+    assert "Unlock" in methods
