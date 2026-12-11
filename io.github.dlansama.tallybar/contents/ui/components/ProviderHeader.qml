@@ -80,7 +80,7 @@ Item {
             delay: 450
             text: root.isSelectedProviderRefreshing()
                 ? i18n("Refreshing %1", root.providerData().label)
-                : i18n("Refresh %1", root.providerData().label)
+                : i18n("Refresh %1 (%2)", root.providerData().label, i18n("Ctrl+R"))
             coordinator: root
             triggerHovered: refreshProviderMouse.containsMouse
             triggerFocused: refreshProviderMouse.activeFocus
@@ -116,7 +116,7 @@ Item {
             Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Refresh %1", root.providerData().label)
             Accessible.description: root.loading
                 ? i18n("A refresh is already in progress")
-                : i18n("Refresh usage data for %1", root.providerData().label)
+                : i18n("Refresh usage data for %1. Shortcut: %2", root.providerData().label, i18n("Ctrl+R"))
 
             anchors.fill: parent
             busy: root.loading

@@ -1921,17 +1921,40 @@ def test_popup_keyboard_shortcuts_and_arrow_navigation_static():
     keys = re.search(r"Keys\.onPressed:\s*\(event\)\s*=>\s*\{(.*?)\n    \}", full, re.S)
     assert keys, "FullRepresentation must handle Keys.onPressed"
     keys_body = keys.group(1)
-    assert "StandardKey.Refresh" in keys_body
-    assert "Qt.NoModifier" not in keys_body
-    assert "Qt.ShiftModifier" not in keys_body
-    assert "Qt.Key_R && event.modifiers === Qt.ControlModifier" in keys_body
-    assert "!root.loading" in keys_body and "root.refreshRequested()" in keys_body
-    assert "StandardKey.Preferences" in keys_body and "root.toggleSettingsPopout(true)" in keys_body
     assert "root.keyNavigating = true;" in keys_body
-    assert "Qt.AltModifier" in keys_body and "Qt.ControlModifier" in keys_body
-    assert "Qt.Key_1" in keys_body and "Qt.Key_9" in keys_body
-    assert "root.switcherTabs()" in keys_body and "root.providerRequested(" in keys_body
-    assert "event.isAutoRepeat" in keys_body
+    assert "root.handlePopupShortcut(event, root);" in keys_body
+
+    dispatcher = re.search(r"function handlePopupShortcut\(event, sourceWindow\)\s*\{(.*?)\n    \}", full, re.S)
+    assert dispatcher, "FullRepresentation must define handlePopupShortcut(event, sourceWindow)"
+    disp_body = dispatcher.group(1)
+    assert "root.isTextInputFocused(sourceWindow)" in disp_body
+    assert "StandardKey.Refresh" in disp_body
+    assert "Qt.NoModifier" not in disp_body
+    assert "Qt.ShiftModifier" not in disp_body
+    assert "Qt.Key_R && event.modifiers === Qt.ControlModifier" in disp_body
+    assert "!root.loading" in disp_body and "root.refreshRequested()" in disp_body
+    assert "StandardKey.Preferences" in disp_body and "root.toggleSettingsPopout(true)" in disp_body
+    assert "root.keyNavigating = true;" in disp_body
+    assert "Qt.AltModifier" in disp_body and "Qt.ControlModifier" in disp_body
+    assert "Qt.Key_1" in disp_body and "Qt.Key_9" in disp_body
+    assert "root.switcherTabs()" in disp_body and "root.providerRequested(" in disp_body
+    assert "root.pendingTabFocusFromShortcut" in disp_body
+    assert "root.focusSelectedTabFromShortcut()" in disp_body
+    assert "event.isAutoRepeat" in disp_body
+
+    text_guard = re.search(r"function isTextInputFocused\(sourceWindow\)\s*\{(.*?)\n    \}", full, re.S)
+    assert text_guard, "FullRepresentation must define isTextInputFocused(sourceWindow)"
+    assert "settingsPopout.budgetEditing" in text_guard.group(1)
+    assert "TextInput" in text_guard.group(1)
+
+    sel_changed = re.search(r"onSelectedProviderChanged:\s*\{(.*?)\n    \}", full, re.S)
+    assert sel_changed and "pendingTabFocusFromShortcut" in sel_changed.group(1)
+    assert "focusSelectedTabFromShortcut" in sel_changed.group(1)
+
+    settings_src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert "root.handlePopupShortcut(event, settingsPopout)" in settings_src
+    cost_src = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    assert "root.handlePopupShortcut(event, costPopout)" in cost_src
 
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "property bool activateOnArrowStep: false" in area
@@ -2520,9 +2543,18 @@ def test_accessible_heading_component_and_all_headings():
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert re.search(r"\bcomponent\s+SectionHeader\s*:\s*AccessibleHeading\s*\{", settings)
     section_headers = re.findall(r"\bSectionHeader\s*\{", settings)
-    assert len(section_headers) == 14, f"expected 14 SectionHeader uses in SettingsPopout.qml, got {len(section_headers)}"
-    for expected in ('i18n("PANEL PROVIDER")', 'i18n("QUOTA DISPLAY")', 'i18n("CLAUDE CODE STATUSLINE")', 'i18n("BROWSER PROFILES")'):
+    assert len(section_headers) == 15, f"expected 15 SectionHeader uses in SettingsPopout.qml, got {len(section_headers)}"
+    for expected in (
+        'i18n("PANEL PROVIDER")',
+        'i18n("QUOTA DISPLAY")',
+        'i18n("CLAUDE CODE STATUSLINE")',
+        'i18n("BROWSER PROFILES")',
+        'i18n("KEYBOARD SHORTCUTS")',
+    ):
         assert re.search(rf"SectionHeader\s*\{{[^}}]*text:\s*{re.escape(expected)}\s*\}}", settings, re.S)
+    assert settings.index('i18n("KEYBOARD SHORTCUTS")') < settings.index('i18n("DIAGNOSTICS")')
+    for shortcut_key in ('i18n("Alt+1-9")', 'i18n("Left / Right")', 'i18n("Ctrl+R / F5")', 'i18n("Ctrl+,")', 'i18n("Esc")'):
+        assert shortcut_key in settings
     settings_direct_headings = re.findall(r"(?<!:\s)\bAccessibleHeading\s*\{", settings)
     assert len(settings_direct_headings) == 1
     assert re.search(r'AccessibleHeading\s*\{[^}]*text:\s*i18n\("Settings"\)', settings, re.S)
