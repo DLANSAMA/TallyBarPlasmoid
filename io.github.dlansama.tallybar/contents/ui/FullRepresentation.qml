@@ -13,6 +13,31 @@ Item {
     // triggers qmllint's [id-shadows-member] warning and inside a delegate resolves to the
     // delegate's own undefined `root` property. → tests/test_qml_render.py
     readonly property Item host: root
+    property var _tooltips: []
+
+    function registerTooltip(tip) {
+        if (tip && root._tooltips.indexOf(tip) < 0)
+            root._tooltips.push(tip);
+    }
+
+    function unregisterTooltip(tip) {
+        const idx = root._tooltips.indexOf(tip);
+        if (idx >= 0)
+            root._tooltips.splice(idx, 1);
+    }
+
+    function dismissActiveTooltips() {
+        let dismissedAny = false;
+        const list = root._tooltips.slice();
+        for (let i = 0; i < list.length; ++i) {
+            const tip = list[i];
+            if (tip && (tip.visible || tip.shouldShow)) {
+                tip.dismiss();
+                dismissedAny = true;
+            }
+        }
+        return dismissedAny;
+    }
 
     property var telemetry: ({
     })
@@ -2565,6 +2590,31 @@ Item {
         return tier.length > 0 ? updated + " · " + tier : updated;
     }
 
+    // Live-region text for ProviderHeader: announces refresh, pause, and stale state
+    // transitions without reading nowTick so 30-second age ticks stay silent.
+    function providerStatusAnnouncement() {
+        if (root.isSelectedProviderRefreshing())
+            return i18n("Refreshing");
+
+        if (root.telemetry && root.telemetry.timestamp) {
+            const cold = !root.liveLoaded;
+            const paused = root.refreshPaused();
+            const stale = root.liveLoaded && root.providerStale();
+
+            if (cold && paused)
+                return i18n("Cached (paused: screen locked)");
+            if (cold)
+                return i18n("Cached");
+            if (paused)
+                return i18n("Updated (paused: screen locked)");
+            if (stale)
+                return i18n("Updated (cached)");
+            return i18n("Updated");
+        }
+
+        return i18n("Waiting for update");
+    }
+
     // Bumped every 30 s by main.qml so updatedText() and reset countdowns advance
     // between refreshes (defaults to 0 for standalone previews without main.qml).
     property int nowTick: 0
@@ -2717,6 +2767,8 @@ Item {
     Keys.onEscapePressed: (event) => {
         event.accepted = true;
         if (event.isAutoRepeat)
+            return;
+        if (root.dismissActiveTooltips())
             return;
         if (root.settingsDrawerOpen)
             root.settingsDrawerOpen = false;
@@ -3131,7 +3183,9 @@ Item {
                     color: "#e0a23c"
                 }
 
-                Text {
+                AccessibleAlertText {
+                    id: incidentBannerLabel
+
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignVCenter
                     verticalAlignment: Text.AlignVCenter
@@ -3143,6 +3197,8 @@ Item {
                     font.weight: Font.Medium
                     textFormat: Text.PlainText
                     text: root.incidentBannerText()
+                    accessibleName: i18n("Service incident: %1", root.incidentBannerText())
+                    active: root.hostExpanded
                 }
 
                 Text {
@@ -3165,12 +3221,6 @@ Item {
                 Accessible.role: Accessible.Link
                 Accessible.name: i18n("Service incident: %1. Open status page.", root.incidentBannerText())
                 onActivated: root.openExternalUrlSafe(root.incidentBannerUrl())
-                Keys.onPressed: (event) => {
-                    if (event.key === Qt.Key_Escape && (incidentTip.visible || incidentTip.shouldShow)) {
-                        event.accepted = true;
-                        incidentTip.dismiss();
-                    }
-                }
             }
 
             PlainToolTip {
@@ -3178,6 +3228,7 @@ Item {
                 parent: incidentBanner
                 delay: 300
                 text: root.incidentBannerText()
+                coordinator: root
                 enabledCondition: root.incidentBannerText().length > 0
                 triggerHovered: incidentMouse.containsMouse
                 triggerFocused: incidentMouse.activeFocus
@@ -3200,29 +3251,21 @@ Item {
                 ? Qt.rgba(0.92, 0.6, 0.2, 0.22)
                 : Qt.rgba(0.92, 0.6, 0.2, 0.16)
             border.width: 1
-            border.color: degradedBanner.activeFocus ? root.accentColor() : Qt.rgba(0.96, 0.7, 0.3, 0.32)
-            activeFocusOnTab: visible
-            Accessible.role: Accessible.StaticText
-            Accessible.name: root.degradedText()
-            Keys.onPressed: (event) => {
-                if (event.key === Qt.Key_Escape && (degradedTip.visible || degradedTip.shouldShow)) {
-                    event.accepted = true;
-                    degradedTip.dismiss();
-                }
-            }
+            border.color: Qt.rgba(0.96, 0.7, 0.3, 0.32)
 
             HoverHandler {
                 id: degradedBannerHover
             }
 
             PlainToolTip {
-                id: degradedTip
+                id: degradedBannerTip
                 parent: degradedBanner
                 delay: 300
                 text: root.degradedText()
-                enabledCondition: !root.degradedBannerExpanded && root.degradedText().length > 0
+                coordinator: root
+                enabledCondition: degradedBanner.visible && !root.degradedBannerExpanded && root.degradedText().length > 0
                 triggerHovered: degradedBannerHover.hovered
-                triggerFocused: degradedBanner.activeFocus || degradedBannerToggle.activeFocus || degradedActionMouse.activeFocus
+                triggerFocused: degradedBannerToggle.keyboardFocused
             }
 
             // Collapsed one-line strip with inline quick-action chip
@@ -3237,7 +3280,9 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
 
-                    Text {
+                    AccessibleAlertText {
+                        id: degradedBannerLabel
+
                         anchors.fill: parent
                         verticalAlignment: Text.AlignVCenter
                         horizontalAlignment: Text.AlignLeft
@@ -3247,6 +3292,7 @@ Item {
                         font.pixelSize: 11
                         textFormat: Text.PlainText
                         text: root.degradedText()
+                        active: root.hostExpanded
                     }
 
                     ActivateArea {
@@ -3261,12 +3307,6 @@ Item {
                         Accessible.role: Accessible.Button
                         Accessible.name: root.degradedText()
                         Accessible.description: i18n("Expand error details")
-                        Keys.onPressed: (event) => {
-                            if (event.key === Qt.Key_Escape && (degradedTip.visible || degradedTip.shouldShow)) {
-                                event.accepted = true;
-                                degradedTip.dismiss();
-                            }
-                        }
                     }
                 }
 
@@ -3317,12 +3357,6 @@ Item {
                                 ? i18n("Run a foreground refresh that prompts for the KWallet password")
                                 : i18n("Refresh usage data now"))
                         onActivated: root.triggerDegradedAction()
-                        Keys.onPressed: (event) => {
-                            if (event.key === Qt.Key_Escape && (degradedTip.visible || degradedTip.shouldShow)) {
-                                event.accepted = true;
-                                degradedTip.dismiss();
-                            }
-                        }
                     }
                 }
             }

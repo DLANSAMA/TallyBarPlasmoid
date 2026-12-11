@@ -216,6 +216,7 @@ Item {
         parent: row
         delay: 350
         text: row.statusTipText
+        coordinator: root
         enabledCondition: row.statusBad && row.statusTipText.length > 0
         triggerHovered: rowMouse.containsMouse
         triggerFocused: rowMouse.activeFocus
@@ -239,12 +240,6 @@ Item {
                 root.providerRequested(row.providerKey);
                 if (root.focusAfterProviderSwitch)
                     Qt.callLater(root.focusAfterProviderSwitch);
-            }
-        }
-        Keys.onPressed: (event) => {
-            if (event.key === Qt.Key_Escape && (rowStatusTip.visible || rowStatusTip.shouldShow)) {
-                event.accepted = true;
-                rowStatusTip.dismiss();
             }
         }
     }
