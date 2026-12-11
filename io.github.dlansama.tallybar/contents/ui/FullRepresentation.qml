@@ -2420,6 +2420,9 @@ Item {
     function defaultProviderValue() {
         return String(root.configValue("defaultProvider", ""));
     }
+    function panelProviderValue() {
+        return String(root.configValue("panelProvider", ""));
+    }
     function notificationsEnabledValue() {
         return root.configValue("notificationsEnabled", true) !== false;
     }
