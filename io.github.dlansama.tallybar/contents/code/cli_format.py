@@ -492,7 +492,7 @@ def format_blocks(
     selected = _select_providers(snapshot, provider=provider)
     if not selected:
         if provider is not None:
-            return f"Provider '{provider}' not found in snapshot."
+            return f"Provider '{_sanitize_terminal_text(provider)}' not found in snapshot."
         return "No providers available in snapshot."
 
     headers = ("Provider", "Window", "Left", "Spend", "Tokens", "Burn/hr", "Projected", "Source")
@@ -507,7 +507,7 @@ def format_blocks(
         block = _provider_active_block(pdata)
         if block is None:
             continue
-        label = str(pdata.get("label") or key.title())
+        label = _sanitize_terminal_text(str(pdata.get("label") or "")) or _sanitize_terminal_text(key.title()) or "-"
         window = _format_block_window(block)
         rem_min = int(_finite_float(block.get("remainingMinutes")) or 0)
         left_cell = _format_remaining_short(rem_min)
@@ -515,7 +515,7 @@ def format_blocks(
         tokens = int(_finite_float(block.get("tokens")) or 0)
         burn = _finite_float(block.get("burnRatePerHour")) or 0.0
         proj = _finite_float(block.get("projectedCost"))
-        source = str(block.get("windowSource") or "inferred")
+        source = _sanitize_terminal_text(str(block.get("windowSource") or "")) or "inferred"
 
         total_cost += max(0.0, spend)
         total_tokens += max(0, tokens)
@@ -574,13 +574,14 @@ def format_blocks_statusline(
         return "tallybar: no active 5h blocks"
     selected = _select_providers(snapshot, provider=provider)
     if not selected:
-        return f"tallybar: no active 5h blocks ({provider})" if provider else "tallybar: no active 5h blocks"
+        safe_provider = _sanitize_terminal_text(provider) if provider else ""
+        return f"tallybar: no active 5h blocks ({safe_provider})" if safe_provider else "tallybar: no active 5h blocks"
     segments: list[str] = []
     for key, pdata in selected:
         block = _provider_active_block(pdata)
         if block is None:
             continue
-        label = str(pdata.get("label") or key.title())
+        label = _sanitize_terminal_text(str(pdata.get("label") or "")) or _sanitize_terminal_text(key.title()) or "-"
         spend = _finite_float(block.get("cost")) or 0.0
         burn = _finite_float(block.get("burnRatePerHour")) or 0.0
         tokens = int(_finite_float(block.get("tokens")) or 0)

@@ -1321,6 +1321,7 @@ def _aggregate_antigravity_entries(
     require_iso_day: bool = False,
     skip_zero_tokens: bool = False,
     hour_day: str | None = None,
+    hour_since: str | None = None,
     track_estimated: bool = False,
 ) -> list[_AntigravityAggregatedGroup]:
     """Aggregate Antigravity entries into rate-cached token-lane groups and price each once.
@@ -1346,7 +1347,7 @@ def _aggregate_antigravity_entries(
     bucket_targets: dict[tuple[str, str | None, str], tuple[_AntigravityResolvedRates, bool, Any, Any]] = {}
     # Hot-loop cache: (me, model_raw, d_raw) -> (threshold, need_hour, base_target, long_target) | None
     slot_cache: dict[tuple[Any, Any, Any], tuple[float, bool, Any, Any] | None] = {}
-    check_all_hours = hour_day is None
+    check_all_hours = hour_day is None and hour_since is None
 
     for key, e in entries.items():
         try:
@@ -1403,7 +1404,11 @@ def _aggregate_antigravity_entries(
                 rates, need_hour, base_target, long_target = bucket_targets[bk]
             except KeyError:
                 rates = rates_for(norm_key, d_str or None)
-                need_hour = check_all_hours or d_str == hour_day
+                need_hour = (
+                    check_all_hours
+                    or (hour_day is not None and d_str == hour_day)
+                    or (hour_since is not None and d_str >= hour_since)
+                )
                 if need_hour:
                     base_target = [None] * 25
                     long_target = [None] * 25 if rates.threshold > 0.0 else None
@@ -1608,7 +1613,7 @@ def antigravity_ledger_cost_summary(
     groups = _aggregate_antigravity_entries(
         entries,
         learned_names,
-        hour_day=today_iso,
+        hour_since=m30_iso,
         track_estimated=True,
     )
     for g in groups:
@@ -1630,9 +1635,8 @@ def antigravity_ledger_cost_summary(
             else:
                 slot["cost"] += c
                 slot["tokens"] += tok
-            h_entry = e.get("h")
-            if isinstance(h_entry, int) and 0 <= h_entry <= 23:
-                _record_block_hour(d, h_entry, tok, c, mname)
+            if g.hour is not None:
+                _record_block_hour(d, g.hour, tok, c, mname)
             elif d == today_iso:
                 _record_block_hour(d, current.hour, tok, c, mname)
         if d in daily:
