@@ -43,13 +43,15 @@ def _reference_summary(root: Path, now: dt.datetime):
         return int(v) if isinstance(v, (int, float)) and v > 0 else 0
 
     for path in root.rglob("*.jsonl"):
+        project_name, project_path, session_id = lp._claude_path_attribution(path, (root,))
         for record in lp._parse_claude_file(path) or []:
             timestamp = parse_timestamp(record["t"])
             if timestamp is None or timestamp < history_start:
                 continue
             usage = record["u"]
             entry = {"usage": usage, "model": record["m"] or DEFAULT_MODEL_FOR_PROVIDER["claude"],
-                     "timestamp": timestamp, "out": out_tokens(usage)}
+                     "timestamp": timestamp, "out": out_tokens(usage),
+                     "project": project_name, "project_path": project_path, "session": session_id}
             key = record["r"]
             if not key:
                 keyless.append(entry)
@@ -75,7 +77,8 @@ def _reference_summary(root: Path, now: dt.datetime):
     acc = lp._SummaryAccumulator(now)
     lp._accumulate_claude_records(
         acc,
-        ((e["usage"], e["model"], int(e["timestamp"].timestamp()), e["out"])
+        ((e["usage"], e["model"], int(e["timestamp"].timestamp()), e["out"],
+          e["project"], e["project_path"], e["session"])
          for e in (*best.values(), *keyless)),
     )
     return acc.build("local-claude-logs", estimated_output_tokens=estimated_output)

@@ -13,8 +13,8 @@ Item {
     Layout.rightMargin: -5
     Layout.preferredHeight: 58
 
-    readonly property real baseViewportWidth: Math.max(0, providerDock.width - root.switcherOuterPadding() * 2)
-    readonly property bool overflows: tabRow.width > baseViewportWidth + 1
+    readonly property real unchevronedWidth: Math.max(0, providerDock.width - root.switcherOuterPadding() * 2)
+    readonly property bool overflows: tabRow.width > unchevronedWidth + 1
     readonly property bool canScrollLeft: overflows && tabFlickable.contentX > 1
     readonly property bool canScrollRight: overflows && tabFlickable.contentX < (tabFlickable.contentWidth - tabFlickable.width - 1)
 
@@ -81,147 +81,308 @@ Item {
 
     Component.onCompleted: Qt.callLater(providerDock.ensureSelectedVisible)
 
-    Flickable {
-        id: tabFlickable
+    RowLayout {
+        id: dockLayout
 
         anchors.fill: parent
-        anchors.leftMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()
-        anchors.rightMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()
-        clip: true
-        flickableDirection: Flickable.HorizontalFlick
-        boundsBehavior: Flickable.StopAtBounds
-        interactive: providerDock.overflows
-        contentWidth: Math.max(width, tabRow.width)
-        contentHeight: height
+        anchors.leftMargin: providerDock.overflows ? 0 : root.switcherOuterPadding()
+        anchors.rightMargin: providerDock.overflows ? 0 : root.switcherOuterPadding()
+        spacing: providerDock.overflows ? 4 : 0
 
-        Behavior on contentX {
-            NumberAnimation {
-                duration: 160
-                easing.type: Easing.OutCubic
+        StepTargetButton {
+            id: leftChevron
+
+            root: providerDock.root
+            Layout.preferredWidth: root.minPointerTargetSize
+            Layout.preferredHeight: 36
+            Layout.alignment: Qt.AlignVCenter
+            visible: providerDock.overflows
+            controlEnabled: providerDock.canScrollLeft
+            keyNavHost: providerDock.root
+            ringColor: root.accentColor()
+            fillColor: "transparent"
+            hoverColor: Qt.rgba(1, 1, 1, 0.08)
+            contentColor: root.mutedTextColor(0.65)
+            contentHoverColor: root.primaryTextColor(0.95)
+            iconSource: "arrow-left"
+            accessibleName: i18n("Scroll provider tabs left")
+            onActivated: providerDock.scrollBy(-64)
+
+            PlainToolTip {
+                id: leftChevronTip
+                parent: leftChevron
+                delay: 350
+                text: i18n("Scroll provider tabs left")
+                coordinator: root
+                triggerHovered: leftChevron.hovered
+                triggerFocused: leftChevron.keyboardFocused
             }
         }
 
-        WheelHandler {
-            enabled: providerDock.overflows
-            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            onWheel: (event) => {
-                const delta = Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y)
-                    ? -event.angleDelta.x
-                    : -event.angleDelta.y;
-                if (delta !== 0)
-                    providerDock.scrollBy(delta > 0 ? 48 : -48);
+        Flickable {
+            id: tabFlickable
+
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            flickableDirection: Flickable.HorizontalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: providerDock.overflows
+            contentWidth: Math.max(width, tabRow.width)
+            contentHeight: height
+
+            Behavior on contentX {
+                NumberAnimation {
+                    duration: 160
+                    easing.type: Easing.OutCubic
+                }
             }
-        }
 
-        Row {
-            id: tabRow
+            WheelHandler {
+                enabled: providerDock.overflows
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                onWheel: (event) => {
+                    const delta = Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y)
+                        ? -event.angleDelta.x
+                        : -event.angleDelta.y;
+                    if (delta !== 0)
+                        providerDock.scrollBy(delta > 0 ? 48 : -48);
+                }
+            }
 
-            Accessible.role: Accessible.PageTabList
-            Accessible.name: i18n("Providers")
+            Row {
+                id: tabRow
 
-            // Center the row when all tabs fit; left-align inside the Flickable when overflowing.
-            x: width < tabFlickable.width ? (tabFlickable.width - width) / 2 : 0
-            height: tabFlickable.height
-            spacing: root.switcherComputedGap(providerDock.width)
+                Accessible.role: Accessible.PageTabList
+                Accessible.name: i18n("Providers")
 
-            Repeater {
-                id: providerTabRepeater
-                model: Math.max(1, root.switcherTabs().length)
+                // Center the row when all tabs fit; left-align inside the Flickable when overflowing.
+                x: width < tabFlickable.width ? (tabFlickable.width - width) / 2 : 0
+                height: tabFlickable.height
+                spacing: root.switcherComputedGap(providerDock.width)
 
-                delegate: Item {
-                    id: providerTab
+                Repeater {
+                    id: providerTabRepeater
+                    model: Math.max(1, root.switcherTabs().length)
 
-                    required property int index
+                    delegate: Item {
+                        id: providerTab
 
-                    function takeFocus() {
-                        tabMouse.forceActiveFocus(Qt.OtherFocusReason);
-                    }
-                    property string providerKey: root.switcherTabs()[Math.min(index, root.switcherTabs().length - 1)]
-                    property bool selected: root.selectedProvider === providerKey
-                    property var tabProvider: root.telemetry && root.telemetry.providers ? root.telemetry.providers[providerKey] : ({
-                    })
-                    property real sessionPct: root.providerSessionPercent(providerKey)
-                    readonly property real sessionBarPct: (root && root.showRemainingUsage && root.showRemainingUsage())
-                        ? ((root.providerHasUsageLimit && root.providerHasUsageLimit(providerKey)) ? Math.max(0, 100 - sessionPct) : 0)
-                        : sessionPct
-                    readonly property bool hasSessionUsage: !!(root && root.providerHasUsageLimit && root.providerHasUsageLimit(providerKey))
-                    readonly property string sessionUsageText: {
-                        if (!providerTab.hasSessionUsage)
-                            return "";
-                        const showRem = !!(root && root.showRemainingUsage && root.showRemainingUsage());
-                        const pctText = UIHelpers.displayQuotaPercent(providerTab.sessionPct, showRem);
-                        return showRem ? i18n("%1% left", pctText) : i18n("%1% used", pctText);
-                    }
-                    readonly property real tabContentWidth: Math.max(root.switcherTabWidth(providerKey), 54)
-                    readonly property bool hasStatusTip: root.tabStatusBad(providerTab.providerKey) || root.providerMuted(providerTab.providerKey)
-                    readonly property string statusTipText: root.providerMuted(providerTab.providerKey)
-                        ? i18n("Muted — alerts off")
-                        : root.tabStatusMessage(providerTab.providerKey)
+                        required property int index
 
-                    width: root.switcherTabWidth(providerKey)
-                    height: parent.height
+                        function takeFocus() {
+                            tabMouse.forceActiveFocus(Qt.OtherFocusReason);
+                        }
+                        property string providerKey: root.switcherTabs()[Math.min(index, root.switcherTabs().length - 1)]
+                        property bool selected: root.selectedProvider === providerKey
+                        property var tabProvider: root.telemetry && root.telemetry.providers ? root.telemetry.providers[providerKey] : ({
+                        })
+                        property real sessionPct: root.providerSessionPercent(providerKey)
+                        readonly property real sessionBarPct: (root && root.showRemainingUsage && root.showRemainingUsage())
+                            ? ((root.providerHasUsageLimit && root.providerHasUsageLimit(providerKey)) ? Math.max(0, 100 - sessionPct) : 0)
+                            : sessionPct
+                        readonly property bool hasSessionUsage: !!(root && root.providerHasUsageLimit && root.providerHasUsageLimit(providerKey))
+                        readonly property string sessionUsageText: {
+                            if (!providerTab.hasSessionUsage)
+                                return "";
+                            const showRem = !!(root && root.showRemainingUsage && root.showRemainingUsage());
+                            const pctText = UIHelpers.displayQuotaPercent(providerTab.sessionPct, showRem);
+                            return showRem ? i18n("%1% left", pctText) : i18n("%1% used", pctText);
+                        }
+                        readonly property real tabContentWidth: Math.max(root.switcherTabWidth(providerKey), 54)
+                        readonly property bool hasStatusTip: root.tabStatusBad(providerTab.providerKey) || root.providerMuted(providerTab.providerKey)
+                        readonly property string statusTipText: root.providerMuted(providerTab.providerKey)
+                            ? i18n("Muted — alerts off")
+                            : root.tabStatusMessage(providerTab.providerKey)
 
-                    // A provider whose live status is bad (api-error / timeout /
-                    // unauthorized / wallet-locked) while it may still show cached data —
-                    // surface the otherwise-invisible message on hover or focus, plus the glyph below.
-                    PlainToolTip {
-                        id: tabTip
-                        parent: providerTab
-                        delay: 350
-                        text: providerTab.statusTipText
-                        coordinator: root
-                        enabledCondition: providerTab.hasStatusTip
-                        triggerHovered: tabMouse.containsMouse
-                        triggerFocused: tabMouse.keyboardFocused
-                    }
+                        width: root.switcherTabWidth(providerKey)
+                        height: parent.height
 
-                    Rectangle {
-                        id: tabSurface
+                        // A provider whose live status is bad (api-error / timeout /
+                        // unauthorized / wallet-locked) while it may still show cached data —
+                        // surface the otherwise-invisible message on hover or focus, plus the glyph below.
+                        PlainToolTip {
+                            id: tabTip
+                            parent: providerTab
+                            delay: 350
+                            text: providerTab.statusTipText
+                            coordinator: root
+                            enabledCondition: providerTab.hasStatusTip
+                            triggerHovered: tabMouse.containsMouse
+                            triggerFocused: tabMouse.keyboardFocused
+                        }
 
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        anchors.topMargin: 6
-                        anchors.bottomMargin: 6
-                        width: providerTab.tabContentWidth
-                        radius: 9
-                        color: providerTab.selected ? Qt.rgba(1, 1, 1, 0.18) : (tabMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent")
-                        border.width: 1
-                        border.color: providerTab.selected ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
-
-                        // Per-tab session-usage preview: faint track + a fill whose width is
-                        // the provider's session percent, shown on every tab so usage is
-                        // legible before selecting. Selected tab reads brightest.
                         Rectangle {
-                            Accessible.ignored: true
-                            anchors.left: parent.left
-                            anchors.right: parent.right
+                            id: tabSurface
+
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.top: parent.top
                             anchors.bottom: parent.bottom
-                            anchors.leftMargin: 7
-                            anchors.rightMargin: 7
-                            anchors.bottomMargin: 4
-                            height: 2
-                            radius: height / 2
-                            color: root.neutralUsageColor(providerTab.selected ? 0.22 : 0.14)
+                            anchors.topMargin: 6
+                            anchors.bottomMargin: 6
+                            width: providerTab.tabContentWidth
+                            radius: 9
+                            color: providerTab.selected ? Qt.rgba(1, 1, 1, 0.18) : (tabMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent")
+                            border.width: 1
+                            border.color: providerTab.selected ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
 
+                            // Per-tab session-usage preview: faint track + a fill whose width is
+                            // the provider's session percent, shown on every tab so usage is
+                            // legible before selecting. Selected tab reads brightest.
                             Rectangle {
+                                Accessible.ignored: true
                                 anchors.left: parent.left
-                                anchors.top: parent.top
+                                anchors.right: parent.right
                                 anchors.bottom: parent.bottom
-                                width: providerTab.sessionBarPct > 0 ? Math.max(parent.height, parent.width * providerTab.sessionBarPct / 100) : 0
-                                radius: parent.radius
-                                color: root.tabUsageColor(providerTab.providerKey, providerTab.sessionPct, providerTab.selected)
-                                opacity: providerTab.selected ? 1.0 : 0.8
+                                anchors.leftMargin: 7
+                                anchors.rightMargin: 7
+                                anchors.bottomMargin: 4
+                                height: 2
+                                radius: height / 2
+                                color: root.neutralUsageColor(providerTab.selected ? 0.22 : 0.14)
 
-                                Behavior on width {
-                                    SpringAnimation {
-                                        spring: 4.0
-                                        damping: 0.85
-                                        epsilon: 0.01
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    width: providerTab.sessionBarPct > 0 ? Math.max(parent.height, parent.width * providerTab.sessionBarPct / 100) : 0
+                                    radius: parent.radius
+                                    color: root.tabUsageColor(providerTab.providerKey, providerTab.sessionPct, providerTab.selected)
+                                    opacity: providerTab.selected ? 1.0 : 0.8
+
+                                    Behavior on width {
+                                        SpringAnimation {
+                                            spring: 4.0
+                                            damping: 0.85
+                                            epsilon: 0.01
+                                        }
                                     }
                                 }
                             }
+
+                            Behavior on color {
+                                ColorAnimation {
+                                    duration: 140
+                                    easing.type: Easing.OutCubic
+                                }
+                            }
                         }
+
+                        Kirigami.Icon {
+                            id: providerIcon
+
+                            anchors.horizontalCenter: tabSurface.horizontalCenter
+                            anchors.top: tabSurface.top
+                            anchors.topMargin: 6
+                            width: root.logoPixelSize(providerTab.providerKey, 16)
+                            height: width
+                            source: root.switcherIconSource(providerTab.providerKey, providerTab.selected)
+                            // Recolor every provider glyph to the provider-name colour (white when
+                            // selected, light grey otherwise) so the baked-in SVG tints never show.
+                            isMask: true
+                            color: providerTab.selected ? root.primaryTextColor(0.96) : root.mutedTextColor(tabMouse.containsMouse ? 0.82 : 0.68)
+                            smooth: true
+                        }
+
+                        Text {
+                            anchors.left: tabSurface.left
+                            anchors.right: tabSurface.right
+                            anchors.top: providerIcon.bottom
+                            anchors.topMargin: 0
+                            color: providerTab.selected ? root.primaryTextColor(0.96) : root.mutedTextColor(tabMouse.containsMouse ? 0.78 : 0.62)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: root.providerTabFontSize(providerTab.providerKey)
+                            font.weight: providerTab.selected ? Font.DemiBold : Font.Medium
+                            horizontalAlignment: Text.AlignHCenter
+                            textFormat: Text.PlainText
+                            text: root.tabLabel(providerTab.providerKey)
+                        }
+
+                        Kirigami.Icon {
+                            anchors.right: tabSurface.right
+                            anchors.top: tabSurface.top
+                            anchors.rightMargin: 4
+                            anchors.topMargin: 4
+                            width: 11
+                            height: 11
+                            visible: root.tabStatusBad(providerTab.providerKey)
+                            source: "data-warning"
+                            isMask: true
+                            color: "#e0a23c"
+                        }
+
+                        Kirigami.Icon {
+                            anchors.right: tabSurface.right
+                            anchors.top: tabSurface.top
+                            anchors.rightMargin: 4
+                            anchors.topMargin: 4
+                            width: 11
+                            height: 11
+                            visible: root.providerMuted(providerTab.providerKey)
+                            source: "audio-volume-muted"
+                            isMask: true
+                            color: root.mutedTextColor(0.7)
+                        }
+
+                        AccessibleTabButton {
+                            id: tabMouse
+
+                            anchors.fill: tabSurface
+                            keyNavHost: root
+                            ringRadius: tabSurface.radius
+                            ringColor: root.accentColor()
+                            activateOnArrowStep: true
+                            selected: providerTab.selected
+                            accessibleName: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
+                            accessibleDescription: {
+                                const parts = [i18n("Switch to the %1 provider tab", root.tabLabel(providerTab.providerKey))];
+                                if (providerTab.sessionUsageText.length > 0)
+                                    parts.push(providerTab.sessionUsageText);
+                                if (providerTab.hasStatusTip && providerTab.statusTipText.length > 0)
+                                    parts.push(providerTab.statusTipText);
+                                return parts.join(". ");
+                            }
+                            Accessible.description: tabMouse.accessibleDescription
+                            onActiveFocusChanged: {
+                                if (tabMouse.activeFocus)
+                                    providerDock.ensureItemVisible(providerTab);
+                            }
+                            onActivated: {
+                                root.costDrawerOpen = false;
+                                root.providerRequested(providerTab.providerKey);
+                            }
+                        }
+                    }
+                }
+
+                Item {
+                    id: addProviderButton
+
+                    visible: root.switcherShowsAddButton()
+                    width: root.switcherAddButtonWidth
+                    height: parent.height
+
+                    PlainToolTip {
+                        id: addProviderTip
+                        parent: addProviderButton
+                        delay: 350
+                        text: i18n("Add provider")
+                        coordinator: root
+                        triggerHovered: addMouse.containsMouse
+                        triggerFocused: addMouse.keyboardFocused
+                    }
+
+                    Rectangle {
+                        id: addSurface
+
+                        anchors.centerIn: parent
+                        width: 34
+                        height: 34
+                        radius: 9
+                        color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
+                        border.width: 1
+                        border.color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
 
                         Behavior on color {
                             ColorAnimation {
@@ -229,247 +390,67 @@ Item {
                                 easing.type: Easing.OutCubic
                             }
                         }
+
+                        Kirigami.Icon {
+                            anchors.centerIn: parent
+                            width: 16
+                            height: 16
+                            source: "list-add"
+                            isMask: true
+                            color: addMouse.containsMouse ? root.primaryTextColor(0.96) : root.mutedTextColor(0.76)
+                        }
                     }
 
-                    Kirigami.Icon {
-                        id: providerIcon
+                    ActivateArea {
+                        id: addMouse
 
-                        anchors.horizontalCenter: tabSurface.horizontalCenter
-                        anchors.top: tabSurface.top
-                        anchors.topMargin: 6
-                        width: root.logoPixelSize(providerTab.providerKey, 16)
-                        height: width
-                        source: root.switcherIconSource(providerTab.providerKey, providerTab.selected)
-                        // Recolor every provider glyph to the provider-name colour (white when
-                        // selected, light grey otherwise) so the baked-in SVG tints never show.
-                        isMask: true
-                        color: providerTab.selected ? root.primaryTextColor(0.96) : root.mutedTextColor(tabMouse.containsMouse ? 0.82 : 0.68)
-                        smooth: true
-                    }
-
-                    Text {
-                        anchors.left: tabSurface.left
-                        anchors.right: tabSurface.right
-                        anchors.top: providerIcon.bottom
-                        anchors.topMargin: 0
-                        color: providerTab.selected ? root.primaryTextColor(0.96) : root.mutedTextColor(tabMouse.containsMouse ? 0.78 : 0.62)
-                        elide: Text.ElideRight
-                        font.family: root.uiFont
-                        font.pixelSize: root.providerTabFontSize(providerTab.providerKey)
-                        font.weight: providerTab.selected ? Font.DemiBold : Font.Medium
-                        horizontalAlignment: Text.AlignHCenter
-                        textFormat: Text.PlainText
-                        text: root.tabLabel(providerTab.providerKey)
-                    }
-
-                    Kirigami.Icon {
-                        anchors.right: tabSurface.right
-                        anchors.top: tabSurface.top
-                        anchors.rightMargin: 4
-                        anchors.topMargin: 4
-                        width: 11
-                        height: 11
-                        visible: root.tabStatusBad(providerTab.providerKey)
-                        source: "data-warning"
-                        isMask: true
-                        color: "#e0a23c"
-                    }
-
-                    Kirigami.Icon {
-                        anchors.right: tabSurface.right
-                        anchors.top: tabSurface.top
-                        anchors.rightMargin: 4
-                        anchors.topMargin: 4
-                        width: 11
-                        height: 11
-                        visible: root.providerMuted(providerTab.providerKey)
-                        source: "audio-volume-muted"
-                        isMask: true
-                        color: root.mutedTextColor(0.7)
-                    }
-
-                    AccessibleTabButton {
-                        id: tabMouse
-
-                        anchors.fill: tabSurface
+                        anchors.fill: addSurface
                         keyNavHost: root
-                        ringRadius: tabSurface.radius
+                        ringRadius: addSurface.radius
                         ringColor: root.accentColor()
-                        activateOnArrowStep: true
-                        selected: providerTab.selected
-                        accessibleName: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
-                        accessibleDescription: {
-                            const parts = [i18n("Switch to the %1 provider tab", root.tabLabel(providerTab.providerKey))];
-                            if (providerTab.sessionUsageText.length > 0)
-                                parts.push(providerTab.sessionUsageText);
-                            if (providerTab.hasStatusTip && providerTab.statusTipText.length > 0)
-                                parts.push(providerTab.statusTipText);
-                            return parts.join(". ");
-                        }
-                        Accessible.description: tabMouse.accessibleDescription
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        Accessible.role: Accessible.Button
+                        Accessible.name: i18n("Add provider")
+                        Accessible.description: i18n("Open Settings to show or hide provider tabs")
                         onActiveFocusChanged: {
-                            if (tabMouse.activeFocus)
-                                providerDock.ensureItemVisible(providerTab);
+                            if (addMouse.activeFocus)
+                                providerDock.ensureItemVisible(addProviderButton);
                         }
-                        onActivated: {
-                            root.costDrawerOpen = false;
-                            root.providerRequested(providerTab.providerKey);
-                        }
+                        onActivated: root.toggleSettingsPopout(addMouse.lastActivatedByKeyboard)
                     }
                 }
             }
-
-            Item {
-                id: addProviderButton
-
-                visible: root.switcherShowsAddButton()
-                width: root.switcherAddButtonWidth
-                height: parent.height
-
-                PlainToolTip {
-                    id: addProviderTip
-                    parent: addProviderButton
-                    delay: 350
-                    text: i18n("Add provider")
-                    coordinator: root
-                    triggerHovered: addMouse.containsMouse
-                    triggerFocused: addMouse.keyboardFocused
-                }
-
-                Rectangle {
-                    id: addSurface
-
-                    anchors.centerIn: parent
-                    width: 34
-                    height: 34
-                    radius: 9
-                    color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
-                    border.width: 1
-                    border.color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
-
-                    Behavior on color {
-                        ColorAnimation {
-                            duration: 140
-                            easing.type: Easing.OutCubic
-                        }
-                    }
-
-                    Kirigami.Icon {
-                        anchors.centerIn: parent
-                        width: 16
-                        height: 16
-                        source: "list-add"
-                        isMask: true
-                        color: addMouse.containsMouse ? root.primaryTextColor(0.96) : root.mutedTextColor(0.76)
-                    }
-                }
-
-                ActivateArea {
-                    id: addMouse
-
-                    anchors.fill: addSurface
-                    keyNavHost: root
-                    ringRadius: addSurface.radius
-                    ringColor: root.accentColor()
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    Accessible.role: Accessible.Button
-                    Accessible.name: i18n("Add provider")
-                    Accessible.description: i18n("Open Settings to show or hide provider tabs")
-                    onActiveFocusChanged: {
-                        if (addMouse.activeFocus)
-                            providerDock.ensureItemVisible(addProviderButton);
-                    }
-                    onActivated: root.toggleSettingsPopout(addMouse.lastActivatedByKeyboard)
-                }
-            }
-        }
-    }
-
-    // Dedicated edge-scroll chevron gutters shown only when the tab strip overflows the dock width.
-    Item {
-        id: leftChevron
-
-        anchors.left: parent.left
-        anchors.verticalCenter: parent.verticalCenter
-        width: root.minPointerTargetSize
-        height: 36
-        visible: providerDock.canScrollLeft
-        z: 2
-
-        PlainToolTip {
-            id: leftChevronTip
-            parent: leftChevron
-            delay: 350
-            text: i18n("Scroll provider tabs left")
-            coordinator: root
-            triggerHovered: leftChevronMouse.containsMouse
-            triggerFocused: leftChevronMouse.keyboardFocused
         }
 
-        Kirigami.Icon {
-            anchors.centerIn: parent
-            width: 12
-            height: 12
-            source: "arrow-left"
-            isMask: true
-            color: leftChevronMouse.containsMouse ? root.primaryTextColor(0.95) : root.mutedTextColor(0.65)
-        }
+        StepTargetButton {
+            id: rightChevron
 
-        ActivateArea {
-            id: leftChevronMouse
-            anchors.fill: parent
-            keyNavHost: root
-            ringRadius: 5
+            root: providerDock.root
+            Layout.preferredWidth: root.minPointerTargetSize
+            Layout.preferredHeight: 36
+            Layout.alignment: Qt.AlignVCenter
+            visible: providerDock.overflows
+            controlEnabled: providerDock.canScrollRight
+            keyNavHost: providerDock.root
             ringColor: root.accentColor()
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            Accessible.role: Accessible.Button
-            Accessible.name: i18n("Scroll provider tabs left")
-            onActivated: providerDock.scrollBy(-64)
-        }
-    }
-
-    Item {
-        id: rightChevron
-
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
-        width: root.minPointerTargetSize
-        height: 36
-        visible: providerDock.canScrollRight
-        z: 2
-
-        PlainToolTip {
-            id: rightChevronTip
-            parent: rightChevron
-            delay: 350
-            text: i18n("Scroll provider tabs right")
-            coordinator: root
-            triggerHovered: rightChevronMouse.containsMouse
-            triggerFocused: rightChevronMouse.keyboardFocused
-        }
-
-        Kirigami.Icon {
-            anchors.centerIn: parent
-            width: 12
-            height: 12
-            source: "arrow-right"
-            isMask: true
-            color: rightChevronMouse.containsMouse ? root.primaryTextColor(0.95) : root.mutedTextColor(0.65)
-        }
-
-        ActivateArea {
-            id: rightChevronMouse
-            anchors.fill: parent
-            keyNavHost: root
-            ringRadius: 5
-            ringColor: root.accentColor()
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            Accessible.role: Accessible.Button
-            Accessible.name: i18n("Scroll provider tabs right")
+            fillColor: "transparent"
+            hoverColor: Qt.rgba(1, 1, 1, 0.08)
+            contentColor: root.mutedTextColor(0.65)
+            contentHoverColor: root.primaryTextColor(0.95)
+            iconSource: "arrow-right"
+            accessibleName: i18n("Scroll provider tabs right")
             onActivated: providerDock.scrollBy(64)
+
+            PlainToolTip {
+                id: rightChevronTip
+                parent: rightChevron
+                delay: 350
+                text: i18n("Scroll provider tabs right")
+                coordinator: root
+                triggerHovered: rightChevron.hovered
+                triggerFocused: rightChevron.keyboardFocused
+            }
         }
     }
 }
