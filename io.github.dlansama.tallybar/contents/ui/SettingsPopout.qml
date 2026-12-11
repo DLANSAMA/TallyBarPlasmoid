@@ -23,6 +23,9 @@ PlasmaCore.PopupPlasmaWindow {
                                            && budgetPresets.indexOf(root.monthlyBudgetValue()) < 0
     property bool budgetEditing: false
     property string budgetError: ""
+    property bool statusLineConfirming: false
+    property string statusLineAction: "install"
+    property bool statusLineCopied: false
     property string copiedIntegrationKey: ""
 
     Timer {
@@ -221,7 +224,11 @@ PlasmaCore.PopupPlasmaWindow {
             root.settingsOpenedByKeyboard = false;
             const targetSection = root.settingsTargetSection;
             root.settingsTargetSection = "";
-            if (targetSection === "browserProfiles") {
+            if (root.settingsScrollToStatusLine) {
+                root.settingsScrollToStatusLine = false;
+                settingsPopout.pendingScrollToBrowserProfiles = false;
+                Qt.callLater(settingsPopout.focusStatusLineSection);
+            } else if (targetSection === "browserProfiles") {
                 settingsPopout.pendingScrollToBrowserProfiles = true;
                 Qt.callLater(settingsPopout.focusBrowserProfiles);
             } else {
@@ -234,6 +241,9 @@ PlasmaCore.PopupPlasmaWindow {
             settingsPopout.budgetError = "";
             settingsPopout.pendingReorderFocusKey = "";
             settingsPopout.pendingReorderFocusDelta = 0;
+            settingsPopout.statusLineConfirming = false;
+            settingsPopout.statusLineCopied = false;
+            statusLineCopiedTimer.stop();
             settingsPopout.pendingScrollToBrowserProfiles = false;
             root.settingsTargetSection = "";
             // Hand focus back to the control that opened Settings (the footer button when
@@ -276,6 +286,74 @@ PlasmaCore.PopupPlasmaWindow {
         settingsPopout.budgetError = "";
         if (settingsPopout.visible)
             customBudgetChip.takeFocus();
+    }
+
+    function shellQuote(text) {
+        return "'" + String(text).replace(/\0/g, "").replace(/'/g, "'\"'\"'") + "'";
+    }
+
+    function statusLineConfigured() {
+        const sl = root.claudeStatusLineDiagnostics();
+        return !!(sl && sl.configured === true);
+    }
+
+    function statusLineHasExistingCustom() {
+        const sl = root.claudeStatusLineDiagnostics();
+        return !!(sl && sl.hasExistingCustom === true);
+    }
+
+    function statusLineExistingCommand() {
+        const sl = root.claudeStatusLineDiagnostics();
+        return (sl && typeof sl.existingCommand === "string") ? sl.existingCommand : "";
+    }
+
+    function statusLineSnippet() {
+        let cmd = "python3 " + settingsPopout.shellQuote(root.claudeStatusLineScriptPath());
+        const existing = settingsPopout.statusLineExistingCommand();
+        if (settingsPopout.statusLineHasExistingCustom() && existing.length > 0)
+            cmd += " --chain " + settingsPopout.shellQuote(existing);
+        return JSON.stringify({
+            "statusLine": {
+                "type": "command",
+                "command": cmd
+            }
+        }, null, 2);
+    }
+
+    function copyStatusLineJson() {
+        const snippet = settingsPopout.statusLineSnippet();
+        if (snippet.length === 0)
+            return;
+        clipboardHelper.text = snippet;
+        clipboardHelper.selectAll();
+        clipboardHelper.copy();
+        clipboardHelper.deselect();
+        settingsPopout.statusLineCopied = true;
+        statusLineCopiedTimer.restart();
+    }
+
+    function startStatusLineConfirm(action) {
+        settingsPopout.statusLineAction = action;
+        settingsPopout.statusLineConfirming = true;
+        Qt.callLater(() => {
+            if (settingsPopout.visible && settingsPopout.statusLineConfirming) {
+                statusLineApplyChip.takeFocus();
+                settingsPopout.reveal(statusLineConfirmBox);
+            }
+        });
+    }
+
+    function cancelStatusLineConfirm() {
+        settingsPopout.statusLineConfirming = false;
+        if (settingsPopout.visible)
+            statusLineConfigureChip.takeFocus();
+    }
+
+    function focusStatusLineSection() {
+        if (!settingsPopout.visible)
+            return;
+        settingsPopout.reveal(statusLineSection);
+        statusLineConfigureChip.takeFocus();
     }
 
     function focusFirstControl() {
@@ -550,6 +628,21 @@ PlasmaCore.PopupPlasmaWindow {
             }
             root.settingsDrawerOpen = false;
             event.accepted = true;
+        }
+
+        Timer {
+            id: statusLineCopiedTimer
+            interval: 1400
+            repeat: false
+            onTriggered: settingsPopout.statusLineCopied = false
+        }
+
+        // Hidden TextEdit clipboard helper (same pattern as CostPopout.qml).
+        TextEdit {
+            id: clipboardHelper
+            visible: false
+            width: 0
+            height: 0
         }
 
         Flickable {
@@ -1510,6 +1603,188 @@ PlasmaCore.PopupPlasmaWindow {
                     wrapMode: Text.WordWrap
                     textFormat: Text.PlainText
                     text: settingsPopout.budgetError
+                }
+            }
+
+            // --- Claude Code statusLine (official fallback) ----------------------
+            ColumnLayout {
+                id: statusLineSection
+
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                spacing: 6
+
+                SectionHeader {
+                    text: i18n("CLAUDE CODE STATUSLINE")
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: settingsPopout.statusLineConfigured()
+                               ? root.primaryTextColor(0.85)
+                               : root.mutedTextColor(0.75)
+                        elide: Text.ElideRight
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        textFormat: Text.PlainText
+                        text: root.claudeStatusLineStatusText()
+                    }
+
+                    Text {
+                        color: root.mutedTextColor(0.55)
+                        font.family: root.uiFont
+                        font.pixelSize: 10
+                        text: i18n("Official fallback")
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    OptionChip {
+                        id: statusLineCopyChip
+
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 30
+                        elideLabel: true
+                        label: settingsPopout.statusLineCopied ? i18n("Copied") : i18n("Copy JSON")
+                        selected: settingsPopout.statusLineCopied
+                        accessibleRole: Accessible.Button
+                        accessibleName: i18n("Copy Claude Code statusLine JSON snippet")
+                        accessibleDescription: i18n("Copy a ready-to-paste statusLine snippet for ~/.claude/settings.json")
+                        accessibleChecked: false
+                        onActivated: settingsPopout.copyStatusLineJson()
+                    }
+
+                    OptionChip {
+                        id: statusLineConfigureChip
+
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 30
+                        elideLabel: true
+                        label: settingsPopout.statusLineConfigured()
+                               ? i18n("Remove hook…")
+                               : i18n("Configure Claude Code…")
+                        selected: !settingsPopout.statusLineConfigured() || settingsPopout.statusLineConfirming
+                        controlEnabled: !root.configSaving
+                        accessibleRole: Accessible.Button
+                        accessibleName: settingsPopout.statusLineConfigured()
+                                        ? i18n("Remove Claude Code statusLine hook")
+                                        : i18n("Configure Claude Code statusLine")
+                        accessibleDescription: settingsPopout.statusLineConfigured()
+                                               ? i18n("Review and remove TallyBar's statusLine hook from ~/.claude/settings.json")
+                                               : i18n("Review and apply TallyBar's statusLine hook to ~/.claude/settings.json")
+                        accessibleChecked: false
+                        onActivated: {
+                            if (settingsPopout.statusLineConfirming)
+                                settingsPopout.cancelStatusLineConfirm();
+                            else
+                                settingsPopout.startStatusLineConfirm(settingsPopout.statusLineConfigured() ? "remove" : "install");
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: statusLineConfirmBox
+
+                    visible: settingsPopout.statusLineConfirming
+                    Layout.fillWidth: true
+                    implicitHeight: statusLineConfirmCol.implicitHeight + 18
+                    radius: 10
+                    color: Qt.rgba(1, 1, 1, 0.04)
+                    border.width: 1
+                    border.color: Qt.rgba(1, 1, 1, 0.09)
+
+                    Keys.onEscapePressed: (event) => {
+                        if (settingsPopout.dismissActiveTooltips()) {
+                            event.accepted = true;
+                            return;
+                        }
+                        settingsPopout.cancelStatusLineConfirm();
+                        event.accepted = true;
+                    }
+
+                    ColumnLayout {
+                        id: statusLineConfirmCol
+
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 9
+                        spacing: 8
+
+                        Text {
+                            Layout.fillWidth: true
+                            color: root.mutedTextColor(0.75)
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            text: {
+                                const existing = settingsPopout.statusLineExistingCommand();
+                                if (settingsPopout.statusLineAction === "remove") {
+                                    if (settingsPopout.statusLineHasExistingCustom() && existing.length > 0)
+                                        return i18n("Updates ~/.claude/settings.json and saves a .bak backup. Restores your previous statusLine command (%1).", existing);
+                                    return i18n("Removes statusLine from ~/.claude/settings.json and saves a .bak backup.");
+                                }
+                                if (settingsPopout.statusLineHasExistingCustom() && existing.length > 0)
+                                    return i18n("Updates ~/.claude/settings.json and saves a .bak backup. Chains your existing statusLine command (%1) via --chain.", existing);
+                                return i18n("Updates ~/.claude/settings.json and saves a .bak backup. Chains any existing statusLine command.");
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            OptionChip {
+                                id: statusLineApplyChip
+
+                                Layout.preferredWidth: 72
+                                Layout.preferredHeight: 28
+                                chipHeight: 28
+                                label: i18n("Apply")
+                                selected: true
+                                controlEnabled: !root.configSaving
+                                accessibleRole: Accessible.Button
+                                accessibleName: settingsPopout.statusLineAction === "remove"
+                                                ? i18n("Apply removal of Claude Code statusLine hook")
+                                                : i18n("Apply Claude Code statusLine configuration")
+                                accessibleDescription: i18n("Write the updated configuration to ~/.claude/settings.json")
+                                accessibleChecked: false
+                                onActivated: {
+                                    const action = settingsPopout.statusLineAction;
+                                    settingsPopout.statusLineConfirming = false;
+                                    root.claudeStatusLineActionRequested(action);
+                                    if (settingsPopout.visible)
+                                        statusLineConfigureChip.takeFocus();
+                                }
+                            }
+
+                            OptionChip {
+                                id: statusLineCancelChip
+
+                                Layout.preferredWidth: 72
+                                Layout.preferredHeight: 28
+                                chipHeight: 28
+                                label: i18n("Cancel")
+                                accessibleRole: Accessible.Button
+                                accessibleName: i18n("Cancel Claude Code statusLine setup")
+                                accessibleDescription: i18n("Close the confirmation without modifying ~/.claude/settings.json")
+                                accessibleChecked: false
+                                onActivated: settingsPopout.cancelStatusLineConfirm()
+                            }
+
+                            Item {
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
                 }
             }
 

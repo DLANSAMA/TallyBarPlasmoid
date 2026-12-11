@@ -6,16 +6,23 @@ data TallyBar cannot reach on its own.
 Each one needs an edit **outside this repository**, so none of them are wired up
 by installing the plasmoid — you have to opt in by hand.
 
-## `claude_code/statusline_capture.py`
+## Claude Code `statusLine` capture (`claude_statusline.py`)
 
 Captures Claude Code's **official** rate-limit data via its `statusLine` hook.
 
 Since v2.1.x, Claude Code pipes the subscriber's real quota to the statusline
 command on stdin — `rate_limits.five_hour` / `.seven_day` / `.spend_limit`, each
 with `used_percentage` and a `resets_at` epoch
-([docs](https://code.claude.com/docs/en/statusline)). This script records them to
-`~/.tallybar/claude_statusline.json` and prints a short line so it still works as
-a status line.
+([Claude Code statusLine docs](https://code.claude.com/docs/en/statusline)). This script
+records them to `~/.tallybar/claude_statusline.json` and prints a short line (or
+forwards stdin to your existing status line via `--chain`) so it still works as a
+status line.
+
+**Packaged with every release.** The implementation ships inside the plasmoid at
+`io.github.dlansama.tallybar/contents/code/claude_statusline.py` (installed under
+`~/.local/share/plasma/plasmoids/io.github.dlansama.tallybar/contents/code/claude_statusline.py`),
+so release users do not need to clone this repository. `integrations/claude_code/statusline_capture.py`
+remains as a thin compatibility wrapper for existing repo-clone setups.
 
 **Why it is worth wiring.** TallyBar's normal Claude path reads claude.ai with
 your browser cookies, a route Cloudflare can rate-limit (403/429).
@@ -35,20 +42,35 @@ the extra-usage and credit rows the statusline doesn't have). Windows whose rese
 time has passed are dropped, captures older than 6 hours are ignored, and a
 capture older than 15 minutes is marked "(cached)" in the tab's subtitle.
 
-To wire it up, add to `~/.claude/settings.json`:
+**In-widget setup (recommended).** Open **Settings → CLAUDE CODE STATUSLINE** inside
+TallyBar to inspect whether the hook is configured, copy the exact JSON snippet for
+your installed plasmoid path, or click **Configure Claude Code… → Apply** to update
+`~/.claude/settings.json` atomically (saving `~/.claude/settings.json.bak` and
+automatically chaining any existing `statusLine` command with `--chain`). TallyBar
+never modifies `~/.claude/settings.json` unless you explicitly click **Apply**.
+
+To wire it up manually, add to `~/.claude/settings.json`:
 
 ```json
 {
   "statusLine": {
     "type": "command",
-    "command": "/path/to/TallyBarPlasmoid/integrations/claude_code/statusline_capture.py"
+    "command": "python3 '/home/YOU/.local/share/plasma/plasmoids/io.github.dlansama.tallybar/contents/code/claude_statusline.py'"
   }
 }
 ```
 
-The script consumes stdin, so it cannot be chained by piping. If you already have
-a statusline, call both from a small wrapper that reads stdin once and feeds a
-copy to each.
+If you already have a custom statusLine command, pass it via `--chain` so stdin is
+read once, captured for TallyBar, and forwarded verbatim to your existing command:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "python3 '/home/YOU/.local/share/plasma/plasmoids/io.github.dlansama.tallybar/contents/code/claude_statusline.py' --chain 'your-existing-statusline-command'"
+  }
+}
+```
 
 ## `antigravity_cli/cli_statusline_capture.py`
 
