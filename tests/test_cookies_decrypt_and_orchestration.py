@@ -365,8 +365,21 @@ async def test_collect_without_pygobject_reports_the_undecryptable_hosts(tmp_pat
 
     assert found == []
     assert diagnostics["kwallet"]["missingDependency"] == "PyGObject"
+    assert diagnostics["keyring"]["missingDependency"] == "PyGObject"
     assert diagnostics["stores"][0]["undecryptedHosts"] == [".claude.ai"]
     assert cookies.pygobject_blocks_cookies(diagnostics, ("claude.ai",))
+
+
+def test_chromium_key_candidates_merges_keyring_buckets_before_peanuts():
+    passwords = {
+        "chrome": [b"kwallet-chrome", b"ss-chrome"],
+        "chromium": [b"ss-chromium"],
+        "electron": [b"ss-electron"],
+        "generic": [b"kwallet-chrome", b"ss-chrome", b"ss-chromium", b"ss-electron"],
+    }
+    candidates = cookies.chromium_key_candidates("chrome", passwords)
+    assert candidates[-1] == b"peanuts"
+    assert candidates[:4] == [b"kwallet-chrome", b"ss-chrome", b"ss-chromium", b"ss-electron"]
 
 
 # --- SQLite LIKE domain filtering & per-store crypto reuse --------------------------

@@ -24,7 +24,10 @@ from http.cookiejar import Cookie, CookieJar, DefaultCookiePolicy
 from pathlib import Path
 from typing import Any
 
-from crypto import GCM_TAG_LEN, LINUX_IV, SALT, KWalletClient, OpenSslEvp, SecretServiceClient
+from crypto import GCM_TAG_LEN, LINUX_IV, SALT, KeyringClient, KWalletClient, OpenSslEvp, SecretServiceClient
+
+_DEFAULT_KWALLET_CLIENT = KWalletClient
+_DEFAULT_SECRET_SERVICE_CLIENT = SecretServiceClient
 
 
 @dataclasses.dataclass(frozen=True)
@@ -928,12 +931,16 @@ def pygobject_blocks_cookies(
     pinned_store: tuple[str, str] | None = None,
 ) -> bool:
     """True when a Chromium store holds cookies for ``domains`` that stayed encrypted because
-    PyGObject is missing, so the user is signed in but the key can't be fetched from the keyring."""
+    no keyring transport (PyGObject or Secret Service CLI) is available."""
     browser = browser or {}
-    kw_missing = (browser.get("kwallet") or {}).get("missingDependency") == "PyGObject"
-    ss_missing = (browser.get("secretService") or {}).get("missingDependency") == "PyGObject"
-    if not (kw_missing or ss_missing):
-        return False
+    if isinstance(browser.get("keyring"), dict):
+        if not browser["keyring"].get("missingDependency"):
+            return False
+    else:
+        kw_missing = (browser.get("kwallet") or {}).get("missingDependency") == "PyGObject"
+        ss_missing = (browser.get("secretService") or {}).get("missingDependency") == "PyGObject"
+        if not (kw_missing or ss_missing):
+            return False
     return has_undecrypted_cookies(browser, domains, pinned_store=pinned_store)
 
 
@@ -1003,11 +1010,12 @@ def cookiejar_for_domains(
 
 
 def _open_kwallet_and_collect_passwords(background: bool) -> tuple[dict[str, list[bytes]], dict[str, Any]]:
-    # diagnostics() is built before the `with` closes the wallet: its `available` field
-    # reads the live handle, so after close() it would report false on a successful run.
-    with KWalletClient(background=background) as kwallet:
-        passwords = kwallet.safe_storage_passwords()
-        return passwords, kwallet.diagnostics(passwords)
+    # diagnostics() is built before the `with` closes the keyring: its `available` field
+    # reads the live handle/session, so after close() it would report false on a successful run.
+    client_cls = KWalletClient if KWalletClient is not _DEFAULT_KWALLET_CLIENT else KeyringClient
+    with client_cls(background=background) as keyring:
+        passwords = keyring.safe_storage_passwords()
+        return passwords, keyring.diagnostics(passwords)
 
 
 def _open_secret_service_and_collect_passwords(background: bool) -> tuple[dict[str, list[bytes]], dict[str, Any]]:
@@ -1117,31 +1125,71 @@ async def collect_browser_sessions(
         chromium_stores = all_chromium
         gecko_stores = all_gecko
 
-    # KWalletClient and SecretServiceClient make synchronous Gio D-Bus round-trips: run both
-    # on daemon threads, or a wedged keyring daemon parks the event loop and asyncio.wait_for
-    # can't fire. Each client is closed inside its thread; diagnostics() reads cached state.
+    # KeyringClient / KWalletClient / SecretServiceClient make synchronous Gio D-Bus
+    # round-trips or bounded CLI subprocesses: run them on daemon threads, or a wedged
+    # keyring daemon parks the event loop and asyncio.wait_for can't fire. Each client is
+    # closed inside its thread; diagnostics() reads cached state.
     if effective_only_stores is None or chromium_stores:
-        (kwallet_passwords, kwallet_diagnostics), (secret_service_passwords, secret_service_diagnostics) = (
-            await asyncio.wait_for(
-                asyncio.gather(
-                    to_daemon_thread(_open_kwallet_and_collect_passwords, background),
-                    to_daemon_thread(_open_secret_service_and_collect_passwords, background),
-                ),
+        if KWalletClient is not _DEFAULT_KWALLET_CLIENT or SecretServiceClient is not _DEFAULT_SECRET_SERVICE_CLIENT:
+            (kwallet_passwords, kwallet_diagnostics), (secret_service_passwords, secret_service_diagnostics) = (
+                await asyncio.wait_for(
+                    asyncio.gather(
+                        to_daemon_thread(_open_kwallet_and_collect_passwords, background),
+                        to_daemon_thread(_open_secret_service_and_collect_passwords, background),
+                    ),
+                    timeout,
+                )
+            )
+            passwords = _merge_password_buckets(kwallet_passwords, secret_service_passwords)
+            keyring_diagnostics = (
+                secret_service_diagnostics
+                if not kwallet_diagnostics.get("available") and secret_service_diagnostics.get("available")
+                else kwallet_diagnostics
+            )
+        else:
+            passwords, keyring_diagnostics = await asyncio.wait_for(
+                to_daemon_thread(_open_kwallet_and_collect_passwords, background),
                 timeout,
             )
-        )
-        passwords = _merge_password_buckets(kwallet_passwords, secret_service_passwords)
+            backends = keyring_diagnostics.get("backends") if isinstance(keyring_diagnostics, dict) else None
+            if isinstance(backends, dict):
+                kwallet_diagnostics = backends.get("kwallet") or keyring_diagnostics
+                secret_service_diagnostics = (
+                    backends.get("secretService")
+                    or backends.get("secretServiceCli")
+                    or {
+                        "available": False,
+                        "status": "unavailable",
+                        "locked": False,
+                        "background": background,
+                        "message": "Secret Service unavailable",
+                        "missingDependency": keyring_diagnostics.get("missingDependency") or "",
+                        "safeStorageKeys": {},
+                    }
+                )
+            else:
+                kwallet_diagnostics = keyring_diagnostics
+                secret_service_diagnostics = {
+                    "available": False,
+                    "status": "unavailable",
+                    "locked": False,
+                    "background": background,
+                    "message": "Secret Service unavailable",
+                    "missingDependency": "",
+                    "safeStorageKeys": {},
+                }
     else:
         passwords = {}
-        kwallet_diagnostics = {
+        keyring_diagnostics = {
             "available": False,
             "status": "skipped",
             "locked": False,
             "background": background,
-            "message": "Skipped KWallet (no Chromium stores pinned)",
+            "message": "Skipped keyring (no Chromium stores pinned)",
             "missingDependency": None,
             "safeStorageKeys": {},
         }
+        kwallet_diagnostics = keyring_diagnostics
         secret_service_diagnostics = {
             "available": False,
             "status": "skipped",
@@ -1177,6 +1225,7 @@ async def collect_browser_sessions(
     return cookies, {
         "kwallet": kwallet_diagnostics,
         "secretService": secret_service_diagnostics,
+        "keyring": keyring_diagnostics,
         "activeKeyring": _active_keyring_label(kwallet_diagnostics, secret_service_diagnostics),
         "stores": stats,
         "availableStores": available_stores,
