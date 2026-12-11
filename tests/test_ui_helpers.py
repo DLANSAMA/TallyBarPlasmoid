@@ -87,6 +87,43 @@ def test_not_running_never_raises_tray_attention():
     assert _run_js_fn("needsAttention", {"status": "not-running", "limits": []}, False) is False
 
 
+def test_safe_incident_url():
+    # Legitimate hosts and Statuspage shortlinks pass through
+    assert _run_js_fn("safeIncidentUrl", "https://stspg.io/claude1", "claude") == "https://stspg.io/claude1"
+    assert _run_js_fn("safeIncidentUrl", "https://status.claude.com/incidents/1", "claude") == "https://status.claude.com/incidents/1"
+    assert _run_js_fn("safeIncidentUrl", "https://status.claude.com:443/incidents/1", "claude") == "https://status.claude.com:443/incidents/1"
+    assert _run_js_fn("safeIncidentUrl", "https://stspg.io/codex1", "codex") == "https://stspg.io/codex1"
+    google_inc = "https://www.google.com/appsstatus/dashboard/incidents/abc"
+    assert _run_js_fn("safeIncidentUrl", google_inc, "gemini") == google_inc
+    assert _run_js_fn("safeIncidentUrl", google_inc, "antigravity") == google_inc
+    assert _run_js_fn("safeIncidentUrl", "https://status.x.ai/inc", "grok") == "https://status.x.ai/inc"
+    assert _run_js_fn("safeIncidentUrl", "https://www.githubstatus.com/incidents/1", "copilot") == "https://www.githubstatus.com/incidents/1"
+    assert _run_js_fn("safeIncidentUrl", "https://stspg.io/copilot1", "copilot") == "https://stspg.io/copilot1"
+    assert _run_js_fn("safeIncidentUrl", "https://status.cursor.com/incidents/1", "cursor") == "https://status.cursor.com/incidents/1"
+    assert _run_js_fn("safeIncidentUrl", "https://stspg.io/cursor1", "cursor") == "https://stspg.io/cursor1"
+
+    # Untrusted domains, spoofing, cross-provider hosts, non-standard ports, and control chars fall back
+    claude_fallback = "https://status.claude.com/"
+    for bad in (
+        "",
+        None,
+        "http://status.claude.com/",
+        "https://untrusted.example/incident",
+        "https://status.claude.com@untrusted.example/",
+        "https://status.claude.com.untrusted.example/",
+        "https://status.claude.com:8443/incident",
+        "https://status.claude.com/inc ident",
+        "https://status.claude.com/inc\nident",
+        "https://status.claude.com\\@untrusted.example/",
+        "https://status.openai.com/",
+    ):
+        assert _run_js_fn("safeIncidentUrl", bad, "claude") == claude_fallback
+
+    google_fallback = "https://www.google.com/appsstatus/dashboard/products/npdyhgECDJ6tB66MxXyo/history"
+    assert _run_js_fn("safeIncidentUrl", "https://stspg.io/not-google", "gemini") == google_fallback
+    assert _run_js_fn("safeIncidentUrl", "https://untrusted.example/x", "antigravity") == google_fallback
+
+
 def test_status_is_bad():
     assert _run_js_fn("statusIsBad", "missing-cookies") is True
     assert _run_js_fn("statusIsBad", "cookie-decrypt-failed") is True
@@ -523,6 +560,33 @@ def test_bad_status_provider_keys_and_any_status_bad_delegation():
     import re
     m = re.search(r"function anyStatusBad\([^)]*\)\s*\{(.*?)\n\}", src, re.S)
     assert m and "badStatusProviderKeys(" in m.group(1)
+
+
+def test_changed_cookie_source_providers():
+    # Single provider pinned from auto.
+    prev = {"cookieSources": {"claude": "auto", "gemini": "auto", "codex": "auto"}}
+    nxt = {"cookieSources": {"claude": {"browser": "Chrome", "profile": "Profile 1"}, "gemini": "auto", "codex": "auto"}}
+    assert _run_js_fn("changedCookieSourceProviders", prev, nxt) == ["claude"]
+
+    # Switching a pinned provider back to auto.
+    assert _run_js_fn("changedCookieSourceProviders", nxt, prev) == ["claude"]
+
+    # Multiple providers changed at once.
+    nxt_multi = {
+        "cookieSources": {
+            "claude": {"browser": "Chrome", "profile": "Profile 2"},
+            "gemini": {"browser": "Firefox", "profile": "default-release"},
+            "codex": "auto",
+        }
+    }
+    assert _run_js_fn("changedCookieSourceProviders", prev, nxt_multi) == ["claude", "gemini"]
+
+    # Unrelated config change (identical cookieSources) -> empty list.
+    assert _run_js_fn("changedCookieSourceProviders", prev, {"panelDisplayMode": "cost", **prev}) == []
+
+    # Missing previous config with all-auto next config -> empty list; non-auto -> detected.
+    assert _run_js_fn("changedCookieSourceProviders", None, prev) == []
+    assert _run_js_fn("changedCookieSourceProviders", None, nxt) == ["claude"]
 
 
 def test_format_period_csv_empty_suppression_and_aggregate_archive():
