@@ -155,35 +155,56 @@ function _rgbToHex(r, g, b) {
     return out;
 }
 
+const _accentTextColorCache = {};
+let _accentTextColorCacheSize = 0;
+
 // Lift an accent hex color toward #ffffff until it reaches minContrast against Breeze Dark
 // (#232629, the lightest supported dark surface) so normal-size accent text stays WCAG AA
 // legible at 1.0 and 0.82 opacity. → tests/test_enforced_rules.py::test_accent_text_color_meets_wcag_contrast
 function accentTextColor(hexColor, minContrast) {
-    const rgb = _parseHexRgb(hexColor);
-    if (!rgb) return hexColor;
+    if (typeof hexColor !== "string") return hexColor;
     const rawTarget = Number(minContrast);
     const target = (minContrast !== undefined && isFinite(rawTarget) && rawTarget > 0) ? rawTarget : 6.2;
-    const bgLum = _relativeLuminance(0x23, 0x26, 0x29);
-    if (_contrastRatio(_relativeLuminance(rgb[0], rgb[1], rgb[2]), bgLum) >= target)
-        return _rgbToHex(rgb[0], rgb[1], rgb[2]);
+    const cacheKey = hexColor.trim().toLowerCase() + "|" + target;
+    if (Object.prototype.hasOwnProperty.call(_accentTextColorCache, cacheKey))
+        return _accentTextColorCache[cacheKey];
 
-    let lo = 0.0;
-    let hi = 1.0;
-    for (let i = 0; i < 24; ++i) {
-        const mid = (lo + hi) / 2.0;
-        const r = Math.round(rgb[0] + (255 - rgb[0]) * mid);
-        const g = Math.round(rgb[1] + (255 - rgb[1]) * mid);
-        const b = Math.round(rgb[2] + (255 - rgb[2]) * mid);
-        if (_contrastRatio(_relativeLuminance(r, g, b), bgLum) >= target)
-            hi = mid;
-        else
-            lo = mid;
+    const rgb = _parseHexRgb(hexColor);
+    if (!rgb) return hexColor;
+    const bgLum = _relativeLuminance(0x23, 0x26, 0x29);
+    let result;
+    if (_contrastRatio(_relativeLuminance(rgb[0], rgb[1], rgb[2]), bgLum) >= target) {
+        result = _rgbToHex(rgb[0], rgb[1], rgb[2]);
+    } else {
+        let lo = 0.0;
+        let hi = 1.0;
+        for (let i = 0; i < 24; ++i) {
+            const mid = (lo + hi) / 2.0;
+            const r = Math.round(rgb[0] + (255 - rgb[0]) * mid);
+            const g = Math.round(rgb[1] + (255 - rgb[1]) * mid);
+            const b = Math.round(rgb[2] + (255 - rgb[2]) * mid);
+            if (_contrastRatio(_relativeLuminance(r, g, b), bgLum) >= target)
+                hi = mid;
+            else
+                lo = mid;
+        }
+        result = _rgbToHex(
+            Math.round(rgb[0] + (255 - rgb[0]) * hi),
+            Math.round(rgb[1] + (255 - rgb[1]) * hi),
+            Math.round(rgb[2] + (255 - rgb[2]) * hi)
+        );
     }
-    return _rgbToHex(
-        Math.round(rgb[0] + (255 - rgb[0]) * hi),
-        Math.round(rgb[1] + (255 - rgb[1]) * hi),
-        Math.round(rgb[2] + (255 - rgb[2]) * hi)
-    );
+
+    if (_accentTextColorCacheSize >= 256) {
+        for (const k in _accentTextColorCache) {
+            if (Object.prototype.hasOwnProperty.call(_accentTextColorCache, k))
+                delete _accentTextColorCache[k];
+        }
+        _accentTextColorCacheSize = 0;
+    }
+    _accentTextColorCache[cacheKey] = result;
+    _accentTextColorCacheSize += 1;
+    return result;
 }
 
 // Pick #ffffff or #000000 for higher WCAG contrast against fillHex alpha-composited

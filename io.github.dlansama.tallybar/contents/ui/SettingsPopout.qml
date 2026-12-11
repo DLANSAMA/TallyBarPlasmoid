@@ -1166,13 +1166,15 @@ PlasmaCore.PopupPlasmaWindow {
                         model: root.refreshIntervalOptions
 
                         delegate: OptionChip {
+                            id: refreshChip
                             required property var modelData
 
                             width: settingsPopout.chipWidth(root.refreshIntervalOptions.length, 44, 5)
                             label: i18nc("short minutes", "%1m", modelData)
                             selected: Number(modelData) === root.effectiveRefreshInterval()
                             accessibleRole: Accessible.RadioButton
-                            accessibleName: i18np("Refresh every %1 minute", "Refresh every %1 minutes", modelData)
+                            accessibleName: i18nc("accessible refresh interval", "%1, refresh interval", refreshChip.label)
+                            accessibleDescription: i18np("Refresh every %1 minute", "Refresh every %1 minutes", modelData)
                             onActivated: root.selectRefreshInterval(Number(modelData))
                         }
                     }
@@ -1470,7 +1472,8 @@ PlasmaCore.PopupPlasmaWindow {
                             // The protected last-on threshold reads as non-deselectable.
                             controlCursorShape: (thChip.selected && root.thresholdsValue().length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
                             accessibleRole: Accessible.CheckBox
-                            accessibleName: i18n("Alert at %1 percent usage", modelData)
+                            accessibleName: i18n("%1, alert threshold", thChip.label)
+                            accessibleDescription: i18n("Alert at %1 percent usage", modelData)
                             onActivated: root.toggleThreshold(modelData)
                         }
                     }
@@ -1576,7 +1579,8 @@ PlasmaCore.PopupPlasmaWindow {
                             label: modelData.l
                             selected: root.monthlyBudgetValue() === modelData.v
                             accessibleRole: Accessible.RadioButton
-                            accessibleName: modelData.v === 0 ? i18n("No monthly budget") : i18n("Monthly budget %1", modelData.l)
+                            accessibleName: i18n("%1, monthly budget", modelData.l)
+                            accessibleDescription: modelData.v === 0 ? i18n("No monthly budget") : ""
                             onActivated: {
                                 settingsPopout.budgetEditing = false;
                                 settingsPopout.budgetError = "";
@@ -2312,6 +2316,7 @@ PlasmaCore.PopupPlasmaWindow {
                                     }
 
                                     OptionChip {
+                                        id: copySnippetChip
                                         Layout.preferredWidth: root.scaledPx(92)
                                         Layout.preferredHeight: root.scaledPx(26)
                                         chipHeight: root.scaledPx(26)
@@ -2322,7 +2327,8 @@ PlasmaCore.PopupPlasmaWindow {
                                             : i18n("Copy snippet")
                                         selected: settingsPopout.copiedIntegrationKey === hookCard.modelData.key
                                         accessibleRole: Accessible.Button
-                                        accessibleName: i18n("Copy %1 setup snippet", hookCard.modelData.title)
+                                        accessibleName: i18n("%1, %2", copySnippetChip.label, hookCard.modelData.title)
+                                        accessibleDescription: i18n("Copy %1 setup snippet", hookCard.modelData.title)
                                         accessibleChecked: false
                                         onActivated: settingsPopout.copyIntegrationSnippet(
                                             hookCard.modelData.key,

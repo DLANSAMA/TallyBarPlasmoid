@@ -157,8 +157,10 @@ PlasmaCore.PopupPlasmaWindow {
         property bool autoWidth: false
         required property string accessibleName
         property string accessibleDescription: ""
+        property Item focusFallback: null
         readonly property alias hovered: controlArea.containsMouse
         readonly property alias controlFocused: controlArea.activeFocus
+        readonly property alias focusTarget: controlArea
 
         Layout.preferredWidth: controlBtn.autoWidth
             ? Math.max(controlBtn.uiRoot.scaledPx(controlBtn.minButtonWidth), Math.ceil(controlLabel.implicitWidth) + 14)
@@ -197,6 +199,7 @@ PlasmaCore.PopupPlasmaWindow {
             anchors.fill: parent
             ringRadius: 6
             enabled: controlBtn.active
+            focusFallback: controlBtn.focusFallback
             hoverEnabled: true
             cursorShape: controlBtn.active ? Qt.PointingHandCursor : Qt.ArrowCursor
             Accessible.role: Accessible.Button
@@ -294,6 +297,21 @@ PlasmaCore.PopupPlasmaWindow {
         const item = costPopout.activeFocusItem;
         if (item && costPopout.inColumn(item))
             costPopout.reveal(item);
+    }
+
+    function restoreFocusOrFallback(preferredItem) {
+        if (!costPopout.visible)
+            return false;
+        if (root && root.isItemFocusable && root.isItemFocusable(preferredItem)) {
+            preferredItem.forceActiveFocus(Qt.OtherFocusReason);
+            return true;
+        }
+        if (root && root.isItemFocusable && root.isItemFocusable(prevPeriodButton.focusTarget)) {
+            prevPeriodButton.focusTarget.forceActiveFocus(Qt.OtherFocusReason);
+            return true;
+        }
+        costPopout.focusSelectedTab();
+        return true;
     }
 
     mainItem: Item {
@@ -574,6 +592,7 @@ PlasmaCore.PopupPlasmaWindow {
                         active: root.isViewingHistory()
                         autoWidth: true
                         minButtonWidth: 54
+                        focusFallback: prevPeriodButton.focusTarget
                         accessibleName: i18n("Current period")
                         accessibleDescription: i18n("Return to the current day, week, or month")
                         onActivated: root.resetCostPeriod()
@@ -587,6 +606,7 @@ PlasmaCore.PopupPlasmaWindow {
                         active: root.isViewingHistory()
                         fontSize: 13
                         fontWeight: Font.DemiBold
+                        focusFallback: prevPeriodButton.focusTarget
                         accessibleName: i18n("Next period")
                         accessibleDescription: i18n("View the next day, week, or month")
                         onActivated: root.stepCostPeriod(1)
@@ -1368,6 +1388,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                                     anchors.fill: parent
                                     ringRadius: 6
+                                    focusFallback: prevPeriodButton.focusTarget
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     Accessible.role: Accessible.Button
