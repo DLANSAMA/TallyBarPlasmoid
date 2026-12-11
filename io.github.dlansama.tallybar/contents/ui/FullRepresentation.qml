@@ -13,6 +13,31 @@ Item {
     // triggers qmllint's [id-shadows-member] warning and inside a delegate resolves to the
     // delegate's own undefined `root` property. → tests/test_qml_render.py
     readonly property Item host: root
+    property var _tooltips: []
+
+    function registerTooltip(tip) {
+        if (tip && root._tooltips.indexOf(tip) < 0)
+            root._tooltips.push(tip);
+    }
+
+    function unregisterTooltip(tip) {
+        const idx = root._tooltips.indexOf(tip);
+        if (idx >= 0)
+            root._tooltips.splice(idx, 1);
+    }
+
+    function dismissActiveTooltips() {
+        let dismissedAny = false;
+        const list = root._tooltips.slice();
+        for (let i = 0; i < list.length; ++i) {
+            const tip = list[i];
+            if (tip && (tip.visible || tip.shouldShow)) {
+                tip.dismiss();
+                dismissedAny = true;
+            }
+        }
+        return dismissedAny;
+    }
 
     property var telemetry: ({
     })
@@ -1445,10 +1470,7 @@ Item {
 
     function incidentBannerUrl() {
         const inc = root.providerIncident(root.selectedProvider);
-        const url = inc ? String(inc.url || "").trim() : "";
-        if (url.indexOf("https://") === 0)
-            return url;
-        return UIHelpers.statusUrl(root.selectedProvider);
+        return UIHelpers.safeIncidentUrl(inc ? inc.url : "", root.selectedProvider);
     }
 
     // A provider tab whose live status is bad or that has an active service incident while
@@ -2544,6 +2566,31 @@ Item {
         return tier.length > 0 ? updated + " · " + tier : updated;
     }
 
+    // Live-region text for ProviderHeader: announces refresh, pause, and stale state
+    // transitions without reading nowTick so 30-second age ticks stay silent.
+    function providerStatusAnnouncement() {
+        if (root.isSelectedProviderRefreshing())
+            return i18n("Refreshing");
+
+        if (root.telemetry && root.telemetry.timestamp) {
+            const cold = !root.liveLoaded;
+            const paused = root.refreshPaused();
+            const stale = root.liveLoaded && root.providerStale();
+
+            if (cold && paused)
+                return i18n("Cached (paused: screen locked)");
+            if (cold)
+                return i18n("Cached");
+            if (paused)
+                return i18n("Updated (paused: screen locked)");
+            if (stale)
+                return i18n("Updated (cached)");
+            return i18n("Updated");
+        }
+
+        return i18n("Waiting for update");
+    }
+
     // Bumped every 30 s by main.qml so updatedText() and reset countdowns advance
     // between refreshes (defaults to 0 for standalone previews without main.qml).
     property int nowTick: 0
@@ -2696,6 +2743,8 @@ Item {
     Keys.onEscapePressed: (event) => {
         event.accepted = true;
         if (event.isAutoRepeat)
+            return;
+        if (root.dismissActiveTooltips())
             return;
         if (root.settingsDrawerOpen)
             root.settingsDrawerOpen = false;
@@ -3110,7 +3159,9 @@ Item {
                     color: "#e0a23c"
                 }
 
-                Text {
+                AccessibleAlertText {
+                    id: incidentBannerLabel
+
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignVCenter
                     verticalAlignment: Text.AlignVCenter
@@ -3122,6 +3173,8 @@ Item {
                     font.weight: Font.Medium
                     textFormat: Text.PlainText
                     text: root.incidentBannerText()
+                    accessibleName: i18n("Service incident: %1", root.incidentBannerText())
+                    active: root.hostExpanded
                 }
 
                 Text {
@@ -3170,9 +3223,14 @@ Item {
             }
 
             PlainToolTip {
-                visible: !root.degradedBannerExpanded && degradedBannerHover.hovered && root.degradedText().length > 0
+                id: degradedBannerTip
+                parent: degradedBanner
                 delay: 300
                 text: root.degradedText()
+                coordinator: root
+                enabledCondition: degradedBanner.visible && !root.degradedBannerExpanded && root.degradedText().length > 0
+                triggerHovered: degradedBannerHover.hovered
+                triggerFocused: degradedBannerToggle.keyboardFocused
             }
 
             // Collapsed one-line strip with inline quick-action chip
@@ -3187,7 +3245,9 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
 
-                    Text {
+                    AccessibleAlertText {
+                        id: degradedBannerLabel
+
                         anchors.fill: parent
                         verticalAlignment: Text.AlignVCenter
                         horizontalAlignment: Text.AlignLeft
@@ -3197,6 +3257,7 @@ Item {
                         font.pixelSize: 11
                         textFormat: Text.PlainText
                         text: root.degradedText()
+                        active: root.hostExpanded
                     }
 
                     ActivateArea {
