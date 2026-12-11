@@ -112,6 +112,104 @@ PlasmaCore.PopupPlasmaWindow {
             bucketMouse.bucketData, bucketMouse.baseText, bucketMouse.totalLabel)
     }
 
+    // Shared toolbar/stepper button for periodControlRow and hourStepperRow.
+    // uiRoot is passed explicitly because Qt 6 inline components have their own scope.
+    // ActivateArea stays a direct child so ActivateArea.siblingAreas() discovers row siblings.
+    component CostControlButton: Rectangle {
+        id: controlBtn
+
+        signal activated()
+
+        required property var uiRoot
+        required property string label
+        property bool active: true
+        property int fontSize: 11
+        property int fontWeight: Font.Medium
+        property bool elideLabel: false
+        property int minButtonWidth: 28
+        property bool autoWidth: false
+        required property string accessibleName
+        property string accessibleDescription: ""
+
+        Layout.preferredWidth: controlBtn.autoWidth
+            ? Math.max(controlBtn.minButtonWidth, Math.ceil(controlLabel.implicitWidth) + 14)
+            : controlBtn.minButtonWidth
+        Layout.preferredHeight: 24
+        radius: 6
+        opacity: controlBtn.active ? 1.0 : 0.45
+        color: (controlArea.containsMouse && controlBtn.active)
+            ? Qt.rgba(1, 1, 1, 0.14)
+            : Qt.rgba(1, 1, 1, 0.06)
+        border.width: 1
+        border.color: controlBtn.active ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.08)
+
+        Text {
+            id: controlLabel
+
+            anchors.fill: parent
+            anchors.leftMargin: controlBtn.elideLabel ? 8 : 0
+            anchors.rightMargin: controlBtn.elideLabel ? 8 : 0
+            color: controlBtn.active
+                ? controlBtn.uiRoot.primaryTextColor(0.9)
+                : controlBtn.uiRoot.mutedTextColor(0.68)
+            elide: controlBtn.elideLabel ? Text.ElideRight : Text.ElideNone
+            font.family: controlBtn.uiRoot.uiFont
+            font.pixelSize: controlBtn.fontSize
+            font.weight: controlBtn.fontWeight
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            textFormat: Text.PlainText
+            text: controlBtn.label
+        }
+
+        ActivateArea {
+            id: controlArea
+
+            anchors.fill: parent
+            ringRadius: 6
+            enabled: controlBtn.active
+            hoverEnabled: true
+            cursorShape: controlBtn.active ? Qt.PointingHandCursor : Qt.ArrowCursor
+            Accessible.role: Accessible.Button
+            Accessible.name: controlBtn.accessibleName
+            Accessible.description: controlBtn.accessibleDescription
+            onActivated: controlBtn.activated()
+        }
+    }
+
+    // Shared bar track + provider-accent fill + spring height animation for Week and Day charts.
+    component UsageChartBar: Rectangle {
+        id: usageBar
+
+        required property var uiRoot
+        required property real tokens
+        required property real usageRatio
+        property bool hovered: false
+
+        // Hover lift: brighten the neutral track a touch so the bar reads as interactive
+        // (the click-to-expand breakdown is otherwise undiscoverable). Stays within the neutral palette.
+        color: usageBar.uiRoot.neutralUsageColor((usageBar.tokens > 0 ? 0.1 : 0.16) + (usageBar.hovered ? 0.06 : 0))
+
+        // Clean, near-solid provider-tinted fill (matches the macOS reference). Lower-usage
+        // buckets stay slightly muted via opacity so the neutral track shows through.
+        Rectangle {
+            anchors.fill: parent
+            radius: usageBar.radius
+            visible: usageBar.tokens > 0
+            color: usageBar.uiRoot.accentColor()
+            // Hover bumps the accent fill brighter (clamped) — same provider accent, no new colour.
+            opacity: Math.min(1, usageBar.uiRoot.usageOpacityFromRatio(usageBar.usageRatio, 0.7, 1.0) + (usageBar.hovered ? 0.15 : 0))
+        }
+
+        Behavior on height {
+            SpringAnimation {
+                spring: 4.0
+                damping: 0.85
+                epsilon: 0.01
+            }
+        }
+    }
+
     onVisibleChanged: {
         if (visible) {
             costPopout.keyNavigating = root.costOpenedByKeyboard === true;
@@ -367,158 +465,59 @@ PlasmaCore.PopupPlasmaWindow {
                     Layout.preferredHeight: root.costPeriodControlHeight
                     spacing: 6
 
-                    Rectangle {
+                    CostControlButton {
                         id: prevPeriodButton
 
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 24
-                        radius: 6
-                        color: prevPeriodMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
-                        border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.14)
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: root.primaryTextColor(0.88)
-                            font.family: root.uiFont
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                            text: "‹"
-                        }
-
-                        ActivateArea {
-                            id: prevPeriodMouse
-
-                            anchors.fill: parent
-                            ringRadius: 6
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            Accessible.role: Accessible.Button
-                            Accessible.name: i18n("Previous period")
-                            Accessible.description: i18n("View the previous day, week, or month")
-                            onActivated: root.stepCostPeriod(-1)
-                        }
+                        uiRoot: root
+                        label: "‹"
+                        fontSize: 13
+                        fontWeight: Font.DemiBold
+                        accessibleName: i18n("Previous period")
+                        accessibleDescription: i18n("View the previous day, week, or month")
+                        onActivated: root.stepCostPeriod(-1)
                     }
 
-                    Rectangle {
+                    CostControlButton {
                         id: currentPeriodButton
 
-                        Layout.preferredWidth: Math.max(54, Math.ceil(currentPeriodLabel.implicitWidth) + 14)
-                        Layout.preferredHeight: 24
-                        radius: 6
-                        opacity: root.isViewingHistory() ? 1.0 : 0.45
-                        color: currentPeriodMouse.containsMouse && root.isViewingHistory()
-                            ? Qt.rgba(1, 1, 1, 0.14)
-                            : Qt.rgba(1, 1, 1, 0.06)
-                        border.width: 1
-                        border.color: root.isViewingHistory() ? Qt.rgba(1, 1, 1, 0.2) : Qt.rgba(1, 1, 1, 0.1)
-
-                        Text {
-                            id: currentPeriodLabel
-
-                            anchors.centerIn: parent
-                            color: root.isViewingHistory() ? root.primaryTextColor(0.92) : root.mutedTextColor(0.7)
-                            font.family: root.uiFont
-                            font.pixelSize: 11
-                            font.weight: Font.Medium
-                            text: i18n("Current")
-                        }
-
-                        ActivateArea {
-                            id: currentPeriodMouse
-
-                            anchors.fill: parent
-                            ringRadius: 6
-                            enabled: root.isViewingHistory()
-                            hoverEnabled: true
-                            cursorShape: root.isViewingHistory() ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            Accessible.role: Accessible.Button
-                            Accessible.name: i18n("Current period")
-                            Accessible.description: i18n("Return to the current day, week, or month")
-                            onActivated: root.resetCostPeriod()
-                        }
+                        uiRoot: root
+                        label: i18n("Current")
+                        active: root.isViewingHistory()
+                        autoWidth: true
+                        minButtonWidth: 54
+                        accessibleName: i18n("Current period")
+                        accessibleDescription: i18n("Return to the current day, week, or month")
+                        onActivated: root.resetCostPeriod()
                     }
 
-                    Rectangle {
+                    CostControlButton {
                         id: nextPeriodButton
 
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 24
-                        radius: 6
-                        opacity: root.isViewingHistory() ? 1.0 : 0.45
-                        color: nextPeriodMouse.containsMouse && root.isViewingHistory()
-                            ? Qt.rgba(1, 1, 1, 0.14)
-                            : Qt.rgba(1, 1, 1, 0.06)
-                        border.width: 1
-                        border.color: root.isViewingHistory() ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.08)
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: root.isViewingHistory() ? root.primaryTextColor(0.88) : root.mutedTextColor(0.6)
-                            font.family: root.uiFont
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                            text: "›"
-                        }
-
-                        ActivateArea {
-                            id: nextPeriodMouse
-
-                            anchors.fill: parent
-                            ringRadius: 6
-                            enabled: root.isViewingHistory()
-                            hoverEnabled: true
-                            cursorShape: root.isViewingHistory() ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            Accessible.role: Accessible.Button
-                            Accessible.name: i18n("Next period")
-                            Accessible.description: i18n("View the next day, week, or month")
-                            onActivated: root.stepCostPeriod(1)
-                        }
+                        uiRoot: root
+                        label: "›"
+                        active: root.isViewingHistory()
+                        fontSize: 13
+                        fontWeight: Font.DemiBold
+                        accessibleName: i18n("Next period")
+                        accessibleDescription: i18n("View the next day, week, or month")
+                        onActivated: root.stepCostPeriod(1)
                     }
 
                     Item {
                         Layout.fillWidth: true
                     }
 
-                    Rectangle {
+                    CostControlButton {
                         id: copyCsvButton
 
-                        readonly property bool canCopy: root.canCopyCostCsv()
-
-                        Layout.preferredWidth: Math.max(66, Math.ceil(copyCsvLabel.implicitWidth) + 14)
-                        Layout.preferredHeight: 24
-                        radius: 6
-                        opacity: canCopy ? 1.0 : 0.45
-                        color: copyCsvMouse.containsMouse && canCopy
-                            ? Qt.rgba(1, 1, 1, 0.14)
-                            : Qt.rgba(1, 1, 1, 0.06)
-                        border.width: 1
-                        border.color: canCopy ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.08)
-
-                        Text {
-                            id: copyCsvLabel
-
-                            anchors.centerIn: parent
-                            color: copyCsvButton.canCopy ? root.primaryTextColor(0.88) : root.mutedTextColor(0.6)
-                            font.family: root.uiFont
-                            font.pixelSize: 11
-                            font.weight: Font.Medium
-                            text: i18n("Copy CSV")
-                        }
-
-                        ActivateArea {
-                            id: copyCsvMouse
-
-                            anchors.fill: parent
-                            ringRadius: 6
-                            enabled: copyCsvButton.canCopy
-                            hoverEnabled: true
-                            cursorShape: copyCsvButton.canCopy ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            Accessible.role: Accessible.Button
-                            Accessible.name: i18n("Copy CSV")
-                            Accessible.description: i18n("Copy the displayed period usage as CSV")
-                            onActivated: tokenCard.copyBucketText(root.costCsvForCurrentPeriod())
-                        }
+                        uiRoot: root
+                        label: i18n("Copy CSV")
+                        active: root.canCopyCostCsv()
+                        autoWidth: true
+                        minButtonWidth: 66
+                        accessibleName: i18n("Copy CSV")
+                        accessibleDescription: i18n("Copy the displayed period usage as CSV")
+                        onActivated: tokenCard.copyBucketText(root.costCsvForCurrentPeriod())
                     }
                 }
 
@@ -844,42 +843,19 @@ PlasmaCore.PopupPlasmaWindow {
                                     text: dayColumn.tokens > 0 ? Fmt.compactCount(dayColumn.tokens) : ""
                                 }
 
-                                Rectangle {
+                                UsageChartBar {
                                     id: tokenBar
 
+                                    uiRoot: root
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     anchors.bottom: dayLabel.top
                                     anchors.bottomMargin: 8
                                     width: Math.max(10, parent.width - 6)
                                     height: Math.max(5, (parent.height - 44) * dayColumn.barRatio)
                                     radius: 3
-                                    // Hover lift: brighten the neutral track a touch so the bar
-                                    // reads as interactive (the click-to-expand breakdown is
-                                    // otherwise undiscoverable). Stays within the neutral palette.
-                                    color: root.neutralUsageColor((dayColumn.tokens > 0 ? 0.1 : 0.16) + (weekBarMouse.containsMouse ? 0.06 : 0))
-
-                                    // Clean, near-solid provider-tinted fill (matches the macOS
-                                    // reference). Lower-usage days stay slightly muted via opacity
-                                    // so the neutral track shows through and they read as lighter.
-                                    Rectangle {
-                                        anchors.fill: parent
-                                        radius: parent.radius
-                                        visible: dayColumn.tokens > 0
-                                        color: root.accentColor()
-                                        // Hover bumps the accent fill brighter (clamped) — same
-                                        // provider accent, no new colour.
-                                        opacity: Math.min(1, root.usageOpacityFromRatio(dayColumn.usageRatio, 0.7, 1.0) + (weekBarMouse.containsMouse ? 0.15 : 0))
-                                    }
-
-                                    Behavior on height {
-                                        SpringAnimation {
-spring: 4.0
-damping: 0.85
-epsilon: 0.01
-}
-
-                                    }
-
+                                    tokens: dayColumn.tokens
+                                    usageRatio: dayColumn.usageRatio
+                                    hovered: weekBarMouse.containsMouse
                                 }
 
                                 Text {
@@ -953,35 +929,19 @@ epsilon: 0.01
                                 width: (hourBase.width - hourBase.spacing * 23) / 24
                                 height: hourBase.height
 
-                                Rectangle {
+                                UsageChartBar {
                                     id: hourBar
 
+                                    uiRoot: root
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     anchors.bottom: parent.bottom
                                     anchors.bottomMargin: 20
                                     width: Math.max(4, parent.width - 1)
                                     height: Math.max(3, (parent.height - 30) * hourColumn.barRatio)
                                     radius: 2
-                                    // Hover lift within the neutral palette (see week bars).
-                                    color: root.neutralUsageColor((hourColumn.tokens > 0 ? 0.1 : 0.16) + (hourBarMouse.containsMouse ? 0.06 : 0))
-
-                                    Rectangle {
-                                        anchors.fill: parent
-                                        radius: parent.radius
-                                        visible: hourColumn.tokens > 0
-                                        color: root.accentColor()
-                                        opacity: Math.min(1, root.usageOpacityFromRatio(hourColumn.usageRatio, 0.7, 1.0) + (hourBarMouse.containsMouse ? 0.15 : 0))
-                                    }
-
-                                    Behavior on height {
-                                        SpringAnimation {
-spring: 4.0
-damping: 0.85
-epsilon: 0.01
-}
-
-                                    }
-
+                                    tokens: hourColumn.tokens
+                                    usageRatio: hourColumn.usageRatio
+                                    hovered: hourBarMouse.containsMouse
                                 }
 
                                 Text {
@@ -1466,147 +1426,59 @@ epsilon: 0.01
                     Layout.preferredHeight: root.costHourControlHeight  // mirrored in drawerHeightFor()
                     spacing: 6
 
-                    Rectangle {
+                    CostControlButton {
                         id: prevHourButton
 
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 24
-                        radius: 6
-                        opacity: hourStepperRow.hasHours ? 1.0 : 0.4
-                        color: prevHourMouse.containsMouse && hourStepperRow.hasHours
-                            ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
-                        border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.1)
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: root.primaryTextColor(0.86)
-                            font.family: root.uiFont
-                            font.pixelSize: 13
-                            text: "‹"
-                        }
-
-                        ActivateArea {
-                            id: prevHourMouse
-                            anchors.fill: parent
-                            ringRadius: 6
-                            enabled: hourStepperRow.hasHours
-                            hoverEnabled: true
-                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onActivated: chartArea.stepHour(-1)
-                            Accessible.role: Accessible.Button
-                            Accessible.name: i18n("Previous hour")
-                        }
+                        uiRoot: root
+                        label: "‹"
+                        active: hourStepperRow.hasHours
+                        fontSize: 13
+                        fontWeight: Font.DemiBold
+                        accessibleName: i18n("Previous hour")
+                        accessibleDescription: i18n("Inspect the previous hour")
+                        onActivated: chartArea.stepHour(-1)
                     }
 
-                    Rectangle {
+                    CostControlButton {
                         id: inspectHourButton
 
+                        uiRoot: root
                         Layout.fillWidth: true
                         Layout.minimumWidth: 24
-                        Layout.preferredWidth: 120
-                        Layout.preferredHeight: 24
-                        radius: 6
-                        opacity: hourStepperRow.hasHours ? 1.0 : 0.4
-                        color: inspectHourMouse.containsMouse && hourStepperRow.hasHours
-                            ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
-                        border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.1)
-
-                        Text {
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            color: root.primaryTextColor(0.9)
-                            elide: Text.ElideRight
-                            font.family: root.uiFont
-                            font.pixelSize: 11
-                            font.weight: Font.Medium
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            textFormat: Text.PlainText
-                            text: hourStepperRow.activeHourLabel
-                        }
-
-                        ActivateArea {
-                            id: inspectHourMouse
-                            anchors.fill: parent
-                            ringRadius: 6
-                            enabled: hourStepperRow.hasHours
-                            hoverEnabled: true
-                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onActivated: chartArea.hourTipRequested(chartArea.effectiveHourIndex(), true)
-                            Accessible.role: Accessible.Button
-                            Accessible.name: hourStepperRow.hasHours
-                                ? i18n("Inspect %1 breakdown", hourStepperRow.activeHourLabel)
-                                : i18n("No hourly data")
-                        }
+                        minButtonWidth: 120
+                        label: hourStepperRow.activeHourLabel
+                        active: hourStepperRow.hasHours
+                        elideLabel: true
+                        accessibleName: hourStepperRow.hasHours
+                            ? i18n("Inspect %1 breakdown", hourStepperRow.activeHourLabel)
+                            : i18n("No hourly data")
+                        accessibleDescription: i18n("Toggle the per-model breakdown for the selected hour")
+                        onActivated: chartArea.hourTipRequested(chartArea.effectiveHourIndex(), true)
                     }
 
-                    Rectangle {
+                    CostControlButton {
                         id: nextHourButton
 
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 24
-                        radius: 6
-                        opacity: hourStepperRow.hasHours ? 1.0 : 0.4
-                        color: nextHourMouse.containsMouse && hourStepperRow.hasHours
-                            ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
-                        border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.1)
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: root.primaryTextColor(0.86)
-                            font.family: root.uiFont
-                            font.pixelSize: 13
-                            text: "›"
-                        }
-
-                        ActivateArea {
-                            id: nextHourMouse
-                            anchors.fill: parent
-                            ringRadius: 6
-                            enabled: hourStepperRow.hasHours
-                            hoverEnabled: true
-                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onActivated: chartArea.stepHour(1)
-                            Accessible.role: Accessible.Button
-                            Accessible.name: i18n("Next hour")
-                        }
+                        uiRoot: root
+                        label: "›"
+                        active: hourStepperRow.hasHours
+                        fontSize: 13
+                        fontWeight: Font.DemiBold
+                        accessibleName: i18n("Next hour")
+                        accessibleDescription: i18n("Inspect the next hour")
+                        onActivated: chartArea.stepHour(1)
                     }
 
-                    Rectangle {
+                    CostControlButton {
                         id: copyHourButton
 
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 24
-                        radius: 6
-                        opacity: hourStepperRow.hasHours ? 1.0 : 0.4
-                        color: copyHourMouse.containsMouse && hourStepperRow.hasHours
-                            ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.05)
-                        border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.1)
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: root.primaryTextColor(0.86)
-                            font.family: root.uiFont
-                            font.pixelSize: 12
-                            text: "⧉"
-                        }
-
-                        ActivateArea {
-                            id: copyHourMouse
-                            anchors.fill: parent
-                            ringRadius: 6
-                            enabled: hourStepperRow.hasHours
-                            hoverEnabled: true
-                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onActivated: chartArea.hourCopyRequested(chartArea.effectiveHourIndex())
-                            Accessible.role: Accessible.Button
-                            Accessible.name: i18n("Copy hourly breakdown")
-                        }
+                        uiRoot: root
+                        label: "⧉"
+                        active: hourStepperRow.hasHours
+                        fontSize: 12
+                        accessibleName: i18n("Copy hourly breakdown")
+                        accessibleDescription: i18n("Copy the selected hour usage breakdown to the clipboard")
+                        onActivated: chartArea.hourCopyRequested(chartArea.effectiveHourIndex())
                     }
                 }
 
