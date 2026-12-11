@@ -652,8 +652,8 @@ def test_qml_history_datasource_controls_and_mode_persistence():
     assert "Layout.preferredHeight: root.costPeriodControlHeight" in cost_qml
     for btn_id in ("prevPeriodButton", "currentPeriodButton", "nextPeriodButton", "copyCsvButton"):
         assert f"id: {btn_id}" in cost_qml
-    assert "root.canCopyCostCsv()" in cost_qml
-    assert "enabled: copyCsvButton.canCopy" in cost_qml
+    assert "active: root.canCopyCostCsv()" in cost_qml
+    assert "enabled: controlBtn.active" in cost_qml
     for overlay_id in ("historyLoadingOverlay", "historyErrorOverlay", "historyArchivedOverlay", "retryHistoryButton", "retryHistoryMouse"):
         assert f"id: {overlay_id}" in cost_qml
     assert "onActivated: root.retryCostHistory()" in cost_qml
