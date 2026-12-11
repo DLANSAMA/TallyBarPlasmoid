@@ -2309,8 +2309,7 @@ def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
         assert f'i18n("{label}")' in block
         assert f"triggerHovered: {mouse_id}.containsMouse" in block
         assert f"triggerFocused: {mouse_id}.keyboardFocused" in block
-        assert "Qt.Key_Escape" in block
-        assert f"{tip_id}.dismiss()" in block
+        assert "coordinator: root" in block
 
     # Horizontal focus-reveal helper in ProviderTabBar.qml wired to tabMouse and addMouse.
     ensure_fn = _qml_block(tab_bar, r"function\s+ensureItemVisible\s*\(\s*item\s*\)")

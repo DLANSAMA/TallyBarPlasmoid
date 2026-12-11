@@ -1613,6 +1613,7 @@ PlasmaCore.PopupPlasmaWindow {
                             parent: bpChip
                             delay: 350
                             text: modelData.label
+                            coordinator: settingsPopout
                             enabledCondition: !modelData.auto
                             triggerHovered: bpChipMouse.containsMouse
                             triggerFocused: bpChipMouse.activeFocus
