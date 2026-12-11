@@ -588,6 +588,18 @@ def _effective_default_provider(config: dict[str, Any], enabled: list[str]) -> s
     return saved if saved in enabled else enabled[0]
 
 
+def _effective_panel_provider(config: dict[str, Any], enabled: list[str]) -> str:
+    """The provider pinned to the panel icon: '' follows the active popup tab, 'all' monitors
+    all enabled providers (or the sole enabled provider when only one is enabled), and a hidden
+    pinned provider falls back to '' without erasing the stored key."""
+    saved = config.get("panelProvider")
+    if saved == "all":
+        return "all" if len(enabled) >= 2 else enabled[0]
+    if saved not in PROVIDER_ORDER:
+        return ""
+    return saved if saved in enabled else ""
+
+
 def _provider_sources(config: dict[str, Any]) -> dict[str, str]:
     """Per-provider data-source selection, defaulting every configurable provider to ``auto``."""
     raw = config.get("providerSources")
@@ -676,6 +688,7 @@ def public_config(config: dict[str, Any], providers: dict[str, Any] | None = Non
         "usageDisplayMode": config.get("usageDisplayMode") if config.get("usageDisplayMode") in _USAGE_DISPLAY_MODES else "used",
         "monthlyBudget": config.get("monthlyBudget", 0),
         "defaultProvider": _effective_default_provider(config, enabled),
+        "panelProvider": _effective_panel_provider(config, enabled),
         "claudeSignInFallback": config.get("claudeSignInFallback") is True,
         "providerSources": _provider_sources(config),
         "cookieSources": _normalize_cookie_sources(config.get("cookieSources")),
@@ -1512,7 +1525,7 @@ _USAGE_DISPLAY_MODES = ("used", "remaining")
 def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
     """Whitelisted, validated load-modify-save of the user-tunable config keys
     (notifications, resetAlertsEnabled, warningPulseEnabled, panel display, usage display, providers, mutedProviders, monthlyBudget,
-    defaultProvider, claudeSignInFallback, refreshIntervalMinutes), under the same exclusive flock as
+    defaultProvider, panelProvider, claudeSignInFallback, refreshIntervalMinutes), under the same exclusive flock as
     update_refresh_interval so concurrent writes can't lost-update config.json.
     Unknown/invalid keys are ignored rather than raising."""
     import fcntl
@@ -1578,6 +1591,11 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
                 key = updates["defaultProvider"]
                 if key == "" or key == "all" or key in PROVIDER_ORDER:
                     config["defaultProvider"] = key
+            if "panelProvider" in updates:
+                # "" follows the active popup tab; "all" pins the merged overview; a provider key pins that provider.
+                key = updates["panelProvider"]
+                if isinstance(key, str) and (key == "" or key == "all" or key in PROVIDER_ORDER):
+                    config["panelProvider"] = key
             if "claudeSignInFallback" in updates:
                 config["claudeSignInFallback"] = updates["claudeSignInFallback"] is True
             if "providerSources" in updates:
@@ -2993,7 +3011,7 @@ def main() -> int:
     parser.add_argument("--granularity", choices=("day", "month"), default="day", help="row granularity for --cost CSV/date-filtered export (day or month)")
     parser.add_argument("--group-by", dest="group_by", choices=("provider", "project", "session"), default="provider", help="group --cost output by provider (default), project, or session")
     parser.add_argument("--project", type=str, default=None, help="filter --cost output to a project name or path substring (case-insensitive)")
-    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, resetAlertsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, claudeSignInFallback, providerSources, refreshIntervalMinutes) and exit")
+    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, resetAlertsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, panelProvider, claudeSignInFallback, providerSources, refreshIntervalMinutes) and exit")
     parser.add_argument("--install-claude-statusline", action="store_true", help="explicitly configure ~/.claude/settings.json to run TallyBar's packaged Claude Code statusLine script (creates .bak backup) and exit")
     parser.add_argument("--remove-claude-statusline", action="store_true", help="explicitly remove TallyBar's Claude Code statusLine hook from ~/.claude/settings.json (restoring any chained command) and exit")
     args = parser.parse_args()
