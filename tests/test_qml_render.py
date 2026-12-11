@@ -577,15 +577,24 @@ def test_disclosure_toggles_expose_checkable_and_checked_state():
 def test_accessible_alert_text_and_live_status_semantics():
     alert = (UI / "components" / "AccessibleAlertText.qml").read_text(encoding="utf-8")
     assert re.search(r"\bText\s*\{", alert)
+    assert 'property string announceText: ""' in alert
+    assert "property bool hideWhenInactive: true" in alert
+    assert re.search(r"property int politeness:.*Accessible\.Polite", alert)
     assert "textFormat: Text.PlainText" in alert
     assert "Accessible.role: Accessible.AlertMessage" in alert
     assert "Accessible.name: alertText.accessibleName.length > 0 ? alertText.accessibleName : alertText.text" in alert
-    assert "Accessible.ignored: !alertText.alertActive" in alert
+    assert "Accessible.ignored: alertText.hideWhenInactive && !alertText.alertActive" in alert
     assert "alertText.visible && alertText.text.length > 0" in alert
     assert 'typeof Accessible.announce === "function"' in alert
-    assert "Accessible.announce(msg, Accessible.Polite)" in alert
+    assert "Accessible.announce(msg, alertText.politeness)" in alert
+    assert "onAnnounceTextChanged: alertText.announceIfActive()" in alert
 
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    saving_label = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*savingLabel\b")
+    assert "visible: root.configSaving" in saving_label
+    assert "active: root.configSaving && settingsPopout.visible" in saving_label
+    assert 'text: i18n("Saving…")' in saving_label
+
     config_err = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*configErrorDetail\b")
     assert "Accessible.StaticText" not in config_err
     assert 'accessibleName: i18n("Save failed: %1", root.configError)' in config_err
@@ -599,11 +608,42 @@ def test_accessible_alert_text_and_live_status_semantics():
     assert "text: settingsPopout.budgetError" in budget_err
 
     cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    cost_subtitle = _qml_block(cost, r"AccessibleAlertText\s*\{\s*id:\s*costSubtitleLabel\b")
+    assert 'text: costPopout.visible ? root.costGraphSubtitle() : ""' in cost_subtitle
+    assert "hideWhenInactive: false" in cost_subtitle
+    assert "active: root.drawerExpanded" in cost_subtitle
+
     badge = _object_block_for_id(cost, "copiedBadge")
     assert "AccessibleAlertText {" in badge
     copied_label = _qml_block(badge, r"AccessibleAlertText\s*\{\s*id:\s*copiedLabel\b")
     assert 'text: i18n("Copied")' in copied_label
     assert "active: tokenCard.copiedVisible" in copied_label
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    incident_banner = _object_block_for_id(full, "incidentBanner")
+    incident_label = _qml_block(incident_banner, r"AccessibleAlertText\s*\{\s*id:\s*incidentBannerLabel\b")
+    assert "text: root.incidentBannerText()" in incident_label
+    assert 'accessibleName: i18n("Service incident: %1", root.incidentBannerText())' in incident_label
+    assert "active: root.hostExpanded" in incident_label
+    assert "Accessible.role: Accessible.Link" in incident_banner
+
+    degraded_banner = _object_block_for_id(full, "degradedBanner")
+    degraded_label = _qml_block(degraded_banner, r"AccessibleAlertText\s*\{\s*id:\s*degradedBannerLabel\b")
+    assert "text: root.degradedText()" in degraded_label
+    assert "active: root.hostExpanded" in degraded_label
+
+    status_fn = _qml_block(full, r"function\s+providerStatusAnnouncement\s*\(\)")
+    assert 'i18n("Refreshing")' in status_fn
+    assert "nowTick" not in status_fn
+    assert "snapshotAgeSeconds" not in status_fn
+    assert "stalenessLevel" not in status_fn
+
+    header = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
+    provider_subtitle = _qml_block(header, r"AccessibleAlertText\s*\{\s*id:\s*providerSubtitleLabel\b")
+    assert "text: root.providerSubtitleText()" in provider_subtitle
+    assert "announceText: root.providerStatusAnnouncement()" in provider_subtitle
+    assert "hideWhenInactive: false" in provider_subtitle
+    assert "active: root.hostExpanded" in provider_subtitle
 
 
 def test_month_calendar_padding_cells_are_ignored_for_accessibility():
