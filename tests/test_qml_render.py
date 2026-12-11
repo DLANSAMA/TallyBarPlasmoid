@@ -1551,7 +1551,7 @@ def test_settings_popout_tabs_mute_scope_and_rest_scrollbar():
 
     display_sec = _qml_block(src, r"ColumnLayout\s*\{\s*id:\s*displayTabSection\b")
     assert 'visible: settingsPopout.activeTab === "display"' in display_sec
-    for header in ("PANEL ICON SHOWS", "PANEL PROVIDER", "QUOTA DISPLAY", "REFRESH EVERY", "SHOW PROVIDERS", "OPENS ON"):
+    for header in ("PANEL ICON SHOWS", "PANEL TRACKS", "QUOTA DISPLAY", "REFRESH EVERY", "SHOW PROVIDERS", "OPENS ON"):
         assert f'i18n("{header}")' in display_sec, f"{header} missing from Display tab"
 
     alerts_sec = _qml_block(src, r"ColumnLayout\s*\{\s*id:\s*alertsTabSection\b")
@@ -2676,7 +2676,7 @@ def test_accessible_heading_component_and_all_headings():
     section_headers = re.findall(r"\bSectionHeader\s*\{", settings)
     assert len(section_headers) == 16, f"expected 16 SectionHeader uses in SettingsPopout.qml, got {len(section_headers)}"
     for expected in (
-        'i18n("PANEL PROVIDER")',
+        'i18n("PANEL TRACKS")',
         'i18n("QUOTA DISPLAY")',
         'i18n("BROWSER PROFILE")',
         'i18n("CLAUDE CODE STATUSLINE")',

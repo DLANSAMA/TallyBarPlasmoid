@@ -31,17 +31,15 @@ PlasmoidItem {
         }
     ]
 
-    property string selectedProvider: "claude"
+    property string popupProvider: "claude"
     readonly property string panelProvider: {
         const cfg = root.telemetry && root.telemetry.config;
+        const tabs = root.activeProviders || [];
+        const selectable = tabs.length >= 2 ? ["all"].concat(tabs) : tabs;
         const pinned = cfg && typeof cfg.panelProvider === "string" ? cfg.panelProvider : "";
-        if (pinned.length > 0) {
-            const tabs = root.activeProviders || [];
-            const selectable = tabs.length >= 2 ? ["all"].concat(tabs) : tabs;
-            if (selectable.indexOf(pinned) >= 0)
-                return pinned;
-        }
-        return root.selectedProvider;
+        if (pinned.length > 0 && selectable.indexOf(pinned) >= 0)
+            return pinned;
+        return tabs.length >= 2 ? "all" : (tabs.length > 0 ? tabs[0] : "claude");
     }
     property bool defaultProviderApplied: false
     property bool loading: false
@@ -472,7 +470,7 @@ PlasmoidItem {
         if (!root.defaultProviderApplied && cfg && typeof cfg.defaultProvider === "string") {
             root.defaultProviderApplied = true;
             if (cfg.defaultProvider.length > 0 && selectable.indexOf(cfg.defaultProvider) >= 0) {
-                root.selectedProvider = cfg.defaultProvider;
+                root.popupProvider = cfg.defaultProvider;
             } else if (tabs.indexOf("claude") < 0 || root.providerNeverWorked("claude")) {
                 let firstWorked = "";
                 for (let i = 0; i < tabs.length; ++i) {
@@ -481,11 +479,11 @@ PlasmoidItem {
                         break;
                     }
                 }
-                root.selectedProvider = firstWorked.length > 0 ? firstWorked : tabs[0];
+                root.popupProvider = firstWorked.length > 0 ? firstWorked : tabs[0];
             }
         }
-        if (selectable.indexOf(root.selectedProvider) < 0)
-            root.selectedProvider = tabs[0];
+        if (selectable.indexOf(root.popupProvider) < 0)
+            root.popupProvider = tabs[0];
     }
 
     // Surface-scoped 30 s tick counters so each visible surface advances its own
@@ -925,18 +923,15 @@ PlasmoidItem {
     }
 
     // NeedsAttention for a cross-provider monthly budget overrun (100%+), an actionable
-    // status (sign in / unlock), or a capacity window at >= 90% — never for extra-usage
-    // rows (Claude overage, credit pools), which the backend's notifications skip too,
-    // and never for an unconfigured status on a provider that has never worked.
-    // Rule lives in ui_helpers.needsAttention / anyNeedsAttention (node-tested).
-    Plasmoid.status: (root.panelProvider === "all"
-            ? UIHelpers.anyNeedsAttention(root.telemetry && root.telemetry.providers,
-                                          root.activeProviders, root.mutedProvidersList(),
-                                          root.monthlyBudgetOverrun(), root.neverWorkedList())
-            : UIHelpers.needsAttention(root.providerData(root.panelProvider),
-                                       root.providerMuted(root.panelProvider),
-                                       root.monthlyBudgetOverrun(),
-                                       root.providerNeverWorked(root.panelProvider)))
+    // status (sign in / unlock), or a capacity window at >= 90% across all enabled,
+    // unmuted providers — independent of the open popup tab or panel selection.
+    // Rule lives in ui_helpers.anyNeedsAttention (node-tested).
+    Plasmoid.status: UIHelpers.anyNeedsAttention(
+            root.telemetry && root.telemetry.providers,
+            root.activeProviders,
+            root.mutedProvidersList(),
+            root.monthlyBudgetOverrun(),
+            root.neverWorkedList())
         ? PlasmaCore.Types.NeedsAttentionStatus : PlasmaCore.Types.ActiveStatus
     Plasmoid.title: "TallyBar"
     toolTipMainText: "TallyBar"
@@ -1440,6 +1435,8 @@ PlasmoidItem {
         // config-write DataSource (same path SettingsPopout uses). writeConfig no-ops while a
         // config write is already in flight, so a rapid scroll settles on the last landed mode.
         onCycleModeRequested: (direction) => {
+            if (Plasmoid.formFactor === PlasmaCore.Types.Vertical)
+                return;
             const modes = ["percent", "reset", "cost", "pace"];
             const cfg = root.telemetry && root.telemetry.config;
             const cur = cfg && cfg.panelDisplayMode ? String(cfg.panelDisplayMode) : "percent";
@@ -1455,7 +1452,8 @@ PlasmoidItem {
     fullRepresentation: FullRepresentation {
         id: fullRepresentationItem
 
-        selectedProvider: root.selectedProvider
+        selectedProvider: root.popupProvider
+        verticalPanel: Plasmoid.formFactor === PlasmaCore.Types.Vertical
         hostExpanded: root.expanded
         screenGeometry: Plasmoid.containment ? Plasmoid.containment.screenGeometry : null
         tabs: root.activeProviders
@@ -1487,7 +1485,7 @@ PlasmoidItem {
             root.clearCostHistory();
         }
         onProviderRequested: (provider) => {
-            root.selectedProvider = provider;
+            root.popupProvider = provider;
         }
         onRefreshRequested: () => {
             root.refresh();

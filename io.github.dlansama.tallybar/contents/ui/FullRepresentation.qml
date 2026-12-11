@@ -44,6 +44,7 @@ Item {
     property var chartHistory: ({
     })
     property string selectedProvider: "claude"
+    property bool verticalPanel: false
     property bool loading: false
     property string refreshingProvider: ""
     property string lastError: ""
@@ -2600,7 +2601,11 @@ Item {
         return String(root.configValue("defaultProvider", ""));
     }
     function panelProviderValue() {
-        return String(root.configValue("panelProvider", ""));
+        const val = String(root.configValue("panelProvider", ""));
+        if (val.length > 0)
+            return val;
+        const enabled = root.providersValue();
+        return enabled.length >= 2 ? "all" : (enabled.length > 0 ? enabled[0] : "all");
     }
     function notificationsEnabledValue() {
         return root.configValue("notificationsEnabled", true) !== false;
@@ -3604,6 +3609,7 @@ Item {
         id: settingsPopout
         root: host
         anchorItem: settingsAnchor
+        verticalPanel: root.verticalPanel
     }
 
     ColumnLayout {

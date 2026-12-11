@@ -217,7 +217,7 @@ Item {
     }
 
     function accentTextColor() {
-        return Fmt.accentTextColor(root.accentColor());
+        return Fmt.accentTextColor(root.accentColor(), undefined, String(Kirigami.Theme.backgroundColor));
     }
 
     function compactFillColor() {
@@ -247,7 +247,7 @@ Item {
         const m = cfg && cfg.panelDisplayMode ? String(cfg.panelDisplayMode) : "percent";
         return (m === "reset" || m === "cost" || m === "pace") ? m : "percent";
     }
-    readonly property bool textMode: root.panelMode !== "percent"
+    readonly property bool textMode: root.panelMode !== "percent" && !root.vertical
 
     function primaryLimit() {
         const limits = root.usageRows();
@@ -283,20 +283,36 @@ Item {
         return "--";
     }
 
+    function hasFiniteCostToday(cs) {
+        if (!cs || cs.costToday === undefined || cs.costToday === null || cs.costToday === "")
+            return false;
+        const n = Number(cs.costToday);
+        return isFinite(n) && n >= 0;
+    }
+
     function panelCostText() {
         let v = 0;
+        let hasCost = false;
         if (root.selectedProvider === "all") {
             const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
             const enabled = root.enabledProviders();
             for (let i = 0; i < enabled.length; ++i) {
                 const p = providers[enabled[i]];
-                const cs = p ? (p.costSummary || p.cost || ({})) : ({});
-                v += Number(cs.costToday || 0);
+                const cs = p ? (p.costSummary || p.cost || null) : null;
+                if (root.hasFiniteCostToday(cs)) {
+                    hasCost = true;
+                    v += Number(cs.costToday);
+                }
             }
         } else {
-            const cs = root.providerData().costSummary || root.providerData().cost || ({});
-            v = Number(cs.costToday || 0);
+            const cs = root.providerData().costSummary || root.providerData().cost || null;
+            if (root.hasFiniteCostToday(cs)) {
+                hasCost = true;
+                v = Number(cs.costToday);
+            }
         }
+        if (!hasCost)
+            return "--";
         if (!(v > 0))
             return "$0";
         if (v >= 1000)
@@ -307,25 +323,19 @@ Item {
     }
 
     function panelPaceText() {
-        // Usage percentages as "session/weekly" (e.g. "4/74%"); just the primary
-        // percent when the provider has no weekly window.
         const l = root.primaryLimit();
         if (!l)
             return "--";
-        const session = UIHelpers.displayQuotaPercent(Number(l.percent || 0), root.showRemaining);
-        const limits = root.usageRows();
-        const lane = String(l.label || "");
-        for (let i = 1; i < limits.length; i++) {
-            const w = limits[i] || {};
-            const weekly = String(w.window || "") === "weekly"
-                || /^week/i.test(String(w.label || ""))
-                || Number(w.windowMinutes || 0) === 10080;
-            // Antigravity carries two lanes (Gemini / Claude·GPT) — pair the
-            // primary limit with its own lane's weekly, not another lane's.
-            if (weekly && (String(w.label || "") === lane || /^week/i.test(String(w.label || ""))))
-                return session + "/" + UIHelpers.displayQuotaPercent(Number(w.percent || 0), root.showRemaining) + "%";
+        const state = String(l.paceState || "");
+        if (state === "on-pace")
+            return i18nc("compact on pace", "On");
+        if (state === "deficit" || state === "reserve") {
+            const delta = Math.abs(Math.round(Number(l.paceDeltaPercent || 0)));
+            if (!isFinite(delta))
+                return "--";
+            return (state === "deficit" ? "+" : "-") + delta + "%";
         }
-        return session + "%";
+        return "--";
     }
 
     function panelText() {
@@ -339,13 +349,15 @@ Item {
     }
 
     function panelModeLabel() {
+        if (root.vertical)
+            return i18n("Bars");
         switch (root.panelMode) {
         case "reset":
             return i18n("Reset");
         case "cost":
             return i18n("Cost");
         case "pace":
-            return i18n("Percent");
+            return i18n("Pace");
         default:
             return i18n("Bars");
         }
@@ -415,7 +427,12 @@ Item {
             anchors.top: parent.top
             height: root.barHeight
             radius: height / 2
-            color: Qt.rgba(1, 1, 1, root.hovered ? 0.3 : 0.19)
+            color: Qt.rgba(
+                Kirigami.Theme.textColor.r,
+                Kirigami.Theme.textColor.g,
+                Kirigami.Theme.textColor.b,
+                root.hovered ? 0.30 : 0.18
+            )
             border.width: 0
 
             Rectangle {
@@ -450,7 +467,12 @@ Item {
             anchors.bottom: parent.bottom
             height: root.barHeight
             radius: height / 2
-            color: Qt.rgba(1, 1, 1, root.hovered ? 0.24 : 0.14)
+            color: Qt.rgba(
+                Kirigami.Theme.textColor.r,
+                Kirigami.Theme.textColor.g,
+                Kirigami.Theme.textColor.b,
+                root.hovered ? 0.22 : 0.13
+            )
             border.width: 0
 
             Rectangle {
@@ -557,24 +579,30 @@ Item {
         }
         onActivated: root.toggleRequested()
         onClicked: (mouse) => {
-            // Middle-click cycles the panel display mode; left-click is handled via onActivated.
-            if (mouse.button === Qt.MiddleButton)
+            // Middle-click cycles the panel display mode on horizontal panels; vertical panels always show bars.
+            if (mouse.button === Qt.MiddleButton && !root.vertical)
                 root.cycleModeRequested(1);
         }
         Keys.onPressed: (event) => {
-            // Cycle display mode with Up/Down in horizontal panels and PageUp/PageDown in any
-            // panel; leave Left/Right (and Up/Down in vertical panels) unconsumed for Plasma.
-            if (event.key === Qt.Key_PageUp || (!root.vertical && event.key === Qt.Key_Up)) {
+            // Cycle display mode with Up/Down or PageUp/PageDown on horizontal panels;
+            // vertical panels always show bars so mode-cycling keys are ignored.
+            if (root.vertical)
+                return;
+            if (event.key === Qt.Key_PageUp || event.key === Qt.Key_Up) {
                 event.accepted = true;
                 if (!event.isAutoRepeat)
                     root.cycleModeRequested(1);
-            } else if (event.key === Qt.Key_PageDown || (!root.vertical && event.key === Qt.Key_Down)) {
+            } else if (event.key === Qt.Key_PageDown || event.key === Qt.Key_Down) {
                 event.accepted = true;
                 if (!event.isAutoRepeat)
                     root.cycleModeRequested(-1);
             }
         }
         onWheel: (wheel) => {
+            if (root.vertical) {
+                wheel.accepted = false;
+                return;
+            }
             root.wheelAccumulator += wheel.angleDelta.y;
             // One detent (±120) = one step. Scroll-up cycles forward, scroll-down back.
             while (root.wheelAccumulator >= 120) {
