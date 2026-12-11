@@ -179,6 +179,213 @@ def test_should_use_color_respects_tty_and_no_color(monkeypatch):
     assert cli_format.should_use_color(no_color=False, stream=_FakeStream(True)) is False
 
 
+def test_format_cost_table_providers_totals_and_color_alignment():
+    export = {
+        "generatedAt": "2026-03-15T14:22:08-04:00",
+        "providers": {
+            "claude": {
+                "costToday": 41.24,
+                "cost7d": 182.5,
+                "cost30d": 620.0,
+                "burnRatePerDay": 20.67,
+                "projectedMonthlyCost": 620.1,
+            },
+            "codex": {
+                "costToday": 5.67,
+                "cost7d": 28.0,
+                "cost30d": 110.0,
+                "burnRatePerDay": 3.67,
+                "projectedMonthlyCost": 110.1,
+                "stale": True,
+            },
+        },
+        "totals": {
+            "cost30d": 730.0,
+            "burnRatePerDay": 24.34,
+            "projectedMonthlyCost": 730.2,
+        },
+    }
+    plain = cli_format.format_cost_table(export, color=False)
+    colored = cli_format.format_cost_table(export, color=True)
+
+    assert not ANSI_RE.search(plain)
+    assert ANSI_RE.search(colored)
+    assert ANSI_RE.sub("", colored) == plain
+
+    lines = plain.splitlines()
+    assert lines[0].startswith("TallyBar Cost Summary — ")
+    for col in ("Provider", "Today", "7d", "30d", "Burn/Day", "Est. Month"):
+        assert col in lines[1]
+    assert "Codex (stale)" in plain
+    assert "Claude" in plain
+    assert "$41.24" in plain
+    assert "$46.91" in plain
+    assert "$730" in plain
+    assert "Total" in lines[-1]
+
+
+def test_format_cost_table_history_and_empty_states():
+    export_with_history = {
+        "generatedAt": "2026-03-15T14:22:08-04:00",
+        "providers": {
+            "claude": {
+                "costToday": 10.0,
+                "cost7d": 20.0,
+                "cost30d": 30.0,
+                "burnRatePerDay": 1.0,
+                "projectedMonthlyCost": 30.0,
+            }
+        },
+        "totals": {"cost30d": 30.0, "burnRatePerDay": 1.0, "projectedMonthlyCost": 30.0},
+        "history": [
+            {"date": "2026-03-14", "provider": "claude", "tokens": 1_250_000, "cost_usd": 12.34},
+            {"date": "2026-03-15", "provider": "codex", "tokens": 500_000, "cost_usd": 4.56},
+        ],
+    }
+    out = cli_format.format_cost_table(export_with_history, color=False)
+    assert "History" in out
+    assert "Date" in out and "Tokens" in out and "Cost" in out
+    assert "2026-03-14" in out and "1.25M" in out and "$12.34" in out
+    assert "2026-03-15" in out and "500K" in out and "$4.56" in out
+    assert "1.75M" in out and "$16.90" in out
+
+    # Empty providers + degraded warning + non-finite safety
+    degraded = {
+        "generatedAt": "2026-03-15T14:22:08-04:00",
+        "providers": {},
+        "totals": {"cost30d": float("nan"), "burnRatePerDay": float("inf"), "projectedMonthlyCost": None},
+        "degraded": True,
+        "degradedReason": "cost_summary_timeout",
+    }
+    deg_out = cli_format.format_cost_table(degraded, color=False)
+    assert "degraded" in deg_out
+    assert "No cost data available." in deg_out
+    assert "Warning: Cost scan degraded (cost summary timeout)" in deg_out
+    assert "nan" not in deg_out.lower() and "inf" not in deg_out.lower()
+
+    # Empty history list
+    empty_hist = {
+        "generatedAt": "2026-03-15T14:22:08-04:00",
+        "providers": {},
+        "totals": {"cost30d": 0.0, "burnRatePerDay": 0.0, "projectedMonthlyCost": 0.0},
+        "history": [],
+    }
+    assert "No cost history for the selected date range." in cli_format.format_cost_table(empty_hist, color=False)
+
+    # Grouped rows (--group-by project)
+    grouped = {
+        "generatedAt": "2026-03-15T14:22:08-04:00",
+        "providers": {},
+        "totals": {"cost30d": 0.0, "burnRatePerDay": 0.0, "projectedMonthlyCost": 0.0},
+        "groupBy": "project",
+        "projectFilter": "tallybar",
+        "rows": [
+            {"provider": "claude", "project": "TallyBarPlasmoid", "tokens": 250_000, "cost_usd": 3.5},
+        ],
+    }
+    grouped_out = cli_format.format_cost_table(grouped, color=False)
+    assert "Breakdown by project (filter: tallybar)" in grouped_out
+    assert "TallyBarPlasmoid" in grouped_out and "250K" in grouped_out and "$3.50" in grouped_out
+
+
+def test_format_cost_history_table_modes_flags_and_edge_cases():
+    # Week mode with archive + partial flags and top models
+    week_res = {
+        "ok": True,
+        "provider": "claude",
+        "mode": "week",
+        "date": "2026-03-15",
+        "periodStart": "2026-03-09",
+        "periodEnd": "2026-03-15",
+        "buckets": [
+            {"date": "2026-03-14", "day": "Sat", "tokens": 1_000_000, "cost": 10.25},
+            {"date": "2026-03-15", "day": "Sun", "tokens": 500_000, "cost": 5.0},
+        ],
+        "totalTokens": 1_500_000,
+        "totalCost": 15.25,
+        "models": [
+            {"model": "claude-sonnet-4-5", "tokens": 1_200_000, "cost": 12.0},
+            {"model": "claude-haiku-4-5", "tokens": 300_000, "cost": 3.25},
+        ],
+        "fromArchive": True,
+        "partial": True,
+    }
+    plain = cli_format.format_cost_history_table(week_res, color=False)
+    colored = cli_format.format_cost_history_table(week_res, color=True)
+    assert not ANSI_RE.search(plain)
+    assert ANSI_RE.search(colored)
+    assert ANSI_RE.sub("", colored) == plain
+    assert "Claude (week: 2026-03-09 to 2026-03-15) [archive, partial]" in plain
+    assert "2026-03-14" in plain and "Sat" in plain and "1M" in plain and "$10.25" in plain
+    assert "1.5M" in plain and "$15.25" in plain
+    assert "Top models" in plain and "claude-sonnet-4-5" in plain
+
+    # Month mode skips inMonth=False calendar padding buckets
+    month_res = {
+        "ok": True,
+        "provider": "codex",
+        "mode": "month",
+        "date": "2026-03-15",
+        "periodStart": "2026-03-01",
+        "periodEnd": "2026-03-31",
+        "buckets": [
+            {"date": "2026-02-28", "inMonth": False, "tokens": 999_000, "cost": 99.0},
+            {"date": "2026-03-05", "inMonth": True, "tokens": 200_000, "cost": 2.5},
+            {"date": "2026-03-06", "inMonth": True, "tokens": 0, "cost": 0.0},
+            {"date": "2026-04-01", "inMonth": False, "tokens": 888_000, "cost": 88.0},
+        ],
+        "totalTokens": 200_000,
+        "totalCost": 2.5,
+        "models": [],
+        "fromArchive": False,
+        "partial": False,
+    }
+    month_out = cli_format.format_cost_history_table(month_res, color=False)
+    assert "2026-02-28" not in month_out
+    assert "2026-04-01" not in month_out
+    assert "2026-03-05" in month_out and "200K" in month_out and "$2.50" in month_out
+
+    # Day mode
+    day_res = {
+        "ok": True,
+        "provider": "claude",
+        "mode": "day",
+        "date": "2026-03-15",
+        "periodStart": "2026-03-15",
+        "periodEnd": "2026-03-15",
+        "buckets": [
+            {"hour": 8, "label": "8a", "tokens": 0, "cost": 0.0},
+            {"hour": 9, "label": "9a", "tokens": 40_000, "cost": 0.45},
+        ],
+        "totalTokens": 40_000,
+        "totalCost": 0.45,
+        "models": [],
+        "fromArchive": False,
+        "partial": False,
+    }
+    day_out = cli_format.format_cost_history_table(day_res, color=False)
+    assert "Claude (day: 2026-03-15)" in day_out
+    assert "Hour" in day_out and "9a" in day_out and "40K" in day_out and "$0.45" in day_out
+    assert "8a" not in day_out
+
+    # Zero-activity period
+    zero_res = {
+        "ok": True,
+        "provider": "gemini",
+        "mode": "week",
+        "date": "2026-03-15",
+        "periodStart": "2026-03-09",
+        "periodEnd": "2026-03-15",
+        "buckets": [{"date": "2026-03-15", "day": "Sun", "tokens": 0, "cost": 0.0}],
+        "totalTokens": 0,
+        "totalCost": 0.0,
+        "models": [],
+        "fromArchive": False,
+        "partial": False,
+    }
+    assert "No usage recorded for this period." in cli_format.format_cost_history_table(zero_res, color=False)
+
+
 # ---------------------------------------------------------------------------
 # backend.py main() format, --cached, and --watch tests
 # ---------------------------------------------------------------------------
@@ -211,15 +418,98 @@ def test_backend_format_validation_errors(monkeypatch, capsys):
     assert backend.main() == 2
     assert "only supported with --cost" in capsys.readouterr().err
 
-    monkeypatch.setattr(sys, "argv", ["backend.py", "--cost", "--format", "table"])
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--cost", "--format", "statusline"])
     assert backend.main() == 2
-    assert "supports only --format json or csv" in capsys.readouterr().err
+    assert "supports only --format json, csv, or table" in capsys.readouterr().err
+
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--cost-history", "--provider", "claude", "--format", "csv"])
+    assert backend.main() == 2
+    assert "supports only --format json or table" in capsys.readouterr().err
+
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--cost-history", "--provider", "claude", "--format", "statusline"])
+    assert backend.main() == 2
+    assert "supports only --format json or table" in capsys.readouterr().err
 
     monkeypatch.setattr(sys, "argv", ["backend.py", "--watch", "5"])
     with pytest.raises(SystemExit) as excinfo:
         backend.main()
     assert excinfo.value.code == 2
     assert "at least 10 seconds" in capsys.readouterr().err
+
+
+def test_backend_cost_table_and_degraded_exit_code(monkeypatch, capsys):
+    snap = _load_mock_snapshot()
+
+    async def _fake_build(args):
+        return snap
+
+    monkeypatch.setattr(backend, "build_snapshot", _fake_build)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--cost", "--format", "table", "--no-color"])
+    assert backend.main() == 0
+    out = capsys.readouterr().out
+    assert not ANSI_RE.search(out)
+    assert "TallyBar Cost Summary" in out
+    assert "Provider" in out and "Today" in out and "Est. Month" in out
+    assert "Claude" in out and "Total" in out
+
+    # Degraded scan prints table warning and still exits with code 3
+    degraded_snap = {
+        "timestamp": "2026-03-15T14:22:08-04:00",
+        "providers": {},
+        "diagnostics": {"cost_summary_timeout": True},
+    }
+
+    async def _fake_degraded(args):
+        return degraded_snap
+
+    monkeypatch.setattr(backend, "build_snapshot", _fake_degraded)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--cost", "--format", "table", "--no-color"])
+    assert backend.main() == 3
+    deg_out = capsys.readouterr().out
+    assert "Warning: Cost scan degraded" in deg_out
+
+    # Default --cost (no --format) still prints JSON
+    monkeypatch.setattr(backend, "build_snapshot", _fake_build)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--cost"])
+    assert backend.main() == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert "providers" in parsed and "totals" in parsed
+
+
+def test_backend_cost_history_table_and_json_default(monkeypatch, capsys):
+    sample_history = {
+        "ok": True,
+        "provider": "claude",
+        "mode": "week",
+        "date": "2026-03-15",
+        "periodStart": "2026-03-09",
+        "periodEnd": "2026-03-15",
+        "buckets": [
+            {"date": "2026-03-15", "day": "Sun", "tokens": 500_000, "cost": 5.25},
+        ],
+        "totalTokens": 500_000,
+        "totalCost": 5.25,
+        "models": [{"model": "claude-sonnet-4-5", "tokens": 500_000, "cost": 5.25}],
+        "fromArchive": False,
+        "partial": False,
+    }
+    monkeypatch.setattr(backend, "query_cost_history", lambda provider, mode, target: sample_history)
+
+    monkeypatch.setattr(
+        sys, "argv", ["backend.py", "--cost-history", "--provider", "claude", "--format", "table", "--no-color"]
+    )
+    assert backend.main() == 0
+    out = capsys.readouterr().out
+    assert not ANSI_RE.search(out)
+    assert "TallyBar Cost History — Claude" in out
+    assert "2026-03-15" in out and "500K" in out and "$5.25" in out
+    assert "claude-sonnet-4-5" in out
+
+    # Default --cost-history (no --format) still prints JSON
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--cost-history", "--provider", "claude"])
+    assert backend.main() == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["ok"] is True and parsed["provider"] == "claude"
 
 
 def test_backend_watch_loop_clears_tty_and_exits_cleanly(monkeypatch, capsys):
@@ -319,6 +609,52 @@ def test_tools_tallybar_prefers_installed_backend_and_sets_defaults(tmp_path):
     assert "--background" not in argv_int
     assert "--interactive" not in argv_int
     assert "--once" in argv_int
+
+    # --cost defaults to --format table (without --once)
+    proc_cost = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--cost"], capture_output=True, text=True, env=env, timeout=15
+    )
+    assert proc_cost.returncode == 0, proc_cost.stderr
+    argv_cost = json.loads(proc_cost.stdout)["argv"]
+    assert "--cost" in argv_cost
+    assert "--once" not in argv_cost
+    assert argv_cost[argv_cost.index("--format") + 1] == "table"
+
+    # --cost-history defaults to --format table (without --once)
+    proc_hist = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--cost-history", "--provider", "claude"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    assert proc_hist.returncode == 0, proc_hist.stderr
+    argv_hist = json.loads(proc_hist.stdout)["argv"]
+    assert "--cost-history" in argv_hist
+    assert "--once" not in argv_hist
+    assert argv_hist[argv_hist.index("--format") + 1] == "table"
+
+    # Explicit --format json / csv overrides default table
+    proc_cost_json = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--cost", "--format", "json"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    assert proc_cost_json.returncode == 0, proc_cost_json.stderr
+    argv_cost_json = json.loads(proc_cost_json.stdout)["argv"]
+    assert argv_cost_json.count("--format") == 1
+    assert argv_cost_json[argv_cost_json.index("--format") + 1] == "json"
+
+    # Non-snapshot JSON modes still omit --format table
+    for mode_args in (["--chart-history"], ["--set-config", "{}"], ["--set-refresh-interval", "5"]):
+        proc_json = subprocess.run(
+            [str(TOOLS_TALLYBAR), *mode_args], capture_output=True, text=True, env=env, timeout=15
+        )
+        assert proc_json.returncode == 0, proc_json.stderr
+        argv_json = json.loads(proc_json.stdout)["argv"]
+        assert "--format" not in argv_json
 
 
 def test_tools_tallybar_falls_back_to_checkout_and_renders_cached_modes(tmp_path):
@@ -442,3 +778,242 @@ def test_makefile_install_cli_and_remove(tmp_path):
     )
     assert remove_proc.returncode == 0, remove_proc.stderr
     assert not launcher.exists()
+
+
+# ---------------------------------------------------------------------------
+# Format-gated notification opt-out & targeted CLI hardening tests
+# ---------------------------------------------------------------------------
+
+
+def test_non_json_formats_do_not_mutate_notify_state(monkeypatch, capsys):
+    snap = {
+        "ok": True,
+        "timestamp": "2026-03-15T14:22:08-04:00",
+        "providers": {
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "tier": "Max",
+                "limits": [{"label": "Session", "percent": 95.0, "reset": "Resets in 1h"}],
+            },
+            "gemini": {
+                "label": "Gemini",
+                "status": "unauthorized",
+                "message": "Sign in required",
+                "limits": [],
+            },
+        },
+        "diagnostics": {},
+        "config": {"notificationsEnabled": True, "notificationThresholds": [90, 100]},
+    }
+
+    async def _fake_build(args):
+        return json.loads(json.dumps(snap))
+
+    monkeypatch.setattr(backend, "build_snapshot", _fake_build)
+    monkeypatch.setattr(backend, "_screen_locked", lambda: False)
+
+    assert not backend.NOTIFY_STATE_PATH.exists()
+
+    # Non-JSON --once formats must not create notify_state.json
+    for fmt in ("table", "statusline", "waybar"):
+        monkeypatch.setattr(sys, "argv", ["backend.py", "--once", "--format", fmt])
+        assert backend.main() == 0
+        capsys.readouterr()
+        assert not backend.NOTIFY_STATE_PATH.exists(), f"{fmt} unexpectedly wrote notify_state.json"
+
+    # --watch in table mode must not create notify_state.json
+    def _stop_on_sleep(secs: float) -> None:
+        os.kill(os.getpid(), signal.SIGINT)
+
+    monkeypatch.setattr(backend.time, "sleep", _stop_on_sleep)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--watch", "15", "--format", "table", "--no-color"])
+    assert backend.main() == 0
+    capsys.readouterr()
+    assert not backend.NOTIFY_STATE_PATH.exists()
+
+    # Direct _collect_once_snapshot check: notifications empty, neverWorked still computed
+    class _Args:
+        format = "table"
+        background = False
+        provider = None
+
+    collected = backend._collect_once_snapshot(_Args())
+    assert collected["notifications"] == []
+    assert "gemini" in collected["diagnostics"]["neverWorked"]
+    assert not backend.NOTIFY_STATE_PATH.exists()
+
+    # Pre-existing notify_state.json must also remain untouched by non-JSON runs
+    initial_state = json.dumps({"fired": ["codex|Session|90"], "everWorked": ["codex"]})
+    backend.NOTIFY_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    backend.NOTIFY_STATE_PATH.write_text(initial_state, encoding="utf-8")
+
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--once", "--format", "waybar"])
+    assert backend.main() == 0
+    capsys.readouterr()
+    assert backend.NOTIFY_STATE_PATH.read_text(encoding="utf-8") == initial_state
+
+    # JSON --once (Plasma path) still computes notifications and updates notify_state.json
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--once"])
+    assert backend.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert any(n.get("provider") == "claude" and n.get("threshold") == 90 for n in out["notifications"])
+    updated_state = json.loads(backend.NOTIFY_STATE_PATH.read_text(encoding="utf-8"))
+    assert any(k.startswith("claude|Session|90") for k in updated_state["fired"])
+
+
+def test_format_stale_indicators_across_table_statusline_and_waybar():
+    snap = {
+        "ok": True,
+        "timestamp": "2026-03-15T14:22:08-04:00",
+        "providers": {
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "stale": True,
+                "staleAsOf": "2026-03-15T14:10:00-04:00",
+                "tier": "Max",
+                "limits": [{"label": "Session", "percent": 42.0, "reset": "Resets in 2h"}],
+            },
+            "codex": {
+                "label": "Codex",
+                "status": "ok",
+                "stale": True,
+                "tier": "Plus",
+                "limits": [],
+            },
+        },
+        "diagnostics": {},
+    }
+
+    plain_table = cli_format.format_table(snap, color=False)
+    assert "ok (stale)" in plain_table
+    colored_table = cli_format.format_table(snap, color=True)
+    assert "\x1b[33mok (stale)\x1b[0m" in colored_table
+    assert "\x1b[32mok (stale)\x1b[0m" not in colored_table
+
+    plain_status = cli_format.format_statusline(snap, color=False)
+    assert "Claude 42% (stale)" in plain_status
+    assert "Codex ok (stale)" in plain_status
+    colored_status = cli_format.format_statusline(snap, color=True)
+    assert "\x1b[33m42% (stale)\x1b[0m" in colored_status
+    assert "\x1b[33mok (stale)\x1b[0m" in colored_status
+
+    wb = json.loads(cli_format.format_waybar(snap))
+    assert wb["class"] == "warning"
+    assert "Claude 42% (stale)" in wb["text"]
+    assert "ok (stale)" in wb["tooltip"]
+
+
+def test_format_waybar_escapes_pango_markup_and_wraps_monospace_tooltip():
+    import xml.etree.ElementTree as ET
+
+    snap = {
+        "ok": True,
+        "timestamp": "2026-03-15T14:22:08-04:00",
+        "providers": {
+            "claude": {
+                "label": "Claude & <Beta>",
+                "status": "api-error",
+                "message": "upstream <502> & 'retry' > 0",
+                "tier": "Pro & Max",
+                "limits": [],
+            },
+        },
+        "diagnostics": {},
+    }
+
+    raw = cli_format.format_waybar(snap)
+    assert "\n" not in raw
+    wb = json.loads(raw)
+
+    assert "Claude &amp; &lt;Beta&gt;" in wb["text"]
+    assert "<Beta>" not in wb["text"]
+    assert wb["tooltip"].startswith("<tt>") and wb["tooltip"].endswith("</tt>")
+    assert "&amp;" in wb["tooltip"]
+    assert "&lt;502&gt;" in wb["tooltip"]
+    assert "&gt; 0" in wb["tooltip"]
+    assert "'retry'" in wb["tooltip"]
+    assert "&#x27;" not in wb["tooltip"]
+    # Valid Pango/XML fragment when parsed as XML
+    parsed = ET.fromstring(wb["tooltip"])
+    assert parsed.tag == "tt"
+
+
+def test_short_status_labels_cover_all_six_additional_statuses():
+    expected = {
+        "missing-cli": "nocli",
+        "missing-oauth": "auth",
+        "missing-dependency": "deps",
+        "cookie-decrypt-failed": "decrypt",
+        "partial": "partial",
+        "cookies-ready": "ready",
+    }
+    for status, short in expected.items():
+        assert cli_format._SHORT_STATUS_LABELS.get(status) == short
+        snap = {
+            "ok": True,
+            "timestamp": "2026-03-15T14:22:08-04:00",
+            "providers": {
+                "claude": {
+                    "label": "Claude",
+                    "status": status,
+                    "limits": [],
+                }
+            },
+            "diagnostics": {},
+        }
+        line = cli_format.format_statusline(snap, color=False)
+        wb = json.loads(cli_format.format_waybar(snap))
+        assert f"Claude {short}" in line
+        assert f"Claude {short}" in wb["text"]
+        if "-" in status:
+            assert status not in line
+            assert status not in wb["text"]
+
+
+def test_conflicting_mode_flags_exit_with_code_2(monkeypatch, capsys, tmp_path):
+    for argv in (
+        ["backend.py", "--cached", "--cost"],
+        ["backend.py", "--cached", "--watch"],
+        ["backend.py", "--cached", "--once"],
+        ["backend.py", "--last-snapshot", "--cost"],
+        ["backend.py", "--cost", "--watch"],
+    ):
+        monkeypatch.setattr(sys, "argv", argv)
+        assert backend.main() == 2
+        err = capsys.readouterr().err
+        assert "conflicting mode flags" in err
+
+    home = tmp_path / "home"
+    home.mkdir()
+    env = _isolated_env(home)
+    for cli_args in (["--cached", "--cost"], ["--cached", "--watch"]):
+        proc = subprocess.run(
+            [str(TOOLS_TALLYBAR), *cli_args],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=15,
+        )
+        assert proc.returncode == 2, f"expected exit 2 for {cli_args}, got {proc.returncode}"
+        assert "conflicting mode flags" in proc.stderr
+
+
+def test_tools_tallybar_help_shows_prog_and_interactive(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    env = _isolated_env(home)
+
+    proc = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--help"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.startswith("usage: tallybar")
+    assert "--interactive" in proc.stdout
+    assert "credential prompts" in proc.stdout
+

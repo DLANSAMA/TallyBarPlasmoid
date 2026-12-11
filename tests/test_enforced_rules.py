@@ -287,8 +287,8 @@ def test_muted_text_color_floor_and_accent_text_bindings():
     assert "Kirigami.Theme.textColor" in primary_track and "0.30 : 0.18" in primary_track
     assert "Kirigami.Theme.textColor" in secondary_track and "0.22 : 0.13" in secondary_track
     assert "Qt.rgba(1, 1, 1," not in primary_track and "Qt.rgba(1, 1, 1," not in secondary_track
-    assert re.search(r"id:\s*panelLabel[\s\S]*?color:\s*root\.accentTextColor\(\)", compact), (
-        "CompactRepresentation panelLabel must bind color to root.accentTextColor()"
+    assert re.search(r"id:\s*panelLabel[\s\S]*?color:\s*root\.textMode\s*\?\s*root\.accentTextColor\(\)", compact), (
+        "CompactRepresentation panelLabel must bind color to root.accentTextColor() when textMode is active"
     )
     empty_state = _strip_qml_comments((UI / "components" / "EmptyStateSection.qml").read_text())
     assert "isLink ? root.accentTextColor()" in empty_state, (
