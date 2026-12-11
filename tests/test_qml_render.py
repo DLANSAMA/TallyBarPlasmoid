@@ -334,17 +334,20 @@ def test_every_audited_control_uses_activate_area_with_accessibility(rel_path, m
     # Static, so it runs in CI without QtQuick.
     src = (UI / rel_path).read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", src), f"bare MouseArea remains in {rel_path}"
-    controls = list(re.finditer(r"\b(ActivateArea|AccessibleTabButton)\s*\{", src))
-    assert len(controls) >= min_controls, f"expected >= {min_controls} ActivateArea/AccessibleTabButton in {rel_path}"
-    # Every ActivateArea declares Accessible.role/name; AccessibleTabButton inherits role and requires accessibleName.
+    controls = list(re.finditer(r"\b(ActivateArea|AccessibleTabButton|CostControlButton)\s*\{", src))
+    assert len(controls) >= min_controls, (
+        f"expected >= {min_controls} ActivateArea/AccessibleTabButton/CostControlButton in {rel_path}"
+    )
+    # Every ActivateArea declares Accessible.role/name; AccessibleTabButton and CostControlButton
+    # wrap/inherit role and require accessibleName.
     for m in controls:
         depth, i = 1, m.end()
         while i < len(src) and depth:
             depth += {"{": 1, "}": -1}.get(src[i], 0)
             i += 1
         body = src[m.end():i - 1]
-        if m.group(1) == "AccessibleTabButton":
-            assert "accessibleName:" in body, f"AccessibleTabButton missing accessibleName in {rel_path}"
+        if m.group(1) in ("AccessibleTabButton", "CostControlButton"):
+            assert "accessibleName:" in body, f"{m.group(1)} missing accessibleName in {rel_path}"
         else:
             assert "Accessible.role:" in body and "Accessible.name:" in body, (
                 f"ActivateArea missing Accessible.role/name in {rel_path}"
@@ -695,15 +698,23 @@ def test_every_cost_popout_control_is_keyboard_reachable():
     # per chart, padding cells disabled, and opener focus restoration in FullRepresentation.
     src = (UI / "CostPopout.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", src), "bare MouseArea found in CostPopout.qml"
-    assert src.count("ActivateArea {") + src.count("AccessibleTabButton {") >= 5
+    assert (
+        src.count("ActivateArea {")
+        + src.count("AccessibleTabButton {")
+        + src.count("CostControlButton {")
+    ) >= 5
     assert "property bool keyNavigating: false" in src
     assert "Qt.callLater(costPopout.focusSelectedTab)" in src
     assert "AccessibleTabButton {" in src
     assert "gridColumns: 7" in src
     assert "Accessible.ignored: !bucketMouse.interactive" in src
     assert "component ChartBucketMouse: ActivateArea" in src
+    assert "component CostControlButton: Rectangle" in src
+    assert "component UsageChartBar: Rectangle" in src
     assert "onCopyRequested:" in src
     assert src.count("ChartBucketMouse {") == 3
+    assert src.count("CostControlButton {") == 8
+    assert src.count("UsageChartBar {") == 2
     assert src.count("activeFocusOnTab:") == 3
 
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
@@ -833,7 +844,7 @@ def _object_block_for_id(src: str, item_id: str) -> str:
 
 
 def _layout_int(block: str, prop: str) -> int:
-    m = re.search(rf"\bLayout\.{re.escape(prop)}\s*:\s*(?:root\.scaledPx\()?(\d+)\)?\b", block)
+    m = re.search(rf"\bLayout\.{re.escape(prop)}\s*:\s*(?:[\w.]*scaledPx\()?(\d+)\)?\b", block)
     assert m, f"Layout.{prop} integer binding not found in block"
     return int(m.group(1))
 
@@ -980,17 +991,34 @@ def test_day_mode_hour_stepper_targets_and_height_mirror():
     assert 'visible: root.costGraphMode === "day"' in stepper
     assert "Layout.preferredHeight: root.costHourControlHeight" in stepper
 
+    control_comp = re.search(r"component\s+CostControlButton\s*:\s*Rectangle\s*\{(.*?)\n    \}", cost, re.S)
+    assert control_comp, "CostControlButton inline component not found in CostPopout.qml"
+    control_body = control_comp.group(1)
+    assert _layout_int(control_body, "preferredHeight") >= 24, "CostControlButton height < 24"
+    default_w_m = re.search(r"\bproperty\s+int\s+minButtonWidth\s*:\s*(\d+)\b", control_body)
+    assert default_w_m and int(default_w_m.group(1)) >= 24, "CostControlButton default minButtonWidth < 24"
+    assert "ActivateArea {" in control_body, "CostControlButton must use ActivateArea"
+    assert "Accessible.role: Accessible.Button" in control_body, "CostControlButton missing Accessible.role"
+    assert "Accessible.name:" in control_body, "CostControlButton missing Accessible.name"
+    assert "Accessible.description:" in control_body, "CostControlButton missing Accessible.description"
+    assert "textFormat: Text.PlainText" in control_body, "CostControlButton Text must pin textFormat: Text.PlainText"
+
+    default_btn_w = int(default_w_m.group(1))
     for btn_id in ("prevHourButton", "inspectHourButton", "nextHourButton", "copyHourButton"):
+        assert re.search(rf"CostControlButton\s*\{{[^{{}}]*\bid\s*:\s*{btn_id}\b", stepper, re.S), (
+            f"{btn_id} must be a CostControlButton instance"
+        )
         btn = _object_block_for_id(cost, btn_id)
-        assert _layout_int(btn, "preferredWidth") >= 24, f"{btn_id} width < 24"
-        assert _layout_int(btn, "preferredHeight") >= 24, f"{btn_id} height < 24"
-        assert "ActivateArea {" in btn, f"{btn_id} must use ActivateArea"
-        assert "Accessible.role: Accessible.Button" in btn, f"{btn_id} missing Accessible.role"
-        assert "Accessible.name:" in btn, f"{btn_id} missing Accessible.name"
+        min_w_m = re.search(r"\bminButtonWidth\s*:\s*(\d+)\b", btn)
+        btn_w = int(min_w_m.group(1)) if min_w_m else default_btn_w
+        assert btn_w >= 24, f"{btn_id} width ({btn_w}) < 24"
+        assert "accessibleName:" in btn, f"{btn_id} missing accessibleName"
+        assert "accessibleDescription:" in btn, f"{btn_id} missing accessibleDescription"
 
     inspect_btn = _object_block_for_id(cost, "inspectHourButton")
     assert "Layout.fillWidth: true" in inspect_btn
-    assert "textFormat: Text.PlainText" in inspect_btn
+    assert _layout_int(inspect_btn, "minimumWidth") >= 24
+    assert "elideLabel: true" in inspect_btn
 
     # Tab-switch cleanup prevents a Day-mode stepper tooltip from lingering on Week/Month tabs.
     mode_changed = re.search(r"function\s+onCostGraphModeChanged\s*\(\)\s*\{([^}]*)\}", cost, re.S)
