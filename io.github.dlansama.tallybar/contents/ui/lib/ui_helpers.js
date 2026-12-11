@@ -136,6 +136,52 @@ function statusUrl(providerKey) {
     return "https://status.openai.com/";
 }
 
+function statusAllowedHosts(providerKey) {
+    if (providerKey === "gemini" || providerKey === "antigravity")
+        return ["www.google.com"];
+    if (providerKey === "codex")
+        return ["status.openai.com", "stspg.io"];
+    if (providerKey === "claude")
+        return ["status.claude.com", "stspg.io"];
+    if (providerKey === "grok")
+        return ["status.x.ai"];
+    if (providerKey === "copilot")
+        return ["www.githubstatus.com", "stspg.io"];
+    if (providerKey === "cursor")
+        return ["status.cursor.com", "stspg.io"];
+    return ["status.openai.com", "stspg.io"];
+}
+
+// Defense-in-depth incident URL host allowlist check mirroring provider_status._safe_https_url.
+// Uses pure regex/string parsing so it runs identically in Qt6 QJSEngine and Node.
+function safeIncidentUrl(candidate, providerKey) {
+    const fallback = statusUrl(providerKey);
+    if (typeof candidate !== "string")
+        return fallback;
+    if (/[\u0000-\u001f\u007f]/.test(candidate))
+        return fallback;
+    const url = candidate.trim();
+    if (url.length === 0 || /\s/.test(url))
+        return fallback;
+    const m = /^https:\/\/([^\/?#\\]+)(?:[\/?#]|$)/i.exec(url);
+    if (!m)
+        return fallback;
+    const authority = m[1];
+    if (authority.indexOf("@") >= 0)
+        return fallback;
+    let host = authority;
+    if (authority.indexOf(":") >= 0) {
+        const portMatch = /^([^:]+):(\d+)$/.exec(authority);
+        if (!portMatch || portMatch[2] !== "443")
+            return fallback;
+        host = portMatch[1];
+    }
+    const allowed = statusAllowedHosts(providerKey);
+    if (allowed.indexOf(host.toLowerCase()) < 0)
+        return fallback;
+    return url;
+}
+
 // The ONE bad-status set: the tab warning glyph, the panel badge and the empty-state link all
 // read it. ok / loading / idle / cookies-ready are healthy or still in progress.
 function statusIsBad(status) {
@@ -1153,6 +1199,8 @@ if (typeof module !== 'undefined') {
         providerLoginUrl: providerLoginUrl,
         dashboardUrl: dashboardUrl,
         statusUrl: statusUrl,
+        statusAllowedHosts: statusAllowedHosts,
+        safeIncidentUrl: safeIncidentUrl,
         statusIsBad: statusIsBad,
         installCommandFor: installCommandFor,
         recoveryActionsFor: recoveryActionsFor,
