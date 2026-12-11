@@ -151,13 +151,23 @@ Each provider connects itself:
   log files instead.
 - **Antigravity** is read from its language server, which runs while Antigravity
   (or `agy`) is open. Plan and quota keep working from a cached token afterwards.
-- **Claude** and **Gemini** use the session cookies already in your browser
-  (Chrome, Chromium, Brave, Edge or Firefox, including Flatpak Firefox). If you are
-  signed in to claude.ai or gemini.google.com in one of those, there is nothing to
-  configure; if you are not, the tab shows a sign-in button that opens the right
-  page. Chrome, Chromium, Brave and Edge encrypt their cookies with a key kept in
-  KWallet, so the wallet has to be unlocked; the tab shows an **Unlock KWallet**
-  button when it is not.
+- **Claude** and **Gemini** (and **Codex** as a fallback) use the session cookies
+  already in your browser: Chrome, Chromium, Brave, Edge, Vivaldi, Opera, Firefox,
+  Floorp, Waterfox, Zen or LibreWolf — including Flatpak (Chrome, Chromium, Brave,
+  Edge, Vivaldi, Opera, Firefox, Floorp, Waterfox, Zen, LibreWolf) and Snap
+  (Firefox, Chromium) installs. If you are signed in to claude.ai or
+  gemini.google.com in one of those, there is nothing to configure; if you are not,
+  the tab shows a sign-in button that opens the right page. Chromium-family browsers
+  (Chrome, Chromium, Brave, Edge, Vivaldi, Opera) encrypt their cookies with a key
+  kept in KWallet, so the wallet has to be unlocked; the tab shows an
+  **Unlock KWallet** button when it is not.
+- **Manual cookie fallback** is built into **Settings → Browser Profiles**: select
+  Claude, Gemini or Codex, pick **Manual cookie**, and either paste a browser
+  `Cookie:` header or click **Import from clipboard** (or run
+  `backend.py --set-manual-cookie --provider <provider>` via stdin / `--from-clipboard`).
+  Headers are stored privately in `~/.tallybar/manual_cookies.json` (`0600`) and
+  never written to `config.json` or snapshots; click **Clear** or switch back to
+  **Auto** to delete a saved header and resume automatic discovery.
 - **Claude** can also read Claude Code's own sign-in (`~/.claude/.credentials.json`)
   when the browser route has nothing: no cookie, a locked KWallet, or a rejected
   session. It is off until you turn on **Claude Code sign-in fallback** in Settings,

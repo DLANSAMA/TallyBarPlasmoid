@@ -406,8 +406,9 @@ def test_unpriced_models_reads_the_selected_providers_list():
 def test_tooltip_reads_staleness_age_and_countdown():
     main = (UI / "main.qml").read_text(encoding="utf-8")
     body = re.search(r"function tooltipText\(\).*?\n    \}", main, re.S).group(0)
-    assert "provider.stale === true" in body and "readingAgeSeconds" in body and "root.nowTick" in body
-    assert "nowTick: root.nowTick" in main
+    assert "provider.stale === true" in body and "readingAgeSeconds" in body and "root.tooltipTick" in body
+    assert "nowTick: root.panelTick" in main
+    assert "nowTick: root.popupTick" in main
 
 
 # ---- the QML functions, run against the real component ---------------------------------
@@ -1507,11 +1508,12 @@ def test_overview_provider_row_a11y_ignores_and_description():
     assert pace_marker, "paceMarker block not found in UsageProgressBar.qml"
     assert "Accessible.ignored: true" in pace_marker.group(1), "paceMarker missing Accessible.ignored: true"
 
+    assert "readonly property string resetText: row.resetDisplayText()" in src
     desc = re.search(r"function accessibleDescription\(\)\s*\{(.*?)\n    \}", src, re.S)
     assert desc, "accessibleDescription() not found"
     body = desc.group(1)
     assert "row.summaryText()" in body
-    assert "row.resetDisplayText()" in body
+    assert "row.resetText" in body
     assert "track.pacePct >= 0" in body and 'i18n("Pace %1%"' in body
     assert "row.statusBad" in body and "root.tabStatusMessage(row.providerKey)" in body
     assert "row.muted" in body and 'i18n("Muted")' in body

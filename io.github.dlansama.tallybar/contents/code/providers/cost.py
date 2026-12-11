@@ -21,7 +21,7 @@ import urllib.parse
 from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from accounting import (
     UsageSplit,
@@ -1186,25 +1186,71 @@ def _merge_antigravity_entries(
     # it stays the only record for the encrypted .pb era and sessions whose DB never appears.
     raw_ledger_entries = ledger.get("entries")
     ledger_entries: dict[str, Any] = raw_ledger_entries if isinstance(raw_ledger_entries, dict) else {}
-    covered_stems = {
-        k.rsplit(sep, 1)[0]
-        for k in ledger_entries
-        for sep in ("#", "@", ":")
-        if sep in k
-    }
     cli = _load_usage_file(ANTIGRAVITY_CLI_USAGE_PATH)
     raw_cli_entries = cli.get("entries")
     cli_raw: dict[str, Any] = raw_cli_entries if isinstance(raw_cli_entries, dict) else {}
-    cli_entries = {
-        k: v
-        for k, v in cli_raw.items()
-        if not (k.startswith("cli:") and k[4:] in covered_stems)
-    }
+    if not cli_raw:
+        return ledger_entries, learned_names
+    if ledger_entries and any(k.startswith("cli:") for k in cli_raw):
+        covered_stems = {
+            k.rsplit(sep, 1)[0]
+            for k in ledger_entries
+            for sep in ("#", "@", ":")
+            if sep in k
+        }
+        cli_entries = {
+            k: v
+            for k, v in cli_raw.items()
+            if not (k.startswith("cli:") and k[4:] in covered_stems)
+        }
+    else:
+        cli_entries = cli_raw
+    if not cli_entries:
+        return ledger_entries, learned_names
+    if not ledger_entries:
+        return cli_entries, learned_names
     return {**ledger_entries, **cli_entries}, learned_names
 
 
+_AntigravityRateTriple = tuple[float, float, float]
+
+
+class _AntigravityResolvedRates(NamedTuple):
+    """Per-MTok ``(input, cache_read, output)`` rates resolved once per ``(norm_key, day)``."""
+
+    base: _AntigravityRateTriple
+    long: _AntigravityRateTriple | None
+    threshold: float
+    is_estimated: bool
+
+
+class _AntigravityAggregatedGroup(NamedTuple):
+    """One priced token-lane group summed across entries sharing day, hour, model, and tier."""
+
+    day: str
+    hour: int | None
+    norm_key: str | None
+    family: str
+    u: int
+    c: int
+    o: int
+    cost: float
+    u_cost: float
+    o_cost: float
+    c_cost: float
+    is_estimated: bool
+
+
+def _extract_antigravity_rates(p: dict[str, Any]) -> _AntigravityRateTriple:
+    return (
+        float(p.get("input", 0.0) or 0.0),
+        float(p.get("cache_read", 0.0) or 0.0),
+        float(p.get("output", 0.0) or 0.0),
+    )
+
+
 class _AntigravityEntryPricer:
-    """Call-local per-entry pricing helper for Antigravity ledger and CLI entries.
+    """Call-local rate resolver for Antigravity ledger and CLI entries.
 
     Instantiate fresh per summary/query so ``learned_names`` and catalog lookups
     never leak stale values across refreshes.
@@ -1212,79 +1258,282 @@ class _AntigravityEntryPricer:
 
     def __init__(self, learned_names: dict[int, str], *, track_estimated: bool = False) -> None:
         self._learned_names = learned_names
+        self._track_estimated = track_estimated
         self._default_cache: dict[str | None, dict[str, Any]] = {}
-        self._price_cache: dict[tuple[str, str | None], dict[str, Any]] = {}
-        # Resolved model names billed at an estimate rather than a catalog row of their own.
-        self.estimated: dict[str, bool] | None = {} if track_estimated else None
+        self._rate_cache: dict[tuple[str | None, str | None], _AntigravityResolvedRates] = {}
 
-    def prices_for(self, e: dict[str, Any]) -> dict[str, Any]:
-        day = e.get("d") or None
+    def rates_for(self, norm_key: str | None, day: str | None) -> _AntigravityResolvedRates:
+        cache_key = (norm_key, day)
+        cached = self._rate_cache.get(cache_key)
+        if cached is not None:
+            return cached
         default_prices = self._default_cache.get(day)
         if default_prices is None:
             default_prices = self._default_cache[day] = model_pricing("gemini-3.1-pro", day)
-        m = _resolve_model_key(e, self._learned_names)
-        if not m:
-            return default_prices
-        key = _normalize_model_name(m)
-        if (key, day) not in self._price_cache:
+        if not norm_key:
+            chosen = default_prices
+            is_estimated = False
+        else:
             # Try the family's own version spelling first: Gemini keeps the dot
             # ("gemini-3.5-flash") while Claude uses hyphens ("claude-opus-5-5"). The catalog
             # also matches substrings, so the other spelling would land on an older row
             # ("claude-opus-5.5" contains "claude-opus-5") before the exact one is tried.
             # First candidate with a real input rate wins; else default.
             # → tests/test_antigravity_ledger_integrity.py::test_claude_5_5_prices_from_its_own_row
-            spellings = [key, key.replace(".", "-")]
-            if "claude" in key:
+            spellings = [norm_key, norm_key.replace(".", "-")]
+            if "claude" in norm_key:
                 spellings.reverse()
             chosen = default_prices
-            if self.estimated is not None:
-                self.estimated[key] = True
+            is_estimated = self._track_estimated
             for cand in spellings:
                 p = model_pricing(cand, day)
                 if p.get("input"):
                     chosen = p
-                    if self.estimated is not None:
-                        self.estimated[key] = not has_catalog_price(cand)
+                    if self._track_estimated:
+                        is_estimated = not has_catalog_price(cand)
                     break
                 if cand in _EXTRA_MODEL_PRICES:  # catalog miss -> our estimate (e.g. gpt-oss)
                     chosen = _EXTRA_MODEL_PRICES[cand]
                     break
-            self._price_cache[(key, day)] = chosen
-        return self._price_cache[(key, day)]
+        base = _extract_antigravity_rates(chosen)
+        threshold = float(chosen.get("long_context_threshold") or 0.0)
+        if threshold > 0.0:
+            long_rates: _AntigravityRateTriple | None = _extract_antigravity_rates(
+                prompt_tier_prices(chosen, threshold + 1.0)
+            )
+        else:
+            long_rates = None
+        resolved = _AntigravityResolvedRates(base, long_rates, threshold, is_estimated)
+        self._rate_cache[cache_key] = resolved
+        return resolved
 
-    def cost_of(self, e: dict[str, Any], *, per_call: bool = True) -> tuple[float, tuple[float, float, float]]:
-        p = self.prices_for(e)
-        u = int(e.get("u") or 0)
-        c_tok = int(e.get("c") or 0)
-        o = int(e.get("o") or 0)
-        if per_call:
-            # Prompt-length tier (Gemini 3.1 Pro bills prompts over 200K higher): one call's
-            # prompt is its uncached input + cache reads ("o" is output). Only a per-call
-            # entry can pick one — see the caller for the cumulative "cli:" entries.
-            p = prompt_tier_prices(p, u + c_tok)
-        in_rate = p.get("input", 0.0) or 0.0
-        cache_rate = p.get("cache_read", 0.0) or 0.0
-        out_rate = p.get("output", 0.0) or 0.0
-        # "o" is the TOTAL output (thinking + response). The ledger's "t"/"x" (thinking /
-        # response output) are SUBSETS of "o" (o == t + x), so bill "o" once at the output rate.
-        #
-        # "c" is billed as recorded on EVERY entry, whatever its key namespace. Each
-        # ':' (disk steps), '@' (gen_metadata) and '#' (RPC) entry is one API call, and
-        # each call pays for the cache it re-reads — so a conversation's cache cost is
-        # the SUM over its calls, exactly as usage_cost_usd bills Claude/Codex/Gemini per
-        # request. Do NOT collapse a conversation to its peak "c": the ':' and '#' records
-        # of the same agy session carry identical per-call values (the RPC and the steps
-        # scan agree to the digit), so any per-namespace deflation makes a conversation's
-        # cost depend on which path captured it — and change when CLI ownership flips.
-        # → tests/test_cli_usage.py::test_cache_read_billed_per_call_*
-        #
-        # Returns the cost and its (input, output, cache-read) parts; the ledger records
-        # no cache writes.
-        u_cost = u * in_rate
-        c_cost = c_tok * cache_rate
-        o_cost = o * out_rate
-        return ((u_cost + c_cost + o_cost) / 1_000_000.0,
-                (u_cost / 1_000_000.0, o_cost / 1_000_000.0, c_cost / 1_000_000.0))
+
+def _aggregate_antigravity_entries(
+    entries: dict[str, Any],
+    learned_names: dict[int, str],
+    *,
+    start_iso: str | None = None,
+    end_iso: str | None = None,
+    require_iso_day: bool = False,
+    skip_zero_tokens: bool = False,
+    hour_day: str | None = None,
+    track_estimated: bool = False,
+) -> list[_AntigravityAggregatedGroup]:
+    """Aggregate Antigravity entries into rate-cached token-lane groups and price each once.
+
+    Each distinct ``(me, model)`` pair resolves its display family and normalized pricing key
+    once per call; each distinct ``(norm_key, day)`` resolves its base/long rate tuple once.
+    Every entry classifies its own prompt-length tier individually (``per_call`` entries with
+    ``u + c > threshold``; cumulative ``cli:`` entries and multi-record ``n != 1`` rows bill
+    at base rates) before integer token lanes ``(u, c, o)`` are summed per group.
+
+    ``o`` is TOTAL output (thinking + response; ``t``/``x`` are subsets of ``o``) and ``c``
+    is billed per entry across every key namespace — see
+    ``tests/test_cli_usage.py::test_cache_read_billed_per_call_*``.
+    """
+    pricer = _AntigravityEntryPricer(learned_names, track_estimated=track_estimated)
+    rates_for = pricer.rates_for
+    # Display-name + normalized-key memo keyed on the only two fields resolution reads.
+    # LOCAL to this call: learned_names changes between refreshes.
+    model_cache: dict[tuple[Any, Any], tuple[str | None, str]] = {}
+    # (d, norm_key, family) -> (rates, need_hour, base_target, long_target)
+    # When need_hour is False, targets are [u, c, o, seen] lists; when True, 25-element
+    # arrays indexed by hour 0..23 (and 24 for hourless entries).
+    bucket_targets: dict[tuple[str, str | None, str], tuple[_AntigravityResolvedRates, bool, Any, Any]] = {}
+    # Hot-loop cache: (me, model_raw, d_raw) -> (threshold, need_hour, base_target, long_target) | None
+    slot_cache: dict[tuple[Any, Any, Any], tuple[float, bool, Any, Any] | None] = {}
+    check_all_hours = hour_day is None
+
+    for key, e in entries.items():
+        try:
+            d_raw = e["d"]
+            u = e["u"]
+            c_tok = e["c"]
+            o = e["o"]
+        except (KeyError, TypeError):
+            if not isinstance(e, dict):
+                continue
+            d_raw = e.get("d")
+            u = e.get("u") or 0
+            c_tok = e.get("c") or 0
+            o = e.get("o") or 0
+
+        me = e["me"] if "me" in e else None
+        model_raw = e["model"] if "model" in e else None
+        ck = (me, model_raw, d_raw)
+        try:
+            slot = slot_cache[ck]
+        except KeyError:
+            if d_raw is None:
+                d_str = ""
+            elif type(d_raw) is str:
+                d_str = d_raw
+            else:
+                d_str = str(d_raw)
+            if (
+                (require_iso_day and len(d_str) != 10)
+                or (start_iso is not None and d_str < start_iso)
+                or (end_iso is not None and d_str > end_iso)
+            ):
+                slot_cache[ck] = None
+                continue
+            fk = (me, model_raw)
+            try:
+                norm_key, family = model_cache[fk]
+            except KeyError:
+                display = _resolve_model_display(e, learned=learned_names)
+                has_resolved = (
+                    (
+                        display != "Unknown"
+                        and not (isinstance(me, int) and me >= 1000 and display == f"Model M{me - 1000}")
+                    )
+                    or bool(isinstance(me, int) and (_MODEL_ENUM_NAMES.get(me) or learned_names.get(me)))
+                    or bool(model_raw)
+                )
+                norm_key = _normalize_model_name(display) if has_resolved else None
+                fam = _model_family(display)
+                family = fam if type(fam) is str else str(fam)
+                model_cache[fk] = (norm_key, family)
+            bk = (d_str, norm_key, family)
+            try:
+                rates, need_hour, base_target, long_target = bucket_targets[bk]
+            except KeyError:
+                rates = rates_for(norm_key, d_str or None)
+                need_hour = check_all_hours or d_str == hour_day
+                if need_hour:
+                    base_target = [None] * 25
+                    long_target = [None] * 25 if rates.threshold > 0.0 else None
+                else:
+                    base_target = [0, 0, 0, 0]
+                    long_target = [0, 0, 0, 0] if rates.threshold > 0.0 else None
+                bucket_targets[bk] = (rates, need_hour, base_target, long_target)
+            slot = (rates.threshold, need_hour, base_target, long_target)
+            slot_cache[ck] = slot
+        if slot is None:
+            continue
+
+        threshold, need_hour, base_target, long_target = slot
+        try:
+            if skip_zero_tokens and not (u or c_tok or o):
+                continue
+            # A ':' / '@' / '#' entry is one API call so it picks its own prompt-length tier.
+            # Multi-record steps rows (n != 1) and cumulative 'cli:' session totals bill at base.
+            if (
+                threshold > 0.0
+                and (u + c_tok) > threshold
+                and (e["n"] if "n" in e else 1) == 1
+                and not key.startswith("cli:")
+            ):
+                target = long_target
+            else:
+                target = base_target
+
+            if need_hour:
+                try:
+                    h = e["h"]
+                    h_idx = h if (h.__class__ is int and 0 <= h <= 23) else 24
+                except KeyError:
+                    h_idx = 24
+                lanes = target[h_idx]
+                if lanes is None:
+                    target[h_idx] = [u, c_tok, o]
+                else:
+                    lanes[0] += u
+                    lanes[1] += c_tok
+                    lanes[2] += o
+            else:
+                target[0] += u
+                target[1] += c_tok
+                target[2] += o
+                target[3] = 1
+        except TypeError:
+            u = int(u or 0)
+            c_tok = int(c_tok or 0)
+            o = int(o or 0)
+            if skip_zero_tokens and (u + c_tok + o) <= 0:
+                continue
+            if (
+                threshold > 0.0
+                and (u + c_tok) > threshold
+                and (e["n"] if "n" in e else 1) == 1
+                and not key.startswith("cli:")
+            ):
+                target = long_target
+            else:
+                target = base_target
+            if need_hour:
+                h = e.get("h")
+                h_idx = h if (h.__class__ is int and 0 <= h <= 23) else 24
+                lanes = target[h_idx]
+                if lanes is None:
+                    target[h_idx] = [u, c_tok, o]
+                else:
+                    lanes[0] += u
+                    lanes[1] += c_tok
+                    lanes[2] += o
+            else:
+                target[0] += u
+                target[1] += c_tok
+                target[2] += o
+                target[3] = 1
+
+    out: list[_AntigravityAggregatedGroup] = []
+    for (d, norm_key, family), (rates, need_hour, base_target, long_target) in bucket_targets.items():
+        tiers = ((False, base_target, rates.base),) if long_target is None else (
+            (False, base_target, rates.base),
+            (True, long_target, rates.long if rates.long is not None else rates.base),
+        )
+        for _is_long, target, (in_rate, cache_rate, out_rate) in tiers:
+            if need_hour:
+                for h_idx, lanes in enumerate(target):
+                    if lanes is None:
+                        continue
+                    u_sum, c_sum, o_sum = lanes
+                    if skip_zero_tokens and (u_sum + c_sum + o_sum) <= 0:
+                        continue
+                    u_scaled = u_sum * in_rate
+                    c_scaled = c_sum * cache_rate
+                    o_scaled = o_sum * out_rate
+                    out.append(
+                        _AntigravityAggregatedGroup(
+                            d,
+                            h_idx if h_idx < 24 else None,
+                            norm_key,
+                            family,
+                            int(u_sum),
+                            int(c_sum),
+                            int(o_sum),
+                            (u_scaled + c_scaled + o_scaled) / 1_000_000.0,
+                            u_scaled / 1_000_000.0,
+                            o_scaled / 1_000_000.0,
+                            c_scaled / 1_000_000.0,
+                            rates.is_estimated,
+                        )
+                    )
+            elif target[3]:
+                u_sum, c_sum, o_sum, _seen = target
+                if skip_zero_tokens and (u_sum + c_sum + o_sum) <= 0:
+                    continue
+                u_scaled = u_sum * in_rate
+                c_scaled = c_sum * cache_rate
+                o_scaled = o_sum * out_rate
+                out.append(
+                    _AntigravityAggregatedGroup(
+                        d,
+                        None,
+                        norm_key,
+                        family,
+                        int(u_sum),
+                        int(c_sum),
+                        int(o_sum),
+                        (u_scaled + c_scaled + o_scaled) / 1_000_000.0,
+                        u_scaled / 1_000_000.0,
+                        o_scaled / 1_000_000.0,
+                        c_scaled / 1_000_000.0,
+                        rates.is_estimated,
+                    )
+                )
+    return out
 
 
 def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: float | None = None) -> dict[str, str] | None:
@@ -1298,10 +1547,6 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
     # timedelta from now, which spans 31 dates and shifts an hour across DST).
     # → tests/test_antigravity_ledger_integrity.py::test_last_30_days_is_thirty_calendar_dates
     m30_iso = (current.date() - dt.timedelta(days=29)).isoformat()
-    # Per-entry pricing: entries carry a model enum ("me") and/or a "model" display name;
-    # the Gemini 3.1 Pro default applies only when nothing resolves.
-    # An entry bills the rate of its own day (``d``); an entry with no date bills today's.
-    pricer = _AntigravityEntryPricer(learned_names, track_estimated=True)
     unpriced: set[str] = set()
 
     today_cost = month_cost = 0.0
@@ -1317,44 +1562,29 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
     hourless_tok = 0
     hourless_cost = 0.0
     hourless_models: dict[str, dict[str, Any]] = {}
-    # Display-name + family memo keyed on the only two fields the resolution reads. LOCAL to
-    # this call: learned_names changes between refreshes, so a module-global would go stale.
-    family_cache: dict[tuple[Any, Any], str] = {}
-    for key, e in entries.items():
-        d = e.get("d", "")
-        cached = e.get("c", 0)
-        # A ':' / '@' / '#' entry is one API call (gen_metadata stores one entry per
-        # generation), so it picks its own prompt-length tier. A steps row holding several
-        # distinct records is marked "n" and bills at the base rates, like a "cli:" entry:
-        # a sum can't pick a tier. An entry without "n" is one call.
-        # A "cli:" entry is the statusLine's CUMULATIVE session total: its u + c adds up
-        # every call's prompt and says nothing about any one call's size, and the capture
-        # keeps no per-call record to tier from — so it bills at the base rates.
-        c, (u_cost, o_cost, c_cost) = pricer.cost_of(e, per_call=not key.startswith("cli:") and e.get("n", 1) == 1)
-        # Token VOLUME = total tokens processed = uncached input + cached re-read + output
-        # (industry standard: volume includes cache reads; cost bills them discounted).
-        tok = e.get("u", 0) + cached + e.get("o", 0)  # o = total output (see cost_of)
+
+    groups = _aggregate_antigravity_entries(
+        entries,
+        learned_names,
+        hour_day=today_iso,
+        track_estimated=True,
+    )
+    for g in groups:
+        d = g.day
+        c = g.cost
+        tok = g.u + g.c + g.o
+        mname = g.family
         # By type: input lane = uncached input; output lane = total output; cache reads.
-        split = UsageSplit(tok, c, (e.get("u", 0), e.get("o", 0), cached, 0),
-                           (u_cost, o_cost, c_cost, 0.0))
-        # Collapse to the display FAMILY: the single choke point that keeps the 30-day
-        # breakdown and every per-bucket tooltip grouped the same way (pricing already ran).
-        fk = (e.get("me"), e.get("model"))
-        mname = family_cache.get(fk)
-        if mname is None:
-            mname = _model_family(_resolve_model_display(e, learned=learned_names))
-            family_cache[fk] = mname
+        split = UsageSplit(tok, c, (g.u, g.o, g.c, 0), (g.u_cost, g.o_cost, g.c_cost, 0.0))
         if d >= m30_iso:
-            resolved = _resolve_model_key(e, learned_names)
-            if resolved and pricer.estimated and pricer.estimated.get(_normalize_model_name(resolved)):
-                unpriced.add(_normalize_model_name(resolved))
+            if g.norm_key and g.is_estimated:
+                unpriced.add(g.norm_key)
             month_cost += c
             month_tok += tok
             type_split_add(split_month, split)
-            mkey = mname if type(mname) is str else str(mname)
-            slot = model_costs.get(mkey)
+            slot = model_costs.get(mname)
             if slot is None:
-                model_costs[mkey] = {"cost": 0.0 + c, "tokens": tok}
+                model_costs[mname] = {"cost": 0.0 + c, "tokens": tok}
             else:
                 slot["cost"] += c
                 slot["tokens"] += tok
@@ -1367,16 +1597,14 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
             today_cost += c
             today_tok += tok
             type_split_add(split_today, split)
-            h = e.get("h")
-            if isinstance(h, int) and 0 <= h <= 23:
-                bucket_add(hourly[h], tok, c, mname)
+            if g.hour is not None:
+                bucket_add(hourly[g.hour], tok, c, mname)
             else:
                 hourless_tok += tok
                 hourless_cost += c
-                mkey = mname if type(mname) is str else str(mname)
-                slot = hourless_models.get(mkey)
+                slot = hourless_models.get(mname)
                 if slot is None:
-                    hourless_models[mkey] = {"cost": 0.0 + c, "tokens": tok}
+                    hourless_models[mname] = {"cost": 0.0 + c, "tokens": tok}
                 else:
                     slot["cost"] += c
                     slot["tokens"] += tok

@@ -50,7 +50,7 @@ Item {
         return UIHelpers.mutedProviders(root.telemetry);
     }
 
-    function effectiveProviderKey() {
+    readonly property string effectiveProviderKey: {
         if (root.selectedProvider !== "all")
             return root.selectedProvider;
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
@@ -59,24 +59,29 @@ Item {
         return best || (enabled.length > 0 ? enabled[0] : "claude");
     }
 
-    function providerData() {
-        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({
-        });
-        return providers[root.effectiveProviderKey()] || {
+    readonly property var currentProviderData: {
+        const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
+        return providers[root.effectiveProviderKey] || {
             "label": "TallyBar",
             "limits": []
         };
     }
 
+    function providerData() {
+        return root.currentProviderData;
+    }
+
     // The panel's bars, pulse and text modes read CAPACITY windows only — an extra-usage /
     // credit row (e.g. Codex "Credits" as the 2nd limit) must not become the secondary bar
     // or trigger the warning pulse. Same filter as the tray badge (ui_helpers.usageLimits).
+    readonly property var currentUsageRows: UIHelpers.usageLimits(root.currentProviderData.limits)
+
     function usageRows() {
-        return UIHelpers.usageLimits(root.providerData().limits);
+        return root.currentUsageRows;
     }
 
     function percentAt(index) {
-        const limits = root.usageRows();
+        const limits = root.currentUsageRows;
         if (limits.length <= index)
             return 0;
 
@@ -84,7 +89,7 @@ Item {
     }
 
     function displayPercentAt(index) {
-        const limits = root.usageRows();
+        const limits = root.currentUsageRows;
         if (limits.length <= index)
             return 0;
 
@@ -93,7 +98,14 @@ Item {
     }
 
     function worstUsagePercent() {
-        return UIHelpers.providerWorstPercent(root.providerData());
+        const rows = root.currentUsageRows;
+        let worst = 0;
+        for (let i = 0; i < rows.length; ++i) {
+            const pct = Number(rows[i].percent || 0);
+            if (isFinite(pct))
+                worst = Math.max(worst, Math.max(0, Math.min(100, pct)));
+        }
+        return worst;
     }
 
     function usageSummary() {
@@ -198,8 +210,10 @@ Item {
         return root.statusTextFor(root.providerStatus());
     }
 
+    readonly property string currentAccentColor: root.currentProviderData.accentColor || Fmt.providerAccent(root.effectiveProviderKey)
+
     function accentColor() {
-        return root.providerData().accentColor || Fmt.providerAccent(root.effectiveProviderKey());
+        return root.currentAccentColor;
     }
 
     function accentTextColor() {
@@ -362,7 +376,7 @@ Item {
         width: root.vertical ? Math.max(0, root.width - 2) : implicitWidth
         textFormat: Text.PlainText
         text: root.panelText()
-        color: root.accentTextColor()
+        color: root.textMode ? root.accentTextColor() : "#ffffff"
         // Dim (not recolour) on a bad status; bounded to [0.82, 1.0] for WCAG AA contrast.
         opacity: root.statusBad ? 0.82 : (root.warning ? (0.82 + (root.warningPulse - 0.62) / 0.38 * 0.18) : 1.0)
         font.pixelSize: root.vertical ? 11 : 12

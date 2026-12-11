@@ -44,7 +44,7 @@ Item {
         // stale (> 2× refresh interval), so an old "Updated 18m ago" actually reads as old.
         // Also amber when THIS provider's entry is a carried-forward (per-provider stale)
         // one, even if the overall snapshot timestamp is fresh.
-        color: (root.stalenessLevel() > 0 || root.refreshPaused() || root.providerStale()) ? "#e0a23c" : root.mutedTextColor(0.66)
+        color: (root.currentStalenessLevel > 0 || root.refreshPaused() || root.providerStale()) ? "#e0a23c" : root.mutedTextColor(0.66)
         elide: Text.ElideRight
         font.family: root.uiFont
         font.pixelSize: 11

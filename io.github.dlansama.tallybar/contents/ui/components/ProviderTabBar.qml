@@ -13,6 +13,7 @@ Item {
     Layout.rightMargin: -5
     Layout.preferredHeight: 58
 
+    readonly property var tabsList: root ? root.switcherTabs() : []
     readonly property real unchevronedWidth: Math.max(0, providerDock.width - root.switcherOuterPadding() * 2)
     readonly property bool overflows: tabRow.width > unchevronedWidth + 1
     readonly property bool canScrollLeft: overflows && tabFlickable.contentX > 1
@@ -62,7 +63,7 @@ Item {
     function ensureSelectedVisible() {
         if (!providerDock.overflows || !root)
             return;
-        const tabs = root.switcherTabs();
+        const tabs = providerDock.tabsList;
         const idx = tabs.indexOf(root.selectedProvider);
         if (idx < 0 || idx >= providerTabRepeater.count)
             return;
@@ -163,7 +164,7 @@ Item {
 
                 Repeater {
                     id: providerTabRepeater
-                    model: Math.max(1, root.switcherTabs().length)
+                    model: Math.max(1, providerDock.tabsList.length)
 
                     delegate: Item {
                         id: providerTab
@@ -173,7 +174,9 @@ Item {
                         function takeFocus() {
                             tabMouse.forceActiveFocus(Qt.OtherFocusReason);
                         }
-                        property string providerKey: root.switcherTabs()[Math.min(index, root.switcherTabs().length - 1)]
+                        property string providerKey: providerDock.tabsList.length > 0
+                            ? providerDock.tabsList[Math.min(index, providerDock.tabsList.length - 1)]
+                            : ""
                         property bool selected: root.selectedProvider === providerKey
                         property var tabProvider: root.telemetry && root.telemetry.providers ? root.telemetry.providers[providerKey] : ({
                         })
@@ -190,8 +193,10 @@ Item {
                             return showRem ? i18n("%1% left", pctText) : i18n("%1% used", pctText);
                         }
                         readonly property real tabContentWidth: Math.max(root.switcherTabWidth(providerKey), 54)
-                        readonly property bool hasStatusTip: root.tabStatusBad(providerTab.providerKey) || root.providerMuted(providerTab.providerKey)
-                        readonly property string statusTipText: root.providerMuted(providerTab.providerKey)
+                        readonly property bool statusBad: root.tabStatusBad(providerTab.providerKey)
+                        readonly property bool muted: root.providerMuted(providerTab.providerKey)
+                        readonly property bool hasStatusTip: providerTab.statusBad || providerTab.muted
+                        readonly property string statusTipText: providerTab.muted
                             ? i18n("Muted — alerts off")
                             : root.tabStatusMessage(providerTab.providerKey)
 
@@ -306,7 +311,7 @@ Item {
                             anchors.topMargin: 4
                             width: 11
                             height: 11
-                            visible: root.tabStatusBad(providerTab.providerKey)
+                            visible: providerTab.statusBad
                             source: "data-warning"
                             isMask: true
                             color: "#e0a23c"
@@ -319,7 +324,7 @@ Item {
                             anchors.topMargin: 4
                             width: 11
                             height: 11
-                            visible: root.providerMuted(providerTab.providerKey)
+                            visible: providerTab.muted
                             source: "audio-volume-muted"
                             isMask: true
                             color: root.mutedTextColor(0.7)
