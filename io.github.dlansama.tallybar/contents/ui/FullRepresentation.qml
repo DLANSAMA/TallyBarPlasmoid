@@ -147,6 +147,8 @@ Item {
     // source of truth here). A row contributes its preferredHeight + the footer ColumnLayout
     // spacing (5). Change a row's height in ONE place and both the row and the mirror follow.
     readonly property int costFooterSpacing: 5
+    readonly property int costSummaryRowHeight: 18
+    readonly property int costHistoryNoteHeight: 14
     readonly property int costBurnRowHeight: 18
     readonly property int costBudgetPaceRowHeight: 18
     readonly property int costModelRowHeight: 16
@@ -190,13 +192,20 @@ Item {
             h += root.costMonthHeaderHeight;
         if (root.costGraphMode === "day")
             h += root.costHourControlHeight + 10;
-        if (Number(cost.burnRatePerDay || 0) > 0)
-            h += root.costBurnRowHeight + root.costFooterSpacing;
-        if (root.monthlyBudgetValue() > 0)
-            h += root.costBudgetPaceRowHeight + root.costFooterSpacing;
-        const types = root.costTypeRows(root.costTypePeriod()).length;
-        if (types > 0)
-            h += root.costTypeSeparatorHeight + root.costTypeHeaderHeight + types * (root.costTypeRowHeight + root.costFooterSpacing);
+        if (root.isViewingHistory()) {
+            // History mode replaces the three Today/7d/30d rows with one selected-period row.
+            h -= 2 * (root.costSummaryRowHeight + root.costFooterSpacing);
+            if (root.costHistoryProvenanceNote().length > 0)
+                h += root.costHistoryNoteHeight + root.costFooterSpacing;
+        } else {
+            if (Number(cost.burnRatePerDay || 0) > 0)
+                h += root.costBurnRowHeight + root.costFooterSpacing;
+            if (root.monthlyBudgetValue() > 0)
+                h += root.costBudgetPaceRowHeight + root.costFooterSpacing;
+            const types = root.costTypeRows(root.costTypePeriod()).length;
+            if (types > 0)
+                h += root.costTypeSeparatorHeight + root.costTypeHeaderHeight + types * (root.costTypeRowHeight + root.costFooterSpacing);
+        }
         const liveModels = root.costModelBreakdown().length;
         const models = (root.costHistoryLoading && liveModels === 0) ? root.lastCostModelCount : liveModels;
         if (models > 0)
@@ -260,6 +269,50 @@ Item {
     function overviewPrimaryLimit(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         return UIHelpers.providerPrimaryLimit(providers[providerKey]);
+    }
+
+    function activeKeyringName() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const browser = d && d.browser ? d.browser : null;
+        if (!browser)
+            return "KWallet";
+        const kw = browser.kwallet || ({});
+        const ss = browser.secretService || ({});
+        const kwStatus = String(kw.status || "");
+        const ssStatus = String(ss.status || "");
+        if (kwStatus === "ok" && ssStatus === "ok")
+            return i18n("KWallet / Secret Service");
+        if (ssStatus === "ok" && kwStatus !== "ok")
+            return "Secret Service";
+        if (kwStatus === "ok" && ssStatus !== "ok")
+            return "KWallet";
+        const kwLocked = kwStatus === "wallet-locked" || kwStatus === "wallet-state-unknown";
+        const ssLocked = ssStatus === "wallet-locked" || ssStatus === "wallet-state-unknown";
+        if (kwLocked && ssLocked)
+            return i18n("KWallet / Secret Service");
+        if (ssLocked)
+            return "Secret Service";
+        if (kwLocked)
+            return "KWallet";
+        if (browser.activeKeyring && String(browser.activeKeyring).length > 0)
+            return String(browser.activeKeyring);
+        return "KWallet";
+    }
+
+    function keyringLockStatus() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const browser = d && d.browser ? d.browser : null;
+        if (!browser)
+            return "";
+        const kw = browser.kwallet && browser.kwallet.status ? String(browser.kwallet.status) : "";
+        const ss = browser.secretService && browser.secretService.status ? String(browser.secretService.status) : "";
+        if (kw === "ok" || ss === "ok")
+            return "";
+        if (kw === "wallet-locked" || ss === "wallet-locked")
+            return "wallet-locked";
+        if (kw === "wallet-state-unknown" || ss === "wallet-state-unknown")
+            return "wallet-state-unknown";
+        return "";
     }
 
     function localizedLimitLabel(limit) {
@@ -340,11 +393,11 @@ Item {
             return i18n("Sign-in needed");
         case "wallet-locked":
         case "wallet-state-unknown":
-            return i18n("KWallet locked");
+            return i18n("%1 locked", root.activeKeyringName());
+        case "cookie-decrypt-failed":
+            return i18n("Cookie decrypt failed");
         case "missing-dependency":
             return i18n("PyGObject missing");
-        case "cookie-decrypt-failed":
-            return i18n("Cookie error");
         case "not-running":
         case "no-port":
             return i18n("Not running");
@@ -936,11 +989,11 @@ Item {
                                          : i18n("First cost scan running — totals appear when done");
         if (d.cost_summary_timeout)
             return i18n("Cost scan timed out — totals may be stale");
-        const wallet = d.browser && d.browser.kwallet ? d.browser.kwallet.status : "";
+        const wallet = root.keyringLockStatus();
         if (wallet === "wallet-locked")
-            return i18n("KWallet is locked — unlock it for full usage data");
+            return i18n("%1 is locked — unlock it for full usage data", root.activeKeyringName());
         if (wallet === "wallet-state-unknown")
-            return i18n("KWallet state couldn't be checked — some usage may be missing");
+            return i18n("%1 state couldn't be checked — some usage may be missing", root.activeKeyringName());
         if (d.cost_summary_error)
             return i18n("Cost summary error — totals may be incomplete");
         if (d.orchestrator_error)
@@ -985,7 +1038,7 @@ Item {
             return "";
         if (d.cost_summary_timeout)
             return "retry";
-        const wallet = d.browser && d.browser.kwallet ? d.browser.kwallet.status : "";
+        const wallet = root.keyringLockStatus();
         if (wallet === "wallet-locked" || wallet === "wallet-state-unknown")
             return "unlock";
         if (d.cost_summary_error || d.orchestrator_error || d.pricing_refresh_error)
@@ -1105,7 +1158,7 @@ Item {
         const target = UIHelpers.resolveCookieHintTarget(root.telemetry, root.selectedProvider);
         let hint = "";
         if (!target)
-            hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser.", site);
+            hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser (native, Flatpak, or Snap).", site);
         else
             hint = i18n("Sign in to %1 in %2, then refresh.", site, target.label);
         if (root.selectedProvider === "codex")
@@ -1366,13 +1419,13 @@ Item {
         if (status === "wallet-state-unknown" && root.selectedProvider === "grok")
             return i18n("KWallet state couldn't be checked. Unlock it and refresh to read your Grok Bot sign-in.");
         if (status === "wallet-locked")
-            return i18n("KWallet is locked. Unlock it to read this provider's session cookies.");
+            return i18n("%1 is locked. Unlock it to read this provider's session cookies.", root.activeKeyringName());
         if (status === "wallet-state-unknown")
-            return i18n("KWallet state couldn't be checked. Unlock it and refresh to read this provider's session cookies.");
+            return i18n("%1 state couldn't be checked. Unlock it and refresh to read this provider's session cookies.", root.activeKeyringName());
         if (status === "missing-dependency")
             return i18n("PyGObject isn't installed, so TallyBar can't decrypt your browser's cookies. Install python-gobject (Arch), python3-gi (Debian/Ubuntu) or python3-gobject (Fedora), then refresh.");
         if (status === "cookie-decrypt-failed")
-            return i18n("TallyBar found your %1 session cookies, but couldn't decrypt them. Check your keyring or browser profile, then retry.", root.providerLoginSite(root.selectedProvider));
+            return i18n("TallyBar found your %1 session cookies, but couldn't decrypt them with %2. Check your keyring or browser profile (native, Flatpak, or Snap), then retry.", root.providerLoginSite(root.selectedProvider), root.activeKeyringName());
         if (status === "missing-cookies")
             return root.cookieHint();
         // "missing-cli" carries its own install advice; "not-running" is the generic per-provider hint.
@@ -1852,6 +1905,49 @@ Item {
         return date.toLocaleDateString(Qt.locale(), "MMMM yyyy");
     }
 
+    function costHistoryPeriodLabel() {
+        if (!root.isViewingHistory())
+            return "";
+        const match = root.activeHistoryMatch();
+        if (root.costGraphMode === "day")
+            return root.shortMonthDate(root.costHistoryDate) || root.costHistoryDate;
+        if (root.costGraphMode === "month")
+            return root.monthGraphNameWithYear(root.costHistoryDate) || root.monthGraphName() || root.costHistoryDate;
+        const startLabel = root.shortMonthDate(match ? match.periodStart : UIHelpers.stepPeriodDate(root.costHistoryDate, "day", -6));
+        const endLabel = root.shortMonthDate(match ? match.periodEnd : root.costHistoryDate);
+        if (startLabel.length > 0 && endLabel.length > 0)
+            return i18n("%1 – %2", startLabel, endLabel);
+        return startLabel || endLabel || root.costHistoryDate;
+    }
+
+    function costHistorySummaryValue() {
+        if (root.costHistoryLoading)
+            return i18n("Loading…");
+        if (root.costHistoryError.length > 0)
+            return i18n("Unavailable");
+        const match = root.activeHistoryMatch();
+        const totalTokens = match ? Number(match.totalTokens || 0) : root.costGraphTotal();
+        const totalCost = match ? Number(match.totalCost || 0) : 0;
+        return i18n("%1 · %2 tok", root.compactUsd(totalCost), Fmt.compactCount(totalTokens));
+    }
+
+    function costHistoryProvenanceNote() {
+        if (root.costHistoryLoading || root.costHistoryError.length > 0)
+            return "";
+        const match = root.activeHistoryMatch();
+        if (!match)
+            return "";
+        const archived = match.fromArchive === true;
+        const partial = match.partial === true;
+        if (archived && partial)
+            return i18n("Archived history · partial coverage");
+        if (archived)
+            return i18n("Archived history");
+        if (partial)
+            return i18n("Partial history coverage");
+        return "";
+    }
+
     function costGraphSubtitle() {
         if (root.isViewingHistory()) {
             if (root.costHistoryLoading)
@@ -1860,29 +1956,31 @@ Item {
                 return i18n("Query failed");
             const match = root.activeHistoryMatch();
             const totalTokens = match ? Number(match.totalTokens || 0) : root.costGraphTotal();
+            const totalCost = match ? Number(match.totalCost || 0) : 0;
             const total = Fmt.compactCount(totalTokens);
+            const costText = root.compactUsd(totalCost);
             const archived = root.isHistoryAggregateOnly();
             if (root.costGraphMode === "day") {
                 const label = root.longMonthDate(root.costHistoryDate) || root.costHistoryDate;
                 if (archived)
-                    return i18n("%1 · %2 tokens · archived", label, total);
-                return i18n("%1 · %2 tokens", label, total);
+                    return i18n("%1 · %2 · %3 tok · archived", label, costText, total);
+                return i18n("%1 · %2 · %3 tok", label, costText, total);
             }
             if (root.costGraphMode === "month") {
                 const label = root.monthGraphNameWithYear(root.costHistoryDate) || root.monthGraphName();
                 if (root.isHistoryPartial() && archived)
-                    return i18n("%1 · %2 tokens · partial · archived", label, total);
+                    return i18n("%1 · %2 · %3 tok · partial · archived", label, costText, total);
                 if (root.isHistoryPartial())
-                    return i18n("%1 · %2 tokens · partial", label, total);
+                    return i18n("%1 · %2 · %3 tok · partial", label, costText, total);
                 if (archived)
-                    return i18n("%1 · %2 tokens · archived", label, total);
-                return i18n("%1 · %2 tokens", label, total);
+                    return i18n("%1 · %2 · %3 tok · archived", label, costText, total);
+                return i18n("%1 · %2 · %3 tok", label, costText, total);
             }
             const startLabel = root.shortMonthDate(match ? match.periodStart : UIHelpers.stepPeriodDate(root.costHistoryDate, "day", -6));
             const endLabel = root.shortMonthDate(match ? match.periodEnd : root.costHistoryDate);
             if (archived)
-                return i18n("%1 – %2 · %3 tokens · archived", startLabel, endLabel, total);
-            return i18n("%1 – %2 · %3 tokens", startLabel, endLabel, total);
+                return i18n("%1 – %2 · %3 · %4 tok · archived", startLabel, endLabel, costText, total);
+            return i18n("%1 – %2 · %3 · %4 tok", startLabel, endLabel, costText, total);
         }
 
         const total = Fmt.compactCount(root.costGraphTotal());
@@ -2817,6 +2915,21 @@ Item {
         if (root.costGraphMode === "week" && Array.isArray(cost.modelBreakdown7d))
             return "week";
         return "month";
+    }
+
+    function costModelBreakdownHeader() {
+        if (root.isViewingHistory()) {
+            const label = root.costHistoryPeriodLabel();
+            return label.length > 0
+                ? i18n("TOP MODELS · %1", label.toLocaleUpperCase())
+                : i18n("TOP MODELS");
+        }
+        const period = root.costModelBreakdownPeriod();
+        if (period === "day")
+            return i18n("TOP MODELS · TODAY");
+        if (period === "week")
+            return i18n("TOP MODELS · 7 DAYS");
+        return i18n("TOP MODELS · 30 DAYS");
     }
 
     // Top per-model cost rows for costModelBreakdownPeriod() (from the backend's

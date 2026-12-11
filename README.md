@@ -119,8 +119,10 @@ make install
 
 Then right-click your panel → **Add Widgets…** → search for *TallyBar*.
 
-`make install` wraps `kpackagetool6`; `make build` produces the same `.plasmoid`
-package the release ships.
+`make install` wraps `kpackagetool6` and installs the `tallybar` CLI launcher into
+`~/.local/bin/tallybar` (override with `BINDIR=/path/to/bin`). Use `make install-cli` to
+install just the CLI launcher without running `kpackagetool6`; `make build` produces the
+same `.plasmoid` package the release ships.
 
 To update an existing install, `make upgrade` (or, with a downloaded package,
 `kpackagetool6 --type Plasma/Applet --upgrade io.github.dlansama.tallybar.plasmoid`),
@@ -130,8 +132,8 @@ then restart the shell so Plasma drops its cached copy of the QML:
 systemctl --user restart plasma-plasmashell.service
 ```
 
-`make remove` uninstalls it, as does
-`kpackagetool6 --type Plasma/Applet --remove io.github.dlansama.tallybar`.
+`make remove` uninstalls the widget and removes the `tallybar` launcher, as does
+`kpackagetool6 --type Plasma/Applet --remove io.github.dlansama.tallybar` for the widget.
 
 ## First run
 
@@ -230,15 +232,62 @@ Each provider fails on its own, and its tab says why:
 | `Cost scan timed out — totals may be stale` | Reading the local logs took too long; the previous totals are kept | Nothing; the next refresh usually finishes |
 | `Price list update failed — costs use cached rates` | The price catalog could not be downloaded | Nothing; the cached prices are used |
 
-To see what the widget sees, run its backend the way the widget does:
+To see what the widget sees from a terminal, run `tallybar` (installed to `~/.local/bin/tallybar`
+by `make install` or `make install-cli`), or pass `--format json --pretty` for the raw snapshot:
 
 ```bash
-python3 ~/.local/share/plasma/plasmoids/io.github.dlansama.tallybar/contents/code/backend.py --once --background --pretty
+tallybar                            # aligned provider summary table (skips GUI KWallet prompts)
+tallybar --format json --pretty     # raw JSON snapshot, matching the widget's payload
 ```
 
 Each provider's `status` and `message` are in the output. Tokens and cookies are
 scrubbed, but it still names your home directory and browser profiles: read it before
 pasting it into an issue.
+
+## Command-line usage
+
+`tallybar` invokes the installed plasmoid's `backend.py` (or the repo checkout when run from
+source as `./tools/tallybar`) with `--background` enabled by default so it never pops GUI
+KWallet dialogs unless you explicitly pass `--interactive`. ANSI colors are disabled
+automatically when stdout is piped, `--no-color` is passed, or `NO_COLOR` is set.
+
+```bash
+tallybar                                    # live table of enabled providers
+tallybar --cached                           # instant table from the last cached snapshot
+tallybar --provider claude --no-network     # inspect one provider offline
+tallybar --cached --format statusline       # single-line summary for bars and prompts
+tallybar --cached --format waybar           # Waybar custom-module JSON (text, tooltip, class)
+tallybar --watch 60                         # refresh the table every 60s (minimum 10s; Ctrl+C exits cleanly)
+tallybar --cost                             # per-provider pay-per-use cost summary (JSON or --format csv)
+```
+
+### Status bar and prompt snippets
+
+**tmux** (`~/.tmux.conf`):
+
+```tmux
+set -g status-right '#(tallybar --cached --format statusline) | %H:%M'
+set -g status-interval 60
+```
+
+**Starship** (`~/.config/starship.toml`):
+
+```toml
+[custom.tallybar]
+command = "tallybar --cached --format statusline"
+when = "command -v tallybar >/dev/null 2>&1"
+format = "[$output]($style) "
+```
+
+**Waybar** (`~/.config/waybar/config.jsonc`):
+
+```jsonc
+"custom/tallybar": {
+  "exec": "tallybar --cached --format waybar",
+  "return-type": "json",
+  "interval": 60
+}
+```
 
 ## How it works
 
@@ -264,13 +313,13 @@ makes the backend trivially testable and debuggable by hand:
 
 ```bash
 # Exactly what the widget runs, but readable
-python3 io.github.dlansama.tallybar/contents/code/backend.py --once --background --pretty
+tallybar --format json --pretty
 
 # Skip every remote call (local logs and language servers only)
-python3 io.github.dlansama.tallybar/contents/code/backend.py --once --no-network --pretty
+tallybar --no-network --format json --pretty
 
 # Just the cost/token numbers
-python3 io.github.dlansama.tallybar/contents/code/backend.py --cost
+tallybar --cost
 ```
 
 `backend.py` always prints parseable JSON, including on a fatal error — it falls
