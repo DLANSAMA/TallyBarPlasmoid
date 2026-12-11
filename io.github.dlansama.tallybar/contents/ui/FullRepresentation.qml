@@ -76,13 +76,6 @@ Item {
             }
         }
     }
-    onSelectedProviderChanged: {
-        if (root.visible && root.hostExpanded && !root.settingsDrawerOpen && !root.costDrawerOpen) {
-            const win = root.Window.window;
-            if (win && !root.isItemFocusable(win.activeFocusItem))
-                Qt.callLater(root.focusAfterProviderSwitch);
-        }
-    }
     property var tabs: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
     property var screenGeometry: null
     property bool hostExpanded: true
@@ -2772,6 +2765,12 @@ Item {
         root.costDrawerOpen = false;
         root.resetCostPeriod();
         root.lastCostModelCount = root.costModelBreakdown().length;
+        metricsScroller.contentY = 0;
+        if (root.visible && root.hostExpanded && !root.settingsDrawerOpen && !root.costDrawerOpen) {
+            const win = root.Window.window;
+            if (win && !root.isItemFocusable(win.activeFocusItem))
+                Qt.callLater(root.focusAfterProviderSwitch);
+        }
     }
     onCostGraphModeChanged: {
         if (root.isViewingHistory()) {
@@ -3094,16 +3093,17 @@ Item {
     }
 
     function revealMetricsItem(item) {
-        if (!item || !metricsScroller.interactive || metricsScroller.height <= 0)
+        // Focus can land before layout sizes the viewport; a 0-high view would mis-scroll.
+        if (!item || !metricsScroller || metricsScroller.height <= 0)
+            return;
+        const maxY = Math.max(0, metricsScroller.contentHeight - metricsScroller.height);
+        if (maxY <= 0)
             return;
         const top = item.mapToItem(metricsScroller.contentItem, 0, 0).y;
-        if (top < metricsScroller.contentY)
-            metricsScroller.contentY = Math.max(0, top - 8);
-        else if (top + item.height > metricsScroller.contentY + metricsScroller.height)
-            metricsScroller.contentY = Math.min(
-                Math.max(0, metricsScroller.contentHeight - metricsScroller.height),
-                top + item.height - metricsScroller.height + 8
-            );
+        if (top < metricsScroller.contentY + 8)
+            metricsScroller.contentY = Math.max(0, Math.min(maxY, top - 8));
+        else if (top + item.height > metricsScroller.contentY + metricsScroller.height - 8)
+            metricsScroller.contentY = Math.max(0, Math.min(maxY, top + item.height - metricsScroller.height + 8));
     }
 
     Connections {
@@ -3508,12 +3508,53 @@ Item {
             Layout.fillHeight: true
             Layout.minimumHeight: 0
             Layout.topMargin: 10
+            activeFocusOnTab: metricsScroller.interactive
+            Accessible.role: Accessible.Pane
+            Accessible.name: i18n("Usage metrics")
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             contentHeight: metricsContent.implicitHeight
             contentWidth: width
             flickableDirection: Flickable.VerticalFlick
             interactive: contentHeight > height + 1
+
+            onContentHeightChanged: {
+                const maxY = Math.max(0, contentHeight - height);
+                if (contentY > maxY)
+                    contentY = maxY;
+            }
+            onHeightChanged: {
+                const maxY = Math.max(0, contentHeight - height);
+                if (contentY > maxY)
+                    contentY = maxY;
+            }
+
+            Keys.onPressed: (event) => {
+                if (!metricsScroller.interactive)
+                    return;
+                const maxY = Math.max(0, metricsScroller.contentHeight - metricsScroller.height);
+                const step = 40;
+                const pageStep = Math.max(step, metricsScroller.height - 24);
+                if (event.key === Qt.Key_Up) {
+                    metricsScroller.contentY = Math.max(0, metricsScroller.contentY - step);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Down) {
+                    metricsScroller.contentY = Math.min(maxY, metricsScroller.contentY + step);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_PageUp) {
+                    metricsScroller.contentY = Math.max(0, metricsScroller.contentY - pageStep);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_PageDown) {
+                    metricsScroller.contentY = Math.min(maxY, metricsScroller.contentY + pageStep);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Home) {
+                    metricsScroller.contentY = 0;
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_End) {
+                    metricsScroller.contentY = maxY;
+                    event.accepted = true;
+                }
+            }
 
             HoverHandler {
                 id: metricsHover
@@ -3596,6 +3637,19 @@ Item {
 
                 }
 
+            }
+
+            Rectangle {
+                x: 0
+                y: metricsScroller.contentY
+                width: metricsScroller.width
+                height: metricsScroller.height
+                radius: 8
+                color: "transparent"
+                border.width: 2
+                border.color: root.accentColor()
+                visible: metricsScroller.activeFocus
+                z: 10
             }
 
         }

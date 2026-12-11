@@ -225,7 +225,7 @@ Item {
         Accessible.name: row.providerLabel
         Accessible.description: row.accessibleDescription()
 
-        anchors.fill: rowSurface
+        anchors.fill: parent
         hoverEnabled: true
         stepWithArrows: false
         ringRadius: rowSurface.radius
