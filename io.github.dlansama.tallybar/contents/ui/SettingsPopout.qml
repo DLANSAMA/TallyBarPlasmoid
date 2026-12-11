@@ -359,6 +359,7 @@ PlasmaCore.PopupPlasmaWindow {
         id: toggle
 
         property bool checked: false
+        property bool controlEnabled: true
         property bool busy: settingsPopout.root.configSaving
         property string accessibleName: ""
 
@@ -397,8 +398,10 @@ PlasmaCore.PopupPlasmaWindow {
         ActivateArea {
             id: toggleArea
             anchors.fill: parent
+            enabled: toggle.controlEnabled
             ringRadius: 12
             busy: toggle.busy
+            idleCursorShape: toggle.controlEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
             onActivated: toggle.activated()
             Accessible.role: Accessible.CheckBox
             Accessible.name: toggle.accessibleName
@@ -411,6 +414,7 @@ PlasmaCore.PopupPlasmaWindow {
 
         property string label: ""
         property bool checked: false
+        property bool controlEnabled: true
         property string accessibleName: toggleRow.label
         default property alias trailingContent: extraSlot.data
 
@@ -444,6 +448,7 @@ PlasmaCore.PopupPlasmaWindow {
             Layout.preferredWidth: 40
             Layout.preferredHeight: 24
             checked: toggleRow.checked
+            controlEnabled: toggleRow.controlEnabled
             accessibleName: toggleRow.accessibleName
             onActivated: toggleRow.activated()
         }
@@ -571,42 +576,72 @@ PlasmaCore.PopupPlasmaWindow {
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.margins: 10
-                    spacing: 8
+                    spacing: 6
 
-                    ColumnLayout {
+                    Text {
                         Layout.fillWidth: true
-                        spacing: 2
+                        color: "#fca5a5"
+                        font.family: root.uiFont
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        textFormat: Text.PlainText
+                        text: i18n("Save failed")
+                    }
 
-                        Text {
-                            Layout.fillWidth: true
-                            color: "#fca5a5"
-                            font.family: root.uiFont
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
-                            text: i18n("Save failed")
-                        }
-
-                        AccessibleAlertText {
-                            id: configErrorDetail
-                            Layout.fillWidth: true
-                            color: Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.88)
-                            font.family: root.uiFont
-                            font.pixelSize: 11
-                            wrapMode: Text.Wrap
-                            maximumLineCount: 3
-                            elide: Text.ElideRight
-                            textFormat: Text.PlainText
-                            text: root.configError
-                            accessibleName: i18n("Save failed: %1", root.configError)
-                        }
+                    AccessibleAlertText {
+                        id: configErrorDetail
+                        Layout.fillWidth: true
+                        color: Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.88)
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        text: root.configError
+                        accessibleName: i18n("Save failed: %1", root.configError)
                     }
 
                     RowLayout {
                         Layout.fillWidth: true
+                        Layout.topMargin: 2
                         spacing: 6
 
                         Item {
                             Layout.fillWidth: true
+                        }
+
+                        Rectangle {
+                            Layout.preferredWidth: Math.max(root.minPointerTargetSize, Math.ceil(copyConfigErrLabel.implicitWidth) + 18)
+                            Layout.preferredHeight: root.minPointerTargetSize
+                            radius: 6
+                            color: copyConfigErrMouse.containsMouse
+                                ? Qt.rgba(1, 1, 1, 0.16)
+                                : Qt.rgba(1, 1, 1, 0.08)
+                            border.width: 1
+                            border.color: Qt.rgba(1, 1, 1, 0.16)
+
+                            Text {
+                                id: copyConfigErrLabel
+                                anchors.centerIn: parent
+                                color: "#ffb4ab"
+                                font.family: root.uiFont
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                textFormat: Text.PlainText
+                                text: root.copiedFeedbackKey === "config-error" ? i18n("Copied") : i18n("Copy error")
+                            }
+
+                            ActivateArea {
+                                id: copyConfigErrMouse
+                                anchors.fill: parent
+                                ringRadius: 6
+                                cursorShape: Qt.PointingHandCursor
+                                hoverEnabled: true
+                                onActivated: root.copyToClipboard(root.configError, "config-error")
+                                Accessible.role: Accessible.Button
+                                Accessible.name: i18n("Copy error")
+                            }
                         }
 
                         Rectangle {
@@ -626,6 +661,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 font.family: root.uiFont
                                 font.pixelSize: 11
                                 font.weight: Font.Medium
+                                textFormat: Text.PlainText
                                 text: i18n("Retry")
                             }
 
@@ -661,6 +697,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 font.family: root.uiFont
                                 font.pixelSize: 11
                                 font.weight: Font.Medium
+                                textFormat: Text.PlainText
                                 text: i18n("Dismiss")
                             }
 
@@ -1089,6 +1126,19 @@ PlasmaCore.PopupPlasmaWindow {
                         onActivated: root.toggleThreshold(modelData)
                     }
                 }
+            }
+
+            // --- Quota reset alerts on/off -------------------------------------
+            ToggleRow {
+                id: resetAlertsToggle
+
+                opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
+                label: i18n("Quota reset alerts")
+                checked: root.resetAlertsEnabledValue()
+                controlEnabled: root.notificationsEnabledValue()
+                onActivated: root.configChangeRequested({
+                    "resetAlertsEnabled": !resetAlertsToggle.checked
+                })
             }
 
             // --- Warning pulse animation on/off --------------------------------
@@ -1669,6 +1719,48 @@ PlasmaCore.PopupPlasmaWindow {
                     font.pixelSize: 10
                     wrapMode: Text.WordWrap
                     text: i18n("Read-only status. Paste the copied JSON into the external settings file; TallyBar never edits files outside ~/.tallybar.")
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                Layout.preferredHeight: 1
+                color: root.separatorColor(0.12)
+            }
+
+            // --- Diagnostics ----------------------------------------------------
+            SectionHeader {
+                text: i18n("DIAGNOSTICS")
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 30
+                radius: 7
+                color: diagCopyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.06)
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.12)
+
+                Text {
+                    anchors.centerIn: parent
+                    color: root.copiedFeedbackKey === "diagnostics" ? root.accentColor() : root.primaryTextColor(0.88)
+                    font.family: root.uiFont
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                    textFormat: Text.PlainText
+                    text: root.copiedFeedbackKey === "diagnostics" ? i18n("Copied") : i18n("Copy diagnostics JSON")
+                }
+
+                ActivateArea {
+                    id: diagCopyMouse
+                    anchors.fill: parent
+                    ringRadius: 7
+                    cursorShape: Qt.PointingHandCursor
+                    hoverEnabled: true
+                    onActivated: root.copyDiagnosticsJson()
+                    Accessible.role: Accessible.Button
+                    Accessible.name: i18n("Copy diagnostics JSON")
                 }
             }
         }
