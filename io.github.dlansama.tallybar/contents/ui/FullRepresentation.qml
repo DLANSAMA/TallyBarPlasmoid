@@ -95,6 +95,7 @@ Item {
     // False until a key is used in the main popup: ActivateArea hides its focus ring and
     // focus tooltips after mouse clicks so they don't linger on clicked controls.
     property bool keyNavigating: false
+    property bool pendingTabFocusFromShortcut: false
 
     // Shared off-screen clipboard helper (QML has no direct clipboard API; mirrors CostPopout.qml).
     TextEdit {
@@ -150,18 +151,26 @@ Item {
     property string costHistoryError: ""
     property var costHistoryData: null
     property bool _historyStepPending: false
-    // Wide enough for all 7 providers' 14 reorder buttons to meet the 24 px WCAG 2.2 SC 2.5.8 target floor:
-    // (390 - 28 - 2 * 13) / 14 = 24.0 px.
-    readonly property real settingsWidth: 390
     // QML font.family takes a single family name (not a CSS fallback stack), so
     // resolve to the first installed family from an Apple-first preference list via Fmt.pickFont.
     // SF Pro Text/Display mirror macOS's optical-size split (body vs. headings).
     readonly property var availableFonts: Qt.fontFamilies()
     readonly property string uiFont: Fmt.pickFont(root.availableFonts, ["SF Pro Text", "SF Pro", "Inter", "Roboto", "Noto Sans"])
     readonly property string displayFont: Fmt.pickFont(root.availableFonts, ["SF Pro Display", "SF Pro", "Inter", "Roboto", "Noto Sans"])
-    readonly property real contentWidth: 380
+    FontMetrics {
+        id: systemFontMetrics
+    }
+    readonly property real textScale: Fmt.textScale(
+        Qt.application.font.pointSize,
+        Qt.application.font.pixelSize > 0 ? Qt.application.font.pixelSize : systemFontMetrics.font.pixelSize)
+    function scaledPx(basePx) {
+        return Fmt.scaledPx(basePx, root.textScale);
+    }
+    readonly property real availableScreenWidth: screenGeometry && Number(screenGeometry.width) > 0 ? Number(screenGeometry.width) : Number(Screen.width || 1280)
     readonly property real availableScreenHeight: screenGeometry && Number(screenGeometry.height) > 0 ? Number(screenGeometry.height) : Number(Screen.height || 760)
-    readonly property real drawerWidth: 312
+    readonly property real settingsWidth: Math.min(Math.max(390, root.availableScreenWidth - 48), root.scaledPx(390))
+    readonly property real contentWidth: Math.min(Math.max(380, root.availableScreenWidth - 48), root.scaledPx(380))
+    readonly property real drawerWidth: Math.min(Math.max(312, root.availableScreenWidth - 48), root.scaledPx(312))
     // WCAG 2.2 SC 2.5.8 minimum interactive pointer target size (24x24 px). → tests/test_qml_render.py::test_popout_close_buttons_and_toggles_meet_minimum_target_size
     readonly property int minPointerTargetSize: 24
     // The cost popout sizes to its footer content (chartArea is fixed at 150) so a sparse
@@ -171,37 +180,40 @@ Item {
     // (the same metricsBodyHeight() mirror foot-gun CLAUDE.md documents — but with a single
     // source of truth here). A row contributes its preferredHeight + the footer ColumnLayout
     // spacing (5). Change a row's height in ONE place and both the row and the mirror follow.
-    readonly property int costFooterSpacing: 5
-    readonly property int costSummaryRowHeight: 18
-    readonly property int costHistoryNoteHeight: 14
-    readonly property int costBurnRowHeight: 18
-    readonly property int costBudgetPaceRowHeight: 18
-    readonly property int costModelRowHeight: 16
-    readonly property int costTypeRowHeight: 16
+    readonly property int costFooterSpacing: root.scaledPx(5)
+    readonly property int costSummaryRowHeight: root.scaledPx(18)
+    readonly property int costHistoryNoteHeight: root.scaledPx(14)
+    readonly property int costBurnRowHeight: root.scaledPx(18)
+    readonly property int costBudgetPaceRowHeight: root.scaledPx(18)
+    readonly property int costModelRowHeight: root.scaledPx(16)
+    readonly property int costTypeRowHeight: root.scaledPx(16)
     // Header + tabs + chart + the three Today/7d/30d rows.
-    readonly property int costDrawerBaseHeight: 360
+    readonly property int costDrawerBaseHeight: root.scaledPx(360)
     // Period navigation + Copy CSV control row below the Day/Week/Month tabs, mirrored in drawerHeightFor().
-    readonly property int costPeriodControlHeight: 26
+    readonly property int costPeriodControlHeight: root.scaledPx(26)
     // Weekday header row above the Month calendar grid, mirrored in drawerHeightFor().
-    readonly property int costMonthHeaderHeight: 18
+    readonly property int costMonthHeaderHeight: root.scaledPx(18)
     // Day-mode hour-stepper bar below chartArea (mirrored in drawerHeightFor()).
-    readonly property int costHourControlHeight: 28
+    readonly property int costHourControlHeight: root.scaledPx(28)
     // The estimate note under the footer: its height plus the column spacing (10) above it.
-    readonly property int costEstimateNoteHeight: 14
+    readonly property int costEstimateNoteHeight: root.scaledPx(14)
     // "BY TYPE": separator (3 top margin + 1 + 5 spacing) plus the header.
-    readonly property int costTypeSeparatorHeight: 9
-    readonly property int costTypeHeaderHeight: 19
+    readonly property int costTypeSeparatorHeight: root.scaledPx(9)
+    readonly property int costTypeHeaderHeight: root.scaledPx(19)
     // "TOP MODELS": separator plus the header.
-    readonly property int costModelSeparatorHeight: 6
-    readonly property int costModelHeaderHeight: 18
+    readonly property int costModelSeparatorHeight: root.scaledPx(6)
+    readonly property int costModelHeaderHeight: root.scaledPx(18)
     // Extra-usage section height — single source shared by the section's own
     // Layout.preferredHeight AND metricsBodyHeight()'s mirror, so the two can't drift
     // (the documented foot-gun; the metric rows + cost section are already single-sourced
     // via rowMetricHeight()/costSectionHeight()).
-    readonly property int extraUsageBodyHeight: 86
+    readonly property int extraUsageBodyHeight: root.scaledPx(86)
     // Single-sourced height for each compact row in the "All" overview tab, shared by
     // OverviewProviderRow's Layout.preferredHeight and metricsBodyHeight().
-    readonly property int overviewRowHeight: 62
+    readonly property int overviewRowHeight: root.scaledPx(62)
+    // Single-sourced chrome heights shared by ProviderTabBar/ProviderHeader and popupChromeFixedHeight.
+    readonly property int providerTabBarHeight: root.scaledPx(58)
+    readonly property int providerHeaderHeight: root.scaledPx(50)
 
     property int lastCostModelCount: 0
     readonly property int currentCostModelCount: root.costModelBreakdown().length
@@ -363,70 +375,17 @@ Item {
     }
 
     function localizedLimitLabel(limit) {
-        if (!limit)
-            return "";
-        const key = UIHelpers.canonicalLabelKey(limit);
-        switch (key) {
-        case "session": return i18n("Session");
-        case "weekly": return i18n("Weekly");
-        case "plan": return i18n("Plan");
-        case "credits": return i18n("Credits");
-        case "on-demand": return i18n("On-demand");
-        default: return String(limit.label || "").trim();
-        }
+        return UIHelpers.localizedLimitLabel(limit, undefined, i18n);
     }
 
     function localizedMessageKey(providerKey, p) {
-        const key = String(p && p.messageKey ? p.messageKey : "").trim();
-        if (key.length === 0)
-            return "";
-        const label = (p && p.label) ? String(p.label) : root.tabLabel(providerKey);
-        switch (key) {
-        case "no-usage-data":
-            return i18n("No usage data");
-        case "missing-cookies":
-            return i18n("No matching browser cookies");
-        case "timeout":
-            return i18n("%1 request timed out", label);
-        case "unreachable":
-            return i18n("Couldn't reach %1", label);
-        case "unauthorized":
-            return i18n("%1 session expired — sign in to %2 in your browser", label, root.providerLoginSite(providerKey));
-        case "google-signed-out":
-            return i18n("Google session signed out — sign in to %1 in your browser", root.providerLoginSite(providerKey));
-        case "service-unavailable":
-            return i18n("%1 usage service is temporarily unavailable", label);
-        case "page-empty":
-            return i18n("Couldn't read %1 usage from the page", label);
-        case "parse-error":
-            return i18n("Couldn't read %1 usage response", label);
-        case "no-usage-limits":
-            return i18n("%1 didn't return any usage limits", label);
-        case "request-rejected":
-            return i18n("%1 usage service rejected the request", label);
-        case "wallet-locked":
-            return root.isSecretServiceKeyring()
-                ? i18n("Desktop keyring is locked — unlock it to read the Grok Bot sign-in")
-                : i18n("KWallet is locked — unlock it to read the Grok Bot sign-in");
-        case "wallet-state-unknown":
-            return root.isSecretServiceKeyring()
-                ? i18n("Desktop keyring couldn't be checked, so the Grok Bot sign-in is unreadable")
-                : i18n("KWallet couldn't be checked, so the Grok Bot sign-in is unreadable");
-        case "grok-bot-not-signed-in":
-            return i18n("Open Grok Bot and sign in to see its weekly usage");
-        case "grok-bot-sign-in-again":
-            return i18n("Grok Bot rejected its saved sign-in — open Grok Bot and sign in again");
-        case "grok-bot-undecryptable":
-            return i18n("Couldn't decrypt the Grok Bot sign-in");
-        case "grok-bot-store-error":
-            return i18n("Couldn't read Grok Bot's sign-in store");
-        case "grok-bot-pooled-allowance":
-            return i18n("This account uses your team's pooled Grok Bot allowance");
-        case "grok-bot-no-weekly":
-            return i18n("Grok Bot reported no weekly usage figure for this account");
-        default:
-            return "";
-        }
+        return UIHelpers.localizedMessageKey(
+            providerKey,
+            p ? p.messageKey : "",
+            p ? p.label : "",
+            i18n,
+            { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) }
+        );
     }
 
     function overviewStatusCue(providerKey) {
@@ -435,37 +394,14 @@ Item {
         const s = String(p.status || "");
         if (root.loading && (s === "" || s === "ok" || s === "loading"))
             return i18n("Refreshing…");
-        switch (s) {
-        case "missing-cookies":
-        case "unauthorized":
-        case "missing-oauth":
-        case "oauth-expired":
-        case "oauth-unavailable":
-            return i18n("Sign-in needed");
-        case "wallet-locked":
-        case "wallet-state-unknown":
-            return i18n("%1 locked", root.activeKeyringName());
-        case "cookie-decrypt-failed":
-            return i18n("Cookie decrypt failed");
-        case "missing-dependency":
-            return i18n("Keyring tools missing");
-        case "not-running":
-        case "no-port":
-            return i18n("Not running");
-        case "missing-cli":
-            return i18n("Not installed");
-        case "timeout":
-            return i18n("Timed out");
-        case "api-error":
-        case "error":
-        case "partial":
-            return i18n("Unavailable");
-        case "api-empty":
-        case "idle":
-            return i18n("No usage data");
-        default:
-            return root.localizedMessageKey(providerKey, p) || String(p.message || "") || i18n("No usage data");
-        }
+        const label = UIHelpers.localizedStatusLabel(
+            s,
+            { keyringName: root.activeKeyringName(), detailedCookieError: true },
+            i18n
+        );
+        if (label.length > 0)
+            return label;
+        return root.localizedMessageKey(providerKey, p) || String(p.message || "") || i18n("No usage data");
     }
 
     function providerData() {
@@ -621,9 +557,9 @@ Item {
 
     // Tab widths sized for legible labels inside the adaptive scrollable dock.
     function switcherTabWidth(provider) {
-        if (provider === "claude" || provider === "gemini" || provider === "copilot") return 56;
-        if (provider === "antigravity") return 66;
-        return 54;
+        if (provider === "claude" || provider === "gemini" || provider === "copilot") return root.scaledPx(56);
+        if (provider === "antigravity") return root.scaledPx(66);
+        return root.scaledPx(54);
     }
 
     readonly property var cachedSwitcherTabs: {
@@ -671,7 +607,7 @@ Item {
     }
 
     function providerTabFontSize(provider) {
-        return 11;
+        return root.scaledPx(11);
     }
 
     function primaryTextColor(alpha) {
@@ -1237,6 +1173,7 @@ Item {
     function notRunningHint(providerKey) {
         switch (providerKey) {
         case "codex": return i18n("Codex isn't running — start the Codex app to read usage.");
+        case "claude": return i18n("No Claude Code statusLine capture found — configure the hook in Settings and run Claude Code.");
         case "antigravity": return i18n("Antigravity isn't running — open it to read live session usage.");
         case "grok": return i18n("No Grok usage found — use the grok CLI or sign in to the Grok Bot app to see the shared weekly limit.");
         case "copilot": return i18n("No GitHub Copilot credentials found — sign in with Copilot editor config or run gh auth login, then refresh.");
@@ -1323,7 +1260,12 @@ Item {
 
     function emptyStateRecoveryActions() {
         const p = root.providerData();
-        const actions = UIHelpers.recoveryActionsFor(String(p.status || ""), root.selectedProvider, String(p.signInHint || ""));
+        const actions = UIHelpers.recoveryActionsFor(
+            String(p.status || ""),
+            root.selectedProvider,
+            String(p.signInHint || ""),
+            String(p.source || "")
+        );
         if (actions.length === 0 && !root.loading && root.lastError.length > 0 && root.emptyStateMode() === "full")
             return ["retry"];
         return actions;
@@ -1473,8 +1415,8 @@ Item {
 
     // The compact strip: a message of up to three 12 px lines, plus any action buttons
     // (32 px and one 8 px gap each).
-    readonly property int emptyStateCompactMessageHeight: 50
-    readonly property int emptyStateCompactButtonHeight: 40
+    readonly property int emptyStateCompactMessageHeight: root.scaledPx(50)
+    readonly property int emptyStateCompactButtonHeight: root.scaledPx(40)
     function emptyStateCompactHeight() {
         return root.emptyStateCompactMessageHeight
             + (root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0)
@@ -1553,6 +1495,8 @@ Item {
             return root.lastError;
         const p = root.providerData();
         const status = String(p.status || "");
+        const source = String(p.source || "");
+        const rawMessage = String(p.message || "");
         // Cold start: a brand-new user's first open (no cached last_snapshot.json yet) hits the
         // empty state while the very first fetch runs. Without this branch it reads "No usage
         // data" — looks like failure though the hero subtitle already says "Refreshing". Only
@@ -1583,8 +1527,12 @@ Item {
         // "missing-cli" carries its own install advice; "not-running" is the generic per-provider hint.
         if (status === "missing-cli")
             return String(p.message || "") || root.notRunningHint(root.selectedProvider);
-        if (status === "not-running")
+        if (status === "not-running") {
+            if ((source === "claude-statusline" || source === "grok-billing-api" || source === "grok-billing-live")
+                    && rawMessage.trim().length > 0)
+                return rawMessage;
             return root.notRunningHint(root.selectedProvider);
+        }
         const keyMsg = root.localizedMessageKey(root.selectedProvider, p);
         if (keyMsg.length > 0)
             return keyMsg;
@@ -1595,8 +1543,11 @@ Item {
                 return String(p.message || "") || i18n("%1 sign-in expired — sign in again in a terminal.", root.tabLabel(root.selectedProvider));
             return i18n("%1 rejected the saved session — sign in again to restore usage.", root.tabLabel(root.selectedProvider));
         }
-        if (status === "api-empty")
+        if (status === "api-empty") {
+            if (source === "claude-statusline" && rawMessage.trim().length > 0)
+                return rawMessage;
             return i18n("%1 didn't return any usage limits.", root.tabLabel(root.selectedProvider));
+        }
         if (status === "api-error" || status === "error")
             return i18n("Couldn't reach %1.", root.tabLabel(root.selectedProvider));
         if (status === "idle")
@@ -1711,37 +1662,14 @@ Item {
         if (keyMsg.length > 0)
             return keyMsg;
         const s = String(p.status || "");
-        switch (s) {
-        case "missing-cookies":
-        case "unauthorized":
-        case "missing-oauth":
-        case "oauth-expired":
-        case "oauth-unavailable":
-            return i18n("Sign-in needed");
-        case "wallet-locked":
-        case "wallet-state-unknown":
-            return root.isSecretServiceKeyring() ? i18n("Keyring locked") : i18n("KWallet locked");
-        case "missing-dependency":
-            return i18n("Keyring tools missing");
-        case "cookie-decrypt-failed":
-            return i18n("Cookie error");
-        case "not-running":
-        case "no-port":
-            return i18n("Not running");
-        case "missing-cli":
-            return i18n("Not installed");
-        case "timeout":
-            return i18n("Timed out");
-        case "api-error":
-        case "error":
-        case "partial":
-            return i18n("Unavailable");
-        case "api-empty":
-        case "idle":
-            return i18n("No usage data");
-        default:
-            return String(p.message || "") || s;
-        }
+        const label = UIHelpers.localizedStatusLabel(
+            s,
+            { secretServiceKeyring: root.isSecretServiceKeyring() },
+            i18n
+        );
+        if (label.length > 0)
+            return label;
+        return String(p.message || "") || s;
     }
 
     function tabStatusMessage(providerKey) {
@@ -2459,6 +2387,80 @@ Item {
         return root.restoreFocusOrFallback(null);
     }
 
+    function focusSelectedTabFromShortcut() {
+        root.keyNavigating = true;
+        if (providerDock && providerDock.focusSelectedTab && providerDock.focusSelectedTab())
+            return true;
+        return root.focusAfterProviderSwitch();
+    }
+
+    function isTextInputFocused(sourceWindow) {
+        if (settingsPopout && settingsPopout.budgetEditing)
+            return true;
+        const win = (sourceWindow && sourceWindow.activeFocusItem !== undefined)
+            ? sourceWindow
+            : root.Window.window;
+        const focused = win ? win.activeFocusItem : null;
+        if (!focused)
+            return false;
+        const typeName = String(focused);
+        return typeName.indexOf("TextInput") >= 0
+            || typeName.indexOf("TextEdit") >= 0
+            || (typeof focused.insert === "function" && typeof focused.text === "string");
+    }
+
+    function handlePopupShortcut(event, sourceWindow) {
+        if (!event)
+            return false;
+        const editingText = root.isTextInputFocused(sourceWindow);
+        const isRefresh = event.matches(StandardKey.Refresh)
+            || (event.key === Qt.Key_R && event.modifiers === Qt.ControlModifier);
+        if (isRefresh) {
+            event.accepted = true;
+            root.keyNavigating = true;
+            if (!event.isAutoRepeat && !root.loading)
+                root.refreshRequested();
+            return true;
+        }
+        if (event.matches(StandardKey.Preferences) || (event.key === Qt.Key_Comma && event.modifiers === Qt.ControlModifier)) {
+            event.accepted = true;
+            root.keyNavigating = true;
+            if (!event.isAutoRepeat)
+                root.toggleSettingsPopout(true);
+            return true;
+        }
+        if (!editingText && (event.modifiers === Qt.AltModifier || event.modifiers === Qt.ControlModifier) && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
+            event.accepted = true;
+            root.keyNavigating = true;
+            if (!event.isAutoRepeat) {
+                const tabs = root.switcherTabs();
+                const idx = event.key - Qt.Key_1;
+                if (idx < tabs.length) {
+                    const targetProvider = tabs[idx];
+                    const fromFlyout = root.settingsDrawerOpen || root.costDrawerOpen
+                        || (sourceWindow && sourceWindow !== root && sourceWindow !== root.Window.window);
+                    if (fromFlyout) {
+                        root.settingsOpener = null;
+                        root.costOpener = null;
+                        root.settingsDrawerOpen = false;
+                        root.costDrawerOpen = false;
+                    } else {
+                        root.costDrawerOpen = false;
+                    }
+                    if (root.selectedProvider === targetProvider) {
+                        root.pendingTabFocusFromShortcut = false;
+                        root.focusSelectedTabFromShortcut();
+                    } else {
+                        root.pendingTabFocusFromShortcut = true;
+                        root.providerRequested(targetProvider);
+                    }
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
     function toggleCostPopout(fromKeyboard) {
         if (!root.hasCostSection()) {
             root.costDrawerOpen = false;
@@ -2787,11 +2789,13 @@ Item {
         const common = [{
             "label": i18n("Refresh Now"),
             "shortLabel": i18n("Refresh"),
+            "shortcut": i18n("Ctrl+R"),
             "icon": "view-refresh",
             "command": "refresh"
         }, {
             "label": i18n("Settings"),
             "shortLabel": i18n("Settings"),
+            "shortcut": i18n("Ctrl+,"),
             "icon": "configure",
             "command": "settings"
         }];
@@ -2819,16 +2823,16 @@ Item {
     }
 
     function actionRowHeight(row, index) {
-        return 30;
+        return root.scaledPx(30);
     }
 
     // Single-sourced All-AI footer heights shared by ActionFooter.qml and actionFooterHeight():
     // the header row (27, or 37 with the 4 px budget progress track) plus the expanded
     // per-provider breakdown.
-    readonly property int allAiRowBaseHeight: 27
-    readonly property int allAiBudgetTrackHeight: 10
-    readonly property int allAiBreakdownRowHeight: root.minPointerTargetSize
-    readonly property int allAiBreakdownPadding: 6
+    readonly property int allAiRowBaseHeight: root.scaledPx(27)
+    readonly property int allAiBudgetTrackHeight: root.scaledPx(10)
+    readonly property int allAiBreakdownRowHeight: root.scaledPx(root.minPointerTargetSize)
+    readonly property int allAiBreakdownPadding: root.scaledPx(6)
 
     function allAiHeaderHeight() {
         return root.allAiRowBaseHeight + (root.monthlyBudgetValue() > 0 ? root.allAiBudgetTrackHeight : 0);
@@ -3055,14 +3059,20 @@ Item {
     }
 
     onSelectedProviderChanged: {
+        const focusFromShortcut = root.pendingTabFocusFromShortcut;
+        root.pendingTabFocusFromShortcut = false;
         root.costDrawerOpen = false;
         root.resetCostPeriod();
         root.lastCostModelCount = root.costModelBreakdown().length;
         metricsScroller.contentY = 0;
         if (root.visible && root.hostExpanded && !root.settingsDrawerOpen && !root.costDrawerOpen) {
-            const win = root.Window.window;
-            if (win && !root.isItemFocusable(win.activeFocusItem))
-                Qt.callLater(root.focusAfterProviderSwitch);
+            if (focusFromShortcut) {
+                Qt.callLater(root.focusSelectedTabFromShortcut);
+            } else {
+                const win = root.Window.window;
+                if (win && !root.isItemFocusable(win.activeFocusItem))
+                    Qt.callLater(root.focusAfterProviderSwitch);
+            }
         }
     }
     onCostGraphModeChanged: {
@@ -3079,6 +3089,7 @@ Item {
     onVisibleChanged: {
         if (!root.visible) {
             root.keyNavigating = false;
+            root.pendingTabFocusFromShortcut = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
             root.degradedBannerExpanded = false;
@@ -3091,6 +3102,7 @@ Item {
             root.forceActiveFocus(Qt.PopupFocusReason);
         } else {
             root.keyNavigating = false;
+            root.pendingTabFocusFromShortcut = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
             root.degradedBannerExpanded = false;
@@ -3114,25 +3126,7 @@ Item {
 
     Keys.onPressed: (event) => {
         root.keyNavigating = true;
-        if (event.matches(StandardKey.Refresh) || (event.key === Qt.Key_R && event.modifiers === Qt.ControlModifier)) {
-            event.accepted = true;
-            if (!event.isAutoRepeat && !root.loading)
-                root.refreshRequested();
-        } else if (event.matches(StandardKey.Preferences) || (event.key === Qt.Key_Comma && event.modifiers === Qt.ControlModifier)) {
-            event.accepted = true;
-            if (!event.isAutoRepeat)
-                root.toggleSettingsPopout(true);
-        } else if ((event.modifiers === Qt.AltModifier || event.modifiers === Qt.ControlModifier) && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
-            event.accepted = true;
-            if (!event.isAutoRepeat) {
-                const tabs = root.switcherTabs();
-                const idx = event.key - Qt.Key_1;
-                if (idx < tabs.length) {
-                    root.costDrawerOpen = false;
-                    root.providerRequested(tabs[idx]);
-                }
-            }
-        }
+        root.handlePopupShortcut(event, root);
     }
     onTelemetryChanged: {
         root.syncLocalTodayIso();
@@ -3159,16 +3153,16 @@ Item {
     function rowMetricHeight(limit) {
         const hasSplit = String(root.metricDetailLeftText(limit)).length > 0 || String(root.metricDetailRightText(limit)).length > 0;
         const hasLine = String(root.metricDetailText(limit)).length > 0;
-        return 58 + (hasSplit ? 16 : 0) + (hasLine ? 18 : 0);
+        return root.scaledPx(58) + (hasSplit ? root.scaledPx(16) : 0) + (hasLine ? root.scaledPx(18) : 0);
     }
 
     // SINGLE source for the cost section's height — used by BOTH the section's own
     // Layout.preferredHeight AND the metricsBodyHeight() mirror, so the two can never
     // diverge (the documented scrollbar foot-gun).
-    readonly property int costSectionBaseHeight: 107
-    readonly property int costWeekLineHeight: 21
-    readonly property int costBreakdownLineHeight: 20
-    readonly property int costUnpricedLineHeight: 20
+    readonly property int costSectionBaseHeight: root.scaledPx(107)
+    readonly property int costWeekLineHeight: root.scaledPx(21)
+    readonly property int costBreakdownLineHeight: root.scaledPx(20)
+    readonly property int costUnpricedLineHeight: root.scaledPx(20)
     function costSectionHeight() {
         if (!root.hasCostSection())
             return 0;
@@ -3419,7 +3413,7 @@ Item {
         if (root.isAllView()) {
             const count = root.overviewProviders().length;
             if (count === 0)
-                return 130;
+                return root.scaledPx(130);
             return count * root.overviewRowHeight + (count - 1) * 8;
         }
         let parts = [];
@@ -3440,8 +3434,8 @@ Item {
             // Empty state. Recovery actions need ~44px more than the bare message, and the
             // secondary Hide Tab action in full mode adds another row — keep this mirror in
             // lockstep with the empty-state ColumnLayout.
-            return (root.emptyStateShowsAction() ? 174 : 130)
-                + ((root.emptyStateShowsHideTab() || root.emptyStateShowsChangeProfile()) ? 44 : 0);
+            return (root.emptyStateShowsAction() ? root.scaledPx(174) : root.scaledPx(130))
+                + ((root.emptyStateShowsHideTab() || root.emptyStateShowsChangeProfile()) ? root.scaledPx(44) : 0);
         }
 
         let total = 0;
@@ -3452,13 +3446,13 @@ Item {
     }
 
     // Chrome around the scrollable body, excluding the footer (actionFooterHeight()).
-    readonly property int popupChromeFixedHeight: 6 + 58 + 8 + 50 + 8 + 10 + 8 + 10
+    readonly property int popupChromeFixedHeight: 6 + root.providerTabBarHeight + 8 + root.providerHeaderHeight + 8 + 10 + 8 + 10
     // Inline service incident strip, when shown: its own strip plus one ColumnLayout gap.
-    readonly property int incidentBannerHeight: 28 + 8
+    readonly property int incidentBannerHeight: root.scaledPx(28) + 8
     // The degraded banner, when shown: its own strip (collapsed degradedBannerStripHeight
     // or expanded content) plus one ColumnLayout gap above the body.
-    readonly property int degradedBannerStripHeight: 32
-    readonly property int degradedBannerExpandedHeight: Math.max(68, Math.ceil(degradedBannerContent.implicitHeight) + 16)
+    readonly property int degradedBannerStripHeight: root.scaledPx(32)
+    readonly property int degradedBannerExpandedHeight: Math.max(root.scaledPx(68), Math.ceil(degradedBannerContent.implicitHeight) + 16)
     readonly property int degradedBannerHeight: (root.degradedBannerExpanded ? root.degradedBannerExpandedHeight : root.degradedBannerStripHeight) + 8
     readonly property real popupChromeHeight: root.popupChromeFixedHeight + root.actionFooterHeight() + (root.incidentBannerText().length > 0 ? root.incidentBannerHeight : 0) + (root.degradedText().length > 0 ? root.degradedBannerHeight : 0)
     readonly property real popupScreenCap: Math.max(440, root.availableScreenHeight - 96)
@@ -3545,6 +3539,7 @@ Item {
     // cost data / costGraphMode state; `anchorItem` is the left-edge flyoutAnchor KWin
     // places the window against (opens leftward, beside the Cost row).
     CostPopout {
+        id: costPopout
         root: host
         anchorItem: flyoutAnchor
     }
@@ -3553,6 +3548,7 @@ Item {
     // functions / config state / signals; `anchorItem` is the invisible left-edge
     // anchor KWin places the window against (opens leftward, beside the lower body).
     SettingsPopout {
+        id: settingsPopout
         root: host
         anchorItem: settingsAnchor
     }
@@ -3587,7 +3583,7 @@ Item {
             id: incidentBanner
 
             Layout.fillWidth: true
-            Layout.preferredHeight: visible ? 28 : 0
+            Layout.preferredHeight: visible ? root.scaledPx(28) : 0
             visible: root.incidentBannerText().length > 0
             radius: 6
             color: incidentMouse.containsMouse ? Qt.rgba(0.92, 0.6, 0.2, 0.24) : Qt.rgba(0.92, 0.6, 0.2, 0.16)
@@ -3619,7 +3615,7 @@ Item {
                     elide: Text.ElideRight
                     color: Qt.rgba(1, 0.92, 0.78, 0.96)
                     font.family: root.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: root.scaledPx(11)
                     font.weight: Font.Medium
                     textFormat: Text.PlainText
                     text: root.incidentBannerText()
@@ -3631,7 +3627,7 @@ Item {
                     Layout.alignment: Qt.AlignVCenter
                     color: Qt.rgba(1, 0.88, 0.68, 0.8)
                     font.family: root.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: root.scaledPx(11)
                     text: "↗"
                 }
             }
@@ -3715,7 +3711,7 @@ Item {
                         elide: Text.ElideRight
                         color: Qt.rgba(1, 0.92, 0.78, 0.95)
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         textFormat: Text.PlainText
                         text: root.degradedText()
                         active: root.hostExpanded
@@ -3746,8 +3742,8 @@ Item {
                         : (actionKind === "dismiss-notify" ? i18n("Dismiss") : i18n("Retry"))
 
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.preferredHeight: root.minPointerTargetSize
-                    Layout.preferredWidth: Math.max(root.minPointerTargetSize, degradedActionText.implicitWidth + 16)
+                    Layout.preferredHeight: root.scaledPx(root.minPointerTargetSize)
+                    Layout.preferredWidth: Math.max(root.scaledPx(root.minPointerTargetSize), degradedActionText.implicitWidth + 16)
                     visible: actionKind.length > 0
                     opacity: root.loading ? 0.5 : 1.0
                     radius: 12
@@ -3766,7 +3762,7 @@ Item {
                         text: degradedActionButton.actionLabel
                         color: Qt.rgba(1, 0.95, 0.84, 0.96)
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         font.weight: Font.DemiBold
                     }
 
@@ -3824,7 +3820,7 @@ Item {
                         anchors.right: parent.right
                         color: Qt.rgba(1, 0.92, 0.78, 0.95)
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         wrapMode: Text.Wrap
                         textFormat: Text.PlainText
                         text: root.degradedFullText()
@@ -3849,7 +3845,7 @@ Item {
 
                     Rectangle {
                         width: bannerRetryLabel.implicitWidth + 20
-                        height: 24
+                        height: root.scaledPx(24)
                         radius: 12
                         opacity: root.loading ? 0.5 : 1.0
                         color: (!root.loading && bannerRetryMouse.containsMouse) ? Qt.rgba(0.96, 0.7, 0.3, 0.34) : Qt.rgba(0.96, 0.7, 0.3, 0.22)
@@ -3861,7 +3857,7 @@ Item {
                             anchors.centerIn: parent
                             color: Qt.rgba(1, 0.92, 0.78, 0.98)
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             font.weight: Font.Medium
                             textFormat: Text.PlainText
                             text: root.loading ? i18n("Refreshing…") : i18n("Retry")
@@ -3884,7 +3880,7 @@ Item {
 
                     Rectangle {
                         width: bannerCopyLabel.implicitWidth + 20
-                        height: 24
+                        height: root.scaledPx(24)
                         radius: 12
                         color: bannerCopyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)
                         border.width: 1
@@ -3895,7 +3891,7 @@ Item {
                             anchors.centerIn: parent
                             color: root.primaryTextColor(0.9)
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             font.weight: Font.Medium
                             textFormat: Text.PlainText
                             text: root.copiedFeedbackKey === "banner-error" ? i18n("Copied") : i18n("Copy error")

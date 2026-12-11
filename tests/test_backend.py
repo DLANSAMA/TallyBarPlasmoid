@@ -212,21 +212,21 @@ async def test_build_snapshot_resilience_on_timeout():
 def test_read_firefox_cookies_quoting(tmp_path):
     import urllib.parse
     special_path = tmp_path / "path with spaces and # hashes" / "cookies.sqlite"
+    special_path.parent.mkdir(parents=True, exist_ok=True)
+    special_path.write_bytes(b"")
 
     with patch("cookies.sqlite_copy") as mock_sqlite_copy, \
          patch("sqlite3.connect") as mock_connect:
-
-        mock_sqlite_copy.return_value.__enter__.return_value = special_path
-        mock_sqlite_copy.return_value.__exit__.return_value = None
 
         mock_con = MagicMock()
         mock_con.execute.return_value = []
         mock_connect.return_value = mock_con
 
-        cookies.read_firefox_cookies(Path("/dummy/firefox/profile/cookies.sqlite"), ())
+        cookies.read_firefox_cookies(special_path, ())
 
-        expected_uri = f"file:{urllib.parse.quote(str(special_path))}?mode=ro"
+        expected_uri = f"file:{urllib.parse.quote(str(special_path.absolute()))}?mode=ro"
         mock_connect.assert_any_call(expected_uri, uri=True, timeout=1.0)
+        mock_sqlite_copy.assert_not_called()
 
 
 def test_post_local_json_ssl_relaxed():

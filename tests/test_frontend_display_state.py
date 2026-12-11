@@ -643,8 +643,10 @@ def test_signed_out_and_missing_tool_say_what_to_do(tmp_path):
     assert "codex login" in msg and button is False
     snap["providers"]["codex"].update(message="OpenAI session rejected", signInHint=None)
     assert _probe(tmp_path, snap, ["item.emptyStateShowsSignIn()"], provider="codex") == [True]
-    compact = (UI / "CompactRepresentation.qml").read_text()
-    assert re.search(r'case "missing-cli":\s*return i18n\("not installed"\)', compact)
+    compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    assert "UIHelpers.localizedStatusLabel(" in compact
+    helpers_js = UI_HELPERS_JS.read_text(encoding="utf-8")
+    assert re.search(r'case "missing-cli":\s*return lowercase \? i18n\("not installed"\)', helpers_js)
     agy = _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="antigravity")[0]
     assert "isn't installed" in agy and "sign in" not in agy
     snap["providers"]["antigravity"].update(status="not-running", message="x")
@@ -816,7 +818,7 @@ def test_cookie_source_save_refreshes_provider_and_queues_when_loading():
 
 def test_cost_section_height_definition_subtracts_missing_week_line():
     src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    assert "readonly property int costWeekLineHeight: 21" in src
+    assert "readonly property int costWeekLineHeight: root.scaledPx(21)" in src
     body = re.search(r"function costSectionHeight\(\)\s*\{.*?\n    \}", src, re.S).group(0)
     assert "root.weekCostText(" in body and "root.costWeekLineHeight" in body
 
@@ -1000,7 +1002,7 @@ def test_empty_state_has_keyboard_accessible_retry_button_and_lockstep_height():
     assert "Accessible.role: Accessible.Button" in empty_qml
     assert "function emptyStateShowsRetry()" in full_qml
     assert "root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0" in full_qml
-    assert "root.emptyStateShowsAction() ? 174 : 130" in full_qml
+    assert "root.emptyStateShowsAction() ? root.scaledPx(174) : root.scaledPx(130)" in full_qml
     assert 'status === "cookie-decrypt-failed"' in full_qml
 
 
@@ -1027,8 +1029,12 @@ def test_degraded_banner_action_and_empty_state_retry_probe(tmp_path):
 
 def test_qml_has_secret_service_and_sandboxed_browser_recovery_copy():
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    assert 'case "cookie-decrypt-failed":' in full_qml
-    assert 'i18n("Cookie decrypt failed")' in full_qml
+    helpers_js = UI_HELPERS_JS.read_text(encoding="utf-8")
+    assert "UIHelpers.localizedStatusLabel(" in full_qml
+    assert "detailedCookieError: true" in full_qml
+    assert "keyringName: root.activeKeyringName()" in full_qml
+    assert 'case "cookie-decrypt-failed":' in helpers_js
+    assert 'i18n("Cookie decrypt failed")' in helpers_js
     assert "function activeKeyringName()" in full_qml
     assert "function keyringLockStatus()" in full_qml
     assert "(native, Flatpak, or Snap)" in full_qml
@@ -1211,7 +1217,8 @@ def test_action_footer_disables_only_refresh_while_loading():
     src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
     assert 'readonly property bool isBusy: root.loading && String(quickAction.action.command || "") === "refresh"' in src
     assert "Layout.preferredHeight: 44" in src
-    assert 'text: quickAction.isBusy ? i18n("Refreshing…") : (quickAction.action.label || "")' in src
+    assert 'readonly property string tooltipText: quickAction.isBusy' in src
+    assert 'text: quickAction.tooltipText' in src
     assert re.search(r"ActivateArea\s*\{\s*id:\s*quickActionMouse\b", src)
     assert "busy: quickAction.isBusy" in src
     assert "enabled: !quickAction.isBusy" not in src
@@ -1224,7 +1231,7 @@ def test_empty_state_disables_unlock_button_while_loading():
     action_btn = re.search(r"Rectangle\s*\{\s*id:\s*actionButton\b.*?\n            \}", src, re.S)
     assert action_btn, "actionButton block not found"
     body = action_btn.group(0)
-    assert "height: 32" in body
+    assert "height: emptyStateSection.sp(32)" in body
     assert 'actionButton.modelData === "unlock"' in body
     assert "opacity: actionButton.isBusy ?" in body
     assert "textFormat: Text.PlainText" in body
@@ -1239,13 +1246,16 @@ def test_qml_reflects_secret_service_and_kwallet_backends():
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     compact_qml = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
     main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+    helpers_js = UI_HELPERS_JS.read_text(encoding="utf-8")
     assert "function isSecretServiceKeyring()" in full_qml
     assert 'i18n("Unlock Keyring")' in full_qml
     assert 'i18n("Unlock KWallet")' in full_qml
     assert 'i18n("Keyring is locked — unlock it for full usage data")' in full_qml
     assert 'i18n("KWallet is locked — unlock it for full usage data")' in full_qml
-    assert 'i18n("keyring locked")' in compact_qml
-    assert 'i18n("KWallet locked")' in compact_qml
+    assert "UIHelpers.localizedStatusLabel(" in compact_qml
+    assert "secretServiceKeyring: root.isSecretServiceKeyring()" in compact_qml
+    assert 'i18n("keyring locked")' in helpers_js
+    assert 'i18n("KWallet locked")' in helpers_js
     assert 'i18n("Unlock Keyring")' in main_qml
     assert 'i18n("%1: keyring locked", plabel)' in main_qml
 
@@ -2120,3 +2130,120 @@ def test_probe_provider_dock_inline_add_button_and_chevron_gutters(tmp_path):
     assert left_c["w"] >= 24 and right_c["w"] >= 24
     assert left_c["x"] + left_c["w"] <= all_geom["flickX"]
     assert all_geom["flickX"] + all_geom["flickW"] <= right_c["x"]
+
+
+def test_source_aware_remediation_contracts():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+
+    # notRunningHint has an explicit claude branch.
+    hint_m = re.search(r"function notRunningHint\(providerKey\)\s*\{.*?\n    \}", full_qml, re.S)
+    assert hint_m, "notRunningHint() not found"
+    assert 'case "claude":' in hint_m.group(0)
+
+    # emptyStateRecoveryActions passes String(p.source || "") to UIHelpers.recoveryActionsFor.
+    rec_m = re.search(r"function emptyStateRecoveryActions\(\)\s*\{.*?\n    \}", full_qml, re.S)
+    assert rec_m, "emptyStateRecoveryActions() not found"
+    assert 'String(p.source || "")' in rec_m.group(0)
+
+    # emptyStateBaseMessage preserves p.message for claude-statusline on not-running & api-empty,
+    # and for grok-billing-api / grok-billing-live on not-running.
+    msg_m = re.search(r"function emptyStateBaseMessage\(\)\s*\{.*?\n    \}", full_qml, re.S)
+    assert msg_m, "emptyStateBaseMessage() not found"
+    body = msg_m.group(0)
+    assert 'source === "claude-statusline"' in body
+    assert 'source === "grok-billing-api"' in body
+    assert 'source === "grok-billing-live"' in body
+    assert 'p.signInHint === "terminal"' in body
+
+
+def test_provider_sources_change_queues_refresh_when_loading():
+    main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+    assert "property bool pendingRefreshAfterLoad: false" in main_qml
+
+    # configExecutable sets pendingRefreshAfterLoad when providerSources changes while loading.
+    cfg_m = re.search(r"if \(prevSources !== nextSources\)\s*\{.*?\n\s*\} else if \(hadCookieSources\)", main_qml, re.S)
+    assert cfg_m, "prevSources !== nextSources block not found"
+    assert "root.pendingRefreshAfterLoad = true;" in cfg_m.group(0)
+
+    # drainPendingRefresh clears pendingRefreshAfterLoad and triggers root.refresh(),
+    # and is invoked from both executable.onNewData and refreshWatchdog.onTriggered.
+    drain_m = re.search(r"function drainPendingRefresh\(\)\s*\{.*?\n    \}", main_qml, re.S)
+    assert drain_m, "drainPendingRefresh() not found"
+    drain_body = drain_m.group(0)
+    assert "if (root.pendingRefreshAfterLoad)" in drain_body
+    assert "root.pendingRefreshAfterLoad = false;" in drain_body
+    assert "root.refresh();" in drain_body
+    assert main_qml.count("root.drainPendingRefresh();") >= 2
+
+
+def test_settings_popout_inline_claude_hook_badge_and_disabled_signin_fallback():
+    settings_qml = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+
+    # Inline hook status badge on the Claude DATA SOURCES header row.
+    assert "id: claudeSourceHeaderRow" in settings_qml
+    assert 'root.integrationInfo("claudeStatusline")' in settings_qml
+    assert "id: claudeStatuslineHookBadge" in settings_qml
+    assert "settingsPopout.integrationStatusLabel(claudeSourceHeaderRow.hookStatus)" in settings_qml
+    assert "settingsPopout.integrationStatusColor(claudeSourceHeaderRow.hookStatus)" in settings_qml
+
+    # signInToggle is disabled and its section dimmed outside Claude Auto mode.
+    assert "id: signInFallbackSection" in settings_qml
+    assert 'root.providerSourceValue("claude") === "auto"' in settings_qml
+    assert "opacity: activeForSource ? 1.0 : 0.45" in settings_qml
+    assert "controlEnabled: signInFallbackSection.activeForSource" in settings_qml
+    assert 'i18n("Only applies when Claude is on Auto.")' in settings_qml
+    # INTEGRATIONS section remains intact.
+    assert 'text: i18n("INTEGRATIONS")' in settings_qml
+    assert "id: integrationsSection" in settings_qml
+
+
+def test_probe_pinned_source_remediation_messages_and_actions(tmp_path):
+    # Pinned Claude statusLine: missing (not-running) and expired/invalid/reset (api-empty)
+    # preserve exact backend messages and offer ["retry", "settings"].
+    for status, msg in (
+        ("not-running", "No Claude Code statusLine capture found — configure the hook in Settings and run Claude Code."),
+        ("api-empty", "Claude Code statusLine capture has no valid timestamp — run Claude Code to refresh it."),
+        ("api-empty", "Claude Code statusLine capture has expired — run Claude Code to refresh it."),
+        ("api-empty", "Claude Code statusLine windows have reset — run Claude Code to refresh them."),
+    ):
+        snap = _snapshot()
+        snap["providers"]["claude"] = {
+            "label": "Claude",
+            "status": status,
+            "source": "claude-statusline",
+            "message": msg,
+            "limits": [],
+        }
+        got_msg, got_actions = _probe(
+            tmp_path,
+            snap,
+            ["item.emptyStateBaseMessage()", "item.emptyStateRecoveryActions()"],
+            provider="claude",
+        )
+        assert got_msg == msg
+        assert got_actions == ["retry", "settings"]
+
+    # Pinned Grok billing: unauthenticated (not-running) and expired token (unauthorized + terminal)
+    # preserve exact backend messages and suppress browser sign-in.
+    for status, extra, msg in (
+        ("not-running", {}, "Grok Build installed but not authenticated"),
+        ("unauthorized", {"signInHint": "terminal"}, "Grok CLI sign-in expired — run grok in a terminal to renew it"),
+    ):
+        snap = _snapshot()
+        snap["providers"]["grok"] = {
+            "label": "Grok",
+            "status": status,
+            "source": "grok-billing-api",
+            "message": msg,
+            "limits": [],
+            **extra,
+        }
+        got_msg, shows_signin, got_actions = _probe(
+            tmp_path,
+            snap,
+            ["item.emptyStateBaseMessage()", "item.emptyStateShowsSignIn()", "item.emptyStateRecoveryActions()"],
+            provider="grok",
+        )
+        assert got_msg == msg
+        assert shows_signin is False
+        assert got_actions == ["retry", "settings"]

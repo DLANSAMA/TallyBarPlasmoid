@@ -1,7 +1,10 @@
 # Hermetic desktop config for the offscreen screenshot renders (Makefile SHOT_ENV and
 # tests/test_qml_render.py point XDG_CONFIG_HOME here). With QT_QPA_PLATFORMTHEME=kde the
-# icon theme comes from kdeglobals, so without this file the refresh, gear and close glyphs
-# would follow whatever theme the developer's desktop has. breeze-dark is KDE's default dark
-# theme and ships with Plasma, so every KDE machine can reproduce it.
+# icon theme and General font come from kdeglobals, so without this file the glyphs and
+# system font scale would follow whatever the developer's desktop has. breeze-dark and a
+# 10pt Noto Sans General font match KDE Plasma's defaults so every machine reproduces them.
+[General]
+font=Noto Sans,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+
 [Icons]
 Theme=breeze-dark
