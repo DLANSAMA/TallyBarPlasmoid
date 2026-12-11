@@ -782,12 +782,35 @@ def test_available_browser_stores_dedupes_and_formats_chip_labels():
 def test_empty_state_has_change_profile_button_that_opens_settings():
     empty_qml = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    settings_qml = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert 'i18n("Change profile")' in empty_qml
     assert "root.openProfileSettings(" in empty_qml
     assert "root.triggerRecoveryAction(" in empty_qml
     assert "root.providerLoginUrl(root.selectedProvider)" in full_qml
     assert "function openProfileSettings(" in full_qml and "root.settingsDrawerOpen = true;" in full_qml
+    assert 'root.settingsTargetSection = "browserProfiles";' in full_qml
+    assert 'root.settingsTargetSection = "";' in full_qml
     assert "emptyStateShowsChangeProfile()" in full_qml
+    assert 'targetSection === "browserProfiles"' in settings_qml
+    assert "settingsPopout.focusBrowserProfiles" in settings_qml
+    assert "settingsPopout.scrollToBrowserProfiles" in settings_qml
+    assert "settingsScroller.contentY = 0;" in settings_qml
+    assert "gridColumns: 2" in settings_qml
+
+
+def test_cookie_source_save_refreshes_provider_and_queues_when_loading():
+    main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "property bool pendingConfigHadCookieSources: false" in main_qml
+    assert 'property string pendingRefreshProvider: ""' in main_qml
+    assert "UIHelpers.changedCookieSourceProviders(prevConfig, parsed.config)" in main_qml
+    assert "root.scheduleCookieSourceRefresh(changed)" in main_qml
+    assert "root.drainPendingRefresh()" in main_qml
+    # Refreshing hint in cookieHint() prevents telling the user to sign in while refreshing.
+    cookie_hint_m = re.search(r"function cookieHint\(\)\s*\{.*?\n    \}", full_qml, re.S)
+    assert cookie_hint_m, "cookieHint() not found"
+    assert "root.refreshingProvider === root.selectedProvider" in cookie_hint_m.group(0)
+
 
 
 def test_cost_section_height_definition_subtracts_missing_week_line():
@@ -999,6 +1022,56 @@ def test_degraded_banner_action_and_empty_state_retry_probe(tmp_path):
         provider="claude")
     assert (action2, retry2, sign_in2) == ("retry", True, False)
     assert "decrypt" in msg2.lower()
+
+
+def test_qml_has_secret_service_and_sandboxed_browser_recovery_copy():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert 'case "cookie-decrypt-failed":' in full_qml
+    assert 'i18n("Cookie decrypt failed")' in full_qml
+    assert "function activeKeyringName()" in full_qml
+    assert "function keyringLockStatus()" in full_qml
+    assert "(native, Flatpak, or Snap)" in full_qml
+
+
+def test_secret_service_and_cookie_decrypt_failed_probe(tmp_path):
+    snap = _snapshot(
+        claude={"status": "cookie-decrypt-failed", "limits": [], "message": "Long backend paragraph"},
+        gemini={"status": "wallet-locked", "limits": []},
+        codex={"status": "missing-cookies", "limits": []},
+    )
+    snap["diagnostics"] = {
+        "browser": {
+            "kwallet": {"status": "unavailable"},
+            "secretService": {"status": "wallet-locked"},
+            "activeKeyring": "Secret Service",
+            "stores": [],
+        }
+    }
+    cue_decrypt, cue_locked, degraded_act, msg_decrypt = _probe(
+        tmp_path,
+        snap,
+        [
+            'item.overviewStatusCue("claude")',
+            'item.overviewStatusCue("gemini")',
+            "item.degradedAction()",
+            "item.emptyStateMessage()",
+        ],
+        provider="claude",
+    )
+    assert cue_decrypt == "Cookie decrypt failed"
+    assert cue_locked == "Secret Service locked"
+    assert degraded_act == "unlock"
+    assert "Secret Service" in msg_decrypt
+    assert "Flatpak" in msg_decrypt
+
+    msg_locked, msg_hint = _probe(
+        tmp_path,
+        snap,
+        ["item.emptyStateMessage()", "item.cookieHint()"],
+        provider="gemini",
+    )
+    assert "Secret Service" in msg_locked
+    assert "Flatpak" in msg_hint and "Snap" in msg_hint
 
 
 # ---- scoped All-AI totals, budget emphasis & CostPopout budget pace --------------------
@@ -1586,4 +1659,79 @@ def test_ui_helpers_format_locale_usd():
     assert _js("formatLocaleUsd", 1234.5, 2, "en-US") == "$1,234.50"
 
 
+def test_provider_dock_add_button_chevrons_and_focus_reveal_contracts():
+    tab_bar = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
 
+    # addProviderButton must be inside tabRow so tabRow positions it after the last tab.
+    row_start = tab_bar.index("id: tabRow")
+    add_pos = tab_bar.index("id: addProviderButton")
+    depth, idx = 1, tab_bar.rindex("{", 0, row_start) + 1
+    while idx < len(tab_bar) and depth:
+        depth += {"{": 1, "}": -1}.get(tab_bar[idx], 0)
+        idx += 1
+    assert row_start < add_pos < idx, "addProviderButton must be inside tabRow"
+
+    # FullRepresentation switcher math reserves switcherAddButtonWidth when add button is shown.
+    assert "if (root.switcherShowsAddButton())" in full
+    assert "width += root.switcherAddButtonWidth;" in full
+
+    # 24px chevron gutters + tooltips + focus-reveal helpers.
+    assert tab_bar.count("width: root.minPointerTargetSize") >= 2
+    assert 'i18n("Scroll provider tabs left")' in tab_bar
+    assert 'i18n("Scroll provider tabs right")' in tab_bar
+    assert "function ensureItemVisible(item)" in tab_bar
+    assert "function inMetricsContent(item)" in full
+    assert "function revealMetricsItem(item)" in full
+
+
+_DOCK_GEOMETRY = (
+    "(function(){"
+    "function byChildren(o, pred){if(!o)return null;if(pred(o))return o;"
+    "const cs=o.children||[];for(let i=0;i<cs.length;++i){const r=byChildren(cs[i],pred);if(r)return r;}return null;}"
+    "const dock=byChildren(item,o=>typeof o.ensureItemVisible==='function');"
+    "if(!dock)return null;"
+    "const flick=byChildren(dock,o=>o.flickableDirection===1);"
+    "const row=flick&&byChildren(flick.contentItem,o=>o.spacing!==undefined&&o.children&&o.children.length>=2);"
+    "let tabs=[],addBtn=null;"
+    "if(row){for(let i=0;i<row.children.length;++i){const c=row.children[i];"
+    "if(!c||!c.visible||c.width<=0)continue;"
+    "if(c.providerKey!==undefined)tabs.push({x:c.x,w:c.width,key:c.providerKey});"
+    "else if(c.width===item.switcherAddButtonWidth)addBtn={x:c.x,w:c.width,visible:c.visible};}}"
+    "const chevrons=[];for(let i=0;i<dock.children.length;++i){const c=dock.children[i];"
+    "if(c&&c!==flick&&c.height===36)chevrons.push({x:c.x,w:c.width,visible:c.visible});}"
+    "return {overflows:dock.overflows,flickX:flick?flick.x:-1,flickW:flick?flick.width:-1,"
+    "tabs:tabs,addBtn:addBtn,chevrons:chevrons};"
+    "})()"
+)
+
+
+def test_probe_provider_dock_inline_add_button_and_chevron_gutters(tmp_path):
+    snap = _snapshot()
+    # Partial provider setups (1 to 6 visible): addProviderButton follows the last tab without overlap.
+    for visible_tabs in (
+        ["claude"],
+        ["codex", "claude", "gemini"],
+        ["codex", "claude", "gemini", "antigravity", "grok", "copilot"],
+    ):
+        geom = _probe(
+            tmp_path,
+            snap,
+            [f"(item.tabs = {json.dumps(visible_tabs)}, {_DOCK_GEOMETRY})"],
+            provider=visible_tabs[0],
+        )[0]
+        assert geom is not None and geom["addBtn"] is not None
+        assert geom["addBtn"]["visible"] is True
+        last_tab = geom["tabs"][-1]
+        assert geom["addBtn"]["x"] >= last_tab["x"] + last_tab["w"], geom
+
+    # All 7 providers enabled: add button hidden, overflows true, 24px chevrons outside tabFlickable.
+    all_geom = _probe(tmp_path, snap, [_DOCK_GEOMETRY], provider="claude")[0]
+    assert all_geom is not None
+    assert all_geom["addBtn"] is None
+    assert all_geom["overflows"] is True
+    assert len(all_geom["chevrons"]) == 2
+    left_c, right_c = sorted(all_geom["chevrons"], key=lambda c: c["x"])
+    assert left_c["w"] >= 24 and right_c["w"] >= 24
+    assert left_c["x"] + left_c["w"] <= all_geom["flickX"]
+    assert all_geom["flickX"] + all_geom["flickW"] <= right_c["x"]

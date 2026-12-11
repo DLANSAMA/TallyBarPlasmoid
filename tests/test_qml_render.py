@@ -2044,16 +2044,16 @@ def test_metrics_scroller_focus_reveal_keyboard_scroll_and_overview_focus_ring()
 
     # Focus-reveal helpers and window activeFocusItem tracking.
     assert "function inMetricsContent(item)" in full
-    assert "function revealMetricItem(item)" in full
-    assert "view.height <= 0" in full
+    assert "function revealMetricsItem(item)" in full
+    assert "metricsScroller.height <= 0" in full
     assert "top - 8" in full
-    assert "top + item.height - view.height + 8" in full
+    assert "top + item.height - metricsScroller.height + 8" in full
     assert re.search(
         r"Connections\s*\{[^}]*target:\s*root\.Window\.window[^}]*function\s+onActiveFocusItemChanged\s*\(\)",
         full,
         re.S,
     )
-    assert "root.revealMetricItem(item)" in full
+    assert "root.revealMetricsItem(item)" in full
     assert "metricsScroller.contentY = 0;" in full
 
     # metricsScroller accessibility, Tab focusability, keyboard scroll keys, and focus ring.
@@ -2083,6 +2083,60 @@ def test_metrics_scroller_focus_reveal_keyboard_scroll_and_overview_focus_ring()
     assert row_mouse, "OverviewProviderRow ActivateArea rowMouse not found"
     assert "anchors.fill: parent" in row_mouse.group(1)
     assert "anchors.fill: rowSurface" not in row_mouse.group(1)
+
+
+def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
+    """addProviderButton sits inside tabRow, chevrons occupy 24px gutters with tooltips, and focus reveals items."""
+    tab_bar = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+
+    # addProviderButton must be positioned inside tabRow (never orphaned at (0, 0) in tabFlickable).
+    tab_row = _object_block_for_id(tab_bar, "tabRow")
+    assert re.search(r"\bid\s*:\s*addProviderButton\b", tab_row), "addProviderButton must live inside tabRow"
+
+    # overflows must not depend on tabFlickable.width to avoid a binding loop with chevron gutter margins.
+    overflows_line = re.search(r"readonly\s+property\s+bool\s+overflows\s*:\s*([^\n]+)", tab_bar)
+    assert overflows_line and "tabFlickable.width" not in overflows_line.group(1)
+
+    # tabFlickable reserves root.minPointerTargetSize margins when overflowing.
+    flick = _object_block_for_id(tab_bar, "tabFlickable")
+    assert "anchors.leftMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()" in flick
+    assert "anchors.rightMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()" in flick
+
+    # Both scroll chevrons meet the 24px minPointerTargetSize floor and expose PlainToolTip + Escape dismissal.
+    for chevron_id, tip_id, mouse_id, label in [
+        ("leftChevron", "leftChevronTip", "leftChevronMouse", "Scroll provider tabs left"),
+        ("rightChevron", "rightChevronTip", "rightChevronMouse", "Scroll provider tabs right"),
+    ]:
+        block = _object_block_for_id(tab_bar, chevron_id)
+        assert "width: root.minPointerTargetSize" in block
+        assert "PlainToolTip {" in block
+        assert f"id: {tip_id}" in block
+        assert f'i18n("{label}")' in block
+        assert f"triggerHovered: {mouse_id}.containsMouse" in block
+        assert f"triggerFocused: {mouse_id}.keyboardFocused" in block
+        assert "Qt.Key_Escape" in block
+        assert f"{tip_id}.dismiss()" in block
+
+    # Horizontal focus-reveal helper in ProviderTabBar.qml wired to tabMouse and addMouse.
+    ensure_fn = _qml_block(tab_bar, r"function\s+ensureItemVisible\s*\(\s*item\s*\)")
+    assert "tabFlickable.contentX" in ensure_fn
+    assert "12" in ensure_fn
+    tab_mouse = _object_block_for_id(tab_bar, "tabMouse")
+    assert "onActiveFocusChanged:" in tab_mouse and "providerDock.ensureItemVisible(providerTab)" in tab_mouse
+    add_mouse = _object_block_for_id(tab_bar, "addMouse")
+    assert "onActiveFocusChanged:" in add_mouse and "providerDock.ensureItemVisible(addProviderButton)" in add_mouse
+
+    # Vertical focus-reveal helper in FullRepresentation.qml wired to Window.activeFocusItemChanged.
+    in_metrics = _qml_block(full, r"function\s+inMetricsContent\s*\(\s*item\s*\)")
+    assert "metricsContent" in in_metrics
+    reveal_metrics = _qml_block(full, r"function\s+revealMetricsItem\s*\(\s*item\s*\)")
+    assert "metricsScroller.contentItem" in reveal_metrics
+    assert "metricsScroller.contentY" in reveal_metrics
+    assert "target: root.Window.window" in full
+    assert "function onActiveFocusItemChanged()" in full
+    assert "root.inMetricsContent(item)" in full
+    assert "root.revealMetricsItem(item)" in full
 
 
 def test_provider_tab_bar_keeps_add_button_inline_and_reveals_focused_items():
@@ -2147,6 +2201,7 @@ Window {{
         property string uiFont: "sans-serif"
         property string selectedProvider: "all"
         property int switcherAddButtonWidth: 34
+        property int minPointerTargetSize: 24
         property var telemetry: ({{ "providers": {{}} }})
         readonly property var tabsList: ["all", "claude", "codex", "gemini", "antigravity", "grok"]
         function switcherTabs() {{ return tabsList; }}
@@ -2260,6 +2315,203 @@ Window {{
     m = re.search(r"RIGHT_SCROLL contentX=(\d+)", err)
     assert m and int(m.group(1)) > 0, err
     assert "LEFT_SCROLL contentX=0" in err, err
+
+
+def test_cost_popout_history_scoping_subtitle_footer_header_and_height_mirror():
+    """Static contract for history-scoped subtitle, footer summary/provenance, TOP MODELS header, and height mirror."""
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    # Single-sourced footer row and provenance note heights mirrored in drawerHeightFor().
+    assert re.search(r"readonly\s+property\s+int\s+costSummaryRowHeight\s*:\s*18\b", full)
+    assert re.search(r"readonly\s+property\s+int\s+costHistoryNoteHeight\s*:\s*14\b", full)
+    drawer_fn = re.search(r"function\s+drawerHeightFor\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert drawer_fn, "drawerHeightFor() not found"
+    drawer_body = drawer_fn.group(1)
+    assert "if (root.isViewingHistory())" in drawer_body
+    assert "2 * (root.costSummaryRowHeight + root.costFooterSpacing)" in drawer_body
+    assert "root.costHistoryProvenanceNote().length > 0" in drawer_body
+    assert "root.costHistoryNoteHeight + root.costFooterSpacing" in drawer_body
+
+    # costGraphSubtitle() formats match.totalCost via root.compactUsd() for historical day/week/month.
+    subtitle_fn = re.search(r"function\s+costGraphSubtitle\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert subtitle_fn, "costGraphSubtitle() not found"
+    subtitle_body = subtitle_fn.group(1)
+    assert "match.totalCost" in subtitle_body
+    assert "root.compactUsd(totalCost)" in subtitle_body
+    assert 'i18n("%1 · %2 · %3 tok", label, costText, total)' in subtitle_body
+    assert 'i18n("%1 · %2 · %3 tok · partial", label, costText, total)' in subtitle_body
+    assert 'i18n("%1 – %2 · %3 · %4 tok", startLabel, endLabel, costText, total)' in subtitle_body
+
+    # History period label, summary value, provenance note, and model header helpers.
+    period_fn = re.search(r"function\s+costHistoryPeriodLabel\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert period_fn, "costHistoryPeriodLabel() not found"
+    assert "root.shortMonthDate(" in period_fn.group(1)
+    assert "root.monthGraphNameWithYear(" in period_fn.group(1)
+
+    summary_fn = re.search(r"function\s+costHistorySummaryValue\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert summary_fn, "costHistorySummaryValue() not found"
+    assert "root.compactUsd(totalCost)" in summary_fn.group(1)
+    assert "Fmt.compactCount(totalTokens)" in summary_fn.group(1)
+
+    prov_fn = re.search(r"function\s+costHistoryProvenanceNote\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert prov_fn, "costHistoryProvenanceNote() not found"
+    assert "match.fromArchive === true" in prov_fn.group(1)
+    assert "match.partial === true" in prov_fn.group(1)
+
+    header_fn = re.search(r"function\s+costModelBreakdownHeader\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert header_fn, "costModelBreakdownHeader() not found"
+    header_body = header_fn.group(1)
+    assert "if (root.isViewingHistory())" in header_body
+    assert "label.toLocaleUpperCase()" in header_body
+    assert 'i18n("TOP MODELS · %1"' in header_body
+    assert 'i18n("TOP MODELS · TODAY")' in header_body
+    assert 'i18n("TOP MODELS · 7 DAYS")' in header_body
+    assert 'i18n("TOP MODELS · 30 DAYS")' in header_body
+
+    # CostPopout.qml gates live rolling rows + BY TYPE in liveFooterSection and shows historyFooterSection in history mode.
+    live_section = _object_block_for_id(cost, "liveFooterSection")
+    assert "visible: !root.isViewingHistory()" in live_section
+    for live_label in ('i18n("Today")', 'i18n("Last 7 days")', 'i18n("Last 30 days")', 'i18n("Burn rate")', 'i18n("Budget pace")', 'i18n("BY TYPE · TODAY")'):
+        assert live_label in live_section, f"{live_label} must be inside liveFooterSection"
+
+    hist_section = _object_block_for_id(cost, "historyFooterSection")
+    assert "visible: root.isViewingHistory()" in hist_section
+    assert "id: historySummaryRow" in hist_section
+    assert "Layout.preferredHeight: root.costSummaryRowHeight" in hist_section
+    assert "text: root.costHistoryPeriodLabel()" in hist_section
+    assert "text: root.costHistorySummaryValue()" in hist_section
+    assert "id: historyProvenanceNote" in hist_section
+    assert "Layout.preferredHeight: root.costHistoryNoteHeight" in hist_section
+    assert "root.costHistoryProvenanceNote()" in hist_section
+
+    # TOP MODELS header delegates to root.costModelBreakdownHeader().
+    assert "text: root.costModelBreakdownHeader()" in cost
+    assert 'i18n("TOP MODELS · TODAY")' not in cost
+
+
+def test_cost_popout_history_scoping_runtime_probe(tmp_path):
+    """Runtime probe verifying history subtitle, summary, provenance, TOP MODELS header, and height mirror."""
+    ui_url = UI.resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "cost_history_scoping", f"""
+import QtQuick
+import QtQuick.Window
+import org.kde.plasma.core as PlasmaCore
+import "{ui_url}" as UI
+
+Window {{
+    width: 400; height: 700; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+
+    UI.FullRepresentation {{
+        id: full
+        anchors.fill: parent
+        selectedProvider: "claude"
+        todayOverride: "2026-04-10"
+        telemetry: ({{
+            "config": {{ "monthlyBudget": 100, "providers": ["claude"] }},
+            "providers": {{
+                "claude": {{
+                    "label": "Claude",
+                    "status": "ok",
+                    "limits": [],
+                    "costSummary": {{
+                        "costToday": 5.25, "tokensToday": 120000, "today": "$5.25 · 120K tok",
+                        "cost7d": 22.5, "tokens7d": 600000, "last7Days": "$22.50 · 600K tok",
+                        "cost30d": 65.0, "tokens30d": 1800000, "last30Days": "$65.00 · 1.8M tok",
+                        "burnRatePerDay": 3.2, "projectedMonthlyCost": 96.0,
+                        "typeBreakdown": {{
+                            "today": {{ "input": {{ "tokens": 80000, "cost": 3.0 }}, "output": {{ "tokens": 40000, "cost": 2.25 }} }},
+                            "7d": {{ "input": {{ "tokens": 400000, "cost": 15.0 }}, "output": {{ "tokens": 200000, "cost": 7.5 }} }},
+                            "30d": {{ "input": {{ "tokens": 1200000, "cost": 40.0 }}, "output": {{ "tokens": 600000, "cost": 25.0 }} }}
+                        }},
+                        "modelBreakdown1d": [{{ "model": "claude-sonnet-4-5", "cost": 5.25, "tokens": 120000 }}],
+                        "modelBreakdown7d": [{{ "model": "claude-sonnet-4-5", "cost": 22.5, "tokens": 600000 }}],
+                        "modelBreakdown": [{{ "model": "claude-sonnet-4-5", "cost": 65.0, "tokens": 1800000 }}]
+                    }}
+                }}
+            }}
+        }})
+    }}
+
+    Timer {{
+        interval: 150; running: true; repeat: false
+        onTriggered: {{
+            // Live mode baseline
+            full.costGraphMode = "day";
+            const liveDayH = full.drawerHeightFor();
+            const liveDayHdr = full.costModelBreakdownHeader();
+
+            // Historical day
+            full.costHistoryDate = "2026-04-03";
+            full.costHistoryData = ({{
+                "ok": true, "provider": "claude", "mode": "day", "date": "2026-04-03",
+                "periodStart": "2026-04-03", "periodEnd": "2026-04-03",
+                "totalTokens": 50000, "totalCost": 4.5, "buckets": [],
+                "models": [{{ "model": "claude-opus-4-6", "cost": 4.5, "tokens": 50000 }}],
+                "fromArchive": false, "partial": false
+            }});
+            console.log("HIST_DAY_SUB " + full.costGraphSubtitle());
+            console.log("HIST_DAY_HDR " + full.costModelBreakdownHeader());
+            console.log("HIST_DAY_SUM " + full.costHistorySummaryValue());
+            console.log("HIST_DAY_PROV " + full.costHistoryProvenanceNote());
+            const histDayH = full.drawerHeightFor();
+
+            // Historical week
+            full.costGraphMode = "week";
+            full.costHistoryData = ({{
+                "ok": true, "provider": "claude", "mode": "week", "date": "2026-04-03",
+                "periodStart": "2026-03-28", "periodEnd": "2026-04-03",
+                "totalTokens": 84000, "totalCost": 12.4, "buckets": [],
+                "models": [{{ "model": "claude-opus-4-6", "cost": 12.4, "tokens": 84000 }}],
+                "fromArchive": false, "partial": false
+            }});
+            console.log("HIST_WEEK_SUB " + full.costGraphSubtitle());
+            console.log("HIST_WEEK_HDR " + full.costModelBreakdownHeader());
+
+            // Historical archived + partial month
+            full.costGraphMode = "month";
+            full.costHistoryDate = "2026-03-01";
+            full.costHistoryData = ({{
+                "ok": true, "provider": "claude", "mode": "month", "date": "2026-03-01",
+                "periodStart": "2026-03-01", "periodEnd": "2026-03-31",
+                "totalTokens": 1200000, "totalCost": 48.75, "buckets": [],
+                "models": [{{ "model": "claude-opus-4-6", "cost": 48.75, "tokens": 1200000 }}],
+                "fromArchive": true, "partial": true
+            }});
+            console.log("HIST_MONTH_SUB " + full.costGraphSubtitle());
+            console.log("HIST_MONTH_HDR " + full.costModelBreakdownHeader());
+            console.log("HIST_MONTH_PROV " + full.costHistoryProvenanceNote());
+            const histMonthWithProvH = full.drawerHeightFor();
+
+            full.costHistoryData = Object.assign({{}}, full.costHistoryData, {{ "fromArchive": false, "partial": false }});
+            const histMonthNoProvH = full.drawerHeightFor();
+
+            // Return to current
+            full.costHistoryDate = "";
+            full.costGraphMode = "day";
+            console.log("LIVE_RESTORED_HDR " + full.costModelBreakdownHeader());
+            console.log("HEIGHTS " + liveDayH + "|" + histDayH + "|" + (histMonthWithProvH - histMonthNoProvH) + "|" + (full.drawerHeightFor() === liveDayH) + "|" + liveDayHdr);
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "$4.50" in err and "50K tok" in err, err
+    assert "HIST_DAY_HDR TOP MODELS · " in err and "TODAY" not in next(l for l in err.splitlines() if "HIST_DAY_HDR " in l), err
+    assert "HIST_DAY_SUM $4.50 · 50K tok" in err, err
+    assert "HIST_WEEK_SUB " in err and "$12.40" in err and "84K tok" in err, err
+    assert "HIST_WEEK_HDR TOP MODELS · " in err and "7 DAYS" not in next(l for l in err.splitlines() if "HIST_WEEK_HDR " in l), err
+    assert "HIST_MONTH_SUB " in err and "$48.75" in err and "1.2M tok" in err and "partial" in err, err
+    assert "HIST_MONTH_HDR TOP MODELS · " in err and "30 DAYS" not in next(l for l in err.splitlines() if "HIST_MONTH_HDR " in l), err
+    assert "HIST_MONTH_PROV Archived history · partial coverage" in err, err
+    assert "LIVE_RESTORED_HDR TOP MODELS · TODAY" in err, err
+    heights_line = next(l for l in err.splitlines() if "HEIGHTS " in l)
+    live_h, hist_h, prov_delta, restored_eq, live_hdr = heights_line.split("HEIGHTS ", 1)[1].split("|")
+    assert int(hist_h) < int(live_h), f"history height ({hist_h}) should be smaller than live height ({live_h})"
+    assert int(prov_delta) == 19, f"expected provenance note height delta 19 (14 + 5), got {prov_delta}"
+    assert restored_eq == "true", "returning to live mode must restore exact drawerHeightFor()"
+    assert live_hdr == "TOP MODELS · TODAY"
 
 
 
