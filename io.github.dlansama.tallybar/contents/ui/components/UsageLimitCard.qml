@@ -73,6 +73,12 @@ Item {
         severity: row.severity
         fillColor: (root && root.accentColor) ? root.accentColor() : "#3daee9"
         pacePct: (root && root.metricPacePercent) ? root.metricPacePercent(row.modelData) : -1
+        accessibleName: sublabel.text.length > 0
+            ? i18n("%1 (%2)", label.text, sublabel.text)
+            : label.text
+        accessibleDescription: resetText.text.length > 0
+            ? i18n("%1. %2", usedText.text, resetText.text)
+            : usedText.text
     }
 
     Text {
