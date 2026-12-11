@@ -1116,6 +1116,79 @@ function isPeriodCurrent(targetIso, todayIso, mode) {
     return t >= today;
 }
 
+function costHistoryCacheKey(provider, mode, dateIso) {
+    return String(provider || "") + "|" + String(mode || "") + "|" + String(dateIso || "");
+}
+
+function createCostHistoryCache(limit) {
+    const cap = Number(limit || 32);
+    return {
+        "limit": (isFinite(cap) && cap >= 1) ? Math.floor(cap) : 32,
+        "order": [],
+        "entries": {}
+    };
+}
+
+function costHistoryCacheDelete(cache, key) {
+    if (!cache || !cache.entries || !cache.order)
+        return false;
+    const existed = Object.prototype.hasOwnProperty.call(cache.entries, key);
+    if (existed)
+        delete cache.entries[key];
+    const idx = cache.order.indexOf(key);
+    if (idx >= 0)
+        cache.order.splice(idx, 1);
+    return existed;
+}
+
+// Look up a completed past period in the bounded LRU cache. Current or in-progress
+// periods are bypassed and evicted so midnight rollovers never serve stale entries.
+function costHistoryCacheGet(cache, provider, mode, dateIso, todayIso) {
+    if (!cache || !cache.entries || !cache.order)
+        return null;
+    const key = costHistoryCacheKey(provider, mode, dateIso);
+    if (isPeriodCurrent(dateIso, todayIso, mode)) {
+        costHistoryCacheDelete(cache, key);
+        return null;
+    }
+    if (!Object.prototype.hasOwnProperty.call(cache.entries, key))
+        return null;
+    const idx = cache.order.indexOf(key);
+    if (idx >= 0)
+        cache.order.splice(idx, 1);
+    cache.order.push(key);
+    return cache.entries[key];
+}
+
+// Store a completed past period response in the bounded LRU cache, evicting the
+// least recently used entry whenever capacity is exceeded.
+function costHistoryCacheSet(cache, parsed, todayIso) {
+    if (!cache || !cache.entries || !cache.order || !parsed || !parsed.ok)
+        return false;
+    const provider = String(parsed.provider || "");
+    const mode = String(parsed.mode || "");
+    const dateIso = String(parsed.date || "");
+    if (provider.length === 0 || mode.length === 0 || dateIso.length === 0)
+        return false;
+    const key = costHistoryCacheKey(provider, mode, dateIso);
+    if (isPeriodCurrent(dateIso, todayIso, mode)) {
+        costHistoryCacheDelete(cache, key);
+        return false;
+    }
+    const idx = cache.order.indexOf(key);
+    if (idx >= 0)
+        cache.order.splice(idx, 1);
+    cache.order.push(key);
+    cache.entries[key] = parsed;
+    const limit = Math.max(1, Number(cache.limit || 32));
+    while (cache.order.length > limit) {
+        const oldest = cache.order.shift();
+        if (oldest !== undefined)
+            delete cache.entries[oldest];
+    }
+    return true;
+}
+
 function csvEscapeField(value) {
     const s = String(value === undefined || value === null ? "" : value);
     if (s.indexOf(",") >= 0 || s.indexOf("\"") >= 0 || s.indexOf("\n") >= 0 || s.indexOf("\r") >= 0)
@@ -1251,6 +1324,11 @@ if (typeof module !== 'undefined') {
         allAiProjectedMonthCost: allAiProjectedMonthCost,
         stepPeriodDate: stepPeriodDate,
         isPeriodCurrent: isPeriodCurrent,
+        costHistoryCacheKey: costHistoryCacheKey,
+        createCostHistoryCache: createCostHistoryCache,
+        costHistoryCacheDelete: costHistoryCacheDelete,
+        costHistoryCacheGet: costHistoryCacheGet,
+        costHistoryCacheSet: costHistoryCacheSet,
         csvEscapeField: csvEscapeField,
         formatPeriodCsv: formatPeriodCsv
     };

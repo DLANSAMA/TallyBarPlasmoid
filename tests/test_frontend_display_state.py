@@ -1490,7 +1490,8 @@ _EXTRA_USAGE_STATE = (
     "(function f(o){"
     "if(o.hasBar!==undefined&&o.barPct!==undefined){"
     "const track=o.children&&o.children[2];"
-    "const fill=track&&track.children&&track.children[0];"
+    "const fill=track&&((track.contentItem&&track.contentItem.children&&track.contentItem.children[0])"
+    "||(track.children&&track.children[0]));"
     "const pctText=o.children&&o.children[4];"
     "return {"
     "visible:Boolean(o.visible),"
@@ -1513,15 +1514,14 @@ def test_extra_usage_section_inverts_bar_and_guards_percent_label():
     assert "root.showRemainingUsage()" in extra
     assert "Math.max(0, 100 - pct)" in extra
 
-    track = re.search(r"Rectangle\s*\{\s*id:\s*extraTrack\b(.*?)\n    \}", extra, re.S)
+    track = re.search(r"UsageProgressBar\s*\{\s*id:\s*extraTrack\b(.*?)\n    \}", extra, re.S)
     assert track, "extraTrack block not found"
     track_body = track.group(1)
-    assert "height: 5" in track_body
     assert "visible: extraUsageSection.hasBar" in track_body
-    assert "extraUsageSection.barPct > 0" in track_body
-    assert "parent.width * extraUsageSection.barPct / 100" in track_body
-    assert "color: root.accentColor()" in track_body
-    assert "root.usageOpacityFromPercent(extraUsageSection.barPct, 0.72, 0.96)" in track_body
+    assert "pct: extraUsageSection.barPct" in track_body
+    assert "barPct: extraUsageSection.barPct" in track_body
+    assert "pulseEnabled: false" in track_body
+    assert "fillColor: root.accentColor()" in track_body
     assert "extraUsageSection.pct" not in track_body
 
     pct_label = re.search(r"Text\s*\{\s*id:\s*extraPercent\b(.*?)\n    \}", extra, re.S)
