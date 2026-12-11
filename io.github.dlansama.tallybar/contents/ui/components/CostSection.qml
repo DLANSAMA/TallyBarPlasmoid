@@ -165,10 +165,7 @@ Item {
                 costSection.keyboardWindow = "30d";
         }
         Keys.onPressed: (event) => {
-            if (event.key === Qt.Key_Escape && (costTip.visible || costTip.shouldShow)) {
-                event.accepted = true;
-                costTip.dismiss();
-            } else if (event.key === Qt.Key_Up) {
+            if (event.key === Qt.Key_Up) {
                 event.accepted = true;
                 costMouse.noteKeyboard(true);
                 costSection.stepKeyboardWindow(-1);
@@ -189,6 +186,7 @@ Item {
         y: costSection.tipY
         delay: 450
         text: costSection.tipText
+        coordinator: root
         triggerHovered: costMouse.containsMouse
         triggerFocused: costMouse.keyboardFocused
         onHoverLatchedChanged: {

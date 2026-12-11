@@ -157,6 +157,7 @@ Item {
                         parent: providerTab
                         delay: 350
                         text: providerTab.statusTipText
+                        coordinator: root
                         enabledCondition: providerTab.hasStatusTip
                         triggerHovered: tabMouse.containsMouse
                         triggerFocused: tabMouse.keyboardFocused
@@ -296,12 +297,6 @@ Item {
                             root.costDrawerOpen = false;
                             root.providerRequested(providerTab.providerKey);
                         }
-                        Keys.onPressed: (event) => {
-                            if (event.key === Qt.Key_Escape && (tabTip.visible || tabTip.shouldShow)) {
-                                event.accepted = true;
-                                tabTip.dismiss();
-                            }
-                        }
                     }
                 }
             }
@@ -318,6 +313,7 @@ Item {
                     parent: addProviderButton
                     delay: 350
                     text: i18n("Add provider")
+                    coordinator: root
                     triggerHovered: addMouse.containsMouse
                     triggerFocused: addMouse.keyboardFocused
                 }
@@ -367,12 +363,6 @@ Item {
                             providerDock.ensureItemVisible(addProviderButton);
                     }
                     onActivated: root.toggleSettingsPopout(addMouse.lastActivatedByKeyboard)
-                    Keys.onPressed: (event) => {
-                        if (event.key === Qt.Key_Escape && (addProviderTip.visible || addProviderTip.shouldShow)) {
-                            event.accepted = true;
-                            addProviderTip.dismiss();
-                        }
-                    }
                 }
             }
         }
@@ -394,6 +384,7 @@ Item {
             parent: leftChevron
             delay: 350
             text: i18n("Scroll provider tabs left")
+            coordinator: root
             triggerHovered: leftChevronMouse.containsMouse
             triggerFocused: leftChevronMouse.keyboardFocused
         }
@@ -418,12 +409,6 @@ Item {
             Accessible.role: Accessible.Button
             Accessible.name: i18n("Scroll provider tabs left")
             onActivated: providerDock.scrollBy(-64)
-            Keys.onPressed: (event) => {
-                if (event.key === Qt.Key_Escape && (leftChevronTip.visible || leftChevronTip.shouldShow)) {
-                    event.accepted = true;
-                    leftChevronTip.dismiss();
-                }
-            }
         }
     }
 
@@ -442,6 +427,7 @@ Item {
             parent: rightChevron
             delay: 350
             text: i18n("Scroll provider tabs right")
+            coordinator: root
             triggerHovered: rightChevronMouse.containsMouse
             triggerFocused: rightChevronMouse.keyboardFocused
         }
@@ -466,12 +452,6 @@ Item {
             Accessible.role: Accessible.Button
             Accessible.name: i18n("Scroll provider tabs right")
             onActivated: providerDock.scrollBy(64)
-            Keys.onPressed: (event) => {
-                if (event.key === Qt.Key_Escape && (rightChevronTip.visible || rightChevronTip.shouldShow)) {
-                    event.accepted = true;
-                    rightChevronTip.dismiss();
-                }
-            }
         }
     }
 }
