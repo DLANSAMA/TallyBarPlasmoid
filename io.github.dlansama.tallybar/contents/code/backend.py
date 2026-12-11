@@ -275,8 +275,8 @@ _BUDGET_THRESHOLDS = (80, 100)
 _BUDGET_REARM_GAP = 5
 
 MISSING_PYGOBJECT_MESSAGE = (
-    "PyGObject is not installed, so TallyBar can't decrypt your browser's cookies. Install "
-    "python-gobject (Arch), python3-gi (Debian/Ubuntu) or python3-gobject (Fedora), then refresh."
+    "PyGObject and libsecret tools are not installed, so TallyBar can't decrypt your browser's cookies. "
+    "Install python-gobject (Arch), python3-gi (Debian/Ubuntu), python3-gobject (Fedora), or libsecret-tools, then refresh."
 )
 COOKIE_DECRYPT_FAILED_MESSAGE = (
     "Browser cookies could not be decrypted. Check KWallet or Secret Service and your browser profile "
@@ -286,7 +286,7 @@ COOKIE_DECRYPT_FAILED_MESSAGE = (
 
 def _scrub_browser_keyring_diagnostics(browser_diag: dict[str, Any]) -> None:
     """Scrub keyring diagnostic messages in-place so no D-Bus error string leaks credentials."""
-    for key in ("kwallet", "secretService"):
+    for key in ("kwallet", "secretService", "keyring"):
         entry = browser_diag.get(key)
         if isinstance(entry, dict) and isinstance(entry.get("message"), str):
             entry["message"] = scrub_credentials(entry["message"])
@@ -297,38 +297,62 @@ def _browser_keyring_lock_state(browser_diag: dict[str, Any]) -> tuple[str, str]
     least one reports wallet-locked or wallet-state-unknown; otherwise ('', '')."""
     raw_kw = browser_diag.get("kwallet")
     raw_ss = browser_diag.get("secretService")
+    raw_kr = browser_diag.get("keyring")
     kw: dict[str, Any] = raw_kw if isinstance(raw_kw, dict) else {}
     ss: dict[str, Any] = raw_ss if isinstance(raw_ss, dict) else {}
-    kw_status = str(kw.get("status") or "")
-    ss_status = str(ss.get("status") or "")
-    if kw_status == "ok" or ss_status == "ok":
+    kr: dict[str, Any] = raw_kr if isinstance(raw_kr, dict) else {}
+
+    if ss:
+        kw_status = str(kw.get("status") or "")
+        ss_status = str(ss.get("status") or "")
+        if kw_status == "ok" or ss_status == "ok":
+            return "", ""
+
+        kw_locked = kw_status == "wallet-locked"
+        ss_locked = ss_status == "wallet-locked"
+        if kw_locked and ss_locked:
+            return (
+                "wallet-locked",
+                "KWallet and Secret Service are locked; background refresh skipped credential access",
+            )
+        if kw_locked:
+            return "wallet-locked", "KWallet is locked; background refresh skipped credential access"
+        if ss_locked:
+            return "wallet-locked", "Secret Service keyring is locked; background refresh skipped credential access"
+
+        kw_unknown = kw_status == "wallet-state-unknown"
+        ss_unknown = ss_status == "wallet-state-unknown"
+        if kw_unknown and ss_unknown:
+            return (
+                "wallet-state-unknown",
+                "Desktop keyring lock state could not be checked during background refresh",
+            )
+        if kw_unknown:
+            return "wallet-state-unknown", "KWallet lock state could not be checked during background refresh"
+        if ss_unknown:
+            return (
+                "wallet-state-unknown",
+                "Secret Service keyring lock state could not be checked during background refresh",
+            )
         return "", ""
 
-    kw_locked = kw_status == "wallet-locked"
-    ss_locked = ss_status == "wallet-locked"
-    if kw_locked and ss_locked:
+    keyring_diag = kr or kw
+    status = str(keyring_diag.get("status") or "")
+    backend = str(keyring_diag.get("backend") or "")
+    is_secret_service = backend in ("secret-service", "secret-service-cli")
+    if status == "wallet-locked":
         return (
             "wallet-locked",
-            "KWallet and Secret Service are locked; background refresh skipped credential access",
+            "Desktop keyring is locked; background refresh skipped credential access"
+            if is_secret_service
+            else "KWallet is locked; background refresh skipped credential access",
         )
-    if kw_locked:
-        return "wallet-locked", "KWallet is locked; background refresh skipped credential access"
-    if ss_locked:
-        return "wallet-locked", "Secret Service keyring is locked; background refresh skipped credential access"
-
-    kw_unknown = kw_status == "wallet-state-unknown"
-    ss_unknown = ss_status == "wallet-state-unknown"
-    if kw_unknown and ss_unknown:
+    if status == "wallet-state-unknown":
         return (
             "wallet-state-unknown",
-            "Desktop keyring lock state could not be checked during background refresh",
-        )
-    if kw_unknown:
-        return "wallet-state-unknown", "KWallet lock state could not be checked during background refresh"
-    if ss_unknown:
-        return (
-            "wallet-state-unknown",
-            "Secret Service keyring lock state could not be checked during background refresh",
+            "Desktop keyring lock state could not be checked during background refresh"
+            if is_secret_service
+            else "KWallet lock state could not be checked during background refresh",
         )
     return "", ""
 
