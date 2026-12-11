@@ -45,9 +45,9 @@ Item {
     }
 
     function ensureItemVisible(item) {
-        if (!providerDock.overflows || !item)
+        if (!providerDock.overflows || !item || tabFlickable.width <= 0)
             return;
-        // 12px clearance keeps the 2px focus ring outside the 4px edge-chevron overlap.
+        // 12px clearance keeps the 2px focus ring comfortably inside the scrollable viewport.
         const clearance = 12;
         const itemLeft = tabRow.x + item.x;
         const itemRight = itemLeft + item.width;
@@ -106,6 +106,22 @@ Item {
             iconSource: "arrow-left"
             accessibleName: i18n("Scroll provider tabs left")
             onActivated: providerDock.scrollBy(-64)
+
+            PlainToolTip {
+                id: leftChevronTip
+                parent: leftChevron
+                delay: 350
+                text: i18n("Scroll provider tabs left")
+                triggerHovered: leftChevron.hovered
+                triggerFocused: leftChevron.keyboardFocused
+            }
+
+            Keys.onPressed: (event) => {
+                if (event.key === Qt.Key_Escape && (leftChevronTip.visible || leftChevronTip.shouldShow)) {
+                    event.accepted = true;
+                    leftChevronTip.dismiss();
+                }
+            }
         }
 
         Flickable {
@@ -423,6 +439,22 @@ Item {
             iconSource: "arrow-right"
             accessibleName: i18n("Scroll provider tabs right")
             onActivated: providerDock.scrollBy(64)
+
+            PlainToolTip {
+                id: rightChevronTip
+                parent: rightChevron
+                delay: 350
+                text: i18n("Scroll provider tabs right")
+                triggerHovered: rightChevron.hovered
+                triggerFocused: rightChevron.keyboardFocused
+            }
+
+            Keys.onPressed: (event) => {
+                if (event.key === Qt.Key_Escape && (rightChevronTip.visible || rightChevronTip.shouldShow)) {
+                    event.accepted = true;
+                    rightChevronTip.dismiss();
+                }
+            }
         }
     }
 }

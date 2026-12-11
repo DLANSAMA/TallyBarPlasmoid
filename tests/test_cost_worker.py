@@ -545,38 +545,206 @@ def test_a_finished_run_from_another_local_day_is_not_used(started, filled):
 
 def test_worker_fsyncs_only_on_finish_while_publishing_partials(monkeypatch):
     monkeypatch.setattr(signal, "alarm", lambda seconds: 0)
+    monkeypatch.setattr(cost_worker, "PARTIAL_FLUSH_INTERVAL", 0.08)
     real_fsync = os.fsync
+    real_write = cost_worker.atomic_write_text
     fsync_calls = []
+    write_calls = []
 
     def tracked_fsync(fd):
         fsync_calls.append(fd)
         return real_fsync(fd)
 
-    monkeypatch.setattr(os, "fsync", tracked_fsync)
+    def tracked_write(path, text, mode=0o600, *, fsync=True):
+        write_calls.append((fsync, json.loads(text)))
+        return real_write(path, text, mode=mode, fsync=fsync)
 
-    observed_partials = []
+    monkeypatch.setattr(os, "fsync", tracked_fsync)
+    monkeypatch.setattr(cost_worker, "atomic_write_text", tracked_write)
 
     def fake_scan(deadline, on_provider_done=None, order=None):
         assert fsync_calls == []  # initial write skipped fsync
-        for idx, name in enumerate(order):
-            on_provider_done(name, {"cost30d": float(idx + 1)}, None)
-            doc = _result()
-            observed_partials.append((name, sorted(doc["summaries"]), len(fsync_calls)))
+        assert len(write_calls) == 1
+        # Complete four providers out of COST_SCAN_ORDER; they coalesce into one partial write.
+        for name, cost in (("antigravity", 4.0), ("grok", 3.0), ("gemini", 2.0), ("codex", 1.0)):
+            on_provider_done(name, {"cost30d": cost}, None)
+        # Immediately after rapid completions, no partial write has fired yet.
+        assert len(write_calls) == 1
+        assert fsync_calls == []
+        # Wait for the trailing-edge partial flush while the slow provider is still pending.
+        assert _wait_for(lambda: len(write_calls) == 2, seconds=2.0)
+        partial_fsync, partial_doc = write_calls[1]
+        assert partial_fsync is False
+        assert fsync_calls == []
+        assert list(partial_doc["summaries"]) == ["codex", "gemini", "grok", "antigravity"]
+        assert partial_doc["pending"] == ["claude"]
+        assert partial_doc["finishedAt"] is None
+        on_provider_done("claude", {"cost30d": 5.0}, None)
 
     with patch("providers.cost.compute_local_cost_summaries", fake_scan):
         assert cost_worker.main() == 0
 
-    assert len(observed_partials) == len(cost_worker.COST_SCAN_ORDER)
-    for idx, (name, seen_names, syncs_so_far) in enumerate(observed_partials):
-        assert name in seen_names
-        assert len(seen_names) == idx + 1
-        assert syncs_so_far == 0
+    # Startup header + 1 coalesced partial flush + 1 final fsync'd write.
+    assert len(write_calls) == 3
+    assert [fsync for fsync, _ in write_calls] == [False, False, True]
     # Final finish() write syncs temp file + parent directory (2 os.fsync calls total).
     assert len(fsync_calls) == 2
     doc = _result()
     assert doc["finishedAt"] is not None
     assert doc["pending"] == []
     assert list(doc["summaries"]) == list(cost_worker.COST_SCAN_ORDER)
+
+
+def test_fast_scan_under_flush_interval_performs_two_writes_and_at_most_two_reads(monkeypatch):
+    import threading
+
+    monkeypatch.setattr(signal, "alarm", lambda seconds: 0)
+    monkeypatch.setattr(cost_worker, "PARTIAL_FLUSH_INTERVAL", 1.0)
+    real_write = cost_worker.atomic_write_text
+    real_read = cost_worker.read_result
+    write_fsyncs = []
+    read_count = 0
+
+    def tracked_write(path, text, mode=0o600, *, fsync=True):
+        write_fsyncs.append(fsync)
+        return real_write(path, text, mode=mode, fsync=fsync)
+
+    def tracked_read():
+        nonlocal read_count
+        read_count += 1
+        return real_read()
+
+    monkeypatch.setattr(cost_worker, "atomic_write_text", tracked_write)
+    monkeypatch.setattr(cost_worker, "read_result", tracked_read)
+
+    def fast_scan(deadline, on_provider_done=None, order=None):
+        # Complete in reverse order well under PARTIAL_FLUSH_INTERVAL.
+        for idx, name in enumerate(reversed(order)):
+            time.sleep(0.01)
+            on_provider_done(name, {"cost30d": float(idx + 1)}, None)
+
+    done = threading.Event()
+    worker_rc = []
+
+    def run_worker():
+        with patch("providers.cost.compute_local_cost_summaries", fast_scan):
+            worker_rc.append(cost_worker.main())
+        done.set()
+
+    proc = MagicMock()
+    proc.poll.side_effect = lambda: 0 if done.is_set() else None
+    handle = cost_worker.ScanHandle(proc, baseline=None)
+
+    worker_thread = threading.Thread(target=run_worker, daemon=True)
+    worker_thread.start()
+    outcome = asyncio.run(cost_worker.await_scan(handle, time.monotonic() + 5.0))
+    worker_thread.join(timeout=5.0)
+
+    assert worker_rc == [0]
+    assert outcome.finished is True
+    assert write_fsyncs == [False, True]
+    assert read_count <= 2
+    assert list(outcome.result["summaries"]) == list(cost_worker.COST_SCAN_ORDER)
+
+
+def test_compute_local_cost_summaries_runs_providers_concurrently_and_preserves_order(monkeypatch, tmp_path):
+    import threading
+    import accounting
+    from providers import cost as costmod
+    from providers import grok as grokmod
+
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
+    monkeypatch.setattr(grokmod, "grok_billing_period", lambda: None)
+
+    caller_thread = threading.current_thread()
+    callback_threads = []
+    callback_names = []
+    active = 0
+    max_active = 0
+    active_lock = threading.Lock()
+    delays = {
+        "codex": 0.06,
+        "gemini": 0.09,
+        "grok": 0.03,
+        "antigravity": 0.18,
+        "claude": 0.12,
+    }
+
+    def make_runner(name):
+        def _run(**_k):
+            nonlocal active, max_active
+            with active_lock:
+                active += 1
+                max_active = max(max_active, active)
+            try:
+                time.sleep(delays[name])
+                return {"source": name, "monthlyTokenUsage": []}
+            finally:
+                with active_lock:
+                    active -= 1
+        return _run
+
+    for name in ("codex", "claude", "gemini", "grok"):
+        monkeypatch.setattr(accounting, f"local_{name}_token_summary", make_runner(name))
+    monkeypatch.setattr(costmod, "antigravity_ledger_cost_summary", make_runner("antigravity"))
+
+    def on_done(name, summary, error):
+        callback_threads.append(threading.current_thread())
+        callback_names.append(name)
+        assert error is None and summary["source"] == name
+
+    started = time.monotonic()
+    summaries = costmod.compute_local_cost_summaries(
+        deadline=time.time() + 10.0,
+        on_provider_done=on_done,
+        order=cost_worker.COST_SCAN_ORDER,
+    )
+    elapsed = time.monotonic() - started
+
+    assert max_active >= 2
+    # Serial sum is 0.48 s; concurrent wall time should track the slowest provider (~0.18 s).
+    assert elapsed < 0.38, f"expected concurrent execution, took {elapsed:.3f}s"
+    assert list(summaries) == list(cost_worker.COST_SCAN_ORDER)
+    assert set(callback_names) == set(cost_worker.COST_SCAN_ORDER)
+    assert all(t is caller_thread for t in callback_threads)
+
+
+def test_compute_local_cost_summaries_timeout_aborts_without_waiting_or_archiving(monkeypatch, tmp_path):
+    import threading
+    import accounting
+    from providers import cost as costmod
+    from providers import grok as grokmod
+
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
+    monkeypatch.setattr(grokmod, "grok_billing_period", lambda: None)
+
+    release = threading.Event()
+    archive_called = []
+    monkeypatch.setattr(costmod, "update_cost_archive", lambda *a, **k: archive_called.append(1))
+
+    def slow_runner(**_k):
+        release.wait(timeout=5.0)
+        return {"monthlyTokenUsage": []}
+
+    def cut_runner(**_k):
+        time.sleep(0.03)
+        raise accounting.LogScanIncomplete("deadline passed")
+
+    for name in ("codex", "gemini", "grok"):
+        monkeypatch.setattr(accounting, f"local_{name}_token_summary", slow_runner)
+    monkeypatch.setattr(accounting, "local_claude_token_summary", cut_runner)
+    monkeypatch.setattr(costmod, "antigravity_ledger_cost_summary", slow_runner)
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(accounting.LogScanIncomplete):
+            costmod.compute_local_cost_summaries(deadline=time.time() + 10.0)
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+
+    assert elapsed < 0.5, f"abort blocked on sibling threads: {elapsed:.3f}s"
+    assert archive_called == []
 
 
 @pytest.mark.asyncio

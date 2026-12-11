@@ -1,0 +1,74 @@
+#!/bin/sh
+# TallyBar CLI wrapper — locates the installed plasmoid backend.py (falling back to
+# the repo checkout when run from source) and defaults to a non-interactive table view.
+set -eu
+
+data_home=${XDG_DATA_HOME:-$HOME/.local/share}
+installed_backend="$data_home/plasma/plasmoids/io.github.dlansama.tallybar/contents/code/backend.py"
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+checkout_backend="$script_dir/../io.github.dlansama.tallybar/contents/code/backend.py"
+
+if [ -f "$installed_backend" ]; then
+    backend="$installed_backend"
+elif [ -f "$checkout_backend" ]; then
+    backend="$checkout_backend"
+else
+    printf 'tallybar: backend.py not found at %s\n' "$installed_backend" >&2
+    printf "tallybar: run 'make install' or invoke from a TallyBarPlasmoid checkout.\n" >&2
+    exit 1
+fi
+
+has_mode=0
+has_format=0
+has_background=0
+interactive=0
+is_info_only=0
+is_non_snapshot_mode=0
+
+i=0
+n=$#
+while [ "$i" -lt "$n" ]; do
+    arg=$1
+    shift
+    i=$((i + 1))
+    case "$arg" in
+        --interactive)
+            interactive=1
+            continue
+            ;;
+        --background)
+            has_background=1
+            ;;
+        --once|--last-snapshot|--cached|--watch|--watch=*)
+            has_mode=1
+            ;;
+        --cost|--cost-history|--chart-history|--set-config|--set-config=*|--set-refresh-interval|--set-refresh-interval=*)
+            has_mode=1
+            is_non_snapshot_mode=1
+            ;;
+        --version|-h|--help)
+            has_mode=1
+            is_info_only=1
+            is_non_snapshot_mode=1
+            ;;
+        --format|--format=*)
+            has_format=1
+            ;;
+    esac
+    set -- "$@" "$arg"
+done
+
+if [ "$is_info_only" -eq 0 ]; then
+    if [ "$has_format" -eq 0 ] && [ "$is_non_snapshot_mode" -eq 0 ]; then
+        set -- --format table "$@"
+    fi
+    if [ "$interactive" -eq 0 ] && [ "$has_background" -eq 0 ]; then
+        set -- --background "$@"
+    fi
+    if [ "$has_mode" -eq 0 ]; then
+        set -- --once "$@"
+    fi
+fi
+
+exec python3 "$backend" "$@"
