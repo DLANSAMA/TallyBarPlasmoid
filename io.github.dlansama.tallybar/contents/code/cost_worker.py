@@ -21,6 +21,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -39,6 +40,9 @@ COST_SCAN_LOCK_PATH = Path.home() / ".tallybar" / "cost_scan.lock"
 COST_SCAN_RESULT_PATH = Path.home() / ".tallybar" / "cost_scan_result.json"
 WORKER_PATH = Path(__file__).resolve()
 _POLL_SECONDS = 0.05
+# Coalesce intermediate partial-result writes on a trailing-edge timer so normal scans
+# write only the startup header and the final fsync'd result.
+PARTIAL_FLUSH_INTERVAL = 1.0
 # An in-progress result older than a worker can live was left by one that died.
 _PARTIAL_MAX_AGE_SECONDS = COST_SCAN_HARD_SECONDS + _ALARM_GRACE_SECONDS + 30
 
@@ -80,38 +84,86 @@ def _lock_is_free() -> bool:
 
 
 class _ScanResult:
-    """The result document, rewritten whole after every provider."""
+    """The result document, with startup header, coalesced partial flushes, and final fsync."""
 
-    def __init__(self) -> None:
+    def __init__(self, flush_interval: float | None = None) -> None:
         self.run_id = uuid.uuid4().hex
         self.started_at = time.time()
         self.finished_at: float | None = None
         self.summaries: dict[str, Any] = {}
         self.errors: dict[str, str] = {}
         self.incomplete = False
+        self._lock = threading.Lock()
+        self._flush_interval = PARTIAL_FLUSH_INTERVAL if flush_interval is None else flush_interval
+        self._flush_timer: threading.Timer | None = None
+        self._dirty = False
+        self._finished = False
 
-    def write(self, *, fsync: bool = False) -> None:
+    def _ordered_summaries_locked(self) -> dict[str, Any]:
+        ordered = {
+            name: self.summaries[name]
+            for name in COST_SCAN_ORDER
+            if name in self.summaries
+        }
+        for name, value in self.summaries.items():
+            if name not in ordered:
+                ordered[name] = value
+        return ordered
+
+    def _write_locked(self, *, fsync: bool = False) -> None:
         doc = {
             "runId": self.run_id,
             "startedAt": self.started_at,
             "finishedAt": self.finished_at,
-            "summaries": self.summaries,
+            "summaries": self._ordered_summaries_locked(),
             "pending": [name for name in COST_SCAN_ORDER if name not in self.summaries],
-            "errors": self.errors,
+            "errors": dict(self.errors),
             "incomplete": self.incomplete,
         }
         atomic_write_text(COST_SCAN_RESULT_PATH, json.dumps(doc, separators=(",", ":")), fsync=fsync)
 
+    def write(self, *, fsync: bool = False) -> None:
+        with self._lock:
+            self._write_locked(fsync=fsync)
+
+    def _flush_partial(self) -> None:
+        with self._lock:
+            self._flush_timer = None
+            if self._finished or not self._dirty:
+                return
+            self._dirty = False
+            try:
+                self._write_locked(fsync=False)
+            except OSError:
+                self._dirty = True
+
     def provider_done(self, name: str, summary: Any, error: str | None) -> None:
-        self.summaries[name] = summary
-        if error is not None:
-            self.errors[name] = error
-        self.write()
+        with self._lock:
+            self.summaries[name] = summary
+            if error is not None:
+                self.errors[name] = error
+            if self._finished:
+                return
+            if self._flush_interval <= 0:
+                self._write_locked(fsync=False)
+                return
+            self._dirty = True
+            if self._flush_timer is None:
+                timer = threading.Timer(self._flush_interval, self._flush_partial)
+                timer.daemon = True
+                self._flush_timer = timer
+                timer.start()
 
     def finish(self, incomplete: bool) -> None:
-        self.incomplete = incomplete
-        self.finished_at = time.time()
-        self.write(fsync=True)
+        with self._lock:
+            self._finished = True
+            if self._flush_timer is not None:
+                self._flush_timer.cancel()
+                self._flush_timer = None
+            self._dirty = False
+            self.incomplete = incomplete
+            self.finished_at = time.time()
+            self._write_locked(fsync=True)
 
 
 def main() -> int:
@@ -135,7 +187,8 @@ def main() -> int:
     except TimeoutError:
         incomplete = True
     except BaseException as exc:
-        result.errors["worker"] = f"{type(exc).__name__}: {exc}"[:300]
+        with result._lock:
+            result.errors["worker"] = f"{type(exc).__name__}: {exc}"[:300]
         incomplete = True
         code = 1
     try:

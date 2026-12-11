@@ -18,8 +18,9 @@ import re
 import sqlite3
 import time
 import urllib.parse
-from pathlib import Path
 from collections.abc import Sequence
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from pathlib import Path
 from typing import Any
 
 from accounting import (
@@ -1548,7 +1549,16 @@ def update_cost_archive(summaries: dict[str, Any] | None,
         # thereafter for that month (a mid-month install never becomes "complete").
         if not months or (isinstance(existing, dict) and existing.get("partial")):
             target["partial"] = True
-        if existing == target and archive.get("version") == COST_ARCHIVE_VERSION:
+        # Seal completed, non-partial past months once recorded after month rollover so
+        # read-only historical queries can trust them without re-scanning parse caches.
+        sealed_changed = False
+        for past_key, past_rec in months.items():
+            if (isinstance(past_key, str) and len(past_key) == 7 and past_key < month_key
+                    and isinstance(past_rec, dict) and not past_rec.get("partial")
+                    and not past_rec.get("sealed")):
+                past_rec["sealed"] = True
+                sealed_changed = True
+        if existing == target and archive.get("version") == COST_ARCHIVE_VERSION and not sealed_changed:
             return
         archive["version"] = COST_ARCHIVE_VERSION
         months[month_key] = target
@@ -1556,6 +1566,20 @@ def update_cost_archive(summaries: dict[str, Any] | None,
     finally:
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         os.close(lock_fd)
+
+
+def _run_cost_provider(run: Any) -> tuple[Any, str | None]:
+    """Run one provider's local cost summarizer with non-timeout exception isolation.
+
+    TimeoutError (including LogScanIncomplete) propagates so the caller aborts the scan
+    without publishing or archiving partial totals.
+    """
+    try:
+        return run(), None
+    except TimeoutError:
+        raise
+    except Exception as err:
+        return None, f"{type(err).__name__}: {err}"
 
 
 def compute_local_cost_summaries(
@@ -1567,17 +1591,18 @@ def compute_local_cost_summaries(
     scan, deliberately split out so ``build_snapshot`` can run it CONCURRENTLY with the
     network provider fetches (it reads only ~/.claude, ~/.codex, ~/.gemini and the
     Antigravity ledger — never the live ``providers`` dict, so it needs no provider results
-    and can start before they exist). ``order`` runs the providers in that sequence
-    (default: codex, claude, gemini, grok, antigravity) and ``on_provider_done(name,
-    summary, error)`` is called after each one completes (``error`` is the recorded
-    ``"<ExcClass>: <message>"`` when its summary raised, else None), so a caller can
-    publish finished providers before the slow ones end. Returns a fresh
-    ``{provider: summary|None}`` map for ``apply_cost_summaries`` to merge once the fetches
-    finish — keeping the summaries OUT of ``providers`` until then is what makes a scan
-    timeout a clean no-op (no torn write to roll back). The ``deadline`` is threaded into
-    the Antigravity ledger's per-DB scan loop AND into each local-log summarizer's file walk (accounting._cached_log_records). A walk the deadline cuts
-    checkpoints its parse cache and raises LogScanIncomplete (a TimeoutError), so a slow
-    cold parse finishes over several refreshes instead of restarting each time, and no
+    and can start before they exist). All providers run concurrently in a bounded thread
+    pool so a slow Antigravity RPC or SQLite scan does not block sibling log parsers;
+    ``on_provider_done(name, summary, error)`` is called sequentially on the caller thread
+    as each future completes (``error`` is ``"<ExcClass>: <message>"`` when its summary
+    raised, else None). The returned ``{provider: summary|None}`` map preserves ``order``
+    (default: codex, claude, gemini, grok, antigravity) for ``apply_cost_summaries`` to
+    merge once the fetches finish — keeping the summaries OUT of ``providers`` until then
+    is what makes a scan timeout a clean no-op (no torn write to roll back). The
+    ``deadline`` is threaded into the Antigravity ledger's per-DB scan loop AND into each
+    local-log summarizer's file walk (accounting._cached_log_records). A walk the deadline
+    cuts checkpoints its parse cache and raises LogScanIncomplete (a TimeoutError), so a
+    slow cold parse finishes over several refreshes instead of restarting each time, and no
     summary — nor the cost archive below — is ever built from partial records."""
     from accounting import (local_claude_token_summary, local_codex_token_summary,
                             local_gemini_token_summary, local_grok_token_summary)
@@ -1605,26 +1630,46 @@ def compute_local_cost_summaries(
     if order is not None:
         by_name = dict(runners)
         runners = [(name, by_name[name]) for name in order]
-    summaries: dict[str, Any] = {}
-    errors: dict[str, str] = {}
-    for provider, run in runners:
-        error = None
+    raw_summaries: dict[str, Any] = {}
+    raw_errors: dict[str, str] = {}
+    if runners:
         # One provider's unreadable data must not take every cost section down with it.
-        # A deadline cut (TimeoutError, LogScanIncomplete) still aborts the whole scan:
-        # partial totals must never be shown or archived.
+        # A deadline cut (TimeoutError, LogScanIncomplete) aborts the whole scan without
+        # waiting on sibling threads: partial totals must never be shown or archived.
         # → tests/test_antigravity_ledger_integrity.py::test_one_failing_provider_keeps_the_others
+        executor = ThreadPoolExecutor(max_workers=len(runners), thread_name_prefix="cost-provider")
+        aborted = False
         try:
-            summaries[provider] = run()
-        except TimeoutError:
+            future_to_provider: dict[Future[tuple[Any, str | None]], str] = {
+                executor.submit(_run_cost_provider, run): provider
+                for provider, run in runners
+            }
+            for fut in as_completed(future_to_provider):
+                provider = future_to_provider[fut]
+                summary, error = fut.result()
+                raw_summaries[provider] = summary
+                if error is not None:
+                    raw_errors[provider] = error
+                # Outside provider error handling: a failing callback is the caller's fault.
+                if on_provider_done is not None:
+                    on_provider_done(provider, summary, error)
+        except BaseException:
+            aborted = True
+            executor.shutdown(wait=False, cancel_futures=True)
             raise
-        except Exception as err:
-            summaries[provider] = None
-            error = errors[provider] = f"{type(err).__name__}: {err}"
-        # Outside the try: a failing callback is the caller's fault, not this provider's.
-        if on_provider_done is not None:
-            on_provider_done(provider, summaries[provider], error)
-    if errors:
-        summaries[COST_SUMMARY_ERRORS_KEY] = errors
+        finally:
+            if not aborted:
+                executor.shutdown(wait=True)
+    summaries: dict[str, Any] = {
+        provider: raw_summaries[provider]
+        for provider, _ in runners
+    }
+    if raw_errors:
+        summaries[COST_SUMMARY_ERRORS_KEY] = {
+            provider: raw_errors[provider]
+            for provider, _ in runners
+            if provider in raw_errors
+        }
     # Best-effort: enrichment must never break the snapshot.
     try:
         update_cost_archive(summaries, deadline=deadline)
