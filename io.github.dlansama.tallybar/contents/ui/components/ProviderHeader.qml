@@ -8,7 +8,7 @@ Item {
     property var root
 
     Layout.fillWidth: true
-    Layout.preferredHeight: 50
+    Layout.preferredHeight: root.providerHeaderHeight
 
     function focusRefreshButton() {
         if (!heroPanel.visible || !refreshProviderButton.visible || !refreshProviderMouse.visible || !refreshProviderMouse.enabled)
@@ -18,16 +18,17 @@ Item {
     }
 
     AccessibleHeading {
+        id: headerTitle
         anchors.left: parent.left
         anchors.right: refreshProviderButton.left
         anchors.top: parent.top
         anchors.leftMargin: 0
         anchors.rightMargin: 8
-        anchors.topMargin: 3
+        anchors.topMargin: root.scaledPx(3)
         color: root.primaryTextColor()
         elide: Text.ElideRight
         font.family: root.displayFont
-        font.pixelSize: 13
+        font.pixelSize: root.scaledPx(13)
         font.weight: Font.DemiBold
         text: root.headerTitleText()
     }
@@ -37,9 +38,9 @@ Item {
 
         anchors.left: parent.left
         anchors.right: refreshProviderButton.left
-        anchors.top: parent.top
+        anchors.top: headerTitle.bottom
         anchors.rightMargin: 8
-        anchors.topMargin: 30
+        anchors.topMargin: root.scaledPx(9)
         // Amber (fixed palette) once the snapshot is
         // stale (> 2× refresh interval), so an old "Updated 18m ago" actually reads as old.
         // Also amber when THIS provider's entry is a carried-forward (per-provider stale)
@@ -47,7 +48,7 @@ Item {
         color: (root.currentStalenessLevel > 0 || root.refreshPaused() || root.providerStale()) ? "#e0a23c" : root.mutedTextColor(0.66)
         elide: Text.ElideRight
         font.family: root.uiFont
-        font.pixelSize: 11
+        font.pixelSize: root.scaledPx(11)
         font.weight: Font.Normal
         textFormat: Text.PlainText
         text: root.providerSubtitleText()
@@ -80,7 +81,7 @@ Item {
             delay: 450
             text: root.isSelectedProviderRefreshing()
                 ? i18n("Refreshing %1", root.providerData().label)
-                : i18n("Refresh %1", root.providerData().label)
+                : i18n("Refresh %1 (%2)", root.providerData().label, i18n("Ctrl+R"))
             coordinator: root
             triggerHovered: refreshProviderMouse.containsMouse
             triggerFocused: refreshProviderMouse.activeFocus
@@ -116,7 +117,7 @@ Item {
             Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Refresh %1", root.providerData().label)
             Accessible.description: root.loading
                 ? i18n("A refresh is already in progress")
-                : i18n("Refresh usage data for %1", root.providerData().label)
+                : i18n("Refresh usage data for %1. Shortcut: %2", root.providerData().label, i18n("Ctrl+R"))
 
             anchors.fill: parent
             busy: root.loading

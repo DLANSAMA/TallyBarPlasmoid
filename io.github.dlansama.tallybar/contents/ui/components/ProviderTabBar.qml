@@ -11,7 +11,7 @@ Item {
     Layout.fillWidth: true
     Layout.leftMargin: -5
     Layout.rightMargin: -5
-    Layout.preferredHeight: 58
+    Layout.preferredHeight: root.providerTabBarHeight
 
     readonly property var tabsList: root ? root.switcherTabs() : []
     readonly property real unchevronedWidth: Math.max(0, providerDock.width - root.switcherOuterPadding() * 2)
@@ -192,27 +192,32 @@ Item {
                             const pctText = UIHelpers.displayQuotaPercent(providerTab.sessionPct, showRem);
                             return showRem ? i18n("%1% left", pctText) : i18n("%1% used", pctText);
                         }
-                        readonly property real tabContentWidth: Math.max(root.switcherTabWidth(providerKey), 54)
+                        readonly property real tabContentWidth: Math.max(root.switcherTabWidth(providerKey), root.scaledPx(54))
                         readonly property bool statusBad: root.tabStatusBad(providerTab.providerKey)
                         readonly property bool muted: root.providerMuted(providerTab.providerKey)
                         readonly property bool hasStatusTip: providerTab.statusBad || providerTab.muted
                         readonly property string statusTipText: providerTab.muted
                             ? i18n("Muted — alerts off")
                             : root.tabStatusMessage(providerTab.providerKey)
+                        readonly property string shortcutKey: providerTab.index < 9 ? i18n("Alt+%1", providerTab.index + 1) : ""
+                        readonly property string tabBaseTipText: providerTab.shortcutKey.length > 0
+                            ? i18n("%1 (%2)", root.tabLabel(providerTab.providerKey), providerTab.shortcutKey)
+                            : root.tabLabel(providerTab.providerKey)
+                        readonly property string tabTipText: (providerTab.hasStatusTip && providerTab.statusTipText.length > 0)
+                            ? i18n("%1 — %2", providerTab.tabBaseTipText, providerTab.statusTipText)
+                            : providerTab.tabBaseTipText
 
                         width: root.switcherTabWidth(providerKey)
                         height: parent.height
 
-                        // A provider whose live status is bad (api-error / timeout /
-                        // unauthorized / wallet-locked) while it may still show cached data —
-                        // surface the otherwise-invisible message on hover or focus, plus the glyph below.
+                        // Surface the tab's Alt+1-9 shortcut hint and any bad/muted status message on hover or focus.
                         PlainToolTip {
                             id: tabTip
                             parent: providerTab
                             delay: 350
-                            text: providerTab.statusTipText
+                            text: providerTab.tabTipText
                             coordinator: root
-                            enabledCondition: providerTab.hasStatusTip
+                            enabledCondition: providerTab.hasStatusTip || providerTab.shortcutKey.length > 0
                             triggerHovered: tabMouse.containsMouse
                             triggerFocused: tabMouse.keyboardFocused
                         }
@@ -278,8 +283,8 @@ Item {
 
                             anchors.horizontalCenter: tabSurface.horizontalCenter
                             anchors.top: tabSurface.top
-                            anchors.topMargin: 6
-                            width: root.logoPixelSize(providerTab.providerKey, 16)
+                            anchors.topMargin: root.scaledPx(6)
+                            width: root.logoPixelSize(providerTab.providerKey, root.scaledPx(16))
                             height: width
                             source: root.switcherIconSource(providerTab.providerKey, providerTab.selected)
                             // Recolor every provider glyph to the provider-name colour (white when
@@ -342,6 +347,8 @@ Item {
                             accessibleName: i18n("%1 tab", root.tabLabel(providerTab.providerKey))
                             accessibleDescription: {
                                 const parts = [i18n("Switch to the %1 provider tab", root.tabLabel(providerTab.providerKey))];
+                                if (providerTab.shortcutKey.length > 0)
+                                    parts.push(i18n("Shortcut: %1", providerTab.shortcutKey));
                                 if (providerTab.sessionUsageText.length > 0)
                                     parts.push(providerTab.sessionUsageText);
                                 if (providerTab.hasStatusTip && providerTab.statusTipText.length > 0)

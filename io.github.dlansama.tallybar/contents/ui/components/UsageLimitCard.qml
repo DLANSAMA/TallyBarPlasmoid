@@ -7,6 +7,10 @@ Item {
     required property var root
     required property int index
 
+    function sp(px) {
+        return (root && root.scaledPx) ? root.scaledPx(px) : px;
+    }
+
     // Reactive lookup (re-evaluates when telemetry changes) instead of a
     // model-provided role, so the persistent delegate refreshes in place.
     property var modelData: (root && root.usageLimits) ? (root.usageLimits()[index] || ({})) : ({})
@@ -36,7 +40,7 @@ Item {
         color: (root && root.primaryTextColor) ? root.primaryTextColor() : "#ffffff"
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""
-        font.pixelSize: 13
+        font.pixelSize: row.sp(13)
         font.weight: Font.DemiBold
         textFormat: Text.PlainText
         text: ((root && root.localizedLimitLabel) ? root.localizedLimitLabel(modelData) : ((modelData && modelData.label) ? modelData.label : "")) || i18n("Usage")
@@ -53,7 +57,7 @@ Item {
         color: (root && root.mutedTextColor) ? root.mutedTextColor(0.55) : "#888888"
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""
-        font.pixelSize: 11
+        font.pixelSize: row.sp(11)
         font.weight: Font.Normal
         textFormat: Text.PlainText
         text: String(row.modelData && row.modelData.sublabel ? row.modelData.sublabel : "")
@@ -92,7 +96,7 @@ Item {
         color: (root && root.primaryTextColor) ? root.primaryTextColor(0.92) : "#ffffff"
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""
-        font.pixelSize: 11
+        font.pixelSize: row.sp(11)
         font.weight: Font.Normal
         textFormat: Text.PlainText
         text: (root && root.metricUsedText) ? root.metricUsedText(modelData) : ""
@@ -108,7 +112,7 @@ Item {
         color: (root && root.mutedTextColor) ? root.mutedTextColor(0.64) : "#888888"
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""
-        font.pixelSize: 11
+        font.pixelSize: row.sp(11)
         horizontalAlignment: Text.AlignRight
         textFormat: Text.PlainText
         text: (root && root.limitResetText) ? root.limitResetText(modelData) : ((modelData && modelData.reset) ? modelData.reset : "")
@@ -125,7 +129,7 @@ Item {
         color: (root && root.primaryTextColor) ? root.primaryTextColor(0.88) : "#ffffff"
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""
-        font.pixelSize: 11
+        font.pixelSize: row.sp(11)
         visible: row.hasSplitDetail
         textFormat: Text.PlainText
         text: row.detailLeft
@@ -141,7 +145,7 @@ Item {
         color: (root && root.mutedTextColor) ? root.mutedTextColor(0.64) : "#888888"
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""
-        font.pixelSize: 11
+        font.pixelSize: row.sp(11)
         horizontalAlignment: Text.AlignRight
         visible: row.hasSplitDetail
         textFormat: Text.PlainText
@@ -158,7 +162,7 @@ Item {
         color: (root && root.mutedTextColor) ? root.mutedTextColor(0.64) : "#888888"
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""
-        font.pixelSize: 11
+        font.pixelSize: row.sp(11)
         visible: row.hasDetailLine
         textFormat: Text.PlainText
         text: row.detailText
