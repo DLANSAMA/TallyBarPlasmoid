@@ -485,6 +485,129 @@ def test_read_chromium_cookies_falls_back_to_decrypt_chromium_value_for_mock_cry
     assert mock_crypto.decrypt_aes_128_cbc.called
 
 
+# --- Sandboxed (Flatpak & Snap) store discovery & Secret Service merge --------------
+
+def test_discover_cookie_stores_finds_native_flatpak_and_snap_without_duplicates(tmp_path):
+    home = tmp_path
+    files = [
+        home / ".config" / "google-chrome" / "Default" / "Network" / "Cookies",
+        home / ".var" / "app" / "com.google.Chrome" / "config" / "google-chrome" / "Default" / "Network" / "Cookies",
+        home / ".var" / "app" / "org.chromium.Chromium" / "config" / "chromium" / "Default" / "Cookies",
+        home / ".var" / "app" / "com.brave.Browser" / "config" / "BraveSoftware" / "Brave-Browser" / "Profile 1" / "Network" / "Cookies",
+        home / ".var" / "app" / "com.microsoft.Edge" / "config" / "microsoft-edge" / "Default" / "Cookies",
+        home / "snap" / "chromium" / "common" / "chromium" / "Default" / "Network" / "Cookies",
+        home / "snap" / "brave" / "common" / ".config" / "BraveSoftware" / "Brave-Browser" / "Default" / "Cookies",
+    ]
+    for f in files:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"sqlite-stub")
+
+    # Versioned Snap symlink directory (~/snap/chromium/current/...) must NOT be discovered.
+    snap_current = home / "snap" / "chromium" / "current" / ".config" / "chromium" / "Default"
+    snap_current.mkdir(parents=True, exist_ok=True)
+    (snap_current / "Cookies").write_bytes(b"sqlite-stub")
+
+    stores = discover_cookie_stores(home)
+    by_path = {s.path: s for s in stores}
+
+    for f in files:
+        assert f in by_path, f"Missing expected store: {f}"
+    assert (snap_current / "Cookies") not in by_path
+
+    # Distinct browser labels ensure native, Flatpak, and Snap "Default" profiles never merge.
+    assert by_path[files[0]].browser == "Chrome"
+    assert by_path[files[1]].browser == "Chrome (Flatpak)"
+    assert by_path[files[2]].browser == "Chromium (Flatpak)"
+    assert by_path[files[5]].browser == "Chromium (Snap)"
+    assert by_path[files[5]].profile == "Default"
+    assert by_path[files[6]].browser == "Brave (Snap)"
+
+    paths = [s.path for s in stores]
+    assert len(paths) == len(set(paths))
+
+
+def test_discover_firefox_cookie_stores_finds_native_flatpak_and_snap(tmp_path):
+    home = tmp_path
+    native = home / ".mozilla" / "firefox" / "p1.default-release" / "cookies.sqlite"
+    flatpak = home / ".var" / "app" / "org.mozilla.firefox" / ".mozilla" / "firefox" / "p2.default-release" / "cookies.sqlite"
+    snap = home / "snap" / "firefox" / "common" / ".mozilla" / "firefox" / "p3.default-release" / "cookies.sqlite"
+    for f in (native, flatpak, snap):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"sqlite-stub")
+
+    paths = discover_firefox_cookie_stores(home)
+    assert set(paths) == {native, flatpak, snap}
+    assert len(paths) == len(set(paths))
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(_OPENSSL is None, reason="openssl CLI not available")
+async def test_collect_browser_sessions_merges_secret_service_and_decrypts_v11(tmp_path, evp, monkeypatch):
+    home = tmp_path
+    monkeypatch.setattr(cookies.Path, "home", classmethod(lambda cls: home))
+
+    class _UnavailableKWallet:
+        def __init__(self, background: bool = False) -> None:
+            self.background = background
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            return None
+
+        def safe_storage_passwords(self):
+            return {"chrome": [], "chromium": [], "brave": [], "antigravity": [], "electron": [], "generic": []}
+
+        def diagnostics(self, passwords=None):
+            return {"available": False, "status": "unavailable", "locked": False, "background": self.background,
+                    "message": "No enabled KWallet service responded", "missingDependency": "", "safeStorageKeys": {}}
+
+    class _FakeSecretService:
+        def __init__(self, background: bool = False) -> None:
+            self.background = background
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            return None
+
+        def safe_storage_passwords(self):
+            return {"chromium": [b"secret-service-v11-pw"], "generic": [b"secret-service-v11-pw"]}
+
+        def diagnostics(self, passwords=None):
+            return {"available": True, "status": "ok", "locked": False, "background": self.background,
+                    "service": "org.freedesktop.secrets", "message": "Secret Service session opened",
+                    "missingDependency": "", "safeStorageKeys": {"chromium": 1, "generic": 1}}
+
+    monkeypatch.setattr(cookies, "KWalletClient", _UnavailableKWallet)
+    monkeypatch.setattr(cookies, "SecretServiceClient", _FakeSecretService)
+
+    # Create a Flatpak Chromium store with a real v11 AES-128-CBC encrypted cookie.
+    db_path = home / ".var" / "app" / "org.chromium.Chromium" / "config" / "chromium" / "Default" / "Network" / "Cookies"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    v10_ct = _encrypt_v10_cbc(b"secret-service-v11-pw", b"claude-session-from-secret-service")
+    v11_ct = b"v11" + v10_ct[3:]
+    con = sqlite3.connect(str(db_path))
+    con.execute(
+        "create table cookies (host_key text, name text, path text, value text, "
+        "encrypted_value blob, is_secure integer, expires_utc integer, last_access_utc integer)"
+    )
+    con.execute("insert into cookies values ('.claude.ai', 'sessionKey', '/', '', ?, 1, 0, 0)", (v11_ct,))
+    con.commit()
+    con.close()
+
+    found_cookies, diagnostics = await collect_browser_sessions(timeout=5.0, background=True)
+
+    assert len(found_cookies) == 1
+    assert found_cookies[0].browser == "Chromium (Flatpak)"
+    assert found_cookies[0].value == "claude-session-from-secret-service"
+    assert diagnostics["secretService"]["status"] == "ok"
+    assert diagnostics["activeKeyring"] == "Secret Service"
+    assert diagnostics["matchedCookies"] == 1
+
+
 # --- Per-prefix key/cipher hoisting regression tests --------------------------------
 
 def _encrypt_chromium_cbc(password: bytes, plaintext: bytes, prefix: bytes = b"v10") -> bytes:

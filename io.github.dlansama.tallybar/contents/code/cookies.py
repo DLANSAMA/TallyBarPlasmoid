@@ -24,9 +24,10 @@ from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
 from typing import Any
 
-from crypto import GCM_TAG_LEN, LINUX_IV, SALT, KeyringClient, KWalletClient, OpenSslEvp
+from crypto import GCM_TAG_LEN, LINUX_IV, SALT, KeyringClient, KWalletClient, OpenSslEvp, SecretServiceClient
 
 _DEFAULT_KWALLET_CLIENT = KWalletClient
+_DEFAULT_SECRET_SERVICE_CLIENT = SecretServiceClient
 
 
 @dataclasses.dataclass(frozen=True)
@@ -135,10 +136,6 @@ def discover_cookie_stores(home: Path) -> list[CookieStore]:
         ("Chrome", "chrome", ".config/google-chrome/*/Network/Cookies"),
         ("Chromium", "chromium", ".config/chromium/*/Cookies"),
         ("Chromium", "chromium", ".config/chromium/*/Network/Cookies"),
-        ("Chromium", "chromium", ".var/app/org.chromium.Chromium/config/chromium/*/Cookies"),
-        ("Chromium", "chromium", ".var/app/org.chromium.Chromium/config/chromium/*/Network/Cookies"),
-        ("Chromium", "chromium", "snap/chromium/common/chromium/*/Cookies"),
-        ("Chromium", "chromium", "snap/chromium/common/chromium/*/Network/Cookies"),
         ("Brave", "brave", ".config/BraveSoftware/Brave-Browser/*/Cookies"),
         ("Brave", "brave", ".config/BraveSoftware/Brave-Browser/*/Network/Cookies"),
         ("Vivaldi", "vivaldi", ".config/vivaldi/*/Cookies"),
@@ -152,6 +149,24 @@ def discover_cookie_stores(home: Path) -> list[CookieStore]:
         ("Antigravity Gemini", "electron", ".gemini/antigravity-browser-profile/*/Cookies"),
         ("Antigravity Gemini", "electron", ".gemini/antigravity-browser-profile/*/Network/Cookies"),
         ("AI Usage Monitor", "antigravity", ".config/ai-usage-monitor/Cookies"),
+        # Flatpak Chromium-family stores under ~/.var/app/ (distinct browser names prevent
+        # select_session_cookies from merging profiles that share a folder name like Default).
+        ("Chrome (Flatpak)", "chrome", ".var/app/com.google.Chrome/config/google-chrome/*/Cookies"),
+        ("Chrome (Flatpak)", "chrome", ".var/app/com.google.Chrome/config/google-chrome/*/Network/Cookies"),
+        ("Chromium (Flatpak)", "chromium", ".var/app/org.chromium.Chromium/config/chromium/*/Cookies"),
+        ("Chromium (Flatpak)", "chromium", ".var/app/org.chromium.Chromium/config/chromium/*/Network/Cookies"),
+        ("Chromium (Flatpak)", "chromium", ".var/app/io.github.ungoogled_software.ungoogled_chromium/config/chromium/*/Cookies"),
+        ("Chromium (Flatpak)", "chromium", ".var/app/io.github.ungoogled_software.ungoogled_chromium/config/chromium/*/Network/Cookies"),
+        ("Brave (Flatpak)", "brave", ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/*/Cookies"),
+        ("Brave (Flatpak)", "brave", ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/*/Network/Cookies"),
+        ("Edge (Flatpak)", "chrome", ".var/app/com.microsoft.Edge/config/microsoft-edge/*/Cookies"),
+        ("Edge (Flatpak)", "chrome", ".var/app/com.microsoft.Edge/config/microsoft-edge/*/Network/Cookies"),
+        # Snap Chromium-family stores under real ~/snap/<pkg>/common/ paths (not current/ symlinks,
+        # so sqlite_copy's O_NOFOLLOW guarantee stays intact).
+        ("Chromium (Snap)", "chromium", "snap/chromium/common/chromium/*/Cookies"),
+        ("Chromium (Snap)", "chromium", "snap/chromium/common/chromium/*/Network/Cookies"),
+        ("Brave (Snap)", "brave", "snap/brave/common/.config/BraveSoftware/Brave-Browser/*/Cookies"),
+        ("Brave (Snap)", "brave", "snap/brave/common/.config/BraveSoftware/Brave-Browser/*/Network/Cookies"),
     ]
     stores: list[CookieStore] = []
     seen: set[Path] = set()
@@ -177,6 +192,8 @@ def discover_gecko_cookie_stores(home: Path) -> list[CookieStore]:
         ("Firefox", "gecko", ".mozilla/firefox/*/cookies.sqlite"),
         ("Firefox", "gecko", ".config/mozilla/firefox/*/cookies.sqlite"),
         ("Firefox", "gecko", ".var/app/org.mozilla.firefox/.mozilla/firefox/*/cookies.sqlite"),
+        ("Firefox", "gecko", ".var/app/org.mozilla.firefox/config/mozilla/firefox/*/cookies.sqlite"),
+        ("Firefox (Snap)", "gecko", "snap/firefox/common/.mozilla/firefox/*/cookies.sqlite"),
         ("Zen", "gecko", ".zen/*/cookies.sqlite"),
         ("Zen", "gecko", ".var/app/app.zen_browser.zen/.zen/*/cookies.sqlite"),
         ("Zen", "gecko", ".var/app/io.github.zen_browser.zen/.zen/*/cookies.sqlite"),
@@ -876,9 +893,14 @@ def pygobject_blocks_cookies(
     """True when a Chromium store holds cookies for ``domains`` that stayed encrypted because
     no keyring transport (PyGObject or Secret Service CLI) is available."""
     browser = browser or {}
-    keyring = browser.get("keyring") or browser.get("kwallet") or {}
-    if not keyring.get("missingDependency"):
-        return False
+    if isinstance(browser.get("keyring"), dict):
+        if not browser["keyring"].get("missingDependency"):
+            return False
+    else:
+        kw_missing = (browser.get("kwallet") or {}).get("missingDependency") == "PyGObject"
+        ss_missing = (browser.get("secretService") or {}).get("missingDependency") == "PyGObject"
+        if not (kw_missing or ss_missing):
+            return False
     return has_undecrypted_cookies(browser, domains, pinned_store=pinned_store)
 
 
@@ -932,6 +954,51 @@ def _open_kwallet_and_collect_passwords(background: bool) -> tuple[dict[str, lis
         return passwords, keyring.diagnostics(passwords)
 
 
+def _open_secret_service_and_collect_passwords(background: bool) -> tuple[dict[str, list[bytes]], dict[str, Any]]:
+    # diagnostics() is built before the `with` closes the session, mirroring KWallet above.
+    with SecretServiceClient(background=background) as secret_service:
+        passwords = secret_service.safe_storage_passwords()
+        return passwords, secret_service.diagnostics(passwords)
+
+
+def _merge_password_buckets(*sources: dict[str, list[bytes]]) -> dict[str, list[bytes]]:
+    merged: dict[str, list[bytes]] = {
+        "chrome": [],
+        "chromium": [],
+        "brave": [],
+        "antigravity": [],
+        "electron": [],
+        "generic": [],
+    }
+    for source in sources:
+        for bucket, values in (source or {}).items():
+            target = merged.setdefault(bucket, [])
+            for pw in values:
+                if pw not in target:
+                    target.append(pw)
+    return merged
+
+
+def _active_keyring_label(kwallet_diag: dict[str, Any], secret_service_diag: dict[str, Any]) -> str:
+    kw_status = str((kwallet_diag or {}).get("status") or "")
+    ss_status = str((secret_service_diag or {}).get("status") or "")
+    if kw_status == "ok" and ss_status == "ok":
+        return "KWallet / Secret Service"
+    if kw_status == "ok":
+        return "KWallet"
+    if ss_status == "ok":
+        return "Secret Service"
+    kw_locked = kw_status in ("wallet-locked", "wallet-state-unknown")
+    ss_locked = ss_status in ("wallet-locked", "wallet-state-unknown")
+    if kw_locked and ss_locked:
+        return "KWallet / Secret Service"
+    if kw_locked:
+        return "KWallet"
+    if ss_locked:
+        return "Secret Service"
+    return ""
+
+
 def _discover_all_stores(home: Path) -> tuple[list[CookieStore], list[CookieStore], list[dict[str, str]]]:
     chromium = discover_cookie_stores(home)
     gecko = discover_gecko_cookie_stores(home)
@@ -978,12 +1045,59 @@ async def collect_browser_sessions(
         chromium_stores = all_chromium
         gecko_stores = all_gecko
 
-    # KeyringClient's calls are synchronous Gio D-Bus round-trips or bounded CLI subprocesses:
-    # run them on a daemon thread, or a wedged keyring daemon parks the event loop and
-    # asyncio.wait_for can't fire. The keyring is closed inside the thread; `diagnostics()`
-    # only reads cached attributes.
+    # KeyringClient / KWalletClient / SecretServiceClient make synchronous Gio D-Bus
+    # round-trips or bounded CLI subprocesses: run them on daemon threads, or a wedged
+    # keyring daemon parks the event loop and asyncio.wait_for can't fire. Each client is
+    # closed inside its thread; diagnostics() reads cached state.
     if only_stores is None or chromium_stores:
-        passwords, keyring_diagnostics = await to_daemon_thread(_open_kwallet_and_collect_passwords, background)
+        if KWalletClient is not _DEFAULT_KWALLET_CLIENT or SecretServiceClient is not _DEFAULT_SECRET_SERVICE_CLIENT:
+            (kwallet_passwords, kwallet_diagnostics), (secret_service_passwords, secret_service_diagnostics) = (
+                await asyncio.wait_for(
+                    asyncio.gather(
+                        to_daemon_thread(_open_kwallet_and_collect_passwords, background),
+                        to_daemon_thread(_open_secret_service_and_collect_passwords, background),
+                    ),
+                    timeout,
+                )
+            )
+            passwords = _merge_password_buckets(kwallet_passwords, secret_service_passwords)
+            keyring_diagnostics = (
+                secret_service_diagnostics
+                if not kwallet_diagnostics.get("available") and secret_service_diagnostics.get("available")
+                else kwallet_diagnostics
+            )
+        else:
+            passwords, keyring_diagnostics = await asyncio.wait_for(
+                to_daemon_thread(_open_kwallet_and_collect_passwords, background),
+                timeout,
+            )
+            backends = keyring_diagnostics.get("backends") if isinstance(keyring_diagnostics, dict) else None
+            if isinstance(backends, dict):
+                kwallet_diagnostics = backends.get("kwallet") or keyring_diagnostics
+                secret_service_diagnostics = (
+                    backends.get("secretService")
+                    or backends.get("secretServiceCli")
+                    or {
+                        "available": False,
+                        "status": "unavailable",
+                        "locked": False,
+                        "background": background,
+                        "message": "Secret Service unavailable",
+                        "missingDependency": keyring_diagnostics.get("missingDependency") or "",
+                        "safeStorageKeys": {},
+                    }
+                )
+            else:
+                kwallet_diagnostics = keyring_diagnostics
+                secret_service_diagnostics = {
+                    "available": False,
+                    "status": "unavailable",
+                    "locked": False,
+                    "background": background,
+                    "message": "Secret Service unavailable",
+                    "missingDependency": "",
+                    "safeStorageKeys": {},
+                }
     else:
         passwords = {}
         keyring_diagnostics = {
@@ -992,6 +1106,16 @@ async def collect_browser_sessions(
             "locked": False,
             "background": background,
             "message": "Skipped keyring (no Chromium stores pinned)",
+            "missingDependency": None,
+            "safeStorageKeys": {},
+        }
+        kwallet_diagnostics = keyring_diagnostics
+        secret_service_diagnostics = {
+            "available": False,
+            "status": "skipped",
+            "locked": False,
+            "background": background,
+            "message": "Skipped Secret Service (no Chromium stores pinned)",
             "missingDependency": None,
             "safeStorageKeys": {},
         }
@@ -1019,8 +1143,10 @@ async def collect_browser_sessions(
             stats.append(store_stats)
 
     return cookies, {
-        "kwallet": keyring_diagnostics,
+        "kwallet": kwallet_diagnostics,
+        "secretService": secret_service_diagnostics,
         "keyring": keyring_diagnostics,
+        "activeKeyring": _active_keyring_label(kwallet_diagnostics, secret_service_diagnostics),
         "stores": stats,
         "availableStores": available_stores,
         "matchedCookies": len(cookies),
