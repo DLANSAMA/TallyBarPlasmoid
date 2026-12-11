@@ -2873,3 +2873,234 @@ Window {{
     assert int(prov_delta) == 19, f"expected provenance note height delta 19 (14 + 5), got {prov_delta}"
     assert restored_eq == "true", "returning to live mode must restore exact drawerHeightFor()"
     assert live_hdr == "TOP MODELS · TODAY"
+
+
+def test_activate_area_focus_handoff_and_dynamic_control_bindings():
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    assert "property Item focusFallback: null" in area
+    assert "function isItemFocusable(item)" in area
+    assert "function isContainerFocusFallback(item)" in area
+    assert "function handoffFocus()" in area
+    assert "Qt.callLater(area.handoffFocus)" in area
+    assert "area.focusFallback.forceActiveFocus(Qt.OtherFocusReason)" in area
+    assert "host.restoreFocusOrFallback(null)" in area
+
+    handoff_m = re.search(r"function\s+handoffFocus\s*\(\)\s*\{(.*?)\n    \}", area, re.S)
+    assert handoff_m, "handoffFocus() body not found in ActivateArea.qml"
+    handoff_body = handoff_m.group(1)
+    assert "area.isItemFocusable(area)" in handoff_body
+    assert "win.visible" in handoff_body
+    assert "win.active === false" in handoff_body
+    assert "isContainerFocusFallback" in handoff_body
+    # Pointer clicks must never reveal focus rings via handoffFocus().
+    assert "keyNavigating" not in handoff_body
+    assert "noteKeyboard" not in handoff_body
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    toggle_block = _object_block_for_id(full, "degradedBannerToggle")
+    assert "keyNavHost: root" in toggle_block
+    assert "focusFallback: degradedBannerCollapse" in toggle_block
+
+    collapse_block = _object_block_for_id(full, "degradedBannerCollapse")
+    assert "keyNavHost: root" in collapse_block
+    assert "focusFallback: degradedBannerToggle" in collapse_block
+    assert "onActivated: root.degradedBannerExpanded = false" in collapse_block
+
+    for banner_ctrl in ("degradedActionMouse", "bannerRetryMouse", "bannerCopyMouse"):
+        assert "keyNavHost: root" in _object_block_for_id(full, banner_ctrl)
+
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    assert "function restoreFocusOrFallback(preferredItem)" in cost
+    restore_m = re.search(r"function\s+restoreFocusOrFallback\s*\(preferredItem\)\s*\{(.*?)\n    \}", cost, re.S)
+    assert restore_m, "restoreFocusOrFallback() body not found in CostPopout.qml"
+    restore_body = restore_m.group(1)
+    assert "root.isItemFocusable(preferredItem)" in restore_body
+    assert "root.isItemFocusable(prevPeriodButton.focusTarget)" in restore_body
+    assert "costPopout.focusSelectedTab()" in restore_body
+
+    control_comp = re.search(r"component\s+CostControlButton\s*:\s*Rectangle\s*\{(.*?)\n    \}", cost, re.S)
+    assert control_comp, "CostControlButton not found in CostPopout.qml"
+    control_body = control_comp.group(1)
+    assert "property Item focusFallback: null" in control_body
+    assert "readonly property alias focusTarget: controlArea" in control_body
+    assert "focusFallback: controlBtn.focusFallback" in control_body
+
+    for btn_id in ("currentPeriodButton", "nextPeriodButton", "retryHistoryMouse"):
+        block = _object_block_for_id(cost, btn_id)
+        assert "focusFallback: prevPeriodButton.focusTarget" in block
+
+
+def test_activate_area_focus_handoff_qml_probe(tmp_path):
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "activate_handoff", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import "{comp_url}" as Comp
+
+Window {{
+    id: win
+    width: 320; height: 200; visible: true
+    property bool keyNavigating: false
+    property int hostFallbacks: 0
+    TestEvent {{ id: ev }}
+
+    function restoreFocusOrFallback(preferred) {{
+        win.hostFallbacks += 1;
+        safeFallback.forceActiveFocus(Qt.OtherFocusReason);
+        return true;
+    }}
+
+    Item {{
+        id: cardRoot
+        anchors.fill: parent
+        focus: true
+
+        property bool bannerShown: true
+        property bool bannerExpanded: false
+        property bool periodActive: true
+        property bool editActive: false
+
+        Comp.ActivateArea {{
+            id: safeFallback
+            x: 10; y: 10; width: 60; height: 24
+        }}
+
+        Item {{
+            id: banner
+            visible: cardRoot.bannerShown
+            x: 10; y: 44; width: 200; height: 32
+
+            Comp.ActivateArea {{
+                id: toggleBtn
+                visible: !cardRoot.bannerExpanded
+                width: 90; height: 24
+                focusFallback: collapseBtn
+                onActivated: cardRoot.bannerExpanded = true
+            }}
+
+            Comp.ActivateArea {{
+                id: collapseBtn
+                visible: cardRoot.bannerExpanded
+                x: 100; width: 90; height: 24
+                focusFallback: toggleBtn
+                onActivated: cardRoot.bannerExpanded = false
+            }}
+        }}
+
+        Comp.ActivateArea {{
+            id: prevBtn
+            x: 10; y: 90; width: 60; height: 24
+        }}
+
+        Comp.ActivateArea {{
+            id: nextBtn
+            x: 80; y: 90; width: 60; height: 24
+            enabled: cardRoot.periodActive
+            focusFallback: prevBtn
+            onActivated: cardRoot.periodActive = false
+        }}
+
+        Comp.ActivateArea {{
+            id: editChip
+            x: 10; y: 130; width: 60; height: 24
+            visible: !cardRoot.editActive
+            focusFallback: prevBtn
+            onActivated: {{
+                cardRoot.editActive = true;
+                editInput.forceActiveFocus(Qt.OtherFocusReason);
+            }}
+        }}
+
+        TextInput {{
+            id: editInput
+            x: 80; y: 130; width: 100; height: 24
+            visible: cardRoot.editActive
+        }}
+    }}
+
+    Timer {{
+        id: step1
+        interval: 80; running: true; repeat: false
+        onTriggered: {{
+            // 1. Keyboard expand banner -> collapseBtn gets focus with ring
+            toggleBtn.forceActiveFocus(Qt.TabFocusReason);
+            ev.keyClick(Qt.Key_Space, Qt.NoModifier, 0);
+            step2.start();
+        }}
+    }}
+
+    Timer {{
+        id: step2
+        interval: 40; running: false; repeat: false
+        onTriggered: {{
+            console.log("EXPAND focus=" + collapseBtn.activeFocus + " ring=" + collapseBtn.ringShown + " nav=" + win.keyNavigating);
+            // 2. Keyboard collapse banner -> toggleBtn gets focus with ring
+            ev.keyClick(Qt.Key_Return, Qt.NoModifier, 0);
+            step3.start();
+        }}
+    }}
+
+    Timer {{
+        id: step3
+        interval: 40; running: false; repeat: false
+        onTriggered: {{
+            console.log("COLLAPSE focus=" + toggleBtn.activeFocus + " ring=" + toggleBtn.ringShown);
+            // 3. Mouse click expand -> collapseBtn gets focus WITHOUT ring
+            ev.mouseClick(toggleBtn, toggleBtn.width / 2, toggleBtn.height / 2, Qt.LeftButton, Qt.NoModifier, 0);
+            step4.start();
+        }}
+    }}
+
+    Timer {{
+        id: step4
+        interval: 40; running: false; repeat: false
+        onTriggered: {{
+            console.log("MOUSE focus=" + collapseBtn.activeFocus + " ring=" + collapseBtn.ringShown + " nav=" + win.keyNavigating);
+            // 4. Ancestor banner hidden while focused -> host restoreFocusOrFallback
+            cardRoot.bannerShown = false;
+            step5.start();
+        }}
+    }}
+
+    Timer {{
+        id: step5
+        interval: 40; running: false; repeat: false
+        onTriggered: {{
+            console.log("DISMISS focus=" + safeFallback.activeFocus + " fallbacks=" + win.hostFallbacks);
+            // 5. Disabling nextBtn -> prevBtn gets focus
+            nextBtn.forceActiveFocus(Qt.TabFocusReason);
+            ev.keyClick(Qt.Key_Space, Qt.NoModifier, 0);
+            step6.start();
+        }}
+    }}
+
+    Timer {{
+        id: step6
+        interval: 40; running: false; repeat: false
+        onTriggered: {{
+            console.log("DISABLE focus=" + prevBtn.activeFocus + " ring=" + prevBtn.ringShown);
+            // 6. Programmatic focus transfer (like startBudgetEdit) is not overridden
+            editChip.forceActiveFocus(Qt.TabFocusReason);
+            ev.keyClick(Qt.Key_Space, Qt.NoModifier, 0);
+            step7.start();
+        }}
+    }}
+
+    Timer {{
+        id: step7
+        interval: 40; running: false; repeat: false
+        onTriggered: {{
+            console.log("PROGRAMMATIC input=" + editInput.activeFocus + " prev=" + prevBtn.activeFocus);
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "EXPAND focus=true ring=true nav=true" in err, err
+    assert "COLLAPSE focus=true ring=true" in err, err
+    assert "MOUSE focus=true ring=false nav=false" in err, err
+    assert "DISMISS focus=true fallbacks=1" in err, err
+    assert "DISABLE focus=true ring=true" in err, err
+    assert "PROGRAMMATIC input=true prev=false" in err, err
+

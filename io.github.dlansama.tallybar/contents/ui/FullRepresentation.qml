@@ -3583,6 +3583,8 @@ Item {
                         id: degradedBannerToggle
                         anchors.fill: parent
                         visible: !root.degradedBannerExpanded
+                        keyNavHost: root
+                        focusFallback: degradedBannerCollapse
                         ringRadius: 5
                         ringColor: root.accentColor()
                         cursorShape: Qt.PointingHandCursor
@@ -3629,6 +3631,7 @@ Item {
                     ActivateArea {
                         id: degradedActionMouse
                         anchors.fill: parent
+                        keyNavHost: root
                         busy: root.loading
                         hoverEnabled: true
                         stepWithArrows: false
@@ -3686,7 +3689,10 @@ Item {
                     }
 
                     ActivateArea {
+                        id: degradedBannerCollapse
                         anchors.fill: parent
+                        keyNavHost: root
+                        focusFallback: degradedBannerToggle
                         ringRadius: 4
                         ringColor: root.accentColor()
                         cursorShape: Qt.PointingHandCursor
@@ -3722,6 +3728,7 @@ Item {
                         ActivateArea {
                             id: bannerRetryMouse
                             anchors.fill: parent
+                            keyNavHost: root
                             busy: root.loading
                             ringRadius: 12
                             ringColor: root.accentColor()
@@ -3755,6 +3762,7 @@ Item {
                         ActivateArea {
                             id: bannerCopyMouse
                             anchors.fill: parent
+                            keyNavHost: root
                             ringRadius: 12
                             ringColor: root.accentColor()
                             cursorShape: Qt.PointingHandCursor
