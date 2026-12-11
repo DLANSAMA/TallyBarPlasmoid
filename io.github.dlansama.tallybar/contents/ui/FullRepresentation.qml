@@ -572,8 +572,8 @@ Item {
         return root.currentAccentColor;
     }
 
-    function accentTextColor() {
-        return Fmt.accentTextColor(root.accentColor());
+    function accentTextColor(minContrast) {
+        return Fmt.accentTextColor(root.accentColor(), minContrast);
     }
 
     function tabAccentColor(providerKey) {

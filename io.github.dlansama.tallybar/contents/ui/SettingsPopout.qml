@@ -6,6 +6,7 @@ import QtQuick
 import QtQuick.Layouts
 import org.kde.plasma.core as PlasmaCore
 import "components"
+import "lib/format.js" as Fmt
 import "lib/ui_helpers.js" as UIHelpers
 
 PlasmaCore.PopupPlasmaWindow {
@@ -72,7 +73,7 @@ PlasmaCore.PopupPlasmaWindow {
         if (status === "stale")
             return "#f0a73a";
         if (status === "configured-waiting")
-            return "#2f74f5";
+            return Fmt.accentTextColor("#2f74f5");
         return root.mutedTextColor(0.65);
     }
 
@@ -2557,7 +2558,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                     Text {
                         anchors.centerIn: parent
-                        color: root.copiedFeedbackKey === "diagnostics" ? root.accentColor() : root.primaryTextColor(0.88)
+                        color: root.copiedFeedbackKey === "diagnostics" ? root.accentTextColor(6.6) : root.primaryTextColor(0.88)
                         font.family: root.uiFont
                         font.pixelSize: 11
                         font.weight: Font.Medium
