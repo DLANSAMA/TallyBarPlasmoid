@@ -13,6 +13,31 @@ Item {
     // triggers qmllint's [id-shadows-member] warning and inside a delegate resolves to the
     // delegate's own undefined `root` property. → tests/test_qml_render.py
     readonly property Item host: root
+    property var _tooltips: []
+
+    function registerTooltip(tip) {
+        if (tip && root._tooltips.indexOf(tip) < 0)
+            root._tooltips.push(tip);
+    }
+
+    function unregisterTooltip(tip) {
+        const idx = root._tooltips.indexOf(tip);
+        if (idx >= 0)
+            root._tooltips.splice(idx, 1);
+    }
+
+    function dismissActiveTooltips() {
+        let dismissedAny = false;
+        const list = root._tooltips.slice();
+        for (let i = 0; i < list.length; ++i) {
+            const tip = list[i];
+            if (tip && (tip.visible || tip.shouldShow)) {
+                tip.dismiss();
+                dismissedAny = true;
+            }
+        }
+        return dismissedAny;
+    }
 
     property var telemetry: ({
     })
@@ -2689,6 +2714,8 @@ Item {
         event.accepted = true;
         if (event.isAutoRepeat)
             return;
+        if (root.dismissActiveTooltips())
+            return;
         if (root.settingsDrawerOpen)
             root.settingsDrawerOpen = false;
         else if (root.costDrawerOpen)
@@ -3162,9 +3189,14 @@ Item {
             }
 
             PlainToolTip {
-                visible: !root.degradedBannerExpanded && degradedBannerHover.hovered && root.degradedText().length > 0
+                id: degradedBannerTip
+                parent: degradedBanner
                 delay: 300
                 text: root.degradedText()
+                coordinator: root
+                enabledCondition: degradedBanner.visible && !root.degradedBannerExpanded && root.degradedText().length > 0
+                triggerHovered: degradedBannerHover.hovered
+                triggerFocused: degradedBannerToggle.keyboardFocused
             }
 
             // Collapsed one-line strip with inline quick-action chip
