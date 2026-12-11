@@ -64,9 +64,26 @@ def scrub_credentials(text: str) -> str:
     text = re.sub(r"(?i)(?<![\w-])__secure-[0-9]?p?(?:sid|apisid)\w*=[^&\s\"';]+",
                   "__Secure-[REDACTED]", text)
     text = re.sub(r"(?i)\b(s?sid|hsid|s?apisid|osid)=[^&\s\"';]+", r"\1=[REDACTED]", text)
+    # ChatGPT / NextAuth session cookies (including chunked .0/.1 parts).
+    text = re.sub(
+        r"(?i)(?<![\w-])(__secure-next-auth\.session-token(?:\.\d+)?)=[^&\s\"';]+",
+        r"\1=[REDACTED]",
+        text,
+    )
     # JWTs (eyJ header . eyJ payload . sig) — e.g. the Antigravity id_token. Linear, no backtracking.
     text = re.sub(r"eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+",
                   "[REDACTED-JWT]", text)
+    # Any remaining raw values inside Cookie: / Set-Cookie: headers (preserving already-redacted markers).
+    def _redact_cookie_header(match: re.Match[str]) -> str:
+        prefix, body = match.group(1), match.group(2)
+        redacted = re.sub(
+            r"([!#$%&'*+\-.^_`|~0-9A-Za-z]+)=(?!\[REDACTED)(?:[^;\r\n]*)",
+            r"\1=[REDACTED]",
+            body,
+        )
+        return prefix + redacted
+
+    text = re.sub(r"(?i)(\b(?:set-)?cookie\s*:\s*)([^\r\n]+)", _redact_cookie_header, text)
     return text
 
 

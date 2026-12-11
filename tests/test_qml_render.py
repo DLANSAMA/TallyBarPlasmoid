@@ -840,11 +840,12 @@ def test_month_calendar_labels_day_numbers_and_today_ring():
     assert 'root.costGraphMode === "month"' in drawer_fn and "root.costMonthHeaderHeight" in drawer_fn
     assert 'root.costGraphMode === "month" ? root.costMonthHeaderHeight : 0' in cost
 
-    # Locale-aware month subtitle and nowTick-backed local today evaluation.
+    # Locale-aware month subtitle and cached localTodayIso evaluation (no direct nowTick in todayIsoDate).
     assert 'toLocaleDateString(Qt.locale(), "MMMM")' in full
     assert 'i18n("%1 · %2 tokens", monthName, total)' in full
+    assert "property string localTodayIso: UIHelpers.localIsoDate(Date.now())" in full
     today_fn = re.search(r"function todayIsoDate\(\)\s*\{.*?\n    \}", full, re.S).group(0)
-    assert "root.nowTick" in today_fn and "UIHelpers.localIsoDate" in today_fn
+    assert "root.localTodayIso" in today_fn and "root.nowTick" not in today_fn
 
     # Past idle vs future differentiation in color, opacity, and tooltip text.
     assert 'i18n("Upcoming")' in full and 'i18n("No usage")' in full
@@ -2480,6 +2481,62 @@ def test_settings_option_chips_quota_display_and_custom_budget_a11y():
     copy_chip = _qml_block(settings, r"OptionChip\s*\{\s*id:\s*copySnippetChip\b")
     assert 'accessibleName: i18n("%1, %2", copySnippetChip.label, hookCard.modelData.title)' in copy_chip
     assert 'accessibleDescription: i18n("Copy %1 setup snippet", hookCard.modelData.title)' in copy_chip
+
+
+def test_settings_manual_cookie_editor_toggles_validates_and_never_passes_argv_secrets():
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+
+    # BROWSER PROFILES includes a Manual cookie chip alongside Auto.
+    assert 'i18n("Manual cookie")' in settings
+    assert "settingsPopout.startManualCookieEdit()" in settings
+
+    # Inline editor toggles visibility, displays non-secret saved status, and masks input.
+    editor = _qml_block(settings, r"ColumnLayout\s*\{\s*id:\s*manualCookieEditor\b")
+    assert "settingsPopout.manualCookieEditing" in editor
+    assert 'root.cookieSourceFor(settingsPopout.profileProvider) === "manual"' in editor
+
+    status_txt = _qml_block(settings, r"Text\s*\{\s*id:\s*manualCookieStatusText\b")
+    assert "textFormat: Text.PlainText" in status_txt
+    assert "settingsPopout.manualCookieStatusLabel()" in status_txt
+
+    field = _qml_block(settings, r"AccessibleTextField\s*\{\s*id:\s*manualCookieField\b")
+    assert "echoMode: TextInput.Password" in field
+    assert not re.search(r"^\s*text\s*:", field, re.M), "manualCookieField must not bind text declaratively"
+    assert "errorText: settingsPopout.manualCookieError" in field
+    assert 'onTextEdited: settingsPopout.manualCookieError = ""' in field
+    assert "accessibleName:" in field
+    assert "accessibleDescription:" in field
+
+    # Validation error alert text is wired and uses PlainText.
+    err_txt = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*manualCookieErrorText\b")
+    assert "textFormat: Text.PlainText" in err_txt
+    assert "text: settingsPopout.manualCookieError" in err_txt
+    assert "UIHelpers.validateManualCookieHeader(manualCookieField.text)" in settings
+
+    # Action buttons use OptionChip (ActivateArea) with accessible metadata.
+    for btn_id, expected_label in (
+        ("manualCookieImportButton", 'i18n("Import from clipboard")'),
+        ("manualCookieSaveButton", 'i18n("Save")'),
+        ("manualCookieClearButton", 'i18n("Clear")'),
+    ):
+        btn = _qml_block(settings, rf"OptionChip\s*\{{\s*id:\s*{btn_id}\b")
+        assert expected_label in btn
+        assert "accessibleRole: Accessible.Button" in btn
+        assert "accessibleName:" in btn
+
+    # Popout close clears any typed secret and error state.
+    vis_block = _qml_block(settings, r"onVisibleChanged\s*:")
+    assert "settingsPopout.manualCookieEditing = false" in vis_block
+    assert 'settingsPopout.manualCookieError = ""' in vis_block
+    assert 'manualCookieField.text = ""' in vis_block
+
+    # main.qml must NEVER pass raw cookie values as command-line arguments.
+    assert "--set-manual-cookie --provider " in main_qml
+    assert "--from-clipboard" in main_qml
+    assert "--clear-manual-cookie --provider " in main_qml
+    assert "onManualCookieImportRequested" in main_qml
+    assert "onManualCookieClearRequested" in main_qml
 
 
 def test_metrics_scroller_focus_reveal_keyboard_scroll_and_overview_focus_ring():
