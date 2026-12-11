@@ -63,6 +63,8 @@ Item {
     property bool costDrawerOpen: false
     property bool settingsDrawerOpen: false
     property bool allAiExpanded: false
+    property bool degradedBannerExpanded: false
+    property string copiedFeedbackKey: ""
     // The item that had keyboard focus when Settings opened; SettingsPopout refocuses it on close.
     property Item settingsOpener: null
     property bool settingsOpenedByKeyboard: false
@@ -72,6 +74,50 @@ Item {
     // False until a key is used in the main popup: ActivateArea hides its focus ring and
     // focus tooltips after mouse clicks so they don't linger on clicked controls.
     property bool keyNavigating: false
+
+    // Shared off-screen clipboard helper (QML has no direct clipboard API; mirrors CostPopout.qml).
+    TextEdit {
+        id: clipboardHelper
+        visible: false
+        width: 0
+        height: 0
+    }
+
+    Timer {
+        id: copiedFeedbackTimer
+        interval: 1500
+        onTriggered: root.copiedFeedbackKey = ""
+    }
+
+    function copyToClipboard(text, feedbackKey) {
+        const s = String(text || "");
+        if (s.length === 0)
+            return false;
+        clipboardHelper.text = s;
+        clipboardHelper.selectAll();
+        clipboardHelper.copy();
+        clipboardHelper.deselect();
+        if (feedbackKey) {
+            root.copiedFeedbackKey = String(feedbackKey);
+            copiedFeedbackTimer.restart();
+        }
+        return true;
+    }
+
+    function diagnosticsJsonText() {
+        const payload = UIHelpers.buildDiagnosticsPayload(
+            root.telemetry, root.lastError, root.configError, root.selectedProvider);
+        return JSON.stringify(payload, null, 2);
+    }
+
+    function copyDiagnosticsJson() {
+        return root.copyToClipboard(root.diagnosticsJsonText(), "diagnostics");
+    }
+
+    onLastErrorChanged: {
+        if (root.degradedText().length === 0)
+            root.degradedBannerExpanded = false;
+    }
     // Set by the host (the panel's right-click "Settings" action) to ask for the Settings view;
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
@@ -100,6 +146,8 @@ Item {
     // source of truth here). A row contributes its preferredHeight + the footer ColumnLayout
     // spacing (5). Change a row's height in ONE place and both the row and the mirror follow.
     readonly property int costFooterSpacing: 5
+    readonly property int costSummaryRowHeight: 18
+    readonly property int costHistoryNoteHeight: 14
     readonly property int costBurnRowHeight: 18
     readonly property int costBudgetPaceRowHeight: 18
     readonly property int costModelRowHeight: 16
@@ -143,13 +191,20 @@ Item {
             h += root.costMonthHeaderHeight;
         if (root.costGraphMode === "day")
             h += root.costHourControlHeight + 10;
-        if (Number(cost.burnRatePerDay || 0) > 0)
-            h += root.costBurnRowHeight + root.costFooterSpacing;
-        if (root.monthlyBudgetValue() > 0)
-            h += root.costBudgetPaceRowHeight + root.costFooterSpacing;
-        const types = root.costTypeRows(root.costTypePeriod()).length;
-        if (types > 0)
-            h += root.costTypeSeparatorHeight + root.costTypeHeaderHeight + types * (root.costTypeRowHeight + root.costFooterSpacing);
+        if (root.isViewingHistory()) {
+            // History mode replaces the three Today/7d/30d rows with one selected-period row.
+            h -= 2 * (root.costSummaryRowHeight + root.costFooterSpacing);
+            if (root.costHistoryProvenanceNote().length > 0)
+                h += root.costHistoryNoteHeight + root.costFooterSpacing;
+        } else {
+            if (Number(cost.burnRatePerDay || 0) > 0)
+                h += root.costBurnRowHeight + root.costFooterSpacing;
+            if (root.monthlyBudgetValue() > 0)
+                h += root.costBudgetPaceRowHeight + root.costFooterSpacing;
+            const types = root.costTypeRows(root.costTypePeriod()).length;
+            if (types > 0)
+                h += root.costTypeSeparatorHeight + root.costTypeHeaderHeight + types * (root.costTypeRowHeight + root.costFooterSpacing);
+        }
         const liveModels = root.costModelBreakdown().length;
         const models = (root.costHistoryLoading && liveModels === 0) ? root.lastCostModelCount : liveModels;
         if (models > 0)
@@ -212,6 +267,50 @@ Item {
     function overviewPrimaryLimit(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         return UIHelpers.providerPrimaryLimit(providers[providerKey]);
+    }
+
+    function activeKeyringName() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const browser = d && d.browser ? d.browser : null;
+        if (!browser)
+            return "KWallet";
+        const kw = browser.kwallet || ({});
+        const ss = browser.secretService || ({});
+        const kwStatus = String(kw.status || "");
+        const ssStatus = String(ss.status || "");
+        if (kwStatus === "ok" && ssStatus === "ok")
+            return i18n("KWallet / Secret Service");
+        if (ssStatus === "ok" && kwStatus !== "ok")
+            return "Secret Service";
+        if (kwStatus === "ok" && ssStatus !== "ok")
+            return "KWallet";
+        const kwLocked = kwStatus === "wallet-locked" || kwStatus === "wallet-state-unknown";
+        const ssLocked = ssStatus === "wallet-locked" || ssStatus === "wallet-state-unknown";
+        if (kwLocked && ssLocked)
+            return i18n("KWallet / Secret Service");
+        if (ssLocked)
+            return "Secret Service";
+        if (kwLocked)
+            return "KWallet";
+        if (browser.activeKeyring && String(browser.activeKeyring).length > 0)
+            return String(browser.activeKeyring);
+        return "KWallet";
+    }
+
+    function keyringLockStatus() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const browser = d && d.browser ? d.browser : null;
+        if (!browser)
+            return "";
+        const kw = browser.kwallet && browser.kwallet.status ? String(browser.kwallet.status) : "";
+        const ss = browser.secretService && browser.secretService.status ? String(browser.secretService.status) : "";
+        if (kw === "ok" || ss === "ok")
+            return "";
+        if (kw === "wallet-locked" || ss === "wallet-locked")
+            return "wallet-locked";
+        if (kw === "wallet-state-unknown" || ss === "wallet-state-unknown")
+            return "wallet-state-unknown";
+        return "";
     }
 
     function localizedLimitLabel(limit) {
@@ -292,11 +391,11 @@ Item {
             return i18n("Sign-in needed");
         case "wallet-locked":
         case "wallet-state-unknown":
-            return i18n("KWallet locked");
+            return i18n("%1 locked", root.activeKeyringName());
+        case "cookie-decrypt-failed":
+            return i18n("Cookie decrypt failed");
         case "missing-dependency":
             return i18n("PyGObject missing");
-        case "cookie-decrypt-failed":
-            return i18n("Cookie error");
         case "not-running":
         case "no-port":
             return i18n("Not running");
@@ -888,11 +987,11 @@ Item {
                                          : i18n("First cost scan running — totals appear when done");
         if (d.cost_summary_timeout)
             return i18n("Cost scan timed out — totals may be stale");
-        const wallet = d.browser && d.browser.kwallet ? d.browser.kwallet.status : "";
+        const wallet = root.keyringLockStatus();
         if (wallet === "wallet-locked")
-            return i18n("KWallet is locked — unlock it for full usage data");
+            return i18n("%1 is locked — unlock it for full usage data", root.activeKeyringName());
         if (wallet === "wallet-state-unknown")
-            return i18n("KWallet state couldn't be checked — some usage may be missing");
+            return i18n("%1 state couldn't be checked — some usage may be missing", root.activeKeyringName());
         if (d.cost_summary_error)
             return i18n("Cost summary error — totals may be incomplete");
         if (d.orchestrator_error)
@@ -937,7 +1036,7 @@ Item {
             return "";
         if (d.cost_summary_timeout)
             return "retry";
-        const wallet = d.browser && d.browser.kwallet ? d.browser.kwallet.status : "";
+        const wallet = root.keyringLockStatus();
         if (wallet === "wallet-locked" || wallet === "wallet-state-unknown")
             return "unlock";
         if (d.cost_summary_error || d.orchestrator_error || d.pricing_refresh_error)
@@ -969,6 +1068,32 @@ Item {
         if (root.configSaving || root.configError.length === 0)
             return "";
         return i18n("Settings save failed: %1", root.configError.slice(0, 80));
+    }
+
+    function refreshFailedFullText() {
+        if (root.lastError.length === 0 || root.emptyStateMode() === "full")
+            return "";
+        return i18n("Refresh failed, showing last values: %1", root.lastError);
+    }
+
+    // Untruncated banner text shown when the user expands the degraded banner inline.
+    function degradedFullText() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const cfgFull = (!root.configSaving && root.configError.length > 0)
+            ? i18n("Settings save failed: %1", root.configError)
+            : "";
+        if (!d)
+            return root.refreshFailedFullText() || cfgFull || root.notifyError;
+        if (d.fatal)
+            return i18n("Backend error — showing last values (%1)", String(d.fatal));
+        if (d.post_snapshot_error)
+            return i18n("Post-refresh step failed — alerts and cache may be stale");
+        const failed = root.refreshFailedFullText();
+        if (failed.length > 0)
+            return failed;
+        if (cfgFull.length > 0)
+            return cfgFull;
+        return root.degradedText();
     }
 
     // A short, actionable hint for a provider whose local server/CLI isn't running
@@ -1031,7 +1156,7 @@ Item {
         const target = UIHelpers.resolveCookieHintTarget(root.telemetry, root.selectedProvider);
         let hint = "";
         if (!target)
-            hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser.", site);
+            hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser (native, Flatpak, or Snap).", site);
         else
             hint = i18n("Sign in to %1 in %2, then refresh.", site, target.label);
         if (root.selectedProvider === "codex")
@@ -1046,6 +1171,111 @@ Item {
     function emptyStateShowsUnlock() {
         const s = String(root.providerData().status || "");
         return s === "wallet-locked" || s === "wallet-state-unknown";
+    }
+
+    function emptyStateRecoveryActions() {
+        const p = root.providerData();
+        const actions = UIHelpers.recoveryActionsFor(String(p.status || ""), root.selectedProvider, String(p.signInHint || ""));
+        if (actions.length === 0 && !root.loading && root.lastError.length > 0 && root.emptyStateMode() === "full")
+            return ["retry"];
+        return actions;
+    }
+
+    function emptyStateInstallCommand() {
+        const p = root.providerData();
+        return UIHelpers.installCommandFor(String(p.status || ""), root.selectedProvider);
+    }
+
+    function emptyStateShowsHideTab() {
+        if (root.emptyStateMode() === "none")
+            return false;
+        const status = String(root.providerData().status || "");
+        if (!root.statusIsBad(status))
+            return false;
+        return root.providerNeverWorked(root.selectedProvider) && root.providersValue().length > 1;
+    }
+
+    function hideProviderTab(providerKey) {
+        if (!root.providerEnabled(providerKey) || root.providersValue().length <= 1)
+            return;
+        root.toggleProvider(providerKey);
+    }
+
+    function openSettingsPopout() {
+        root.costDrawerOpen = false;
+        if (!root.settingsDrawerOpen) {
+            const win = root.Window.window;
+            root.settingsOpener = win ? win.activeFocusItem : null;
+            root.settingsOpenedByKeyboard = !!(root.settingsOpener && root.settingsOpener.lastActivatedByKeyboard === true);
+        }
+        root.settingsDrawerOpen = true;
+    }
+
+    function emptyStateActionLabel(actionId, compact) {
+        if (actionId === "unlock")
+            return i18n("Unlock KWallet");
+        if (actionId === "signin")
+            return compact ? i18n("Sign in") : i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider));
+        if (actionId === "retry")
+            return i18n("Retry");
+        if (actionId === "copy-install")
+            return root.copiedFeedbackKey === "install" ? i18n("Copied") : i18n("Copy install command");
+        if (actionId === "status-page")
+            return i18n("Status Page");
+        if (actionId === "settings")
+            return i18n("Open Settings");
+        if (actionId === "hide-tab")
+            return i18n("Hide Tab");
+        return "";
+    }
+
+    function emptyStateActionAccessibleName(actionId) {
+        if (actionId === "unlock")
+            return i18n("Unlock KWallet");
+        if (actionId === "signin")
+            return i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider));
+        if (actionId === "retry")
+            return i18n("Retry");
+        if (actionId === "copy-install")
+            return i18n("Copy install command");
+        if (actionId === "status-page")
+            return i18n("Status Page");
+        if (actionId === "settings")
+            return i18n("Open Settings");
+        if (actionId === "hide-tab")
+            return i18n("Hide Tab");
+        return "";
+    }
+
+    function triggerRecoveryAction(actionId) {
+        if (actionId === "unlock") {
+            root.unlockWalletRequested();
+            return;
+        }
+        if (actionId === "signin") {
+            const target = root.providerActionUrl() || root.providerLoginUrl(root.selectedProvider);
+            root.openExternalUrlSafe(target);
+            return;
+        }
+        if (actionId === "retry") {
+            root.refreshRequested();
+            return;
+        }
+        if (actionId === "copy-install") {
+            root.copyToClipboard(root.emptyStateInstallCommand(), "install");
+            return;
+        }
+        if (actionId === "status-page") {
+            root.openExternalUrlSafe(root.statusUrl());
+            return;
+        }
+        if (actionId === "settings") {
+            root.openSettingsPopout();
+            return;
+        }
+        if (actionId === "hide-tab") {
+            root.hideProviderTab(root.selectedProvider);
+        }
     }
 
     // True when the empty state should show a Retry button: a recoverable error state where
@@ -1078,9 +1308,8 @@ Item {
     }
 
     function emptyStateShowsAction() {
-        return root.emptyStateShowsUnlock() || root.emptyStateShowsSignIn() || root.emptyStateShowsRetry();
+        return root.emptyStateRecoveryActions().length > 0 || root.emptyStateShowsHideTab();
     }
-
     // "full": nothing else to show, so the message fills the body. "compact": the provider has
     // no limits and a status that is not ok, but cost or extra-usage data still shows below
     // it, so the message and its action take a short strip above them. "none" otherwise.
@@ -1100,8 +1329,7 @@ Item {
     readonly property int emptyStateCompactButtonHeight: 40
     function emptyStateCompactHeight() {
         return root.emptyStateCompactMessageHeight
-            + (root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0)
-            + (root.emptyStateShowsHide() ? root.emptyStateCompactButtonHeight : 0);
+            + (root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0);
     }
 
     // Inline secondary "Hide <Provider>" button for a never-worked tab with a bad status,
@@ -1144,13 +1372,13 @@ Item {
         if (status === "wallet-state-unknown" && root.selectedProvider === "grok")
             return i18n("KWallet state couldn't be checked. Unlock it and refresh to read your Grok Bot sign-in.");
         if (status === "wallet-locked")
-            return i18n("KWallet is locked. Unlock it to read this provider's session cookies.");
+            return i18n("%1 is locked. Unlock it to read this provider's session cookies.", root.activeKeyringName());
         if (status === "wallet-state-unknown")
-            return i18n("KWallet state couldn't be checked. Unlock it and refresh to read this provider's session cookies.");
+            return i18n("%1 state couldn't be checked. Unlock it and refresh to read this provider's session cookies.", root.activeKeyringName());
         if (status === "missing-dependency")
             return i18n("PyGObject isn't installed, so TallyBar can't decrypt your browser's cookies. Install python-gobject (Arch), python3-gi (Debian/Ubuntu) or python3-gobject (Fedora), then refresh.");
         if (status === "cookie-decrypt-failed")
-            return i18n("TallyBar found your %1 session cookies, but couldn't decrypt them. Check your keyring or browser profile, then retry.", root.providerLoginSite(root.selectedProvider));
+            return i18n("TallyBar found your %1 session cookies, but couldn't decrypt them with %2. Check your keyring or browser profile (native, Flatpak, or Snap), then retry.", root.providerLoginSite(root.selectedProvider), root.activeKeyringName());
         if (status === "missing-cookies")
             return root.cookieHint();
         // "missing-cli" carries its own install advice; "not-running" is the generic per-provider hint.
@@ -1630,6 +1858,49 @@ Item {
         return date.toLocaleDateString(Qt.locale(), "MMMM yyyy");
     }
 
+    function costHistoryPeriodLabel() {
+        if (!root.isViewingHistory())
+            return "";
+        const match = root.activeHistoryMatch();
+        if (root.costGraphMode === "day")
+            return root.shortMonthDate(root.costHistoryDate) || root.costHistoryDate;
+        if (root.costGraphMode === "month")
+            return root.monthGraphNameWithYear(root.costHistoryDate) || root.monthGraphName() || root.costHistoryDate;
+        const startLabel = root.shortMonthDate(match ? match.periodStart : UIHelpers.stepPeriodDate(root.costHistoryDate, "day", -6));
+        const endLabel = root.shortMonthDate(match ? match.periodEnd : root.costHistoryDate);
+        if (startLabel.length > 0 && endLabel.length > 0)
+            return i18n("%1 – %2", startLabel, endLabel);
+        return startLabel || endLabel || root.costHistoryDate;
+    }
+
+    function costHistorySummaryValue() {
+        if (root.costHistoryLoading)
+            return i18n("Loading…");
+        if (root.costHistoryError.length > 0)
+            return i18n("Unavailable");
+        const match = root.activeHistoryMatch();
+        const totalTokens = match ? Number(match.totalTokens || 0) : root.costGraphTotal();
+        const totalCost = match ? Number(match.totalCost || 0) : 0;
+        return i18n("%1 · %2 tok", root.compactUsd(totalCost), Fmt.compactCount(totalTokens));
+    }
+
+    function costHistoryProvenanceNote() {
+        if (root.costHistoryLoading || root.costHistoryError.length > 0)
+            return "";
+        const match = root.activeHistoryMatch();
+        if (!match)
+            return "";
+        const archived = match.fromArchive === true;
+        const partial = match.partial === true;
+        if (archived && partial)
+            return i18n("Archived history · partial coverage");
+        if (archived)
+            return i18n("Archived history");
+        if (partial)
+            return i18n("Partial history coverage");
+        return "";
+    }
+
     function costGraphSubtitle() {
         if (root.isViewingHistory()) {
             if (root.costHistoryLoading)
@@ -1638,29 +1909,31 @@ Item {
                 return i18n("Query failed");
             const match = root.activeHistoryMatch();
             const totalTokens = match ? Number(match.totalTokens || 0) : root.costGraphTotal();
+            const totalCost = match ? Number(match.totalCost || 0) : 0;
             const total = Fmt.compactCount(totalTokens);
+            const costText = root.compactUsd(totalCost);
             const archived = root.isHistoryAggregateOnly();
             if (root.costGraphMode === "day") {
                 const label = root.longMonthDate(root.costHistoryDate) || root.costHistoryDate;
                 if (archived)
-                    return i18n("%1 · %2 tokens · archived", label, total);
-                return i18n("%1 · %2 tokens", label, total);
+                    return i18n("%1 · %2 · %3 tok · archived", label, costText, total);
+                return i18n("%1 · %2 · %3 tok", label, costText, total);
             }
             if (root.costGraphMode === "month") {
                 const label = root.monthGraphNameWithYear(root.costHistoryDate) || root.monthGraphName();
                 if (root.isHistoryPartial() && archived)
-                    return i18n("%1 · %2 tokens · partial · archived", label, total);
+                    return i18n("%1 · %2 · %3 tok · partial · archived", label, costText, total);
                 if (root.isHistoryPartial())
-                    return i18n("%1 · %2 tokens · partial", label, total);
+                    return i18n("%1 · %2 · %3 tok · partial", label, costText, total);
                 if (archived)
-                    return i18n("%1 · %2 tokens · archived", label, total);
-                return i18n("%1 · %2 tokens", label, total);
+                    return i18n("%1 · %2 · %3 tok · archived", label, costText, total);
+                return i18n("%1 · %2 · %3 tok", label, costText, total);
             }
             const startLabel = root.shortMonthDate(match ? match.periodStart : UIHelpers.stepPeriodDate(root.costHistoryDate, "day", -6));
             const endLabel = root.shortMonthDate(match ? match.periodEnd : root.costHistoryDate);
             if (archived)
-                return i18n("%1 – %2 · %3 tokens · archived", startLabel, endLabel, total);
-            return i18n("%1 – %2 · %3 tokens", startLabel, endLabel, total);
+                return i18n("%1 – %2 · %3 · %4 tok · archived", startLabel, endLabel, costText, total);
+            return i18n("%1 – %2 · %3 · %4 tok", startLabel, endLabel, costText, total);
         }
 
         const total = Fmt.compactCount(root.costGraphTotal());
@@ -1952,6 +2225,9 @@ Item {
     }
     function notificationsEnabledValue() {
         return root.configValue("notificationsEnabled", true) !== false;
+    }
+    function resetAlertsEnabledValue() {
+        return root.configValue("resetAlertsEnabled", true) !== false;
     }
     function warningPulseEnabledValue() {
         return root.configValue("warningPulseEnabled", true) !== false;
@@ -2384,6 +2660,7 @@ Item {
             root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
+            root.degradedBannerExpanded = false;
         }
 
     }
@@ -2395,6 +2672,7 @@ Item {
             root.keyNavigating = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
+            root.degradedBannerExpanded = false;
         }
 
     }
@@ -2436,6 +2714,8 @@ Item {
     onTelemetryChanged: {
         if (root.costDrawerOpen && !root.hasCostSection())
             root.costDrawerOpen = false;
+        if (root.degradedText().length === 0)
+            root.degradedBannerExpanded = false;
 
         // Telemetry is authoritative for the saved interval; drop the optimistic pending value
         // so the control tracks persisted state — but NOT while a config write is in flight. A
@@ -2580,6 +2860,21 @@ Item {
         return "month";
     }
 
+    function costModelBreakdownHeader() {
+        if (root.isViewingHistory()) {
+            const label = root.costHistoryPeriodLabel();
+            return label.length > 0
+                ? i18n("TOP MODELS · %1", label.toLocaleUpperCase())
+                : i18n("TOP MODELS");
+        }
+        const period = root.costModelBreakdownPeriod();
+        if (period === "day")
+            return i18n("TOP MODELS · TODAY");
+        if (period === "week")
+            return i18n("TOP MODELS · 7 DAYS");
+        return i18n("TOP MODELS · 30 DAYS");
+    }
+
     // Top per-model cost rows for costModelBreakdownPeriod() (from the backend's
     // modelBreakdown1d / modelBreakdown7d / modelBreakdown, already top-6 by $), capped to
     // a handful for the popout.
@@ -2627,13 +2922,13 @@ Item {
         if (root.emptyStateMode() === "compact")
             parts.unshift(root.emptyStateCompactHeight());
 
-        if (parts.length === 0)
-            // Empty state. The primary action button (Unlock / Sign in / Retry — mutually
-            // exclusive by status) and the secondary "Hide <Provider>" button each add
-            // 44 px (32 px height + 12 px gap) — keep this mirror in lockstep with the
-            // empty-state ColumnLayout.
+        if (parts.length === 0) {
+            // Empty state. Recovery actions need ~44px more than the bare message, and the
+            // secondary Hide Tab action in full mode adds another row — keep this mirror in
+            // lockstep with the empty-state ColumnLayout.
             return (root.emptyStateShowsAction() ? 174 : 130)
-                + (root.emptyStateShowsHide() ? 44 : 0);
+                + ((root.emptyStateShowsHideTab() || root.emptyStateShowsChangeProfile()) ? 44 : 0);
+        }
 
         let total = 0;
         for (let i = 0; i < parts.length; ++i)
@@ -2646,9 +2941,11 @@ Item {
     readonly property int popupChromeFixedHeight: 6 + 58 + 8 + 50 + 8 + 10 + 8 + 10
     // Inline service incident strip, when shown: its own strip plus one ColumnLayout gap.
     readonly property int incidentBannerHeight: 28 + 8
-    // The degraded banner, when shown: its own strip plus one ColumnLayout gap above the body.
+    // The degraded banner, when shown: its own strip (collapsed degradedBannerStripHeight
+    // or expanded content) plus one ColumnLayout gap above the body.
     readonly property int degradedBannerStripHeight: 32
-    readonly property int degradedBannerHeight: root.degradedBannerStripHeight + 8
+    readonly property int degradedBannerExpandedHeight: Math.max(68, Math.ceil(degradedBannerContent.implicitHeight) + 16)
+    readonly property int degradedBannerHeight: (root.degradedBannerExpanded ? root.degradedBannerExpandedHeight : root.degradedBannerStripHeight) + 8
     readonly property real popupChromeHeight: root.popupChromeFixedHeight + root.actionFooterHeight() + (root.incidentBannerText().length > 0 ? root.incidentBannerHeight : 0) + (root.degradedText().length > 0 ? root.degradedBannerHeight : 0)
     readonly property real popupScreenCap: Math.max(440, root.availableScreenHeight - 96)
     readonly property real popupFitHeight: Math.max(360, Math.min(root.popupScreenCap, root.popupChromeHeight + root.metricsBodyHeight() + 6))
@@ -2805,14 +3102,18 @@ Item {
         // Degraded-state banner: first UI consumer of telemetry.diagnostics (cost-scan
         // timeout / KWallet locked / cost error). Lives in the fixed chrome above the
         // scrollable body — never inside it — so it doesn't touch metricsBodyHeight().
-        // Its strip height (degradedBannerStripHeight) + one ColumnLayout gap (8) is mirrored in popupChromeHeight.
+        // Activating it expands inline to show the full untruncated message with Retry/Unlock and
+        // Copy error actions; its collapsed (degradedBannerStripHeight) or expanded height + one
+        // ColumnLayout gap (8) is mirrored in popupChromeHeight.
         Rectangle {
             id: degradedBanner
             Layout.fillWidth: true
-            Layout.preferredHeight: visible ? root.degradedBannerStripHeight : 0
+            Layout.preferredHeight: visible ? (root.degradedBannerExpanded ? root.degradedBannerExpandedHeight : root.degradedBannerStripHeight) : 0
             visible: root.degradedText().length > 0
-            radius: 7
-            color: Qt.rgba(0.92, 0.6, 0.2, 0.16)
+            radius: root.degradedBannerExpanded ? 8 : 7
+            color: degradedBannerToggle.containsMouse && !root.degradedBannerExpanded
+                ? Qt.rgba(0.92, 0.6, 0.2, 0.22)
+                : Qt.rgba(0.92, 0.6, 0.2, 0.16)
             border.width: 1
             border.color: Qt.rgba(0.96, 0.7, 0.3, 0.32)
 
@@ -2821,28 +3122,48 @@ Item {
             }
 
             PlainToolTip {
-                visible: degradedBannerHover.hovered && root.degradedText().length > 0
+                visible: !root.degradedBannerExpanded && degradedBannerHover.hovered && root.degradedText().length > 0
                 delay: 300
                 text: root.degradedText()
             }
 
+            // Collapsed one-line strip with inline quick-action chip
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 9
                 anchors.rightMargin: 6
+                visible: !root.degradedBannerExpanded
                 spacing: 8
 
-                Text {
+                Item {
                     Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignVCenter
-                    verticalAlignment: Text.AlignVCenter
-                    horizontalAlignment: Text.AlignLeft
-                    elide: Text.ElideRight
-                    color: Qt.rgba(1, 0.92, 0.78, 0.95)
-                    font.family: root.uiFont
-                    font.pixelSize: 11
-                    textFormat: Text.PlainText
-                    text: root.degradedText()
+                    Layout.fillHeight: true
+
+                    Text {
+                        anchors.fill: parent
+                        verticalAlignment: Text.AlignVCenter
+                        horizontalAlignment: Text.AlignLeft
+                        elide: Text.ElideRight
+                        color: Qt.rgba(1, 0.92, 0.78, 0.95)
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        textFormat: Text.PlainText
+                        text: root.degradedText()
+                    }
+
+                    ActivateArea {
+                        id: degradedBannerToggle
+                        anchors.fill: parent
+                        visible: !root.degradedBannerExpanded
+                        ringRadius: 5
+                        ringColor: root.accentColor()
+                        cursorShape: Qt.PointingHandCursor
+                        hoverEnabled: true
+                        onActivated: root.degradedBannerExpanded = true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: root.degradedText()
+                        Accessible.description: i18n("Expand error details")
+                    }
                 }
 
                 Rectangle {
@@ -2892,6 +3213,114 @@ Item {
                                 ? i18n("Run a foreground refresh that prompts for the KWallet password")
                                 : i18n("Refresh usage data now"))
                         onActivated: root.triggerDegradedAction()
+                    }
+                }
+            }
+
+            // Expanded view: full untruncated message + Retry and Copy error actions
+            ColumnLayout {
+                id: degradedBannerContent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 8
+                visible: root.degradedBannerExpanded
+                spacing: 8
+
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: degradedFullLabel.implicitHeight
+
+                    Text {
+                        id: degradedFullLabel
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        color: Qt.rgba(1, 0.92, 0.78, 0.95)
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        text: root.degradedFullText()
+                    }
+
+                    ActivateArea {
+                        anchors.fill: parent
+                        ringRadius: 4
+                        ringColor: root.accentColor()
+                        cursorShape: Qt.PointingHandCursor
+                        onActivated: root.degradedBannerExpanded = false
+                        Accessible.role: Accessible.Button
+                        Accessible.name: i18n("Collapse error details")
+                    }
+                }
+
+                Row {
+                    spacing: 6
+
+                    Rectangle {
+                        width: bannerRetryLabel.implicitWidth + 20
+                        height: 24
+                        radius: 12
+                        opacity: root.loading ? 0.5 : 1.0
+                        color: (!root.loading && bannerRetryMouse.containsMouse) ? Qt.rgba(0.96, 0.7, 0.3, 0.34) : Qt.rgba(0.96, 0.7, 0.3, 0.22)
+                        border.width: 1
+                        border.color: Qt.rgba(0.96, 0.7, 0.3, 0.45)
+
+                        Text {
+                            id: bannerRetryLabel
+                            anchors.centerIn: parent
+                            color: Qt.rgba(1, 0.92, 0.78, 0.98)
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            textFormat: Text.PlainText
+                            text: root.loading ? i18n("Refreshing…") : i18n("Retry")
+                        }
+
+                        ActivateArea {
+                            id: bannerRetryMouse
+                            anchors.fill: parent
+                            busy: root.loading
+                            ringRadius: 12
+                            ringColor: root.accentColor()
+                            hoverEnabled: true
+                            stepWithArrows: false
+                            onActivated: root.refreshRequested()
+                            Accessible.role: Accessible.Button
+                            Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Retry")
+                        }
+                    }
+
+                    Rectangle {
+                        width: bannerCopyLabel.implicitWidth + 20
+                        height: 24
+                        radius: 12
+                        color: bannerCopyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.18)
+
+                        Text {
+                            id: bannerCopyLabel
+                            anchors.centerIn: parent
+                            color: root.primaryTextColor(0.9)
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            textFormat: Text.PlainText
+                            text: root.copiedFeedbackKey === "banner-error" ? i18n("Copied") : i18n("Copy error")
+                        }
+
+                        ActivateArea {
+                            id: bannerCopyMouse
+                            anchors.fill: parent
+                            ringRadius: 12
+                            ringColor: root.accentColor()
+                            cursorShape: Qt.PointingHandCursor
+                            hoverEnabled: true
+                            onActivated: root.copyToClipboard(root.degradedFullText(), "banner-error")
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Copy error")
+                        }
                     }
                 }
             }

@@ -8,6 +8,7 @@ import glob
 import http.client
 import json
 import os
+import queue
 import re
 import shutil
 import ssl
@@ -708,13 +709,179 @@ def _rpc_local_hour(iso: str) -> int | None:
     return local_dt.hour if local_dt is not None else None
 
 
+_LOCAL_RPC_MAX_BYTES = 16_000_000
+_RPC_METADATA_WORKERS = 8
+_LOCAL_RPC_SESSION = threading.local()
+_STALE_KEEPALIVE_ERRORS = (
+    http.client.RemoteDisconnected,
+    http.client.BadStatusLine,
+    http.client.CannotSendRequest,
+    http.client.ResponseNotReady,
+    BrokenPipeError,
+    ConnectionResetError,
+    ConnectionAbortedError,
+    ssl.SSLEOFError,
+)
+
+
+class _LocalRpcSession:
+    """Persistent HTTP/1.1 loopback client for a single ``(scheme, host, port)`` target.
+
+    Reuses one ``http.client`` connection across Connect-RPC calls on a worker thread so
+    per-cascade metadata harvests avoid TCP/TLS handshake churn. Never follows 3xx responses,
+    uses ``_local_ssl_context`` for HTTPS, omits ``X-Codeium-Csrf-Token`` when empty, caps
+    reads at ``_LOCAL_RPC_MAX_BYTES``, and retries once on a stale keep-alive disconnect.
+    """
+
+    def __init__(self) -> None:
+        self._conn: http.client.HTTPConnection | None = None
+        self._target: tuple[str, str, int | None] | None = None
+
+    def close(self) -> None:
+        conn = self._conn
+        self._conn = None
+        self._target = None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _connect(self, scheme: str, host: str, port: int | None, url: str, timeout: float) -> http.client.HTTPConnection:
+        if scheme == "https":
+            return http.client.HTTPSConnection(host, port, timeout=timeout, context=_local_ssl_context(url))
+        if scheme == "http":
+            return http.client.HTTPConnection(host, port, timeout=timeout)
+        raise ValueError(f"Unsupported local RPC scheme: {scheme!r}")
+
+    def post(self, url: str, token: str, body: dict[str, Any], timeout: float) -> tuple[int, Any]:
+        parts = urllib.parse.urlsplit(url)
+        scheme = parts.scheme
+        host = parts.hostname or ""
+        port = parts.port
+        if not host:
+            raise ValueError(f"Missing host in local RPC URL: {url!r}")
+        path = parts.path or "/"
+        if parts.query:
+            path = f"{path}?{parts.query}"
+        target = (scheme, host, port)
+        payload = json.dumps(body).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Connect-Protocol-Version": "1",
+            "Connection": "keep-alive",
+        }
+        if token:
+            headers["X-Codeium-Csrf-Token"] = token
+
+        for attempt in range(2):
+            if self._conn is not None and self._target != target:
+                self.close()
+            reused = self._conn is not None and self._conn.sock is not None
+            conn = self._conn
+            if conn is None:
+                conn = self._connect(scheme, host, port, url, timeout)
+                self._conn = conn
+                self._target = target
+            else:
+                conn.timeout = timeout
+                if conn.sock is not None:
+                    conn.sock.settimeout(timeout)
+            try:
+                conn.request("POST", path, body=payload, headers=headers)
+                resp = conn.getresponse()
+            except _STALE_KEEPALIVE_ERRORS:
+                self.close()
+                if reused and attempt == 0:
+                    continue
+                raise
+            except Exception:
+                self.close()
+                raise
+
+            status = int(resp.status)
+            if 300 <= status < 400:
+                reason = resp.reason
+                resp_headers = resp.headers
+                self.close()
+                raise urllib.error.HTTPError(url, status, reason, resp_headers, None)
+
+            try:
+                raw = resp.read(_LOCAL_RPC_MAX_BYTES)
+                must_close = resp.will_close or not resp.isclosed()
+            except Exception:
+                self.close()
+                raise
+            if must_close:
+                self.close()
+
+            text = raw.decode("utf-8", errors="replace")
+            if status == 200:
+                return status, json.loads(text)
+            try:
+                return status, json.loads(text) if text else None
+            except ValueError:
+                return status, None
+
+        raise OSError("Local RPC request failed after keep-alive retry")
+
+
 def _post_local_rpc(url: str, token: str, body: dict[str, Any], timeout: float) -> tuple[int, Any]:
     """POST a Connect-RPC request to the local language server and parse the JSON reply.
 
     Same loopback + CSRF contract as ``post_local_json`` but with a caller-supplied body
     (the trajectory endpoints need a ``cascadeId``, not just the metadata envelope).
+    Uses the thread-local persistent loopback session when bound by
+    ``collect_antigravity_rpc_usage``; standalone callers stay on ``_open_local_request``.
     """
-    return _post_local_connect_json(url, token, body, timeout, max_bytes=16_000_000)
+    session = getattr(_LOCAL_RPC_SESSION, "session", None)
+    if session is not None:
+        return session.post(url, token, body, timeout)
+    return _post_local_connect_json(url, token, body, timeout, max_bytes=_LOCAL_RPC_MAX_BYTES)
+
+
+def _parse_generator_metadata(
+    data: dict[str, Any],
+    display_names: dict[str, str],
+) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for gen_index, gen in enumerate(data.get("generatorMetadata") or []):
+        if not isinstance(gen, dict):
+            continue
+        try:
+            chat = gen.get("chatModel") or {}
+            usage = chat.get("usage") or {}
+            if not usage:
+                continue
+            step_indices = gen.get("stepIndices") or []
+            # Ledger key `<cascadeId>#<stepKey>` must be stable across polls: stepIndices[0],
+            # else `g<gen_index>` (the "g" can't collide with an integer).
+            # → tests/test_rpc_watermarks.py::test_generation_keys_are_stable_when_a_usageless_generation_appears
+            step_key = str(int(step_indices[0])) if step_indices else f"g{gen_index}"
+            # createdAt lives at chatModel.chatStartMetadata.createdAt (not on `gen`).
+            # It's a UTC instant; localise.
+            # Antigravity 2.23+ sends none; the ledger then dates the generation from
+            # its first step's row in the conversation DB (the key's step index).
+            created_raw = str((chat.get("chatStartMetadata") or {}).get("createdAt") or "")
+            created = _rpc_local_date(created_raw)
+            placeholder = usage.get("model") or ""
+            records.append({
+                "stepKey": step_key,
+                "u": _as_int(usage.get("inputTokens")),       # uncached input
+                "c": _as_int(usage.get("cacheReadTokens")),   # cached input (read)
+                "o": _as_int(usage.get("outputTokens")),      # total output (thinking + response)
+                "model_placeholder": placeholder,
+                "model_display": display_names.get(placeholder, ""),  # exact picker name (may be "")
+                "api_provider": usage.get("apiProvider") or "",
+                "date": created,
+                "hour": _rpc_local_hour(created_raw),         # local hour-of-day for the Day view
+            })
+        except Exception:
+            # A malformed item (non-dict chatModel, non-numeric stepIndices[0], etc.)
+            # must not abort the whole harvest — skip just this generation and keep going.
+            continue
+    return records
 
 
 @dataclasses.dataclass
@@ -795,127 +962,185 @@ def collect_antigravity_rpc_usage(
         else:
             unlisted_since = started if unlisted_since is None else min(unlisted_since, started)
 
-    for pid, token, scheme in find_antigravity_processes():
-        if deadline_passed(deadline, inclusive=True):
-            listing_complete = False
-            break
-        daemon_targets = list(_daemon_endpoints.get(pid) or ())
-        schemes = (scheme, "http" if scheme == "https" else "https")
-        tried: set[tuple[str, int]] = set()
+    coord_session = _LocalRpcSession()
+    prev_session = getattr(_LOCAL_RPC_SESSION, "session", None)
+    _LOCAL_RPC_SESSION.session = coord_session
+    try:
+        for pid, token, scheme in find_antigravity_processes():
+            if deadline_passed(deadline, inclusive=True):
+                listing_complete = False
+                break
+            daemon_targets = list(_daemon_endpoints.get(pid) or ())
+            schemes = (scheme, "http" if scheme == "https" else "https")
+            tried: set[tuple[str, int]] = set()
 
-        def _probe_targets(targets: Iterable[tuple[str, int]]) -> tuple[str | None, Any]:
-            for s, port in targets:
-                if deadline_passed(deadline, inclusive=True):
-                    break
-                if (s, port) in tried:
+            def _probe_targets(targets: Iterable[tuple[str, int]]) -> tuple[str | None, Any]:
+                for s, port in targets:
+                    if deadline_passed(deadline, inclusive=True):
+                        break
+                    if (s, port) in tried:
+                        continue
+                    tried.add((s, port))
+                    per_call = clamp_to_deadline(min(timeout, 3.0), deadline)
+                    try:
+                        status, data = _post_local_rpc(
+                            f"{s}://127.0.0.1:{port}{_LS_RPC_BASE}/GetAllCascadeTrajectories",
+                            token, _LS_RPC_METADATA, per_call,
+                        )
+                    except Exception:
+                        continue
+                    if status == 200 and isinstance(data, dict):
+                        return f"{s}://127.0.0.1:{port}", data.get("trajectorySummaries") or {}
+                return None, {}
+
+            base, summaries = _probe_targets(daemon_targets)
+            if not base and not deadline_passed(deadline, inclusive=True):
+                ports, _ = antigravity_ports(pid)
+                if not ports and not daemon_targets:
+                    unlistable(pid)
                     continue
-                tried.add((s, port))
+                base, summaries = _probe_targets((s, port) for port in ports for s in schemes)
+            if not base or not isinstance(summaries, dict):
+                if deadline_passed(deadline, inclusive=True):
+                    listing_complete = False
+                else:
+                    unlistable(pid)
+                continue
+            listed.update(summaries)
+            # Exact picker display names, live from THIS language server: one cheap call per
+            # LS per refresh mapping model id ("MODEL_PLACEHOLDER_M132" / "MODEL_OPENAI_…")
+            # -> displayName ("Gemini 3.5 Flash (High)"). Records carry it as model_display
+            # so the ledger stores the picker's own wording even for ids the static enum map
+            # has never seen. Best-effort: on failure records fall back to the enum map.
+            display_names: dict[str, str] = {}
+            try:
+                per_call = clamp_to_deadline(min(timeout, 3.0), deadline)
+                status, data = _post_local_rpc(
+                    f"{base}{_LS_RPC_BASE}/GetAvailableModels", token, _LS_RPC_METADATA, per_call,
+                )
+                if status == 200 and isinstance(data, dict):
+                    for m in ((data.get("response") or {}).get("models") or {}).values():
+                        mid = str((m or {}).get("model") or "")
+                        dn = str((m or {}).get("displayName") or "")
+                        if mid and dn:
+                            display_names[mid] = dn
+            except Exception:
+                display_names = {}
+            learned.update(display_names)
+
+            pending: list[tuple[str, str]] = []
+            for cascade_id, summary in summaries.items():
+                if cascade_id in out:
+                    continue
+                lmt = str((summary.get("lastModifiedTime") if isinstance(summary, dict) else None) or "")
+                if lmt and known.get(cascade_id) == lmt:
+                    marks[cascade_id] = lmt
+                    continue
+                pending.append((cascade_id, lmt))
+
+            if not pending or deadline_passed(deadline, inclusive=True):
+                continue
+
+            metadata_url = f"{base}{_LS_RPC_BASE}/GetCascadeTrajectoryGeneratorMetadata"
+
+            if len(pending) == 1:
+                cascade_id, lmt = pending[0]
                 per_call = clamp_to_deadline(min(timeout, 3.0), deadline)
                 try:
                     status, data = _post_local_rpc(
-                        f"{s}://127.0.0.1:{port}{_LS_RPC_BASE}/GetAllCascadeTrajectories",
-                        token, _LS_RPC_METADATA, per_call,
+                        metadata_url,
+                        token,
+                        {**_LS_RPC_METADATA, "cascadeId": cascade_id},
+                        per_call,
                     )
                 except Exception:
-                    continue
-                if status == 200 and isinstance(data, dict):
-                    return f"{s}://127.0.0.1:{port}", data.get("trajectorySummaries") or {}
-            return None, {}
-
-        base, summaries = _probe_targets(daemon_targets)
-        if not base and not deadline_passed(deadline, inclusive=True):
-            ports, _ = antigravity_ports(pid)
-            if not ports and not daemon_targets:
-                unlistable(pid)
-                continue
-            base, summaries = _probe_targets((s, port) for port in ports for s in schemes)
-        if not base or not isinstance(summaries, dict):
-            if deadline_passed(deadline, inclusive=True):
-                listing_complete = False
-            else:
-                unlistable(pid)
-            continue
-        listed.update(summaries)
-        # Exact picker display names, live from THIS language server: one cheap call per
-        # LS per refresh mapping model id ("MODEL_PLACEHOLDER_M132" / "MODEL_OPENAI_…")
-        # -> displayName ("Gemini 3.5 Flash (High)"). Records carry it as model_display
-        # so the ledger stores the picker's own wording even for ids the static enum map
-        # has never seen. Best-effort: on failure records fall back to the enum map.
-        display_names: dict[str, str] = {}
-        try:
-            per_call = clamp_to_deadline(min(timeout, 3.0), deadline)
-            status, data = _post_local_rpc(
-                f"{base}{_LS_RPC_BASE}/GetAvailableModels", token, _LS_RPC_METADATA, per_call,
-            )
-            if status == 200 and isinstance(data, dict):
-                for m in ((data.get("response") or {}).get("models") or {}).values():
-                    mid = str((m or {}).get("model") or "")
-                    dn = str((m or {}).get("displayName") or "")
-                    if mid and dn:
-                        display_names[mid] = dn
-        except Exception:
-            display_names = {}
-        learned.update(display_names)
-        for cascade_id, summary in summaries.items():
-            if cascade_id in out:
-                continue
-            if deadline_passed(deadline, inclusive=True):
-                break
-            lmt = str((summary.get("lastModifiedTime") if isinstance(summary, dict) else None) or "")
-            if lmt and known.get(cascade_id) == lmt:
+                    continue  # no mark — will be retried next refresh
+                if status != 200 or not isinstance(data, dict):
+                    continue  # no mark — will be retried next refresh
+                records = _parse_generator_metadata(data, display_names)
+                if records:
+                    out[cascade_id] = records
+                # Watermark only on success (including zero-usage conversations: marks them so they
+                # stop being re-queried each refresh until they actually change).
                 marks[cascade_id] = lmt
                 continue
-            per_call = clamp_to_deadline(min(timeout, 3.0), deadline)
-            try:
-                status, data = _post_local_rpc(
-                    f"{base}{_LS_RPC_BASE}/GetCascadeTrajectoryGeneratorMetadata",
-                    token, {**_LS_RPC_METADATA, "cascadeId": cascade_id}, per_call,
-                )
-            except Exception:
-                continue  # no mark — will be retried next refresh
-            if status != 200 or not isinstance(data, dict):
-                continue  # no mark — will be retried next refresh
-            records: list[dict[str, Any]] = []
-            for gen_index, gen in enumerate(data.get("generatorMetadata") or []):
-                if not isinstance(gen, dict):
-                    continue
+
+            work_q: queue.SimpleQueue[tuple[str, str]] = queue.SimpleQueue()
+            for item in pending:
+                work_q.put(item)
+            result_q: queue.SimpleQueue[tuple[str, str, list[dict[str, Any]]]] = queue.SimpleQueue()
+            stop_event = threading.Event()
+
+            def _metadata_worker(
+                _url: str = metadata_url,
+                _token: str = token,
+                _display_names: dict[str, str] = display_names,
+                _work_q: queue.SimpleQueue[tuple[str, str]] = work_q,
+                _result_q: queue.SimpleQueue[tuple[str, str, list[dict[str, Any]]]] = result_q,
+                _stop: threading.Event = stop_event,
+            ) -> None:
+                worker_session = _LocalRpcSession()
+                prev_worker_session = getattr(_LOCAL_RPC_SESSION, "session", None)
+                _LOCAL_RPC_SESSION.session = worker_session
                 try:
-                    chat = gen.get("chatModel") or {}
-                    usage = chat.get("usage") or {}
-                    if not usage:
-                        continue
-                    step_indices = gen.get("stepIndices") or []
-                    # Ledger key `<cascadeId>#<stepKey>` must be stable across polls: stepIndices[0],
-                    # else `g<gen_index>` (the "g" can't collide with an integer).
-                    # → tests/test_rpc_watermarks.py::test_generation_keys_are_stable_when_a_usageless_generation_appears
-                    step_key = str(int(step_indices[0])) if step_indices else f"g{gen_index}"
-                    # createdAt lives at chatModel.chatStartMetadata.createdAt (not on `gen`).
-                    # It's a UTC instant; localise.
-                    # Antigravity 2.23+ sends none; the ledger then dates the generation from
-                    # its first step's row in the conversation DB (the key's step index).
-                    created_raw = str((chat.get("chatStartMetadata") or {}).get("createdAt") or "")
-                    created = _rpc_local_date(created_raw)
-                    placeholder = usage.get("model") or ""
-                    records.append({
-                        "stepKey": step_key,
-                        "u": _as_int(usage.get("inputTokens")),       # uncached input
-                        "c": _as_int(usage.get("cacheReadTokens")),   # cached input (read)
-                        "o": _as_int(usage.get("outputTokens")),      # total output (thinking + response)
-                        "model_placeholder": placeholder,
-                        "model_display": display_names.get(placeholder, ""),  # exact picker name (may be "")
-                        "api_provider": usage.get("apiProvider") or "",
-                        "date": created,
-                        "hour": _rpc_local_hour(created_raw),         # local hour-of-day for the Day view
-                    })
-                except Exception:
-                    # A malformed item (non-dict chatModel, non-numeric stepIndices[0], etc.)
-                    # must not abort the whole harvest — skip just this generation and keep going.
-                    continue
-            if records:
-                out[cascade_id] = records
-            # Watermark only on success (including zero-usage conversations: marks them so they
-            # stop being re-queried each refresh until they actually change).
-            marks[cascade_id] = lmt
+                    while not _stop.is_set():
+                        if deadline_passed(deadline, inclusive=True):
+                            break
+                        try:
+                            cid, cid_lmt = _work_q.get_nowait()
+                        except queue.Empty:
+                            break
+                        if deadline_passed(deadline, inclusive=True):
+                            break
+                        per_call = clamp_to_deadline(min(timeout, 3.0), deadline)
+                        try:
+                            st, payload = _post_local_rpc(
+                                _url,
+                                _token,
+                                {**_LS_RPC_METADATA, "cascadeId": cid},
+                                per_call,
+                            )
+                        except Exception:
+                            continue  # no mark — will be retried next refresh
+                        if st != 200 or not isinstance(payload, dict):
+                            continue  # no mark — will be retried next refresh
+                        _result_q.put((cid, cid_lmt, _parse_generator_metadata(payload, _display_names)))
+                finally:
+                    _LOCAL_RPC_SESSION.session = prev_worker_session
+                    worker_session.close()
+
+            worker_count = min(_RPC_METADATA_WORKERS, len(pending))
+            threads = [
+                threading.Thread(target=_metadata_worker, name=f"ag-rpc-meta-{i}", daemon=True)
+                for i in range(worker_count)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                if deadline is None:
+                    thread.join()
+                else:
+                    remaining = deadline - time.time()
+                    if remaining <= 0:
+                        stop_event.set()
+                        break
+                    thread.join(timeout=remaining)
+            if deadline_passed(deadline, inclusive=True):
+                stop_event.set()
+
+            while True:
+                try:
+                    cascade_id, lmt, records = result_q.get_nowait()
+                except queue.Empty:
+                    break
+                if records:
+                    out[cascade_id] = records
+                # Watermark only on success (including zero-usage conversations: marks them so they
+                # stop being re-queried each refresh until they actually change).
+                marks[cascade_id] = lmt
+    finally:
+        _LOCAL_RPC_SESSION.session = prev_session
+        coord_session.close()
     return RpcHarvest(out, marks, learned, listed, listing_complete, unlisted_since)
 
 

@@ -708,6 +708,63 @@ def test_pygobject_blocks_cookies_is_per_domain():
 
 
 @pytest.mark.asyncio
+async def test_secret_service_locked_relabels_when_kwallet_unavailable():
+    browser = {
+        "kwallet": {"status": "unavailable", "message": "No enabled KWallet service responded"},
+        "secretService": {
+            "status": "wallet-locked",
+            "message": "Secret Service locked Bearer sk-ant-secret1234567890",
+        },
+        "activeKeyring": "Secret Service",
+    }
+    res = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", browser_stats=browser)
+    assert res["providers"]["gemini"]["status"] == "wallet-locked"
+    assert res["providers"]["claude"]["status"] == "wallet-locked"
+    assert "Secret Service" in res["providers"]["claude"]["message"]
+    # Diagnostics message was scrubbed in-place.
+    ss_msg = res["diagnostics"]["browser"]["secretService"]["message"]
+    assert "sk-ant-secret1234567890" not in ss_msg
+    assert "[REDACTED]" in ss_msg
+
+
+@pytest.mark.asyncio
+async def test_secret_service_locked_does_not_relabel_when_kwallet_is_unlocked():
+    browser = {
+        "kwallet": {"status": "ok", "message": "KWallet opened"},
+        "secretService": {"status": "wallet-locked", "message": "Secret Service locked"},
+        "activeKeyring": "KWallet",
+    }
+    res = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", browser_stats=browser)
+    assert res["providers"]["gemini"]["status"] == "missing-cookies"
+    assert res["providers"]["claude"]["status"] == "missing-cookies"
+
+
+@pytest.mark.asyncio
+async def test_cookie_decrypt_failed_names_active_keyring_and_scrubs_diagnostics():
+    browser = {
+        "kwallet": {"status": "unavailable", "missingDependency": "", "message": "No KWallet"},
+        "secretService": {
+            "status": "ok",
+            "missingDependency": "",
+            "message": "Secret Service error sessionKey=sk-ant-sid01-abcdef123456",
+        },
+        "activeKeyring": "Secret Service",
+        "stores": [{
+            "browser": "Chromium (Flatpak)",
+            "profile": "Default",
+            "matched": 5,
+            "decrypted": 0,
+            "undecryptedHosts": [".claude.ai"],
+        }],
+    }
+    res = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", browser_stats=browser)
+    assert res["providers"]["claude"]["status"] == "cookie-decrypt-failed"
+    assert "Secret Service" in res["providers"]["claude"]["message"]
+    assert "Flatpak" in res["providers"]["claude"]["message"]
+    assert "sk-ant-sid01-abcdef123456" not in res["diagnostics"]["browser"]["secretService"]["message"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cookie_status", ["missing-cookies", "unauthorized"])
 async def test_codex_missing_cli_surfaces_browser_sign_in_from_cookie_fallback(cookie_status):
     """When codex CLI is absent and the browser cookie check finds no valid session, surface
@@ -3404,4 +3461,230 @@ def test_dump_json_fast_path_and_non_finite_fallback(monkeypatch):
     non_finite = {"nan": float("nan"), "inf": float("inf"), "ninf": float("-inf"), "ok": 4.2}
     parsed = json.loads(backend._dump_json(non_finite, False))
     assert parsed == {"nan": None, "inf": None, "ninf": None, "ok": 4.2}
+
+
+# --- Lazy browser cookie collection for Codex RPC fallback ---
+
+@pytest.mark.asyncio
+async def test_build_snapshot_single_provider_codex_healthy_skips_browser_cookies():
+    """Healthy --provider codex refresh never invokes collect_browser_sessions or run_openai_cookie_api."""
+    cookie_calls = 0
+    openai_calls = 0
+
+    async def fake_collect(*a, **k):
+        nonlocal cookie_calls
+        cookie_calls += 1
+        return [], {"status": "ok"}
+
+    async def fake_codex_rpc(timeout):
+        return {"label": "Codex", "status": "ok", "source": "json-rpc", "limits": [{"label": "5h", "percent": 12}]}
+
+    async def fake_openai(cookies, timeout):
+        nonlocal openai_calls
+        openai_calls += 1
+        return {"label": "Codex", "status": "ok", "source": "browser-api", "limits": []}
+
+    args = argparse.Namespace(no_network=False, timeout=2.0, background=True, provider="codex")
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", side_effect=fake_collect), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex_rpc), \
+         patch("backend.run_openai_cookie_api", side_effect=fake_openai), \
+         patch("backend.cost_worker.start_scan", side_effect=AssertionError("cost scan must not run")), \
+         patch("backend.compute_local_cost_summaries", side_effect=AssertionError("in-proc cost scan must not run")):
+        snap = await backend.build_snapshot(args)
+
+    assert cookie_calls == 0
+    assert openai_calls == 0
+    assert snap["providers"]["codex"]["status"] == "ok"
+    assert snap["providers"]["codex"]["source"] == "json-rpc"
+    assert snap["providers"]["codex"]["limits"][0]["percent"] == 12
+    assert "browser" not in snap["diagnostics"]
+    assert "cookies" not in snap["diagnostics"]["timings"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rpc_status", ["missing-cli", "api-error"])
+async def test_build_snapshot_single_provider_codex_rpc_failure_collects_cookies_lazily(rpc_status):
+    """Failing --provider codex RPC collects cookies lazily once and adopts the OpenAI cookie fallback."""
+    cookie_calls = 0
+    openai_calls = 0
+    received_cookies: list = []
+    sentinel_cookie = object()
+    browser_stats = {"status": "ok", "kwallet": {"status": "ok"}}
+
+    async def fake_collect(timeout, background=False):
+        nonlocal cookie_calls
+        cookie_calls += 1
+        return [sentinel_cookie], browser_stats
+
+    async def fake_codex_rpc(timeout):
+        return {"label": "Codex", "status": rpc_status, "source": "json-rpc", "limits": []}
+
+    async def fake_openai(cookies, timeout):
+        nonlocal openai_calls
+        openai_calls += 1
+        received_cookies.extend(cookies)
+        return {"label": "Codex", "status": "ok", "source": "browser-api", "limits": [{"label": "5h", "percent": 34}]}
+
+    args = argparse.Namespace(no_network=False, timeout=2.0, background=True, provider="codex")
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", side_effect=fake_collect), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex_rpc), \
+         patch("backend.run_openai_cookie_api", side_effect=fake_openai):
+        snap = await backend.build_snapshot(args)
+
+    assert cookie_calls == 1
+    assert openai_calls == 1
+    assert received_cookies == [sentinel_cookie]
+    assert snap["diagnostics"]["browser"] == browser_stats
+    assert "cookies" in snap["diagnostics"]["timings"]
+    assert snap["providers"]["codex"]["status"] == "ok"
+    assert snap["providers"]["codex"]["source"] == "browser-api"
+    assert snap["providers"]["codex"]["limits"][0]["percent"] == 34
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,expected_status", [
+    ("wallet-locked", "wallet-locked"),
+    ("timeout", "timeout"),
+])
+async def test_build_snapshot_single_provider_codex_lazy_cookie_relabels_diagnostics(mode, expected_status):
+    """Lazy cookie collection for Codex preserves downstream wallet-locked and timeout relabeling."""
+    cookie_calls = 0
+    openai_calls = 0
+
+    async def fake_collect(timeout, background=False):
+        nonlocal cookie_calls
+        cookie_calls += 1
+        if mode == "timeout":
+            raise TimeoutError
+        return [], {"kwallet": {"status": "wallet-locked"}}
+
+    async def fake_codex_rpc(timeout):
+        return {"label": "Codex", "status": "missing-cli", "source": "json-rpc", "limits": []}
+
+    async def fake_openai(cookies, timeout):
+        nonlocal openai_calls
+        openai_calls += 1
+        return {"label": "Codex", "status": "missing-cookies", "source": "browser-api", "limits": []}
+
+    args = argparse.Namespace(no_network=False, timeout=2.0, background=True, provider="codex")
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", side_effect=fake_collect), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex_rpc), \
+         patch("backend.run_openai_cookie_api", side_effect=fake_openai):
+        snap = await backend.build_snapshot(args)
+
+    assert cookie_calls == 1
+    assert openai_calls == 1
+    assert snap["providers"]["codex"]["status"] == expected_status
+    assert "browser" in snap["diagnostics"]
+    if mode == "timeout":
+        assert snap["diagnostics"]["browser"]["status"] == "timeout"
+    else:
+        assert snap["diagnostics"]["browser"]["kwallet"]["status"] == "wallet-locked"
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_codex_no_network_never_collects_cookies_lazily():
+    """In --no-network mode, a failing Codex RPC never triggers lazy cookie collection."""
+    cookie_calls = 0
+
+    async def fake_collect(*a, **k):
+        nonlocal cookie_calls
+        cookie_calls += 1
+        return [], {"status": "ok"}
+
+    async def fake_codex_rpc(timeout):
+        return {"label": "Codex", "status": "missing-cli", "source": "json-rpc", "limits": []}
+
+    args = argparse.Namespace(no_network=True, timeout=2.0, background=True, provider="codex")
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", side_effect=fake_collect), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex_rpc), \
+         patch("backend.run_openai_cookie_api", side_effect=AssertionError("must not run in --no-network")):
+        snap = await backend.build_snapshot(args)
+
+    assert cookie_calls == 0
+    assert snap["providers"]["codex"]["status"] == "missing-cli"
+    assert "browser" not in snap["diagnostics"]
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_multi_provider_claude_and_codex_reuses_cookies_on_fallback():
+    """Multi-provider refresh targeting claude + codex collects cookies once and reuses them for Codex fallback."""
+    cookie_calls = 0
+    openai_received: list = []
+    claude_received: list = []
+    sentinel_cookie = object()
+
+    async def fake_collect(timeout, background=False):
+        nonlocal cookie_calls
+        cookie_calls += 1
+        return [sentinel_cookie], {"status": "ok", "kwallet": {"status": "ok"}}
+
+    async def fake_claude(cookies, timeout, prev=None):
+        claude_received.extend(cookies)
+        return {"label": "Claude", "status": "ok", "source": "browser-api", "limits": []}
+
+    async def fake_codex_rpc(timeout):
+        return {"label": "Codex", "status": "not-running", "source": "json-rpc", "limits": []}
+
+    async def fake_openai(cookies, timeout):
+        openai_received.extend(cookies)
+        return {"label": "Codex", "status": "ok", "source": "browser-api", "limits": [{"label": "5h", "percent": 19}]}
+
+    args = argparse.Namespace(no_network=False, timeout=2.0, background=True, provider=None)
+    cfg = {"providers": ["claude", "codex"], "providerCatalog": list(backend.PROVIDER_ORDER)}
+    with patch("backend.load_config", return_value=cfg), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", side_effect=fake_collect), \
+         patch("backend.run_claude_api", side_effect=fake_claude), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex_rpc), \
+         patch("backend.run_openai_cookie_api", side_effect=fake_openai), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}):
+        snap = await backend.build_snapshot(args)
+
+    assert cookie_calls == 1
+    assert claude_received == [sentinel_cookie]
+    assert openai_received == [sentinel_cookie]
+    assert snap["providers"]["claude"]["status"] == "ok"
+    assert snap["providers"]["codex"]["status"] == "ok"
+    assert snap["providers"]["codex"]["source"] == "browser-api"
+    assert snap["providers"]["codex"]["limits"][0]["percent"] == 19
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_single_provider_codex_worst_case_respects_bound():
+    """Worst-case --provider codex (stalled RPC, stalled lazy cookies, stalled OpenAI API)
+    still finishes within refresh_worst_case_seconds(args.timeout)."""
+    import time as _time
+
+    args = argparse.Namespace(no_network=False, timeout=0.3, background=True, provider="codex")
+
+    async def slow_codex_rpc(timeout):
+        await asyncio.sleep(30)
+
+    async def slow_cookies(timeout, background=False):
+        await asyncio.sleep(30)
+
+    async def slow_openai(cookies, timeout):
+        await asyncio.sleep(30)
+
+    started = _time.monotonic()
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.run_codex_rpc", side_effect=slow_codex_rpc), \
+         patch("backend.collect_browser_sessions", side_effect=slow_cookies), \
+         patch("backend.run_openai_cookie_api", side_effect=slow_openai):
+        snap = await backend.build_snapshot(args)
+    elapsed = _time.monotonic() - started
+
+    assert snap["ok"] is True
+    assert snap["diagnostics"]["browser"]["status"] == "timeout"
+    assert elapsed <= backend.refresh_worst_case_seconds(args.timeout) + 0.5, elapsed
 
