@@ -1401,6 +1401,58 @@ Window {{
     assert "noLink tab=false visible=false staticRole=true" in err, err
 
 
+def test_settings_popout_tabs_mute_scope_and_rest_scrollbar():
+    """SettingsPopout organizes controls into Display, Alerts & Budget, and Advanced tabs,
+    binds MUTE ALERTS to visible providers in custom order with scope copy, and keeps the
+    overlay scrollbar visible at rest when interactive."""
+    src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+
+    assert 'property string activeTab: "display"' in src
+    assert "function selectTab(tabId)" in src
+
+    tab_bar = _qml_block(src, r"Rectangle\s*\{\s*id:\s*settingsTabBar\b")
+    assert 'i18n("Display")' in tab_bar
+    assert 'i18n("Alerts & Budget")' in tab_bar
+    assert 'i18n("Advanced")' in tab_bar
+    assert "AccessibleTabButton {" in tab_bar
+    assert "Layout.preferredWidth: Math.ceil(tabLabel.implicitWidth)" in tab_bar
+
+    display_sec = _qml_block(src, r"ColumnLayout\s*\{\s*id:\s*displayTabSection\b")
+    assert 'visible: settingsPopout.activeTab === "display"' in display_sec
+    for header in ("PANEL ICON SHOWS", "PANEL PROVIDER", "QUOTA DISPLAY", "REFRESH EVERY", "SHOW PROVIDERS", "OPENS ON"):
+        assert f'i18n("{header}")' in display_sec, f"{header} missing from Display tab"
+
+    alerts_sec = _qml_block(src, r"ColumnLayout\s*\{\s*id:\s*alertsTabSection\b")
+    assert 'visible: settingsPopout.activeTab === "alerts"' in alerts_sec
+    for label in (
+        'i18n("Usage notifications")',
+        'i18n("Test")',
+        'i18n("ALERT WHEN USAGE PASSES")',
+        'i18n("Quota reset alerts")',
+        'i18n("MUTE ALERTS")',
+        'i18n("Warning pulse animation")',
+        'i18n("MONTHLY BUDGET")',
+        'i18n("Custom…")',
+    ):
+        assert label in alerts_sec, f"{label} missing from Alerts & Budget tab"
+
+    mute_row = _qml_block(src, r"Flow\s*\{\s*id:\s*muteAlertsRow\b")
+    assert "model: root.providersValue()" in mute_row
+    assert "model: root.allProviderKeys" not in mute_row
+
+    mute_helper = _qml_block(src, r"Text\s*\{\s*id:\s*muteScopeHelper\b")
+    assert "textFormat: Text.PlainText" in mute_helper
+    assert "All-AI totals" in mute_helper and "monthly budgets" in mute_helper
+
+    advanced_sec = _qml_block(src, r"ColumnLayout\s*\{\s*id:\s*advancedTabSection\b")
+    assert 'visible: settingsPopout.activeTab === "advanced"' in advanced_sec
+    assert 'i18n("BROWSER PROFILES")' in advanced_sec
+    assert 'i18n("Claude Code sign-in fallback")' in advanced_sec
+    assert 'i18n("DIAGNOSTICS")' in advanced_sec
+
+    assert "opacity: (settingsScroller.moving || settingsHover.hovered) ? 0.85 : 0.35" in src
+
+
 def test_plain_tooltip_hover_persistence_and_host_escape_dismissal(tmp_path):
     comp_url = (UI / "components").resolve().as_uri()
     err = _run_qml_probe(tmp_path, "plain_tooltip_registry", f"""
