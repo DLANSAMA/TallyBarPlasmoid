@@ -24,7 +24,9 @@ from pathlib import Path
 from typing import Any
 
 from accounting import (
+    ACTIVE_BLOCK_SECONDS,
     UsageSplit,
+    active_block_from_samples,
     breakdown_from_split,
     compact_token_count,
     cost_breakdown_line,
@@ -41,7 +43,9 @@ from accounting import (
     model_breakdown_rows,
     model_pricing,
     monthly_token_usage,
+    parse_timestamp,
     prompt_tier_prices,
+    resolve_quota_block_window,
     trailing_week_days,
     type_breakdown,
     type_split_add,
@@ -1287,7 +1291,12 @@ class _AntigravityEntryPricer:
                 (u_cost / 1_000_000.0, o_cost / 1_000_000.0, c_cost / 1_000_000.0))
 
 
-def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: float | None = None) -> dict[str, str] | None:
+def antigravity_ledger_cost_summary(
+    now: dt.datetime | None = None,
+    deadline: float | None = None,
+    quota_reset_at: dt.datetime | str | None = None,
+    include_block_samples: bool = False,
+) -> dict[str, Any] | None:
     ledger = update_antigravity_token_ledger(now, deadline)
     entries, learned_names = _merge_antigravity_entries(ledger)
     if not entries:
@@ -1311,6 +1320,39 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
     daily = empty_weekly_token_buckets(current)
     monthly_buckets = empty_monthly_token_buckets(current)
     hourly = empty_hourly_token_buckets(current)
+    now_ts = int(current.timestamp())
+    recent_block_start = now_ts - ACTIVE_BLOCK_SECONDS - 3600
+    active_hours: set[int] = set()
+    recent_hour_buckets: dict[int, dict[str, Any]] = {}
+    hour_ts_cache: dict[tuple[str, int], int | None] = {}
+
+    def _local_hour_epoch(day_str: str, hour_val: int) -> int | None:
+        ckey = (day_str, hour_val)
+        if ckey in hour_ts_cache:
+            return hour_ts_cache[ckey]
+        try:
+            day_date = dt.date.fromisoformat(day_str)
+            local_dt = dt.datetime(day_date.year, day_date.month, day_date.day, hour_val, 0, 0).astimezone(current.tzinfo)
+            ts = int(local_dt.timestamp())
+        except (ValueError, OSError):
+            ts = None
+        hour_ts_cache[ckey] = ts
+        return ts
+
+    def _record_block_hour(day_str: str, hour_val: int, tokens_v: int, cost_v: float, model_name: str) -> None:
+        if tokens_v <= 0 and cost_v <= 0.0:
+            return
+        ts = _local_hour_epoch(day_str, hour_val)
+        if ts is None:
+            return
+        ep_hour = ts // 3600
+        active_hours.add(ep_hour)
+        if ts >= recent_block_start:
+            bucket = recent_hour_buckets.get(ep_hour)
+            if bucket is None:
+                bucket = {"ts": ep_hour * 3600, "tokens": 0, "cost": 0.0, "models": {}}
+                recent_hour_buckets[ep_hour] = bucket
+            bucket_add(bucket, tokens_v, cost_v, model_name)
     # Today's tokens/cost whose entry carries no local hour (disk first-seen / CLI / a
     # generation captured before hour-tracking and not yet re-seen by the RPC). Folded
     # into the current hour after the loop so the Day bars still sum to "Today".
@@ -1358,6 +1400,11 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
             else:
                 slot["cost"] += c
                 slot["tokens"] += tok
+            h_entry = e.get("h")
+            if isinstance(h_entry, int) and 0 <= h_entry <= 23:
+                _record_block_hour(d, h_entry, tok, c, mname)
+            elif d == today_iso:
+                _record_block_hour(d, current.hour, tok, c, mname)
         if d in daily:
             bucket_add(daily[d], tok, c, mname)
             type_split_add(split_week, split)
@@ -1401,8 +1448,15 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
         for b in monthly_usage
         if isinstance(b, dict) and b.get("inMonth")
     )
+    active_block = active_block_from_samples(
+        recent_hour_buckets.values(),
+        active_hours,
+        current,
+        quota_reset_at=quota_reset_at,
+        hour_granularity=True,
+    )
     burn_rate = week_cost / trailing_week_days(current)  # trailing-7-day average $/day (unbiased)
-    result = {
+    result: dict[str, Any] = {
         "title": "Cost (if pay-per-use)",
         "today": f"Today: {exact_usd(today_cost)} · {compact_token_count(today_tok)} tok",
         "last7Days": f"Last 7 days: {exact_usd(week_cost)} · {compact_token_count(week_tok)} tok",
@@ -1427,6 +1481,15 @@ def antigravity_ledger_cost_summary(now: dt.datetime | None = None, deadline: fl
         "modelBreakdown1d": model_breakdown_rows(daily.get(today_iso, {}).get("models")),
         "typeBreakdown": type_breakdown(split_today, split_week, split_month),
     }
+    if active_block is not None:
+        result["activeBlock"] = active_block
+    if include_block_samples:
+        result["_activeBlockContext"] = {
+            "samples": list(recent_hour_buckets.values()),
+            "hours": sorted(active_hours),
+            "now": current.isoformat(timespec="seconds"),
+            "hourGranularity": True,
+        }
     line = cost_breakdown_line(*breakdown_from_split(split_month))
     if line:
         result["breakdown"] = line
@@ -1650,16 +1713,17 @@ def compute_local_cost_summaries(
     except Exception:
         pass
     runners: list[tuple[str, Any]] = [
-        ("codex", lambda: local_codex_token_summary(deadline=deadline)),
-        ("claude", lambda: local_claude_token_summary(deadline=deadline)),
-        ("gemini", lambda: local_gemini_token_summary(deadline=deadline)),
+        ("codex", lambda: local_codex_token_summary(deadline=deadline, include_block_samples=True)),
+        ("claude", lambda: local_claude_token_summary(deadline=deadline, include_block_samples=True)),
+        ("gemini", lambda: local_gemini_token_summary(deadline=deadline, include_block_samples=True)),
         # None when there's no local data, so the tab stays hidden.
         ("grok", lambda: local_grok_token_summary(
             deadline=deadline,
             week_start=grok_week_start,
             week_end=grok_week_end,
+            include_block_samples=True,
         )),
-        ("antigravity", lambda: antigravity_ledger_cost_summary(deadline=deadline)),
+        ("antigravity", lambda: antigravity_ledger_cost_summary(deadline=deadline, include_block_samples=True)),
     ]
     if order is not None:
         by_name = dict(runners)
@@ -1712,6 +1776,64 @@ def compute_local_cost_summaries(
     return summaries
 
 
+def extract_five_hour_reset_at(
+    provider_data: Any,
+    now: dt.datetime | None = None,
+) -> dt.datetime | None:
+    """Return the active remote 5-hour session ``resetAt`` datetime from a provider's limits, if any."""
+    if not isinstance(provider_data, dict):
+        return None
+    limits = provider_data.get("limits")
+    if not isinstance(limits, list):
+        return None
+    ref_now = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
+    for limit in limits:
+        if not isinstance(limit, dict) or limit.get("isExtraUsage"):
+            continue
+        reset_raw = limit.get("resetAt")
+        if not isinstance(reset_raw, str) or not reset_raw.strip():
+            continue
+        wm = limit.get("windowMinutes")
+        is_five_hour = isinstance(wm, (int, float)) and not isinstance(wm, bool) and 240 <= wm <= 360
+        label = str(limit.get("labelKey") or limit.get("label") or "").strip().lower()
+        if not is_five_hour and not (label == "session" and (wm is None or wm == 0)):
+            continue
+        if resolve_quota_block_window(reset_raw, ref_now) is not None:
+            return parse_timestamp(reset_raw)
+    return None
+
+
+def _finalize_summary_for_provider(
+    summary: dict[str, Any],
+    provider_data: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Strip internal block-sample scratch data and re-anchor ``activeBlock`` to live 5h ``resetAt``."""
+    ctx = summary.get("_activeBlockContext")
+    if not isinstance(ctx, dict):
+        return summary
+    cleaned = {k: v for k, v in summary.items() if k != "_activeBlockContext"}
+    ctx_now = parse_timestamp(ctx.get("now")) or dt.datetime.now(dt.UTC).astimezone()
+    reset_at = extract_five_hour_reset_at(provider_data, ctx_now)
+    if reset_at is not None:
+        raw_samples = ctx.get("samples")
+        samples: list[dict[str, Any]] = [s for s in raw_samples if isinstance(s, dict)] if isinstance(raw_samples, list) else []
+        raw_hours = ctx.get("hours")
+        hours: list[int] = [int(h) for h in raw_hours if isinstance(h, int)] if isinstance(raw_hours, list) else []
+        hour_gran = bool(ctx.get("hourGranularity"))
+        anchored = active_block_from_samples(
+            samples,
+            hours,
+            ctx_now,
+            quota_reset_at=reset_at,
+            hour_granularity=hour_gran,
+        )
+        if anchored is not None:
+            cleaned["activeBlock"] = anchored
+        else:
+            cleaned.pop("activeBlock", None)
+    return cleaned
+
+
 def _attach_summary(providers: dict[str, dict[str, Any]], provider: str,
                     summaries: dict[str, dict[str, Any] | None] | None,
                     label: str | None = None, source: str | None = None) -> None:
@@ -1728,7 +1850,7 @@ def _attach_summary(providers: dict[str, dict[str, Any]], provider: str,
             if label is None or source is None:
                 return
             target = providers[provider] = default_provider(label, source)
-        target["costSummary"] = summary
+        target["costSummary"] = _finalize_summary_for_provider(summary, target)
     elif isinstance(providers.get(provider), dict):
         providers[provider].pop("costSummary", None)
 

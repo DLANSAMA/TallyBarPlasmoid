@@ -30,14 +30,18 @@ from .pricing import (
     usage_token_total,
 )
 from .buckets import (
+    ACTIVE_BLOCK_SECONDS,
+    active_block_from_samples,
     bucket_add,
     buckets_model_costs,
+    build_active_block_summary,
     empty_hourly_token_buckets,
     empty_monthly_token_buckets,
     empty_type_split,
     empty_weekly_token_buckets,
     hourly_token_usage,
     monthly_token_usage,
+    resolve_quota_block_window,
     token_summary,
     type_split_add,
     type_split_merge,
@@ -1718,7 +1722,13 @@ class _SummaryAccumulator:
     """Shared 30-day window setup, bucket/type-split accumulation, and summary assembly
     for the four local-log token summarizers."""
 
-    def __init__(self, now: dt.datetime | None) -> None:
+    def __init__(
+        self,
+        now: dt.datetime | None,
+        *,
+        quota_reset_at: dt.datetime | str | None = None,
+        include_block_samples: bool = False,
+    ) -> None:
         self.current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
         self.today = self.current.date()
         # "Last 30 days" = 30 local calendar dates including today. Counting dates rather than
@@ -1730,6 +1740,15 @@ class _SummaryAccumulator:
         self.first_day = self.thirty_days_ago.date()
         self.window_start = int(self.history_start.timestamp())
         self.month_window_start = int(self.thirty_days_ago.timestamp())
+        self.now_ts = int(self.current.timestamp())
+        self.recent_block_start = self.now_ts - ACTIVE_BLOCK_SECONDS - 3600
+        self._quota_window = resolve_quota_block_window(quota_reset_at, self.current)
+        self._include_block_samples = include_block_samples
+        self._active_hours: set[int] = set()
+        self._recent_block_minutes: dict[int, dict[str, Any]] = {}
+        self._quota_block_tokens = 0
+        self._quota_block_cost = 0.0
+        self._quota_block_models: dict[str, dict[str, Any]] = {}
 
         self.today_tokens = 0
         self.month_tokens = 0
@@ -1811,6 +1830,44 @@ class _SummaryAccumulator:
     def add_hourly(self, hour: int, split: UsageSplit, model: str) -> None:
         bucket_add(self.hourly[hour], split.tokens, split.cost, model)
 
+    def add_block_split(
+        self,
+        t: int,
+        split: UsageSplit,
+        model: str,
+        *,
+        in_quota_block: bool | None = None,
+        record_hour: bool = True,
+    ) -> None:
+        tokens, cost = split.tokens, split.cost
+        if tokens <= 0 and cost <= 0.0:
+            return
+        if record_hour:
+            self._active_hours.add(t // 3600)
+        if self._quota_window is not None:
+            in_q = (
+                in_quota_block
+                if in_quota_block is not None
+                else (self._quota_window[0] <= t < self._quota_window[1])
+            )
+            if in_q:
+                self._quota_block_tokens += tokens
+                self._quota_block_cost += cost
+                key = model if type(model) is str else str(model)
+                slot = self._quota_block_models.get(key)
+                if slot is None:
+                    self._quota_block_models[key] = {"cost": 0.0 + cost, "tokens": tokens}
+                else:
+                    slot["cost"] += cost
+                    slot["tokens"] += tokens
+        if t >= self.recent_block_start:
+            minute = t // 60
+            bucket = self._recent_block_minutes.get(minute)
+            if bucket is None:
+                bucket = {"ts": minute * 60, "tokens": 0, "cost": 0.0, "models": {}}
+                self._recent_block_minutes[minute] = bucket
+            bucket_add(bucket, tokens, cost, model)
+
     def add_split(
         self,
         split: UsageSplit,
@@ -1824,8 +1881,11 @@ class _SummaryAccumulator:
         project: str = "",
         project_path: str = "",
         session: str = "",
+        timestamp: int | None = None,
     ) -> None:
         tokens, cost = split.tokens, split.cost
+        if timestamp is not None:
+            self.add_block_split(timestamp, split, model)
         if in_30d:
             self.month_tokens += tokens
             self.month_cost += cost
@@ -1895,6 +1955,22 @@ class _SummaryAccumulator:
         estimated_output_tokens: int = 0,
         unpriced_models: Any = None,
     ) -> dict[str, Any] | None:
+        if self._quota_window is not None:
+            active_block = build_active_block_summary(
+                self._quota_window[0],
+                self._quota_window[1],
+                self.current,
+                self._quota_block_tokens,
+                self._quota_block_cost,
+                self._quota_block_models,
+                "quota",
+            )
+        else:
+            active_block = active_block_from_samples(
+                self._recent_block_minutes.values(),
+                self._active_hours,
+                self.current,
+            )
         summary = token_summary(
             self.today_tokens,
             self.month_tokens,
@@ -1916,8 +1992,17 @@ class _SummaryAccumulator:
             session_costs_7d=self.session_costs_7d,
             session_costs_1d=self.session_costs_1d,
             estimated_output_tokens=estimated_output_tokens,
+            active_block=active_block,
         )
-        return _with_unpriced(summary, self.model_costs if unpriced_models is None else unpriced_models)
+        summary = _with_unpriced(summary, self.model_costs if unpriced_models is None else unpriced_models)
+        if summary is not None and self._include_block_samples:
+            summary["_activeBlockContext"] = {
+                "samples": list(self._recent_block_minutes.values()),
+                "hours": sorted(self._active_hours),
+                "now": self.current.isoformat(timespec="seconds"),
+                "hourGranularity": False,
+            }
+        return summary
 
 
 def _fold_claude_states(
@@ -2068,7 +2153,7 @@ def _accumulate_claude_records(
     # minutes, so all seconds of a minute share them.
     local_slots: dict[int, tuple[str, int, bool, int]] = {}
     rate_cache: dict[tuple[Any, str], _ResolvedRates] = {}
-    groups: dict[tuple[str, bool, int, Any, bool, bool, str, str, str], list[int]] = {}
+    groups: dict[tuple[str, bool, int, Any, bool, bool, str, str, str, int, bool], list[int]] = {}
 
     def _accum_part(
         part_usage: Any,
@@ -2081,6 +2166,9 @@ def _accumulate_claude_records(
         project_name: str,
         project_path: str,
         session_id: str,
+        t: int,
+        block_minute: int,
+        in_quota: bool,
     ) -> None:
         if not isinstance(part_usage, dict):
             split = usage_split(part_usage, part_model, day_key)
@@ -2094,6 +2182,7 @@ def _accumulate_claude_records(
                 project=project_name,
                 project_path=project_path,
                 session=session_id,
+                timestamp=t,
             )
             return
         n = _usage_counts(part_usage)
@@ -2116,6 +2205,7 @@ def _accumulate_claude_records(
                     project=project_name,
                     project_path=project_path,
                     session=session_id,
+                    timestamp=t,
                 )
                 return
         else:
@@ -2137,6 +2227,8 @@ def _accumulate_claude_records(
             project_name,
             project_path,
             session_id,
+            block_minute,
+            in_quota,
         )
         lanes = groups.get(group_key)
         if lanes is None:
@@ -2181,15 +2273,18 @@ def _accumulate_claude_records(
             )
         day_key, hour, is_today, hour_key = slot
         in_30d = t >= acc.month_window_start
+        acc._active_hours.add(t // 3600)
+        block_minute = minute if t >= acc.recent_block_start else -1
+        in_quota = bool(acc._quota_window is not None and acc._quota_window[0] <= t < acc._quota_window[1])
         # The request itself, then each advisor sub-inference it carried: every part is
         # one inference, priced alone (its own prompt picks its own tier) under its own
         # model. → tests/test_claude_advisor.py
-        _accum_part(usage, model, day_key, hour, in_30d, is_today, hour_key, project_name, project_path, session_id)
+        _accum_part(usage, model, day_key, hour, in_30d, is_today, hour_key, project_name, project_path, session_id, t, block_minute, in_quota)
         if type(usage) is dict and "advisor" in usage:
             for part_usage, part_model in _advisor_parts(usage, model):
-                _accum_part(part_usage, part_model, day_key, hour, in_30d, is_today, hour_key, project_name, project_path, session_id)
+                _accum_part(part_usage, part_model, day_key, hour, in_30d, is_today, hour_key, project_name, project_path, session_id, t, block_minute, in_quota)
 
-    for (day_key, in_30d, hour_key, part_model, is_long, is_fast, project_name, project_path, session_id), lanes in groups.items():
+    for (day_key, in_30d, hour_key, part_model, is_long, is_fast, project_name, project_path, session_id, block_minute, in_quota), lanes in groups.items():
         rates = rate_cache[(part_model, day_key)]
         split = _split_from_lanes(
             rates,
@@ -2217,6 +2312,14 @@ def _accumulate_claude_records(
             project_path=project_path,
             session=session_id,
         )
+        if block_minute >= 0 or in_quota:
+            acc.add_block_split(
+                block_minute * 60 if block_minute >= 0 else 0,
+                split,
+                part_model,
+                in_quota_block=in_quota,
+                record_hour=False,
+            )
 
 
 def local_claude_token_summary(
@@ -2224,14 +2327,16 @@ def local_claude_token_summary(
     now: dt.datetime | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
-) -> dict[str, str] | None:
+    quota_reset_at: dt.datetime | str | None = None,
+    include_block_samples: bool = False,
+) -> dict[str, Any] | None:
     root = projects_dir or (Path.home() / ".claude" / "projects")
     extra_roots = () if projects_dir is not None else _claude_extra_roots(root, deadline)
     if not root.is_dir() and not extra_roots:
         return None
     cache_path = _resolve_cache_path(cache_dir, projects_dir, "claude_logs.json")
 
-    acc = _SummaryAccumulator(now)
+    acc = _SummaryAccumulator(now, quota_reset_at=quota_reset_at, include_block_samples=include_block_samples)
 
     all_roots = (root, *extra_roots)
 
@@ -2261,13 +2366,15 @@ def local_codex_token_summary(
     now: dt.datetime | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
-) -> dict[str, str] | None:
+    quota_reset_at: dt.datetime | str | None = None,
+    include_block_samples: bool = False,
+) -> dict[str, Any] | None:
     root = sessions_dir or (Path.home() / ".codex" / "sessions")
     if not root.is_dir():
         return None
     cache_path = _resolve_cache_path(cache_dir, sessions_dir, "codex_logs.json")
 
-    acc = _SummaryAccumulator(now)
+    acc = _SummaryAccumulator(now, quota_reset_at=quota_reset_at, include_block_samples=include_block_samples)
     default_model = DEFAULT_MODEL_FOR_PROVIDER["codex"]
     store = _ShardedLogStore(
         cache_path, _CODEX_PARSE_VERSION, _RECORD_STATE_VERSION,
@@ -2307,6 +2414,7 @@ def local_codex_token_summary(
                 project=project_name,
                 project_path=project_path,
                 session=session_id,
+                timestamp=t,
             )
 
     return acc.build("local-codex-logs")
@@ -2401,13 +2509,15 @@ def local_grok_token_summary(
     deadline: float | None = None,
     week_start: dt.datetime | None = None,
     week_end: dt.datetime | None = None,
-) -> dict[str, str] | None:
+    quota_reset_at: dt.datetime | str | None = None,
+    include_block_samples: bool = False,
+) -> dict[str, Any] | None:
     root = logs_dir or (Path.home() / ".grok" / "logs")
     if not root.is_dir():
         return None
     cache_path = _resolve_cache_path(cache_dir, logs_dir, "grok_logs.json")
 
-    acc = _SummaryAccumulator(now)
+    acc = _SummaryAccumulator(now, quota_reset_at=quota_reset_at, include_block_samples=include_block_samples)
     week_tokens_billing = 0
     week_cost_billing = 0.0
     week_start_ts = week_start.timestamp() if week_start is not None else None
@@ -2523,6 +2633,7 @@ def local_grok_token_summary(
         if is_today:
             acc.add_hourly(hour, split, display_model)
         if day_key in archive_wins:
+            acc.add_block_split(t, split, display_model)
             continue
         in_30d = t >= acc.month_window_start
         if in_30d:
@@ -2538,6 +2649,7 @@ def local_grok_token_summary(
             project=project_name,
             project_path=project_path,
             session=sid,
+            timestamp=t,
         )
 
     try:
@@ -2747,13 +2859,15 @@ def local_gemini_token_summary(
     now: dt.datetime | None = None,
     cache_dir: Any = _UNSET,
     deadline: float | None = None,
-) -> dict[str, str] | None:
+    quota_reset_at: dt.datetime | str | None = None,
+    include_block_samples: bool = False,
+) -> dict[str, Any] | None:
     root = gemini_dir or (Path.home() / ".gemini")
     if not root.is_dir():
         return None
     cache_path = _resolve_cache_path(cache_dir, gemini_dir, "gemini_logs.json")
 
-    acc = _SummaryAccumulator(now)
+    acc = _SummaryAccumulator(now, quota_reset_at=quota_reset_at, include_block_samples=include_block_samples)
     default_model = DEFAULT_MODEL_FOR_PROVIDER["gemini"]
     store = _ShardedLogStore(
         cache_path, _GEMINI_PARSE_VERSION, _RECORD_STATE_VERSION,
@@ -2795,6 +2909,7 @@ def local_gemini_token_summary(
                 project=project_name,
                 project_path=project_path,
                 session=session_id,
+                timestamp=t,
             )
 
     return acc.build("local-gemini-logs")

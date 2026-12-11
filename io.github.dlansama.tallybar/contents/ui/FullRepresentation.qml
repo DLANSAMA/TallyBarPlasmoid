@@ -174,6 +174,7 @@ Item {
     readonly property int costFooterSpacing: 5
     readonly property int costSummaryRowHeight: 18
     readonly property int costHistoryNoteHeight: 14
+    readonly property int costActiveBlockRowHeight: 44
     readonly property int costBurnRowHeight: 18
     readonly property int costBudgetPaceRowHeight: 18
     readonly property int costModelRowHeight: 16
@@ -223,6 +224,8 @@ Item {
             if (root.costHistoryProvenanceNote().length > 0)
                 h += root.costHistoryNoteHeight + root.costFooterSpacing;
         } else {
+            if (root.hasActiveBlock(cost))
+                h += root.costActiveBlockRowHeight + root.costFooterSpacing;
             if (Number(cost.burnRatePerDay || 0) > 0)
                 h += root.costBurnRowHeight + root.costFooterSpacing;
             if (root.monthlyBudgetValue() > 0)
@@ -1770,6 +1773,56 @@ Item {
 
     function monthCostValue(cost) {
         return root.costWindowValue(cost, "cost30d", "tokens30d", cost ? (cost.last30Days || cost.monthLine || "") : "", "Last 30 days");
+    }
+
+    function hasActiveBlock(cost) {
+        const block = cost && cost.activeBlock;
+        if (!block || typeof block !== "object")
+            return false;
+        return Number(block.tokens || 0) > 0 || Number(block.cost || 0) > 0;
+    }
+
+    function activeBlockRemainingText(block) {
+        const _ = root.nowTick;
+        const parts = UIHelpers.activeBlockRemainingParts(block, Date.now());
+        if (parts.kind === "hm")
+            return i18n("%1h %2m left", parts.hours, parts.minutes);
+        if (parts.kind === "m")
+            return i18n("%1m left", parts.minutes);
+        return i18n("<1m left");
+    }
+
+    function activeBlockValueText(block) {
+        if (!block || typeof block !== "object")
+            return "";
+        const spend = Number(block.cost || 0);
+        const tokens = Number(block.tokens || 0);
+        const remText = root.activeBlockRemainingText(block);
+        const parts = [];
+        if (spend > 0)
+            parts.push(root.compactUsd(spend));
+        if (tokens > 0)
+            parts.push(i18n("%1 tok", Fmt.compactCount(tokens)));
+        if (remText.length > 0)
+            parts.push(remText);
+        return parts.join(" · ");
+    }
+
+    function activeBlockBurnText(block) {
+        if (!block || typeof block !== "object")
+            return "";
+        const burn = Number(block.burnRatePerHour || 0);
+        if (burn <= 0)
+            return "";
+        const proj = block.projectedCost;
+        if (proj !== null && proj !== undefined && Number(proj) > 0)
+            return i18n("%1/hr · ~%2 proj", root.compactUsd(burn), root.compactUsd(Number(proj)));
+        return i18n("%1/hr", root.compactUsd(burn));
+    }
+
+    function activeBlockProgress(block) {
+        const _ = root.nowTick;
+        return UIHelpers.activeBlockProgress(block, Date.now());
     }
 
     function normalizedCostLine(value, label) {

@@ -2694,6 +2694,7 @@ def test_claude_summary_lane_aggregation_matches_per_request_pricing(tmp_path, m
                     pricing.usage_split(pu, pm, day_key),
                     pm, day_key, hour, in_30d=in_30d, is_today=is_today,
                     project=project_name, project_path=project_path, session=session_id,
+                    timestamp=int(local.timestamp()),
                 )
         expected = ref_acc.build("local-claude-logs")
         assert actual == expected
@@ -2739,6 +2740,7 @@ def test_claude_summary_explicit_total_edge_cases(tmp_path):
             pricing.usage_split(u, "claude-sonnet-4", day_key),
             "claude-sonnet-4", day_key, now.hour, in_30d=True, is_today=True,
             project=project_name, project_path=project_path, session=session_id,
+            timestamp=int(now.timestamp()),
         )
     expected = ref_acc.build("local-claude-logs")
     assert actual == expected
