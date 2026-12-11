@@ -31,7 +31,7 @@ from typing import Any
 
 from accounting import default_provider, now_iso
 from cookies import decrypt_chromium_value
-from crypto import KWalletClient, OpenSslEvp
+from crypto import KeyringClient, OpenSslEvp
 from http_helpers import http_text as _default_http_text
 from parsers import (
     add_pace_detail,
@@ -129,8 +129,8 @@ def _b64decode(text: str) -> bytes:
 
 
 class _SecretReader:
-    """Unwraps the app's stored values. KWallet is opened only when a value is actually
-    encrypted, at most once, and closed straight after the passwords are read."""
+    """Unwraps the app's stored values. The desktop keyring is opened only when a value is
+    actually encrypted, at most once, and closed straight after the passwords are read."""
 
     def __init__(self, wallet_factory: Callable[..., Any], timeout: float, background: bool) -> None:
         self._wallet_factory = wallet_factory
@@ -139,6 +139,8 @@ class _SecretReader:
         self._passwords: dict[str, list[bytes]] | None = None
         self._crypto: OpenSslEvp | None = None
         self.wallet_status = ""
+        self.wallet_missing_dependency = ""
+        self.wallet_backend = ""
 
     def _safe_storage_passwords(self) -> dict[str, list[bytes]]:
         if self._passwords is not None:
@@ -146,15 +148,23 @@ class _SecretReader:
         try:
             wallet = self._wallet_factory(timeout_ms=self._timeout_ms, background=self._background)
         except Exception:
-            # No session bus / no PyGObject: Chromium's "peanuts" fallback key is still tried.
+            # No session bus / no keyring transport: Chromium's "peanuts" fallback key is still tried.
             self.wallet_status = "unavailable"
             self._passwords = {}
             return self._passwords
         try:
             self.wallet_status = str(getattr(wallet, "status", "") or "")
+            self.wallet_missing_dependency = str(getattr(wallet, "missing_dependency", "") or "")
+            self.wallet_backend = str(getattr(wallet, "backend", "") or "")
             if self.wallet_status in ("wallet-locked", "wallet-state-unknown"):
                 raise _WalletUnavailable(self.wallet_status)
             self._passwords = wallet.safe_storage_passwords()
+            # Re-read status in case Secret Service SearchItems discovered locked items.
+            updated_status = str(getattr(wallet, "status", "") or "")
+            if updated_status:
+                self.wallet_status = updated_status
+            if self.wallet_status in ("wallet-locked", "wallet-state-unknown"):
+                raise _WalletUnavailable(self.wallet_status)
         finally:
             wallet.close()
         return self._passwords
@@ -404,7 +414,7 @@ def run_grok_bot(
     tests."""
     result: dict[str, Any] = default_provider(GROK_BOT_LABEL, GROK_BOT_SOURCE)
     http = http_text if http_text is not None else _default_http_text
-    reader = _SecretReader(wallet_factory if wallet_factory is not None else KWalletClient, timeout, background)
+    reader = _SecretReader(wallet_factory if wallet_factory is not None else KeyringClient, timeout, background)
     deadline = time.monotonic() + timeout
 
     def fail(status: str, message: str, message_key: str = "") -> dict[str, Any]:
@@ -435,12 +445,23 @@ def run_grok_bot(
         if secrets.get(_MACHINE_ID_KEY):
             machine_id = reader.unwrap(secrets[_MACHINE_ID_KEY]).strip()
     except _WalletUnavailable as exc:
+        is_secret_service = reader.wallet_backend in ("secret-service", "secret-service-cli")
         if exc.status == "wallet-locked":
+            if is_secret_service:
+                return fail("wallet-locked", "Desktop keyring is locked — unlock it to read the Grok Bot sign-in", "wallet-locked")
             return fail("wallet-locked", "KWallet is locked — unlock it to read the Grok Bot sign-in", "wallet-locked")
+        if is_secret_service:
+            return fail("wallet-state-unknown", "Desktop keyring couldn't be checked, so the Grok Bot sign-in is unreadable", "wallet-state-unknown")
         return fail("wallet-state-unknown", "KWallet couldn't be checked, so the Grok Bot sign-in is unreadable", "wallet-state-unknown")
     except _Unreadable:
+        if reader.wallet_missing_dependency:
+            return fail(
+                "missing-dependency",
+                "PyGObject and libsecret tools are not installed, so TallyBar can't decrypt Grok Bot's sign-in. "
+                "Install python-gobject (Arch), python3-gi (Debian/Ubuntu), python3-gobject (Fedora), or libsecret-tools, then refresh.",
+            )
         if reader.wallet_status and reader.wallet_status != "ok":
-            return fail("unauthorized", _UNDECRYPTABLE + " (KWallet unavailable)", "grok-bot-undecryptable")
+            return fail("unauthorized", _UNDECRYPTABLE + " (keyring unavailable)", "grok-bot-undecryptable")
         return fail("unauthorized", _UNDECRYPTABLE, "grok-bot-undecryptable")
 
     # A bearer or machine id with spaces/control characters would split or corrupt a header.

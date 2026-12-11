@@ -2228,3 +2228,112 @@ msgstr ""
 #: io.github.dlansama.tallybar/contents/ui/lib/ui_helpers.js:720
 msgid "Resets in %1m"
 msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/CompactRepresentation.qml:192
+msgid "keyring tools missing"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/CompactRepresentation.qml:195
+msgid "keyring locked"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:236
+msgid "Desktop keyring is locked — unlock it to read the Grok Bot sign-in"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:240
+msgid ""
+"Desktop keyring couldn't be checked, so the Grok Bot sign-in is unreadable"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:270
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1276
+msgid "Keyring locked"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:272
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:1278
+msgid "Keyring tools missing"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:666
+msgid "Keyring is locked — unlock it for full usage data"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:670
+msgid "Keyring state couldn't be checked — some usage may be missing"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:944
+msgid "Your desktop keyring is locked. Unlock it to read your Grok Bot sign-in."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:948
+msgid ""
+"Your desktop keyring state couldn't be checked. Unlock it and refresh to "
+"read your Grok Bot sign-in."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:952
+msgid ""
+"Your desktop keyring is locked. Unlock it to read this provider's session "
+"cookies."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:956
+msgid ""
+"Your desktop keyring state couldn't be checked. Unlock it and refresh to "
+"read this provider's session cookies."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:959
+msgid ""
+"PyGObject and libsecret tools aren't installed, so TallyBar can't decrypt "
+"your Grok Bot sign-in. Install python-gobject (Arch), python3-gi "
+"(Debian/Ubuntu), python3-gobject (Fedora), or libsecret-tools, then refresh."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:961
+msgid ""
+"PyGObject and libsecret tools aren't installed, so TallyBar can't decrypt "
+"your browser's cookies. Install python-gobject (Arch), python3-gi "
+"(Debian/Ubuntu), python3-gobject (Fedora), or libsecret-tools, then refresh."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2319
+msgid "Unlock keyring"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:2323
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:107
+msgid "Run a foreground refresh that prompts to unlock the desktop keyring"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:89
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:101
+#: io.github.dlansama.tallybar/contents/ui/main.qml:26
+msgid "Unlock Keyring"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/components/EmptyStateSection.qml:104
+msgid "Wait for the current refresh to finish before unlocking the keyring"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/main.qml:723
+msgid "%1: keyring locked"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/main.qml:724
+msgid ""
+"Unlock your desktop keyring so TallyBar can read %1's session usage."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/main.qml:733
+msgid "%1: keyring unavailable"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/main.qml:734
+msgid ""
+"TallyBar couldn't check your desktop keyring, so %1's session usage is "
+"unavailable."
+msgstr ""
