@@ -2973,7 +2973,7 @@ Item {
 
     Keys.onPressed: (event) => {
         root.keyNavigating = true;
-        if (event.matches(StandardKey.Refresh) || (event.key === Qt.Key_R && event.modifiers === Qt.NoModifier)) {
+        if (event.matches(StandardKey.Refresh) || (event.key === Qt.Key_R && event.modifiers === Qt.ControlModifier)) {
             event.accepted = true;
             if (!event.isAutoRepeat && !root.loading)
                 root.refreshRequested();
@@ -2981,7 +2981,7 @@ Item {
             event.accepted = true;
             if (!event.isAutoRepeat)
                 root.toggleSettingsPopout(true);
-        } else if (event.modifiers === Qt.NoModifier && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
+        } else if ((event.modifiers === Qt.AltModifier || event.modifiers === Qt.ControlModifier) && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
             event.accepted = true;
             if (!event.isAutoRepeat) {
                 const tabs = root.switcherTabs();

@@ -1869,10 +1869,13 @@ def test_popup_keyboard_shortcuts_and_arrow_navigation_static():
     assert keys, "FullRepresentation must handle Keys.onPressed"
     keys_body = keys.group(1)
     assert "StandardKey.Refresh" in keys_body
-    assert "Qt.Key_R" in keys_body and "Qt.NoModifier" in keys_body
+    assert "Qt.NoModifier" not in keys_body
+    assert "Qt.ShiftModifier" not in keys_body
+    assert "Qt.Key_R && event.modifiers === Qt.ControlModifier" in keys_body
     assert "!root.loading" in keys_body and "root.refreshRequested()" in keys_body
     assert "StandardKey.Preferences" in keys_body and "root.toggleSettingsPopout(true)" in keys_body
     assert "root.keyNavigating = true;" in keys_body
+    assert "Qt.AltModifier" in keys_body and "Qt.ControlModifier" in keys_body
     assert "Qt.Key_1" in keys_body and "Qt.Key_9" in keys_body
     assert "root.switcherTabs()" in keys_body and "root.providerRequested(" in keys_body
     assert "event.isAutoRepeat" in keys_body
@@ -1939,15 +1942,24 @@ Window {{
                 popup.hostExpanded = true;
                 console.log("expandedFocus=" + popup.activeFocus);
                 ev.keyClick(Qt.Key_R, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_R, Qt.ShiftModifier, 0);
+                ev.keyClick(Qt.Key_R, Qt.ControlModifier, 0);
                 ev.keyClick(Qt.Key_F5, Qt.NoModifier, 0);
                 popup.loading = true;
-                ev.keyClick(Qt.Key_R, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_R, Qt.ControlModifier, 0);
                 ev.keyClick(Qt.Key_F5, Qt.NoModifier, 0);
                 popup.loading = false;
                 ev.keyClick(Qt.Key_1, Qt.NoModifier, 0);
                 ev.keyClick(Qt.Key_2, Qt.NoModifier, 0);
-                ev.keyClick(Qt.Key_3, Qt.NoModifier, 0);
-                ev.keyClick(Qt.Key_9, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_1, Qt.ShiftModifier, 0);
+                ev.keyClick(Qt.Key_1, Qt.AltModifier, 0);
+                ev.keyClick(Qt.Key_2, Qt.AltModifier, 0);
+                ev.keyClick(Qt.Key_3, Qt.AltModifier, 0);
+                ev.keyClick(Qt.Key_9, Qt.AltModifier, 0);
+                ev.keyClick(Qt.Key_1, Qt.ControlModifier, 0);
+                ev.keyClick(Qt.Key_2, Qt.ControlModifier, 0);
+                ev.keyClick(Qt.Key_3, Qt.ControlModifier, 0);
+                ev.keyClick(Qt.Key_9, Qt.ControlModifier, 0);
                 ev.keyClick(Qt.Key_Comma, Qt.ControlModifier, 0);
                 console.log("afterPrefs settings=" + popup.settingsDrawerOpen);
                 win.requestActivate();
@@ -1959,6 +1971,9 @@ Window {{
                 win.requestActivate();
                 popup.forceActiveFocus(Qt.PopupFocusReason);
             }} else if (win.step === 2) {{
+                ev.keyClick(Qt.Key_1, Qt.NoModifier, 0);
+                ev.keyClick(Qt.Key_1, Qt.ShiftModifier, 0);
+                console.log("afterBareDigit cost=" + popup.costDrawerOpen);
                 ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
                 console.log("afterEsc2 settings=" + popup.settingsDrawerOpen + " cost=" + popup.costDrawerOpen);
                 ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
@@ -1972,9 +1987,10 @@ Window {{
     assert "expandedFocus=true" in err, err
     assert err.count("refreshRequested") == 2, err
     providers = [line.rsplit(" ", 1)[1] for line in err.splitlines() if "providerRequested " in line]
-    assert providers == ["all", "codex", "claude"], err
+    assert providers == ["all", "codex", "claude", "all", "codex", "claude"], err
     assert "afterPrefs settings=true" in err, err
     assert "afterEsc1 settings=false cost=false" in err, err
+    assert "afterBareDigit cost=true" in err, err
     assert "afterEsc2 settings=false cost=false" in err, err
     assert err.count("closeRequested") == 1, err
 
