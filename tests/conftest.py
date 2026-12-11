@@ -145,6 +145,7 @@ def _isolate_home(tmp_path, monkeypatch):
         return Path(env) if env and Path(env) != _REAL_HOME else home
 
     _rest_on_session_home()
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setattr(Path, "home", classmethod(_home))
     for module in code_modules():
         for name, value in list(vars(module).items()):
@@ -156,6 +157,13 @@ def _isolate_home(tmp_path, monkeypatch):
     import pricing_data
     pricing_data.invalidate_cache()
     _HOMES[2] = home
+
+
+@pytest.fixture(autouse=True)
+def _isolate_copilot_gh(monkeypatch):
+    """Prevent unit tests from invoking the developer's live ``gh`` CLI installation."""
+    import providers.copilot as copilot_mod
+    monkeypatch.setattr(copilot_mod, "GH_CLI_BINARY", None)
 
 
 @pytest.fixture(autouse=True)
