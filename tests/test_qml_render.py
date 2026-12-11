@@ -580,15 +580,24 @@ def test_disclosure_toggles_expose_checkable_and_checked_state():
 def test_accessible_alert_text_and_live_status_semantics():
     alert = (UI / "components" / "AccessibleAlertText.qml").read_text(encoding="utf-8")
     assert re.search(r"\bText\s*\{", alert)
+    assert 'property string announceText: ""' in alert
+    assert "property bool hideWhenInactive: true" in alert
+    assert re.search(r"property int politeness:.*Accessible\.Polite", alert)
     assert "textFormat: Text.PlainText" in alert
     assert "Accessible.role: Accessible.AlertMessage" in alert
     assert "Accessible.name: alertText.accessibleName.length > 0 ? alertText.accessibleName : alertText.text" in alert
-    assert "Accessible.ignored: !alertText.alertActive" in alert
+    assert "Accessible.ignored: alertText.hideWhenInactive && !alertText.alertActive" in alert
     assert "alertText.visible && alertText.text.length > 0" in alert
     assert 'typeof Accessible.announce === "function"' in alert
-    assert "Accessible.announce(msg, Accessible.Polite)" in alert
+    assert "Accessible.announce(msg, alertText.politeness)" in alert
+    assert "onAnnounceTextChanged: alertText.announceIfActive()" in alert
 
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    saving_label = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*savingLabel\b")
+    assert "visible: root.configSaving" in saving_label
+    assert "active: root.configSaving && settingsPopout.visible" in saving_label
+    assert 'text: i18n("Saving…")' in saving_label
+
     config_err = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*configErrorDetail\b")
     assert "Accessible.StaticText" not in config_err
     assert 'accessibleName: i18n("Save failed: %1", root.configError)' in config_err
@@ -602,11 +611,42 @@ def test_accessible_alert_text_and_live_status_semantics():
     assert "text: settingsPopout.budgetError" in budget_err
 
     cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    cost_subtitle = _qml_block(cost, r"AccessibleAlertText\s*\{\s*id:\s*costSubtitleLabel\b")
+    assert 'text: costPopout.visible ? root.costGraphSubtitle() : ""' in cost_subtitle
+    assert "hideWhenInactive: false" in cost_subtitle
+    assert "active: root.drawerExpanded" in cost_subtitle
+
     badge = _object_block_for_id(cost, "copiedBadge")
     assert "AccessibleAlertText {" in badge
     copied_label = _qml_block(badge, r"AccessibleAlertText\s*\{\s*id:\s*copiedLabel\b")
     assert 'text: i18n("Copied")' in copied_label
     assert "active: tokenCard.copiedVisible" in copied_label
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    incident_banner = _object_block_for_id(full, "incidentBanner")
+    incident_label = _qml_block(incident_banner, r"AccessibleAlertText\s*\{\s*id:\s*incidentBannerLabel\b")
+    assert "text: root.incidentBannerText()" in incident_label
+    assert 'accessibleName: i18n("Service incident: %1", root.incidentBannerText())' in incident_label
+    assert "active: root.hostExpanded" in incident_label
+    assert "Accessible.role: Accessible.Link" in incident_banner
+
+    degraded_banner = _object_block_for_id(full, "degradedBanner")
+    degraded_label = _qml_block(degraded_banner, r"AccessibleAlertText\s*\{\s*id:\s*degradedBannerLabel\b")
+    assert "text: root.degradedText()" in degraded_label
+    assert "active: root.hostExpanded" in degraded_label
+
+    status_fn = _qml_block(full, r"function\s+providerStatusAnnouncement\s*\(\)")
+    assert 'i18n("Refreshing")' in status_fn
+    assert "nowTick" not in status_fn
+    assert "snapshotAgeSeconds" not in status_fn
+    assert "stalenessLevel" not in status_fn
+
+    header = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
+    provider_subtitle = _qml_block(header, r"AccessibleAlertText\s*\{\s*id:\s*providerSubtitleLabel\b")
+    assert "text: root.providerSubtitleText()" in provider_subtitle
+    assert "announceText: root.providerStatusAnnouncement()" in provider_subtitle
+    assert "hideWhenInactive: false" in provider_subtitle
+    assert "active: root.hostExpanded" in provider_subtitle
 
 
 def test_month_calendar_padding_cells_are_ignored_for_accessibility():
@@ -1152,8 +1192,8 @@ def test_action_footer_uses_activate_area_for_all_controls():
     assert src.count("stepWithArrows: false") == 3
     assert src.count("focusOnPress: false") == 4
     assert src.count("keyboardOnlyRing: true") == 4
-    assert "allAiTip.dismiss()" in src
-    assert "quickActionTip.dismiss()" in src
+    assert src.count("coordinator: root") == 2
+    assert "Qt.Key_Escape" not in src
 
 
 def _run_qml_probe(tmp_path, name, qml_source):
@@ -1454,6 +1494,121 @@ def test_offscreen_render_at_200_percent_font_scale(tmp_path):
             pytest.skip(f"offscreen render unavailable here: {proc.stderr[-200:]}")
         assert "TypeError" not in proc.stderr and "ReferenceError" not in proc.stderr, proc.stderr[-600:]
         assert out.stat().st_size > 0, f"{name}.png is empty"
+
+
+def test_plain_tooltip_hover_persistence_and_host_escape_dismissal(tmp_path):
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "plain_tooltip_registry", f"""
+import QtQuick
+import QtQuick.Window
+import QtTest
+import org.kde.plasma.core as PlasmaCore
+import "{comp_url}" as Comp
+
+Window {{
+    id: win
+    width: 320; height: 160; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+    TestEvent {{ id: ev }}
+
+    Item {{
+        id: outerShell
+        anchors.fill: parent
+        property int outerEscapes: 0
+
+        Keys.onEscapePressed: (event) => {{
+            outerShell.outerEscapes += 1;
+            event.accepted = true;
+        }}
+
+        Item {{
+            id: host
+            anchors.fill: parent
+            focus: true
+            property var _tooltips: []
+
+            function registerTooltip(tip) {{
+                if (tip && host._tooltips.indexOf(tip) < 0)
+                    host._tooltips.push(tip);
+            }}
+
+            function unregisterTooltip(tip) {{
+                const idx = host._tooltips.indexOf(tip);
+                if (idx >= 0)
+                    host._tooltips.splice(idx, 1);
+            }}
+
+            function dismissActiveTooltips() {{
+                let dismissedAny = false;
+                const list = host._tooltips.slice();
+                for (let i = 0; i < list.length; ++i) {{
+                    const tip = list[i];
+                    if (tip && (tip.visible || tip.shouldShow)) {{
+                        tip.dismiss();
+                        dismissedAny = true;
+                    }}
+                }}
+                return dismissedAny;
+            }}
+
+            Keys.onEscapePressed: (event) => {{
+                if (host.dismissActiveTooltips())
+                    event.accepted = true;
+            }}
+
+            Item {{
+                id: trigger
+                width: 80; height: 28
+                property bool hovered: false
+
+                Comp.PlainToolTip {{
+                    id: tip
+                    parent: trigger
+                    delay: 0
+                    text: "Full diagnostic detail"
+                    coordinator: host
+                    enabledCondition: true
+                    triggerHovered: trigger.hovered
+                    triggerFocused: false
+                }}
+            }}
+
+            Item {{
+                id: otherControl
+                width: 80; height: 28
+                activeFocusOnTab: true
+            }}
+        }}
+    }}
+
+    Timer {{
+        interval: 200; running: true; repeat: false
+        onTriggered: {{
+            console.log("registered=" + host._tooltips.length);
+            trigger.hovered = true;
+            console.log("hoverShow visible=" + tip.visible + " shouldShow=" + tip.shouldShow + " latched=" + tip.hoverLatched);
+            // Pointer leaves trigger toward tooltip: hoverLatched keeps it open across the gap.
+            trigger.hovered = false;
+            console.log("afterGap visible=" + tip.visible + " latched=" + tip.hoverLatched);
+            // Hover again while focus sits on a completely different control.
+            otherControl.forceActiveFocus(Qt.TabFocusReason);
+            trigger.hovered = true;
+            ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
+            console.log("afterEsc1 visible=" + tip.visible + " shouldShow=" + tip.shouldShow
+                        + " otherFocus=" + otherControl.activeFocus + " outerEsc=" + outerShell.outerEscapes);
+            // Second Escape with no active tooltip bubbles to outerShell.
+            ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
+            console.log("afterEsc2 outerEsc=" + outerShell.outerEscapes);
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "registered=1" in err, err
+    assert "hoverShow visible=true shouldShow=true latched=true" in err, err
+    assert "afterGap visible=true latched=true" in err, err
+    assert "afterEsc1 visible=false shouldShow=false otherFocus=true outerEsc=0" in err, err
+    assert "afterEsc2 outerEsc=1" in err, err
 
 
 def test_quota_reset_alerts_toggle_and_notification_formatter():
@@ -1835,7 +1990,8 @@ def test_popup_keyboard_shortcuts_and_arrow_navigation_static():
     assert "keyboardOnlyRing: true" in qa_body
     assert "stepWithArrows: false" not in qa_body
     assert "onActivated:" in qa_body
-    assert "quickActionTip.dismiss()" in qa_body
+    assert "Qt.Key_Escape" not in qa_body
+    assert "coordinator: root" in footer
 
 
 def test_popup_keyboard_shortcuts_and_escape_order(tmp_path):
@@ -2221,7 +2377,7 @@ def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
     assert "anchors.leftMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()" in flick
     assert "anchors.rightMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()" in flick
 
-    # Both scroll chevrons meet the 24px minPointerTargetSize floor and expose PlainToolTip + Escape dismissal.
+    # Both scroll chevrons meet the 24px minPointerTargetSize floor and expose PlainToolTip registered with root.
     for chevron_id, tip_id, mouse_id, label in [
         ("leftChevron", "leftChevronTip", "leftChevronMouse", "Scroll provider tabs left"),
         ("rightChevron", "rightChevronTip", "rightChevronMouse", "Scroll provider tabs right"),
@@ -2231,10 +2387,10 @@ def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
         assert "PlainToolTip {" in block
         assert f"id: {tip_id}" in block
         assert f'i18n("{label}")' in block
+        assert "coordinator: root" in block
         assert f"triggerHovered: {mouse_id}.containsMouse" in block
         assert f"triggerFocused: {mouse_id}.keyboardFocused" in block
-        assert "Qt.Key_Escape" in block
-        assert f"{tip_id}.dismiss()" in block
+        assert "Qt.Key_Escape" not in block
 
     # Horizontal focus-reveal helper in ProviderTabBar.qml wired to tabMouse and addMouse.
     ensure_fn = _qml_block(tab_bar, r"function\s+ensureItemVisible\s*\(\s*item\s*\)")

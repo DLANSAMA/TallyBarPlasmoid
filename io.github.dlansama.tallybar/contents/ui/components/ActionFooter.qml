@@ -158,6 +158,7 @@ ColumnLayout {
                 parent: allAiHeader
                 delay: 350
                 text: allAiRow.tooltipText
+                coordinator: root
                 triggerHovered: allAiMouse.containsMouse
                 triggerFocused: allAiMouse.keyboardFocused
             }
@@ -188,12 +189,6 @@ ColumnLayout {
                 focusOnPress: false
                 keyboardOnlyRing: true
                 onActivated: root.allAiExpanded = !root.allAiExpanded
-                Keys.onPressed: (event) => {
-                    if (event.key === Qt.Key_Escape && (allAiTip.visible || allAiTip.shouldShow)) {
-                        event.accepted = true;
-                        allAiTip.dismiss();
-                    }
-                }
             }
         }
 
@@ -333,6 +328,7 @@ ColumnLayout {
                         parent: quickAction
                         delay: 450
                         text: quickAction.isBusy ? i18n("Refreshing…") : (quickAction.action.label || "")
+                        coordinator: root
                         triggerHovered: quickActionMouse.containsMouse
                         triggerFocused: quickActionMouse.keyboardFocused
                     }
@@ -379,12 +375,6 @@ ColumnLayout {
                         focusOnPress: false
                         keyboardOnlyRing: true
                         onActivated: root.triggerAction(quickAction.action, quickActionMouse.lastActivatedByKeyboard)
-                        Keys.onPressed: (event) => {
-                            if (event.key === Qt.Key_Escape && (quickActionTip.visible || quickActionTip.shouldShow)) {
-                                event.accepted = true;
-                                quickActionTip.dismiss();
-                            }
-                        }
                     }
                 }
             }
