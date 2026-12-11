@@ -201,6 +201,33 @@ PlasmoidItem {
         return Object.assign({}, root.telemetry || ({}), { "config": config });
     }
 
+    function telemetryWithClaudeStatusLine(statusLine) {
+        const copy = JSON.parse(JSON.stringify(root.telemetry || ({
+        })));
+        if (!copy.diagnostics || typeof copy.diagnostics !== "object")
+            copy.diagnostics = {};
+        copy.diagnostics.claudeStatusLine = statusLine;
+        return copy;
+    }
+
+    function claudeStatusLineCommand(action) {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        const flag = action === "remove" ? "--remove-claude-statusline" : "--install-claude-statusline";
+        return root.pythonExec + " " + root.shellQuote(backend) + " " + flag;
+    }
+
+    function runClaudeStatusLineAction(action) {
+        if (root.configSaving)
+            return ;
+
+        root.lastConfigWrite = { "kind": "claudeStatusLine", "action": action };
+        root.configSaving = true;
+        root.pendingConfigHadCookieSources = false;
+        root.configError = "";
+        configWatchdog.restart();
+        configExecutable.exec(root.claudeStatusLineCommand(action));
+    }
+
     function writeRefreshInterval(minutes) {
         if (root.configSaving)
             return ;
@@ -283,6 +310,8 @@ PlasmoidItem {
             root.importManualCookieFromClipboard(root.lastConfigWrite.provider);
         else if (root.lastConfigWrite.kind === "manual-clear")
             root.clearManualCookie(root.lastConfigWrite.provider);
+        else if (root.lastConfigWrite.kind === "claudeStatusLine")
+            root.runClaudeStatusLineAction(root.lastConfigWrite.action);
     }
 
     function clearConfigError() {
@@ -995,6 +1024,12 @@ PlasmoidItem {
                     if ((root.configSaving || configWriteLandedMidRefresh) && root.telemetry && root.telemetry.config) {
                         parsed.config = root.telemetry.config;
                     }
+                    if ((root.configSaving || configWriteLandedMidRefresh)
+                            && root.telemetry && root.telemetry.diagnostics && root.telemetry.diagnostics.claudeStatusLine) {
+                        if (!parsed.diagnostics || typeof parsed.diagnostics !== "object")
+                            parsed.diagnostics = {};
+                        parsed.diagnostics.claudeStatusLine = root.telemetry.diagnostics.claudeStatusLine;
+                    }
                     root.telemetry = parsed;
                     // A backend fatal (or post-snapshot-processing error) reprints a stale
                     // cached/degraded snapshot rather than fresh live data — ok stays true and
@@ -1370,6 +1405,10 @@ PlasmoidItem {
                             const changed = UIHelpers.changedCookieSourceProviders(prevConfig, parsed.config);
                             root.scheduleCookieSourceRefresh(changed);
                         }
+                    } else if (parsed && parsed.claudeStatusLine) {
+                        root.telemetry = root.telemetryWithClaudeStatusLine(parsed.claudeStatusLine);
+                        root.configWriteSeq++;
+                        root.lastConfigWrite = null;
                     }
                 } catch (e) {
                     console.error("io.github.dlansama.tallybar: failed to parse/process config JSON in configExecutable: " + e + "\n" + e.stack);
@@ -1478,6 +1517,9 @@ PlasmoidItem {
         }
         onManualCookieClearRequested: (provider) => {
             root.clearManualCookie(provider);
+        }
+        onClaudeStatusLineActionRequested: (action) => {
+            root.runClaudeStatusLineAction(action);
         }
         onRetryConfigWriteRequested: () => {
             root.retryLastConfigWrite();

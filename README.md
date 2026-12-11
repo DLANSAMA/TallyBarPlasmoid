@@ -103,6 +103,12 @@ install it with the tool Plasma ships:
 kpackagetool6 --type Plasma/Applet --install io.github.dlansama.tallybar.plasmoid
 ```
 
+The release package bundles the official cookie-free
+[Claude Code `statusLine`](https://code.claude.com/docs/en/statusline) capture script at
+`~/.local/share/plasma/plasmoids/io.github.dlansama.tallybar/contents/code/claude_statusline.py`.
+Open **Settings → CLAUDE CODE STATUSLINE** inside the widget to copy the JSON snippet or apply
+it to `~/.claude/settings.json` with explicit confirmation and automatic `.bak` backup.
+
 Or install from source:
 
 ```bash
@@ -445,8 +451,10 @@ release. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contribution checkl
 - **The Claude Code sign-in route (once turned on) lasts as long as Claude Code's access token.**
   TallyBar sends the access token Claude Code keeps and never renews it; it lapses
   about eight hours after Claude Code last did. Past that the Claude tab asks you to
-  open Claude Code (which renews it), or uses the browser route or the
-  [statusLine capture](integrations/README.md) if you have them.
+  open Claude Code (which renews it), or uses the browser route or the packaged
+  [Claude Code `statusLine` capture](integrations/README.md) (configurable from
+  **Settings → CLAUDE CODE STATUSLINE** or via the
+  [official `statusLine` hook](https://code.claude.com/docs/en/statusline)).
 - **Grok's live bar lasts as long as the CLI's sign-in.** TallyBar uses the access
   token the `grok` CLI keeps in `~/.grok/auth.json` and never renews it; it lapses
   about six hours after the CLI last did. After that the bar shows xAI's last reading
