@@ -166,6 +166,103 @@ def test_discover_firefox_cookie_stores_finds_profiles(tmp_path):
     assert paths == [profile / "cookies.sqlite"]
 
 
+def test_discover_sandboxed_and_additional_linux_browsers(tmp_path):
+    from cookies import chromium_key_candidates, discover_gecko_cookie_stores
+
+    home = tmp_path
+    expected_chromium = [
+        (
+            home / ".var/app/com.google.Chrome/config/google-chrome/Default/Network/Cookies",
+            "Chrome (Flatpak)",
+            "chrome",
+            "Default",
+        ),
+        (
+            home / ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/Profile 1/Cookies",
+            "Brave (Flatpak)",
+            "brave",
+            "Profile 1",
+        ),
+        (
+            home / ".var/app/com.microsoft.Edge/config/microsoft-edge/Default/Network/Cookies",
+            "Edge (Flatpak)",
+            "chrome",
+            "Default",
+        ),
+        (
+            home / ".config/opera/Network/Cookies",
+            "Opera",
+            "opera",
+            "opera",
+        ),
+        (
+            home / ".var/app/com.opera.Opera/config/opera/Cookies",
+            "Opera (Flatpak)",
+            "opera",
+            "opera",
+        ),
+    ]
+    for path, *_ in expected_chromium:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"sqlite-stub")
+
+    chromium_stores = {s.path: s for s in discover_cookie_stores(home)}
+    for path, browser, family, profile in expected_chromium:
+        assert path in chromium_stores, f"missing {browser} store at {path}"
+        store = chromium_stores[path]
+        assert store.browser == browser
+        assert store.family == family
+        assert store.profile == profile
+
+    # Opera family must try the dedicated opera key bucket before chrome/generic.
+    keys = chromium_key_candidates("opera", {"opera": [b"opera-secret"], "chrome": [b"chrome-secret"]})
+    assert keys[0] == b"opera-secret"
+
+    expected_gecko = [
+        (
+            home / "snap/firefox/common/.mozilla/firefox/snap123.default/cookies.sqlite",
+            "Firefox (Snap)",
+            "gecko",
+            "snap123.default",
+        ),
+        (
+            home / ".floorp/flp1.default/cookies.sqlite",
+            "Floorp",
+            "gecko",
+            "flp1.default",
+        ),
+        (
+            home / ".var/app/one.ablaze.floorp/.floorp/flp2.default/cookies.sqlite",
+            "Floorp",
+            "gecko",
+            "flp2.default",
+        ),
+        (
+            home / ".waterfox/wf1.default/cookies.sqlite",
+            "Waterfox",
+            "gecko",
+            "wf1.default",
+        ),
+        (
+            home / ".var/app/net.waterfox.waterfox/.waterfox/wf2.default/cookies.sqlite",
+            "Waterfox",
+            "gecko",
+            "wf2.default",
+        ),
+    ]
+    for path, *_ in expected_gecko:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"sqlite-stub")
+
+    gecko_stores = {s.path: s for s in discover_gecko_cookie_stores(home)}
+    for path, browser, family, profile in expected_gecko:
+        assert path in gecko_stores, f"missing {browser} store at {path}"
+        store = gecko_stores[path]
+        assert store.browser == browser
+        assert store.family == family
+        assert store.profile == profile
+
+
 # --- cookiejar_for_domains -----------------------------------------------------------
 
 def test_cookiejar_for_domains_filters_and_normalizes_domain():

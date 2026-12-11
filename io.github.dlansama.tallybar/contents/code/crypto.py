@@ -255,7 +255,7 @@ class OpenSslEvp:
             self.lib.EVP_CIPHER_CTX_free(ctx)
 
 
-_SAFE_STORAGE_BUCKETS = ("chrome", "chromium", "brave", "vivaldi", "antigravity", "electron", "generic")
+_SAFE_STORAGE_BUCKETS = ("chrome", "chromium", "brave", "vivaldi", "opera", "antigravity", "electron", "generic")
 
 
 def _empty_safe_storage() -> dict[str, list[bytes]]:
@@ -527,6 +527,7 @@ class KWalletClient(_DbusKeyringClient):
             "Chromium Keys": "chromium",
             "Brave Keys": "brave",
             "Vivaldi Keys": "vivaldi",
+            "Opera Keys": "opera",
             "Antigravity Keys": "antigravity",
             "ai-usage-monitor Keys": "antigravity",
             # The Antigravity Gemini browser profile (~/.gemini/antigravity-browser-profile)

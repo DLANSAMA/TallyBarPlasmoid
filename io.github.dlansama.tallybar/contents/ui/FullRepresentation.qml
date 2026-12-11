@@ -247,6 +247,8 @@ Item {
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
     signal configChangeRequested(var changes)
+    signal manualCookieImportRequested(string provider)
+    signal manualCookieClearRequested(string provider)
     signal claudeStatusLineActionRequested(string action)
     signal retryConfigWriteRequested()
     signal clearConfigErrorRequested()
@@ -2558,6 +2560,9 @@ Item {
     }
     function cookieSourceFor(providerKey) {
         return UIHelpers.cookieSourceForProvider(root.telemetry, providerKey);
+    }
+    function manualCookieStatusFor(providerKey) {
+        return UIHelpers.manualCookieStatusForProvider(root.telemetry, providerKey);
     }
     function setCookieSource(providerKey, source) {
         const next = root.cookieSourcesValue();

@@ -266,6 +266,27 @@ def test_kwallet_electron_folder_maps_to_electron_bucket():
     assert b"electron-key" in passwords["generic"]
 
 
+def test_kwallet_opera_folder_maps_to_opera_bucket():
+    mock_gio = MagicMock()
+    mock_glib = MagicMock()
+    mock_bus = MagicMock()
+    mock_gio.bus_get_sync.return_value = mock_bus
+    call_sync_returns = [
+        (True,), ("kdewallet",), (True,), (42,),        # isEnabled/localWallet/isOpen/open
+        (["Opera Keys"],),                               # folders()
+        (["Opera Safe Storage"],),                       # entries("Opera Keys")
+        ("opera-key",),                                  # readPassword()
+    ]
+    mock_bus.call_sync.return_value = MagicMock(
+        unpack=lambda: call_sync_returns.pop(0) if call_sync_returns else (None,))
+    with patch.dict("sys.modules", {"gi": MagicMock(),
+                                    "gi.repository": MagicMock(Gio=mock_gio, GLib=mock_glib)}):
+        client = KWalletClient()
+        passwords = client.safe_storage_passwords()
+    assert b"opera-key" in passwords["opera"]
+    assert b"opera-key" in passwords["generic"]
+
+
 # --- KeyringClient: Gio Secret Service + KWallet aggregation + CLI fallback ---
 
 def _make_fake_gio_and_glib(call_handler, signal_subscribe_handler=None):

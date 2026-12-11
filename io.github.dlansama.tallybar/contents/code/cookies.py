@@ -153,6 +153,14 @@ def discover_cookie_stores(home: Path) -> list[CookieStore]:
         ("Vivaldi", "vivaldi", ".var/app/com.vivaldi.Vivaldi/config/vivaldi/*/Network/Cookies"),
         ("Edge", "chrome", ".config/microsoft-edge/*/Cookies"),
         ("Edge", "chrome", ".config/microsoft-edge/*/Network/Cookies"),
+        ("Opera", "opera", ".config/opera/Cookies"),
+        ("Opera", "opera", ".config/opera/Network/Cookies"),
+        ("Opera", "opera", ".config/opera/*/Cookies"),
+        ("Opera", "opera", ".config/opera/*/Network/Cookies"),
+        ("Opera (Flatpak)", "opera", ".var/app/com.opera.Opera/config/opera/Cookies"),
+        ("Opera (Flatpak)", "opera", ".var/app/com.opera.Opera/config/opera/Network/Cookies"),
+        ("Opera (Flatpak)", "opera", ".var/app/com.opera.Opera/config/opera/*/Cookies"),
+        ("Opera (Flatpak)", "opera", ".var/app/com.opera.Opera/config/opera/*/Network/Cookies"),
         ("Antigravity", "antigravity", ".config/Antigravity/Cookies"),
         ("Antigravity", "antigravity", ".config/Antigravity/Network/Cookies"),
         ("Antigravity Gemini", "electron", ".gemini/antigravity-browser-profile/*/Cookies"),
@@ -203,6 +211,10 @@ def discover_gecko_cookie_stores(home: Path) -> list[CookieStore]:
         ("Firefox", "gecko", ".var/app/org.mozilla.firefox/.mozilla/firefox/*/cookies.sqlite"),
         ("Firefox", "gecko", ".var/app/org.mozilla.firefox/config/mozilla/firefox/*/cookies.sqlite"),
         ("Firefox (Snap)", "gecko", "snap/firefox/common/.mozilla/firefox/*/cookies.sqlite"),
+        ("Floorp", "gecko", ".floorp/*/cookies.sqlite"),
+        ("Floorp", "gecko", ".var/app/one.ablaze.floorp/.floorp/*/cookies.sqlite"),
+        ("Waterfox", "gecko", ".waterfox/*/cookies.sqlite"),
+        ("Waterfox", "gecko", ".var/app/net.waterfox.waterfox/.waterfox/*/cookies.sqlite"),
         ("Zen", "gecko", ".zen/*/cookies.sqlite"),
         ("Zen", "gecko", ".var/app/app.zen_browser.zen/.zen/*/cookies.sqlite"),
         ("Zen", "gecko", ".var/app/io.github.zen_browser.zen/.zen/*/cookies.sqlite"),
@@ -358,7 +370,7 @@ def chromium_key_candidates(family: str, passwords: dict[str, list[bytes]]) -> l
     # its own key before the merged pool. NOTE: a v11 cookie whose Electron Safe Storage
     # key was rotated in KWallet is unrecoverable by any key here — that's a keyring fact,
     # not a bug (those Gemini domains are also covered by the Chrome cookie store).
-    for bucket in (family, "chrome", "chromium", "brave", "vivaldi", "antigravity", "electron", "generic"):
+    for bucket in (family, "chrome", "chromium", "brave", "vivaldi", "opera", "antigravity", "electron", "generic"):
         for password in passwords.get(bucket, []):
             if password not in candidates:
                 candidates.append(password)

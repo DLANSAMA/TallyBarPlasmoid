@@ -65,6 +65,7 @@ PlasmoidItem {
     // Provider key (or "all") queued for refresh when --set-config finishes while root.loading is true.
     property string pendingRefreshProvider: ""
     property string configError: ""
+    property string pendingManualRefreshProvider: ""
     property string notifyError: ""
     // Last attempted config write so Retry can replay it after a failure without re-toggling.
     property var lastConfigWrite: null
@@ -254,8 +255,48 @@ PlasmoidItem {
         root.configSaving = true;
         root.pendingConfigHadCookieSources = !!(obj && obj.cookieSources !== undefined);
         root.configError = "";
+        root.pendingManualRefreshProvider = "";
         configWatchdog.restart();
         configExecutable.exec(root.setConfigCommand(obj));
+    }
+
+    // Manual cookie IPC never passes raw cookie values in command arguments (/proc/<pid>/cmdline).
+    function setManualCookieFromClipboardCommand(provider) {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend)
+            + " --set-manual-cookie --provider " + provider + " --from-clipboard";
+    }
+
+    function clearManualCookieCommand(provider) {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend)
+            + " --clear-manual-cookie --provider " + provider;
+    }
+
+    function importManualCookieFromClipboard(provider) {
+        if (root.configSaving)
+            return;
+        if (provider !== "claude" && provider !== "gemini" && provider !== "codex")
+            return;
+        root.lastConfigWrite = { "kind": "manual-import", "provider": provider };
+        root.configSaving = true;
+        root.configError = "";
+        root.pendingManualRefreshProvider = provider;
+        configWatchdog.restart();
+        configExecutable.exec(root.setManualCookieFromClipboardCommand(provider));
+    }
+
+    function clearManualCookie(provider) {
+        if (root.configSaving)
+            return;
+        if (provider !== "claude" && provider !== "gemini" && provider !== "codex")
+            return;
+        root.lastConfigWrite = { "kind": "manual-clear", "provider": provider };
+        root.configSaving = true;
+        root.configError = "";
+        root.pendingManualRefreshProvider = provider;
+        configWatchdog.restart();
+        configExecutable.exec(root.clearManualCookieCommand(provider));
     }
 
     function retryLastConfigWrite() {
@@ -265,6 +306,10 @@ PlasmoidItem {
             root.writeRefreshInterval(root.lastConfigWrite.minutes);
         else if (root.lastConfigWrite.kind === "config")
             root.writeConfig(root.lastConfigWrite.payload);
+        else if (root.lastConfigWrite.kind === "manual-import")
+            root.importManualCookieFromClipboard(root.lastConfigWrite.provider);
+        else if (root.lastConfigWrite.kind === "manual-clear")
+            root.clearManualCookie(root.lastConfigWrite.provider);
         else if (root.lastConfigWrite.kind === "claudeStatusLine")
             root.runClaudeStatusLineAction(root.lastConfigWrite.action);
     }
@@ -1333,6 +1378,8 @@ PlasmoidItem {
             root.pendingConfigHadCookieSources = false;
             
             const result = root.parseBackendResponse("config", exitCode, stdout, stderr);
+            const refreshProv = root.pendingManualRefreshProvider;
+            root.pendingManualRefreshProvider = "";
             root.configError = result.error;
             if (root.configError === "" && exitCode === 0 && result.parsed) {
                 try {
@@ -1352,6 +1399,8 @@ PlasmoidItem {
                         root.syncActiveProviders();
                         if (prevSources !== nextSources) {
                             Qt.callLater(root.refresh);
+                        } else if (refreshProv.length > 0) {
+                            root.scheduleCookieSourceRefresh([refreshProv]);
                         } else if (hadCookieSources) {
                             const changed = UIHelpers.changedCookieSourceProviders(prevConfig, parsed.config);
                             root.scheduleCookieSourceRefresh(changed);
@@ -1462,6 +1511,12 @@ PlasmoidItem {
         }
         onConfigChangeRequested: (changes) => {
             root.writeConfig(changes);
+        }
+        onManualCookieImportRequested: (provider) => {
+            root.importManualCookieFromClipboard(provider);
+        }
+        onManualCookieClearRequested: (provider) => {
+            root.clearManualCookie(provider);
         }
         onClaudeStatusLineActionRequested: (action) => {
             root.runClaudeStatusLineAction(action);
