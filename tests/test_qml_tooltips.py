@@ -132,3 +132,13 @@ def test_cost_popout_stepper_tooltip_teardown_and_plain_tooltips():
         assert "onActiveFocusChanged:" in btn_block
         assert f"{tip_id}.dismiss()" in btn_block
 
+
+def test_settings_browser_profile_chips_bind_tooltip_to_hover_focus_and_escape():
+    src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert "id: bpChipTip" in src
+    assert "enabledCondition: !modelData.auto" in src
+    assert "triggerHovered: bpChipMouse.containsMouse" in src
+    assert "triggerFocused: bpChipMouse.activeFocus" in src
+    assert "bpChipTip.dismiss()" in src
+    assert "gridColumns: 2" in src
+
