@@ -1234,6 +1234,21 @@ def test_empty_state_disables_unlock_button_while_loading():
     assert "activeFocusOnTab: !actionButton.isBusy" not in body
 
 
+def test_qml_reflects_secret_service_and_kwallet_backends():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    compact_qml = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+    assert "function isSecretServiceKeyring()" in full_qml
+    assert 'i18n("Unlock Keyring")' in full_qml
+    assert 'i18n("Unlock KWallet")' in full_qml
+    assert 'i18n("Keyring is locked — unlock it for full usage data")' in full_qml
+    assert 'i18n("KWallet is locked — unlock it for full usage data")' in full_qml
+    assert 'i18n("keyring locked")' in compact_qml
+    assert 'i18n("KWallet locked")' in compact_qml
+    assert 'i18n("Unlock Keyring")' in main_qml
+    assert 'i18n("%1: keyring locked", plabel)' in main_qml
+
+
 def test_degraded_banner_action_chip_disabled_while_loading():
     src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     chip = re.search(r"ActivateArea\s*\{\s*id:\s*degradedActionMouse\b(.*?)\n                    \}", src, re.S)
