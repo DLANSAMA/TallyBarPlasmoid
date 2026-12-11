@@ -11,7 +11,7 @@ import math
 import os
 import re
 import sys
-from typing import Any, TextIO
+from typing import Any, Sequence, TextIO
 
 from accounting.formatting import compact_token_count, compact_usd, numeric_value, parse_timestamp
 
@@ -457,6 +457,430 @@ def format_waybar(
         payload["percentage"] = int(round(max(0.0, min(100.0, max_pct))))
 
     return json.dumps(payload, separators=(",", ":"), allow_nan=False)
+
+
+def _format_usd_cell(value: Any) -> str:
+    num = _finite_float(value)
+    if num is None:
+        return "-"
+    return compact_usd(num)
+
+
+def _format_token_cell(value: Any) -> str:
+    num = _finite_float(value)
+    if num is None or num < 0:
+        return "-"
+    return compact_token_count(int(num))
+
+
+def _format_timestamp_value(ts_raw: Any) -> str | None:
+    parsed = parse_timestamp(ts_raw)
+    if parsed is not None:
+        return parsed.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(ts_raw, str) and ts_raw.strip():
+        return ts_raw.strip()
+    return None
+
+
+def _render_aligned_table(
+    headers: tuple[str, ...],
+    rows: Sequence[tuple[str, ...]],
+    *,
+    right_align: frozenset[int] = frozenset(),
+    footer_row: tuple[str, ...] | None = None,
+    color: bool = False,
+) -> list[str]:
+    """Render an aligned plain/ANSI table with optional right-aligned columns and footer."""
+    widths = [len(h) for h in headers]
+    all_rows = [*rows, footer_row] if footer_row is not None else rows
+    for row in all_rows:
+        for idx, cell in enumerate(row):
+            widths[idx] = max(widths[idx], _visible_len(cell))
+
+    def _pad(cell: str, width: int, idx: int) -> str:
+        pad_len = max(0, width - _visible_len(cell))
+        if idx in right_align:
+            return (" " * pad_len) + cell
+        return cell + (" " * pad_len)
+
+    header_line = "  ".join(
+        _pad(_style(h, _ANSI_BOLD, color=color), widths[i], i) for i, h in enumerate(headers)
+    )
+    sep_line = "  ".join("-" * widths[i] for i in range(len(headers)))
+
+    lines = [header_line.rstrip(), _style(sep_line, _ANSI_DIM, color=color)]
+    for row in rows:
+        line = "  ".join(_pad(row[i], widths[i], i) for i in range(len(headers)))
+        lines.append(line.rstrip())
+
+    if footer_row is not None:
+        lines.append(_style(sep_line, _ANSI_DIM, color=color))
+        styled_footer = "  ".join(
+            _pad(_style(footer_row[i], _ANSI_CYAN, color=color), widths[i], i)
+            for i in range(len(headers))
+        )
+        lines.append(styled_footer.rstrip())
+    return lines
+
+
+def _ordered_provider_entries(providers: Any) -> list[tuple[str, dict[str, Any]]]:
+    if not isinstance(providers, dict) or not providers:
+        return []
+    ordered_keys: list[str] = []
+    for key in _DEFAULT_PROVIDER_ORDER:
+        if key in providers:
+            ordered_keys.append(key)
+    for key in providers:
+        skey = str(key)
+        if skey not in ordered_keys:
+            ordered_keys.append(skey)
+    return [(k, entry) for k in ordered_keys if isinstance((entry := providers.get(k)), dict)]
+
+
+def format_cost_table(
+    export: dict[str, Any],
+    *,
+    color: bool = False,
+) -> str:
+    """Format a ``cost_export`` payload as aligned terminal table(s)."""
+    if not isinstance(export, dict) or not export:
+        return "No cost data available."
+
+    degraded = bool(export.get("degraded"))
+    ts_str = _format_timestamp_value(export.get("generatedAt"))
+    title = f"TallyBar Cost Summary — {ts_str}" if ts_str else "TallyBar Cost Summary"
+    if degraded:
+        title += " (degraded)"
+
+    lines: list[str] = [_style(title, _ANSI_BOLD, color=color)]
+
+    ordered_providers = _ordered_provider_entries(export.get("providers"))
+    has_history = isinstance(export.get("history"), list)
+    has_rows = isinstance(export.get("rows"), list)
+
+    if ordered_providers:
+        headers = ("Provider", "Today", "7d", "30d", "Burn/Day", "Est. Month")
+        rows: list[tuple[str, ...]] = []
+        sum_today = sum_7d = sum_30d = sum_burn = sum_proj = 0.0
+        any_today = any_7d = any_30d = any_burn = any_proj = False
+
+        for key, entry in ordered_providers:
+            label = key.title()
+            if entry.get("stale"):
+                label = f"{label} (stale)"
+            c_today = _finite_float(entry.get("costToday"))
+            c_7d = _finite_float(entry.get("cost7d"))
+            c_30d = _finite_float(entry.get("cost30d"))
+            c_burn = _finite_float(entry.get("burnRatePerDay"))
+            c_proj = _finite_float(entry.get("projectedMonthlyCost"))
+            if c_proj is None and c_burn is not None:
+                c_proj = c_burn * 30.0
+
+            if c_today is not None:
+                sum_today += max(0.0, c_today)
+                any_today = True
+            if c_7d is not None:
+                sum_7d += max(0.0, c_7d)
+                any_7d = True
+            if c_30d is not None:
+                sum_30d += max(0.0, c_30d)
+                any_30d = True
+            if c_burn is not None:
+                sum_burn += max(0.0, c_burn)
+                any_burn = True
+            if c_proj is not None:
+                sum_proj += max(0.0, c_proj)
+                any_proj = True
+
+            rows.append((
+                label,
+                _format_usd_cell(c_today),
+                _format_usd_cell(c_7d),
+                _format_usd_cell(c_30d),
+                _format_usd_cell(c_burn),
+                _format_usd_cell(c_proj),
+            ))
+
+        totals_raw = export.get("totals")
+        totals = totals_raw if isinstance(totals_raw, dict) else {}
+        t_30d = _finite_float(totals.get("cost30d"))
+        if t_30d is None and any_30d:
+            t_30d = sum_30d
+        t_burn = _finite_float(totals.get("burnRatePerDay"))
+        if t_burn is None and any_burn:
+            t_burn = sum_burn
+        t_proj = _finite_float(totals.get("projectedMonthlyCost"))
+        if t_proj is None:
+            t_proj = (t_burn * 30.0) if t_burn is not None else (sum_proj if any_proj else None)
+
+        footer = (
+            "Total",
+            _format_usd_cell(sum_today if any_today else None),
+            _format_usd_cell(sum_7d if any_7d else None),
+            _format_usd_cell(t_30d),
+            _format_usd_cell(t_burn),
+            _format_usd_cell(t_proj),
+        )
+        lines.extend(
+            _render_aligned_table(
+                headers,
+                rows,
+                right_align=frozenset({1, 2, 3, 4, 5}),
+                footer_row=footer,
+                color=color,
+            )
+        )
+    elif not has_history and not has_rows:
+        lines.append("No cost data available.")
+
+    if has_history:
+        history = [r for r in export["history"] if isinstance(r, dict)]
+        if ordered_providers:
+            lines.append("")
+            lines.append(_style("History", _ANSI_BOLD, color=color))
+        if not history:
+            lines.append("No cost history for the selected date range.")
+        else:
+            hist_rows: list[tuple[str, ...]] = []
+            tot_tokens = 0
+            tot_cost = 0.0
+            for item in history:
+                tok = _finite_float(item.get("tokens"))
+                cost = _finite_float(item.get("cost_usd"))
+                if tok is not None and tok > 0:
+                    tot_tokens += int(tok)
+                if cost is not None and cost > 0:
+                    tot_cost += cost
+                hist_rows.append((
+                    str(item.get("date") or "-"),
+                    str(item.get("provider") or "-").title(),
+                    _format_token_cell(tok if tok is not None else 0),
+                    _format_usd_cell(cost if cost is not None else 0.0),
+                ))
+            lines.extend(
+                _render_aligned_table(
+                    ("Date", "Provider", "Tokens", "Cost"),
+                    hist_rows,
+                    right_align=frozenset({2, 3}),
+                    footer_row=("Total", "", compact_token_count(tot_tokens), compact_usd(tot_cost)),
+                    color=color,
+                )
+            )
+
+    if has_rows:
+        grouped_rows = [r for r in export["rows"] if isinstance(r, dict)]
+        group_by = str(export.get("groupBy") or "provider")
+        proj_filter = export.get("projectFilter")
+        if ordered_providers:
+            lines.append("")
+        subtitle = f"Breakdown by {group_by}"
+        if isinstance(proj_filter, str) and proj_filter.strip():
+            subtitle += f" (filter: {proj_filter.strip()})"
+        lines.append(_style(subtitle, _ANSI_BOLD, color=color))
+        if not grouped_rows:
+            lines.append("No matching cost rows.")
+        else:
+            tot_tokens = 0
+            tot_cost = 0.0
+            rendered_rows: list[tuple[str, ...]] = []
+            for item in grouped_rows:
+                tok = _finite_float(item.get("tokens"))
+                cost = _finite_float(item.get("cost_usd"))
+                if tok is not None and tok > 0:
+                    tot_tokens += int(tok)
+                if cost is not None and cost > 0:
+                    tot_cost += cost
+                tok_cell = _format_token_cell(tok if tok is not None else 0)
+                cost_cell = _format_usd_cell(cost if cost is not None else 0.0)
+                prov_cell = str(item.get("provider") or "-").title()
+                if group_by == "project":
+                    rendered_rows.append((
+                        prov_cell,
+                        str(item.get("project") or item.get("path") or "-"),
+                        tok_cell,
+                        cost_cell,
+                    ))
+                elif group_by == "session":
+                    rendered_rows.append((
+                        prov_cell,
+                        str(item.get("project") or "-"),
+                        str(item.get("session") or "-"),
+                        tok_cell,
+                        cost_cell,
+                    ))
+                else:
+                    rendered_rows.append((
+                        str(item.get("date") or "-"),
+                        prov_cell,
+                        tok_cell,
+                        cost_cell,
+                    ))
+
+            if group_by == "project":
+                g_headers: tuple[str, ...] = ("Provider", "Project", "Tokens", "Cost")
+                g_right = frozenset({2, 3})
+                g_footer: tuple[str, ...] = ("Total", "", compact_token_count(tot_tokens), compact_usd(tot_cost))
+            elif group_by == "session":
+                g_headers = ("Provider", "Project", "Session", "Tokens", "Cost")
+                g_right = frozenset({3, 4})
+                g_footer = ("Total", "", "", compact_token_count(tot_tokens), compact_usd(tot_cost))
+            else:
+                g_headers = ("Date", "Provider", "Tokens", "Cost")
+                g_right = frozenset({2, 3})
+                g_footer = ("Total", "", compact_token_count(tot_tokens), compact_usd(tot_cost))
+
+            lines.extend(
+                _render_aligned_table(
+                    g_headers,
+                    rendered_rows,
+                    right_align=g_right,
+                    footer_row=g_footer,
+                    color=color,
+                )
+            )
+
+    if degraded:
+        reason = str(export.get("degradedReason") or "scan incomplete").replace("_", " ")
+        warning = f"Warning: Cost scan degraded ({reason}) — totals may be incomplete or stale."
+        lines.append(_style(warning, _ANSI_RED, color=color))
+
+    return "\n".join(lines)
+
+
+def format_cost_history_table(
+    result: dict[str, Any],
+    *,
+    color: bool = False,
+) -> str:
+    """Format a ``query_cost_history`` payload as an aligned terminal table."""
+    if not isinstance(result, dict) or not result:
+        return "No cost history available."
+
+    if result.get("ok") is False:
+        err = str(result.get("error") or "unknown error").strip()
+        return _style(f"Error: {err}", _ANSI_RED, color=color)
+
+    prov = str(result.get("provider") or "unknown").strip().title()
+    mode = str(result.get("mode") or "week").strip().lower()
+    p_start = str(result.get("periodStart") or "").strip()
+    p_end = str(result.get("periodEnd") or "").strip()
+    anchor = str(result.get("date") or "").strip()
+    if p_start and p_end:
+        period_desc = p_start if p_start == p_end else f"{p_start} to {p_end}"
+    else:
+        period_desc = anchor or "unknown period"
+
+    flags: list[str] = []
+    if result.get("fromArchive"):
+        flags.append("archive")
+    if result.get("partial"):
+        flags.append("partial")
+    flag_suffix = f" [{', '.join(flags)}]" if flags else ""
+
+    header = f"TallyBar Cost History — {prov} ({mode}: {period_desc}){flag_suffix}"
+    lines: list[str] = [_style(header, _ANSI_BOLD, color=color)]
+
+    raw_buckets = result.get("buckets")
+    buckets = [b for b in raw_buckets if isinstance(b, dict)] if isinstance(raw_buckets, list) else []
+    if mode == "month":
+        buckets = [b for b in buckets if b.get("inMonth") is not False]
+
+    def _bucket_tokens(b: dict[str, Any]) -> int:
+        val = _finite_float(b.get("tokens"))
+        return max(0, int(val)) if val is not None else 0
+
+    def _bucket_cost(b: dict[str, Any]) -> float:
+        val = _finite_float(b.get("cost"))
+        return max(0.0, val) if val is not None else 0.0
+
+    t_tok_raw = _finite_float(result.get("totalTokens"))
+    total_tokens = max(0, int(t_tok_raw)) if t_tok_raw is not None else sum(_bucket_tokens(b) for b in buckets)
+    t_cost_raw = _finite_float(result.get("totalCost"))
+    total_cost = max(0.0, t_cost_raw) if t_cost_raw is not None else sum(_bucket_cost(b) for b in buckets)
+
+    active_buckets = [b for b in buckets if _bucket_tokens(b) > 0 or _bucket_cost(b) > 0.0]
+
+    if total_tokens == 0 and total_cost == 0.0 and not active_buckets:
+        lines.append("No usage recorded for this period.")
+    else:
+        display_buckets = buckets if (mode == "week" and buckets) else active_buckets
+        if display_buckets:
+            if mode == "day":
+                b_headers: tuple[str, ...] = ("Hour", "Tokens", "Cost")
+                b_rows: list[tuple[str, ...]] = [
+                    (
+                        str(b.get("label") or f"{int(b.get('hour', 0)):02d}:00"),
+                        compact_token_count(_bucket_tokens(b)),
+                        compact_usd(_bucket_cost(b)),
+                    )
+                    for b in display_buckets
+                ]
+                b_right = frozenset({1, 2})
+                b_footer: tuple[str, ...] = ("Total", compact_token_count(total_tokens), compact_usd(total_cost))
+            elif mode == "week":
+                b_headers = ("Date", "Day", "Tokens", "Cost")
+                b_rows = [
+                    (
+                        str(b.get("date") or "-"),
+                        str(b.get("day") or "-"),
+                        compact_token_count(_bucket_tokens(b)),
+                        compact_usd(_bucket_cost(b)),
+                    )
+                    for b in display_buckets
+                ]
+                b_right = frozenset({2, 3})
+                b_footer = ("Total", "", compact_token_count(total_tokens), compact_usd(total_cost))
+            else:
+                b_headers = ("Date", "Tokens", "Cost")
+                b_rows = [
+                    (
+                        str(b.get("date") or "-"),
+                        compact_token_count(_bucket_tokens(b)),
+                        compact_usd(_bucket_cost(b)),
+                    )
+                    for b in display_buckets
+                ]
+                b_right = frozenset({1, 2})
+                b_footer = ("Total", compact_token_count(total_tokens), compact_usd(total_cost))
+
+            lines.extend(
+                _render_aligned_table(
+                    b_headers,
+                    b_rows,
+                    right_align=b_right,
+                    footer_row=b_footer,
+                    color=color,
+                )
+            )
+        else:
+            summary = f"Total: {compact_token_count(total_tokens)} tokens, {compact_usd(total_cost)}"
+            lines.append(_style(summary, _ANSI_CYAN, color=color))
+
+    raw_models = result.get("models")
+    models = [m for m in raw_models if isinstance(m, dict)] if isinstance(raw_models, list) else []
+    if models:
+        lines.append("")
+        lines.append(_style("Top models", _ANSI_BOLD, color=color))
+        model_rows: list[tuple[str, ...]] = []
+        for m in models:
+            m_name = str(m.get("model") or "unknown")
+            m_tok = _finite_float(m.get("tokens"))
+            m_cost = _finite_float(m.get("cost"))
+            model_rows.append((
+                m_name,
+                _format_token_cell(m_tok if m_tok is not None else 0),
+                _format_usd_cell(m_cost if m_cost is not None else 0.0),
+            ))
+        lines.extend(
+            _render_aligned_table(
+                ("Model", "Tokens", "Cost"),
+                model_rows,
+                right_align=frozenset({1, 2}),
+                color=color,
+            )
+        )
+
+    return "\n".join(lines)
 
 
 def format_snapshot(

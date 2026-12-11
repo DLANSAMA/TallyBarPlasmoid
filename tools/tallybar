@@ -40,10 +40,10 @@ while [ "$i" -lt "$n" ]; do
         --background)
             has_background=1
             ;;
-        --once|--last-snapshot|--cached|--watch|--watch=*)
+        --once|--last-snapshot|--cached|--watch|--watch=*|--cost|--cost-history)
             has_mode=1
             ;;
-        --cost|--cost-history|--chart-history|--set-config|--set-config=*|--set-refresh-interval|--set-refresh-interval=*)
+        --chart-history|--set-config|--set-config=*|--set-refresh-interval|--set-refresh-interval=*)
             has_mode=1
             is_non_snapshot_mode=1
             ;;
