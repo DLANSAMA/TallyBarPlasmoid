@@ -2119,3 +2119,120 @@ def test_probe_provider_dock_inline_add_button_and_chevron_gutters(tmp_path):
     assert left_c["w"] >= 24 and right_c["w"] >= 24
     assert left_c["x"] + left_c["w"] <= all_geom["flickX"]
     assert all_geom["flickX"] + all_geom["flickW"] <= right_c["x"]
+
+
+def test_source_aware_remediation_contracts():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+
+    # notRunningHint has an explicit claude branch.
+    hint_m = re.search(r"function notRunningHint\(providerKey\)\s*\{.*?\n    \}", full_qml, re.S)
+    assert hint_m, "notRunningHint() not found"
+    assert 'case "claude":' in hint_m.group(0)
+
+    # emptyStateRecoveryActions passes String(p.source || "") to UIHelpers.recoveryActionsFor.
+    rec_m = re.search(r"function emptyStateRecoveryActions\(\)\s*\{.*?\n    \}", full_qml, re.S)
+    assert rec_m, "emptyStateRecoveryActions() not found"
+    assert 'String(p.source || "")' in rec_m.group(0)
+
+    # emptyStateBaseMessage preserves p.message for claude-statusline on not-running & api-empty,
+    # and for grok-billing-api / grok-billing-live on not-running.
+    msg_m = re.search(r"function emptyStateBaseMessage\(\)\s*\{.*?\n    \}", full_qml, re.S)
+    assert msg_m, "emptyStateBaseMessage() not found"
+    body = msg_m.group(0)
+    assert 'source === "claude-statusline"' in body
+    assert 'source === "grok-billing-api"' in body
+    assert 'source === "grok-billing-live"' in body
+    assert 'p.signInHint === "terminal"' in body
+
+
+def test_provider_sources_change_queues_refresh_when_loading():
+    main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+    assert "property bool pendingRefreshAfterLoad: false" in main_qml
+
+    # configExecutable sets pendingRefreshAfterLoad when providerSources changes while loading.
+    cfg_m = re.search(r"if \(prevSources !== nextSources\)\s*\{.*?\n\s*\} else if \(hadCookieSources\)", main_qml, re.S)
+    assert cfg_m, "prevSources !== nextSources block not found"
+    assert "root.pendingRefreshAfterLoad = true;" in cfg_m.group(0)
+
+    # drainPendingRefresh clears pendingRefreshAfterLoad and triggers root.refresh(),
+    # and is invoked from both executable.onNewData and refreshWatchdog.onTriggered.
+    drain_m = re.search(r"function drainPendingRefresh\(\)\s*\{.*?\n    \}", main_qml, re.S)
+    assert drain_m, "drainPendingRefresh() not found"
+    drain_body = drain_m.group(0)
+    assert "if (root.pendingRefreshAfterLoad)" in drain_body
+    assert "root.pendingRefreshAfterLoad = false;" in drain_body
+    assert "root.refresh();" in drain_body
+    assert main_qml.count("root.drainPendingRefresh();") >= 2
+
+
+def test_settings_popout_inline_claude_hook_badge_and_disabled_signin_fallback():
+    settings_qml = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+
+    # Inline hook status badge on the Claude DATA SOURCES header row.
+    assert "id: claudeSourceHeaderRow" in settings_qml
+    assert 'root.integrationInfo("claudeStatusline")' in settings_qml
+    assert "id: claudeStatuslineHookBadge" in settings_qml
+    assert "settingsPopout.integrationStatusLabel(claudeSourceHeaderRow.hookStatus)" in settings_qml
+    assert "settingsPopout.integrationStatusColor(claudeSourceHeaderRow.hookStatus)" in settings_qml
+
+    # signInToggle is disabled and its section dimmed outside Claude Auto mode.
+    assert "id: signInFallbackSection" in settings_qml
+    assert 'root.providerSourceValue("claude") === "auto"' in settings_qml
+    assert "opacity: activeForSource ? 1.0 : 0.45" in settings_qml
+    assert "controlEnabled: signInFallbackSection.activeForSource" in settings_qml
+    assert 'i18n("Only applies when Claude is on Auto.")' in settings_qml
+    # INTEGRATIONS section remains intact.
+    assert 'text: i18n("INTEGRATIONS")' in settings_qml
+    assert "id: integrationsSection" in settings_qml
+
+
+def test_probe_pinned_source_remediation_messages_and_actions(tmp_path):
+    # Pinned Claude statusLine: missing (not-running) and expired/invalid/reset (api-empty)
+    # preserve exact backend messages and offer ["retry", "settings"].
+    for status, msg in (
+        ("not-running", "No Claude Code statusLine capture found — configure the hook in Settings and run Claude Code."),
+        ("api-empty", "Claude Code statusLine capture has no valid timestamp — run Claude Code to refresh it."),
+        ("api-empty", "Claude Code statusLine capture has expired — run Claude Code to refresh it."),
+        ("api-empty", "Claude Code statusLine windows have reset — run Claude Code to refresh them."),
+    ):
+        snap = _snapshot()
+        snap["providers"]["claude"] = {
+            "label": "Claude",
+            "status": status,
+            "source": "claude-statusline",
+            "message": msg,
+            "limits": [],
+        }
+        got_msg, got_actions = _probe(
+            tmp_path,
+            snap,
+            ["item.emptyStateBaseMessage()", "item.emptyStateRecoveryActions()"],
+            provider="claude",
+        )
+        assert got_msg == msg
+        assert got_actions == ["retry", "settings"]
+
+    # Pinned Grok billing: unauthenticated (not-running) and expired token (unauthorized + terminal)
+    # preserve exact backend messages and suppress browser sign-in.
+    for status, extra, msg in (
+        ("not-running", {}, "Grok Build installed but not authenticated"),
+        ("unauthorized", {"signInHint": "terminal"}, "Grok CLI sign-in expired — run grok in a terminal to renew it"),
+    ):
+        snap = _snapshot()
+        snap["providers"]["grok"] = {
+            "label": "Grok",
+            "status": status,
+            "source": "grok-billing-api",
+            "message": msg,
+            "limits": [],
+            **extra,
+        }
+        got_msg, shows_signin, got_actions = _probe(
+            tmp_path,
+            snap,
+            ["item.emptyStateBaseMessage()", "item.emptyStateShowsSignIn()", "item.emptyStateRecoveryActions()"],
+            provider="grok",
+        )
+        assert got_msg == msg
+        assert shows_signin is False
+        assert got_actions == ["retry", "settings"]

@@ -1195,6 +1195,7 @@ Item {
     function notRunningHint(providerKey) {
         switch (providerKey) {
         case "codex": return i18n("Codex isn't running — start the Codex app to read usage.");
+        case "claude": return i18n("No Claude Code statusLine capture found — configure the hook in Settings and run Claude Code.");
         case "antigravity": return i18n("Antigravity isn't running — open it to read live session usage.");
         case "grok": return i18n("No Grok usage found — use the grok CLI or sign in to the Grok Bot app to see the shared weekly limit.");
         case "copilot": return i18n("No GitHub Copilot credentials found — sign in with Copilot editor config or run gh auth login, then refresh.");
@@ -1274,7 +1275,12 @@ Item {
 
     function emptyStateRecoveryActions() {
         const p = root.providerData();
-        const actions = UIHelpers.recoveryActionsFor(String(p.status || ""), root.selectedProvider, String(p.signInHint || ""));
+        const actions = UIHelpers.recoveryActionsFor(
+            String(p.status || ""),
+            root.selectedProvider,
+            String(p.signInHint || ""),
+            String(p.source || "")
+        );
         if (actions.length === 0 && !root.loading && root.lastError.length > 0 && root.emptyStateMode() === "full")
             return ["retry"];
         return actions;
@@ -1504,6 +1510,8 @@ Item {
             return root.lastError;
         const p = root.providerData();
         const status = String(p.status || "");
+        const source = String(p.source || "");
+        const rawMessage = String(p.message || "");
         // Cold start: a brand-new user's first open (no cached last_snapshot.json yet) hits the
         // empty state while the very first fetch runs. Without this branch it reads "No usage
         // data" — looks like failure though the hero subtitle already says "Refreshing". Only
@@ -1534,8 +1542,12 @@ Item {
         // "missing-cli" carries its own install advice; "not-running" is the generic per-provider hint.
         if (status === "missing-cli")
             return String(p.message || "") || root.notRunningHint(root.selectedProvider);
-        if (status === "not-running")
+        if (status === "not-running") {
+            if ((source === "claude-statusline" || source === "grok-billing-api" || source === "grok-billing-live")
+                    && rawMessage.trim().length > 0)
+                return rawMessage;
             return root.notRunningHint(root.selectedProvider);
+        }
         const keyMsg = root.localizedMessageKey(root.selectedProvider, p);
         if (keyMsg.length > 0)
             return keyMsg;
@@ -1546,8 +1558,11 @@ Item {
                 return String(p.message || "") || i18n("%1 sign-in expired — sign in again in a terminal.", root.tabLabel(root.selectedProvider));
             return i18n("%1 rejected the saved session — sign in again to restore usage.", root.tabLabel(root.selectedProvider));
         }
-        if (status === "api-empty")
+        if (status === "api-empty") {
+            if (source === "claude-statusline" && rawMessage.trim().length > 0)
+                return rawMessage;
             return i18n("%1 didn't return any usage limits.", root.tabLabel(root.selectedProvider));
+        }
         if (status === "api-error" || status === "error")
             return i18n("Couldn't reach %1.", root.tabLabel(root.selectedProvider));
         if (status === "idle")
