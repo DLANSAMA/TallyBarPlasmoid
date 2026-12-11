@@ -193,13 +193,47 @@ def test_cost_popout_runtime_probe_hidden_repeaters_delegate_reuse_and_tip_updat
         areas[0].updateTipPosition();
         const moveKeptText = chart.pendingTip === "sentinel";
 
+        // 4. Stepping into history while costHistoryLoading is true retains 7/24/42 delegates and reuses instances.
+        root.costHistoryLoading = true;
+        root.costHistoryDate = "2026-01-01";
+        const weekLoadingCount = weekRepeater.count;
+        const weekLoadingReused = (firstBarAfter !== null && weekRepeater.itemAt(0) === firstBarAfter);
+        const csvWhileLoading = root.costCsvForCurrentPeriod();
+
+        root.costHistoryDate = "";
+        root.costHistoryLoading = false;
+        root.costGraphMode = "day";
+        const hourRepeater = dataRepeaters[1];
+        const firstHourBefore = hourRepeater.itemAt(0);
+        root.costHistoryLoading = true;
+        root.costHistoryDate = "2026-01-01";
+        const hourLoadingCount = hourRepeater.count;
+        const hourLoadingReused = (firstHourBefore !== null && hourRepeater.itemAt(0) === firstHourBefore);
+
+        root.costHistoryDate = "";
+        root.costHistoryLoading = false;
+        root.costGraphMode = "month";
+        const monthRepeater = dataRepeaters[3];
+        const firstMonthBefore = monthRepeater.itemAt(0);
+        root.costHistoryLoading = true;
+        root.costHistoryDate = "2026-01-01";
+        const monthLoadingCount = monthRepeater.count;
+        const monthLoadingReused = (firstMonthBefore !== null && monthRepeater.itemAt(0) === firstMonthBefore);
+
         return {
             hiddenInitial: hiddenInitial,
             hiddenAfterRefresh: hiddenAfterRefresh,
             hiddenAfterSwitch: hiddenAfterSwitch,
             openCount: openCount,
             delegateReused: delegateReused,
-            moveKeptText: moveKeptText
+            moveKeptText: moveKeptText,
+            weekLoadingCount: weekLoadingCount,
+            weekLoadingReused: weekLoadingReused,
+            csvWhileLoading: csvWhileLoading,
+            hourLoadingCount: hourLoadingCount,
+            hourLoadingReused: hourLoadingReused,
+            monthLoadingCount: monthLoadingCount,
+            monthLoadingReused: monthLoadingReused
         };
     })(item)"""
 
@@ -222,6 +256,13 @@ def test_cost_popout_runtime_probe_hidden_repeaters_delegate_reuse_and_tip_updat
     assert res["openCount"] == 7
     assert res["delegateReused"] is True
     assert res["moveKeptText"] is True
+    assert res["weekLoadingCount"] == 7
+    assert res["weekLoadingReused"] is True
+    assert res["csvWhileLoading"] == ""
+    assert res["hourLoadingCount"] == 24
+    assert res["hourLoadingReused"] is True
+    assert res["monthLoadingCount"] == 42
+    assert res["monthLoadingReused"] is True
 
 
 def test_settings_popout_gates_hidden_repeaters_and_uses_indexed_delegates():
@@ -416,4 +457,3 @@ def test_settings_and_action_footer_runtime_probe_hidden_repeaters_and_delegate_
     assert res["qaReused"] is True
     assert all(c > 0 for c in res["settingsOpenCounts"])
     assert res["settingsReused"] is True
-
