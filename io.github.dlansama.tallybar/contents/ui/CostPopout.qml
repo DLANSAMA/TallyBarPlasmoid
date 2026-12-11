@@ -279,6 +279,9 @@ PlasmaCore.PopupPlasmaWindow {
         readonly property var activeCostSummary: costPopout.visible ? (root.costSummary() || ({})) : ({})
         readonly property var typeRows: costPopout.visible ? root.costTypeRows(root.costTypePeriod()) : []
         readonly property var modelRows: costPopout.visible ? root.costModelBreakdown(4) : []
+        readonly property bool hasProjectTab: costPopout.visible && root.costProjectBreakdown(1).length > 0
+        readonly property bool hasSessionTab: costPopout.visible && root.costSessionBreakdown(1).length > 0
+        readonly property string activeBreakdownTab: costPopout.visible ? root.effectiveCostBreakdownTab() : "models"
 
         implicitWidth: root.drawerWidth
         implicitHeight: root.drawerHeight
@@ -295,6 +298,10 @@ PlasmaCore.PopupPlasmaWindow {
                 chartArea.pendingTip = "";
                 chartArea.tipShown = false;
                 hourStepperRow.dismissTips();
+                event.accepted = true;
+                return;
+            }
+            if (costPopout.dismissActiveTooltips()) {
                 event.accepted = true;
                 return;
             }
@@ -1991,7 +1998,8 @@ PlasmaCore.PopupPlasmaWindow {
 
                 }
 
-                // Per-model cost attribution (top models by Today / 7-day / 30-day or historical period spend).
+                // Breakdown attribution (Models | Projects | Sessions for live periods;
+                // top models scoped to the selected historical period when viewing history).
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.topMargin: 3
@@ -2000,15 +2008,142 @@ PlasmaCore.PopupPlasmaWindow {
                     visible: tokenCard.modelRows.length > 0
                 }
 
-                AccessibleHeading {
+                RowLayout {
+                    id: breakdownHeaderRow
+
                     Layout.fillWidth: true
-                    color: root.mutedTextColor(0.55)
-                    elide: Text.ElideRight
-                    font.family: root.uiFont
-                    font.pixelSize: 10
-                    font.weight: Font.DemiBold
-                    text: root.costModelBreakdownHeader()
+                    Layout.preferredHeight: root.costModelHeaderHeight  // mirrored in drawerHeightFor()
+                    spacing: 4
                     visible: tokenCard.modelRows.length > 0
+
+                    AccessibleHeading {
+                        Layout.fillWidth: true
+                        color: root.mutedTextColor(0.55)
+                        elide: Text.ElideRight
+                        font.family: root.uiFont
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        text: root.costModelBreakdownHeader()
+                        visible: root.isViewingHistory()
+                    }
+
+                    Rectangle {
+                        id: breakdownModelsTab
+
+                        readonly property bool selected: tokenCard.activeBreakdownTab === "models"
+
+                        visible: !root.isViewingHistory()
+                        Layout.preferredHeight: root.costModelHeaderHeight
+                        Layout.preferredWidth: breakdownModelsLabel.implicitWidth + 10
+                        radius: 4
+                        color: selected ? Qt.rgba(1, 1, 1, 0.16) : (breakdownModelsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.09) : "transparent")
+
+                        Text {
+                            id: breakdownModelsLabel
+                            anchors.centerIn: parent
+                            color: parent.selected ? root.primaryTextColor(0.94) : root.mutedTextColor(0.6)
+                            font.family: root.uiFont
+                            font.pixelSize: 10
+                            font.weight: parent.selected ? Font.DemiBold : Font.Medium
+                            textFormat: Text.PlainText
+                            text: i18n("Models")
+                        }
+
+                        AccessibleTabButton {
+                            id: breakdownModelsMouse
+                            anchors.fill: parent
+                            ringRadius: 4
+                            selected: parent.selected
+                            accessibleName: i18n("Models")
+                            accessibleDescription: i18n("Show top models")
+                            onActivated: root.costBreakdownTab = "models"
+                        }
+                    }
+
+                    Rectangle {
+                        id: breakdownProjectsTab
+
+                        readonly property bool selected: tokenCard.activeBreakdownTab === "projects"
+
+                        visible: tokenCard.hasProjectTab
+                        Layout.preferredHeight: root.costModelHeaderHeight
+                        Layout.preferredWidth: breakdownProjectsLabel.implicitWidth + 10
+                        radius: 4
+                        color: selected ? Qt.rgba(1, 1, 1, 0.16) : (breakdownProjectsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.09) : "transparent")
+
+                        Text {
+                            id: breakdownProjectsLabel
+                            anchors.centerIn: parent
+                            color: parent.selected ? root.primaryTextColor(0.94) : root.mutedTextColor(0.6)
+                            font.family: root.uiFont
+                            font.pixelSize: 10
+                            font.weight: parent.selected ? Font.DemiBold : Font.Medium
+                            textFormat: Text.PlainText
+                            text: i18n("Projects")
+                        }
+
+                        AccessibleTabButton {
+                            id: breakdownProjectsMouse
+                            anchors.fill: parent
+                            ringRadius: 4
+                            selected: parent.selected
+                            accessibleName: i18n("Projects")
+                            accessibleDescription: i18n("Show top projects")
+                            onActivated: root.costBreakdownTab = "projects"
+                        }
+                    }
+
+                    Rectangle {
+                        id: breakdownSessionsTab
+
+                        readonly property bool selected: tokenCard.activeBreakdownTab === "sessions"
+
+                        visible: tokenCard.hasSessionTab
+                        Layout.preferredHeight: root.costModelHeaderHeight
+                        Layout.preferredWidth: breakdownSessionsLabel.implicitWidth + 10
+                        radius: 4
+                        color: selected ? Qt.rgba(1, 1, 1, 0.16) : (breakdownSessionsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.09) : "transparent")
+
+                        Text {
+                            id: breakdownSessionsLabel
+                            anchors.centerIn: parent
+                            color: parent.selected ? root.primaryTextColor(0.94) : root.mutedTextColor(0.6)
+                            font.family: root.uiFont
+                            font.pixelSize: 10
+                            font.weight: parent.selected ? Font.DemiBold : Font.Medium
+                            textFormat: Text.PlainText
+                            text: i18n("Sessions")
+                        }
+
+                        AccessibleTabButton {
+                            id: breakdownSessionsMouse
+                            anchors.fill: parent
+                            ringRadius: 4
+                            selected: parent.selected
+                            accessibleName: i18n("Sessions")
+                            accessibleDescription: i18n("Show top sessions")
+                            onActivated: root.costBreakdownTab = "sessions"
+                        }
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                        visible: !root.isViewingHistory()
+                    }
+
+                    Text {
+                        color: root.mutedTextColor(0.55)
+                        font.family: root.uiFont
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        textFormat: Text.PlainText
+                        visible: !root.isViewingHistory()
+                        text: root.costModelBreakdownPeriod() === "day"
+                            ? i18n("TODAY")
+                            : (root.costModelBreakdownPeriod() === "week"
+                                ? i18n("7 DAYS")
+                                : i18n("30 DAYS"))
+                    }
                 }
 
                 Repeater {
@@ -2019,10 +2154,27 @@ PlasmaCore.PopupPlasmaWindow {
 
                         required property int index
                         readonly property var row: tokenCard.modelRows[index] || ({})
+                        readonly property string tipText: root.costBreakdownRowTooltip(modelRow.row)
 
                         Layout.fillWidth: true
                         Layout.preferredHeight: root.costModelRowHeight  // mirrored in drawerHeightFor()
                         spacing: 10
+
+                        HoverHandler {
+                            id: breakdownRowHover
+                            enabled: modelRow.tipText.length > 0
+                        }
+
+                        PlainToolTip {
+                            id: breakdownRowTip
+                            parent: modelRow
+                            delay: 300
+                            text: modelRow.tipText
+                            coordinator: costPopout
+                            enabledCondition: modelRow.tipText.length > 0
+                            triggerHovered: breakdownRowHover.hovered
+                            triggerFocused: false
+                        }
 
                         Text {
                             Layout.fillWidth: true
@@ -2031,7 +2183,7 @@ PlasmaCore.PopupPlasmaWindow {
                             font.family: root.uiFont
                             font.pixelSize: 11
                             textFormat: Text.PlainText
-                            text: root.prettyModelName(modelRow.row.model)
+                            text: root.costBreakdownRowLabel(modelRow.row)
                         }
 
                         Text {
