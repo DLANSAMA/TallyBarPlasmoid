@@ -3001,11 +3001,11 @@ def main() -> int:
     parser.add_argument("--chart-history", action="store_true", help="print per-provider chart arrays from the cached snapshot (no network or log scan) and exit")
     parser.add_argument("--set-refresh-interval", type=float, help="write the refresh interval to the TallyBar config")
     parser.add_argument("--last-snapshot", "--cached", dest="last_snapshot", action="store_true", help="print the cached last snapshot (no network) and exit")
-    parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON or CSV) and exit")
+    parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON, CSV, or table) and exit")
     parser.add_argument("--cost-history", action="store_true", help="query local historical cost/token buckets for a provider and period (no network) and exit")
     parser.add_argument("--mode", choices=("day", "week", "month"), default="week", help="period mode for --cost-history (day, week, or month)")
     parser.add_argument("--date", type=str, default=None, help="anchor date (YYYY-MM-DD) for --cost-history")
-    parser.add_argument("--format", choices=("json", "csv", "table", "statusline", "waybar"), default="json", help="output format (json, csv for --cost, table, statusline, or waybar)")
+    parser.add_argument("--format", choices=("json", "csv", "table", "statusline", "waybar"), default="json", help="output format (json, csv for --cost, table for snapshots/--cost/--cost-history, statusline, or waybar)")
     parser.add_argument("--from", dest="date_from", type=str, default=None, help="start date (YYYY-MM-DD, inclusive) for --cost history filtering")
     parser.add_argument("--to", dest="date_to", type=str, default=None, help="end date (YYYY-MM-DD, inclusive) for --cost history filtering")
     parser.add_argument("--granularity", choices=("day", "month"), default="day", help="row granularity for --cost CSV/date-filtered export (day or month)")
@@ -3060,28 +3060,47 @@ def main() -> int:
         return 0
 
     if args.cost_history:
+        if args.format not in ("json", "table"):
+            print("--cost-history supports only --format json or table", file=sys.stderr)
+            return 2
         _load_lazy_symbol("signal")
         _load_lazy_symbol("query_cost_history")
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         if not args.provider:
-            print(_dump_json({"ok": False, "error": "--cost-history requires --provider"}, args.pretty))
+            if args.format == "table":
+                print("--cost-history requires --provider", file=sys.stderr)
+            else:
+                print(_dump_json({"ok": False, "error": "--cost-history requires --provider"}, args.pretty))
             return 2
         try:
             target_date = dt.date.fromisoformat(args.date) if args.date else dt.datetime.now(dt.UTC).astimezone().date()
         except ValueError:
-            print(_dump_json({"ok": False, "error": f"invalid --date {args.date!r} (expected YYYY-MM-DD)"}, args.pretty))
+            err_msg = f"invalid --date {args.date!r} (expected YYYY-MM-DD)"
+            if args.format == "table":
+                print(err_msg, file=sys.stderr)
+            else:
+                print(_dump_json({"ok": False, "error": err_msg}, args.pretty))
             return 2
         try:
             result = query_cost_history(args.provider, args.mode, target_date)
         except Exception as exc:
-            print(_dump_json({"ok": False, "error": _exc_detail(exc)}, args.pretty))
+            err_msg = _exc_detail(exc)
+            if args.format == "table":
+                print(err_msg, file=sys.stderr)
+            else:
+                print(_dump_json({"ok": False, "error": err_msg}, args.pretty))
             return 3
-        print(_dump_json(result, args.pretty))
+        if args.format == "table":
+            from cli_format import format_cost_history_table, should_use_color
+            use_color = should_use_color(no_color=bool(getattr(args, "no_color", False)))
+            print(format_cost_history_table(result, color=use_color))
+        else:
+            print(_dump_json(result, args.pretty))
         return 0
 
     if args.cost:
-        if args.format not in ("json", "csv"):
-            print("--cost supports only --format json or csv", file=sys.stderr)
+        if args.format not in ("json", "csv", "table"):
+            print("--cost supports only --format json, csv, or table", file=sys.stderr)
             return 2
         _load_lazy_symbol("signal")
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
@@ -3136,7 +3155,12 @@ def main() -> int:
             project=args.project,
             live_summaries_authoritative=not fatal,
         )
-        print(_dump_json(export, args.pretty))
+        if args.format == "table":
+            from cli_format import format_cost_table, should_use_color
+            use_color = should_use_color(no_color=bool(getattr(args, "no_color", False)))
+            print(format_cost_table(export, color=use_color))
+        else:
+            print(_dump_json(export, args.pretty))
         # Non-zero when the scan was degraded or the fatal fallback fired.
         return 3 if (fatal or export.get("degraded")) else 0
 
