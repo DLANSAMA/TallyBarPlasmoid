@@ -490,6 +490,13 @@ _USAGE_SCALAR_FIELDS = frozenset({
 _USAGE_CACHE_CREATION_FIELDS = frozenset({
     "ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens",
 })
+_CLAUDE_USAGE_SCALAR_FIELDS = frozenset({
+    "input_tokens",
+    "output_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+})
+_NON_CLAUDE_USAGE_SCALAR_FIELDS = _USAGE_SCALAR_FIELDS - _CLAUDE_USAGE_SCALAR_FIELDS
 
 
 def slim_usage(usage: Any) -> Any:
@@ -548,6 +555,54 @@ def slim_usage_if_nonzero(usage: Any) -> dict[str, Any] | None:
             k: v for k, v in detail.items()
             if k in _USAGE_CACHE_CREATION_FIELDS and isinstance(v, (int, float)) and v > 0
         }
+        if kept:
+            out["cache_creation"] = kept
+    if usage.get("speed") == "fast":
+        out["speed"] = "fast"
+    return out
+
+
+def slim_claude_usage_if_nonzero(usage: Any) -> dict[str, Any] | None:
+    """Anthropic-specialized ``slim_usage_if_nonzero`` checking the four Claude scalar
+    keys, ``cache_creation`` and ``speed`` directly; delegates to ``slim_usage_if_nonzero``
+    if any non-Claude scalar alias is present."""
+    if type(usage) is not dict and not isinstance(usage, dict):
+        return None
+    if not _NON_CLAUDE_USAGE_SCALAR_FIELDS.isdisjoint(usage):
+        return slim_usage_if_nonzero(usage)
+    out: dict[str, Any] = {}
+    has_tokens = False
+    v = usage.get("input_tokens")
+    if v and (type(v) is int or isinstance(v, (int, float))) and v > 0:
+        out["input_tokens"] = v
+        if v >= 1:
+            has_tokens = True
+    v = usage.get("output_tokens")
+    if v and (type(v) is int or isinstance(v, (int, float))) and v > 0:
+        out["output_tokens"] = v
+        if v >= 1:
+            has_tokens = True
+    v = usage.get("cache_creation_input_tokens")
+    if v and (type(v) is int or isinstance(v, (int, float))) and v > 0:
+        out["cache_creation_input_tokens"] = v
+        if v >= 1:
+            has_tokens = True
+    v = usage.get("cache_read_input_tokens")
+    if v and (type(v) is int or isinstance(v, (int, float))) and v > 0:
+        out["cache_read_input_tokens"] = v
+        if v >= 1:
+            has_tokens = True
+    if not has_tokens:
+        return None
+    detail = usage.get("cache_creation")
+    if detail and (type(detail) is dict or isinstance(detail, dict)):
+        kept: dict[str, Any] = {}
+        e1 = detail.get("ephemeral_1h_input_tokens")
+        if e1 and (type(e1) is int or isinstance(e1, (int, float))) and e1 > 0:
+            kept["ephemeral_1h_input_tokens"] = e1
+        e5 = detail.get("ephemeral_5m_input_tokens")
+        if e5 and (type(e5) is int or isinstance(e5, (int, float))) and e5 > 0:
+            kept["ephemeral_5m_input_tokens"] = e5
         if kept:
             out["cache_creation"] = kept
     if usage.get("speed") == "fast":
