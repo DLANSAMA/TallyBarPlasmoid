@@ -2223,6 +2223,52 @@ def test_settings_option_chips_quota_display_and_custom_budget_a11y():
     assert re.search(r"accessibleDescription\s*:\s*i18n\(", custom)
 
 
+def test_metrics_scroller_focus_reveal_keyboard_scroll_and_overview_focus_ring():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+
+    # Focus-reveal helpers and window activeFocusItem tracking.
+    assert "function inMetricsContent(item)" in full
+    assert "function revealMetricsItem(item)" in full
+    assert "metricsScroller.height <= 0" in full
+    assert "top - 8" in full
+    assert "top + item.height - metricsScroller.height + 8" in full
+    assert re.search(
+        r"Connections\s*\{[^}]*target:\s*root\.Window\.window[^}]*function\s+onActiveFocusItemChanged\s*\(\)",
+        full,
+        re.S,
+    )
+    assert "root.revealMetricsItem(item)" in full
+    assert "metricsScroller.contentY = 0;" in full
+
+    # metricsScroller accessibility, Tab focusability, keyboard scroll keys, and focus ring.
+    scroller = re.search(r"Flickable\s*\{\s*id:\s*metricsScroller\b(.*?)\n        \}\n\n        ActionFooter", full, re.S)
+    assert scroller, "metricsScroller block not found"
+    body = scroller.group(1)
+    assert "activeFocusOnTab: metricsScroller.interactive" in body
+    assert "Accessible.role: Accessible.Pane" in body
+    assert re.search(r"Accessible\.name:\s*i18n\(", body)
+    for key in ("Qt.Key_Up", "Qt.Key_Down", "Qt.Key_PageUp", "Qt.Key_PageDown", "Qt.Key_Home", "Qt.Key_End"):
+        assert key in body, f"metricsScroller missing {key} handler"
+    assert "Math.max(0, metricsScroller.contentHeight - metricsScroller.height)" in body
+    assert "border.width: 2" in body
+    assert "border.color: root.accentColor()" in body
+    assert "visible: metricsScroller.activeFocus" in body
+
+    # OverviewProviderRow keeps rowSurface hover bleed while anchoring rowMouse (and its
+    # ActivateArea focus ring) to parent so metricsScroller does not clip the side borders.
+    row = (UI / "components" / "OverviewProviderRow.qml").read_text(encoding="utf-8")
+    assert "anchors.leftMargin: -6" in row
+    assert "anchors.rightMargin: -6" in row
+    row_mouse = re.search(
+        r"ActivateArea\s*\{\s*id:\s*rowMouse\b(.*?)\n    \}",
+        row,
+        re.S,
+    )
+    assert row_mouse, "OverviewProviderRow ActivateArea rowMouse not found"
+    assert "anchors.fill: parent" in row_mouse.group(1)
+    assert "anchors.fill: rowSurface" not in row_mouse.group(1)
+
+
 def test_usage_progress_bar_uses_qqc2_progress_bar_and_is_reused():
     bar = (UI / "components" / "UsageProgressBar.qml").read_text(encoding="utf-8")
     assert "import QtQuick.Controls as QQC2" in bar
@@ -2327,7 +2373,7 @@ def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
     assert "anchors.leftMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()" in flick
     assert "anchors.rightMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()" in flick
 
-    # Both scroll chevrons meet the 24px minPointerTargetSize floor and expose PlainToolTip + Escape dismissal.
+    # Both scroll chevrons meet the 24px minPointerTargetSize floor and expose PlainToolTip registered with root.
     for chevron_id, tip_id, mouse_id, label in [
         ("leftChevron", "leftChevronTip", "leftChevronMouse", "Scroll provider tabs left"),
         ("rightChevron", "rightChevronTip", "rightChevronMouse", "Scroll provider tabs right"),
@@ -2337,10 +2383,9 @@ def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
         assert "PlainToolTip {" in block
         assert f"id: {tip_id}" in block
         assert f'i18n("{label}")' in block
+        assert "coordinator: root" in block
         assert f"triggerHovered: {mouse_id}.containsMouse" in block
         assert f"triggerFocused: {mouse_id}.keyboardFocused" in block
-        assert "Qt.Key_Escape" in block
-        assert f"{tip_id}.dismiss()" in block
 
     # Horizontal focus-reveal helper in ProviderTabBar.qml wired to tabMouse and addMouse.
     ensure_fn = _qml_block(tab_bar, r"function\s+ensureItemVisible\s*\(\s*item\s*\)")
