@@ -7,33 +7,15 @@ lives in submodules; this file re-exports every public name so that
 """
 from __future__ import annotations
 
-import argparse
-import asyncio
-import calendar
-import copy
 import datetime as dt
+import importlib
 import json
-import math
 import os
-import re
-import signal
-import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import cost_worker
-import pricing_data
-from accounting import default_provider, enrich_ui_formatting, now_iso
-from cookies import (
-    collect_browser_sessions,
-    has_undecrypted_cookies,
-    host_matches_any,
-    pygobject_blocks_cookies,
-    select_session_cookies,
-)
-from http_helpers import bounded_provider, run_threaded_provider, scrub_credentials
 from io_helpers import (
     atomic_write_text as _atomic_write_text,
     flock_with_timeout,
@@ -41,39 +23,155 @@ from io_helpers import (
     save_json_with_backup,
     to_daemon_thread,
 )
-from integrations_status import probe_integrations_status
-from provider_status import STATUS_FETCH_TIMEOUT, has_status_feeds, load_cached_statuses, poll_provider_statuses
-from providers import (
-    GEMINI_DOMAINS,
-    OPENAI_COOKIE_DOMAINS,
-    apply_claude_oauth_fallback,
-    apply_claude_statusline_fallback,
-    apply_cost_summaries,
-    apply_google_one_credits,
-    apply_google_tier_to_gemini,
-    choose_antigravity_result,
-    claude_needs_oauth,
-    collect_cost_history_rows,
-    compute_local_cost_summaries,
-    fold_grok_bot,
-    format_cost_csv,
-    google_one_credit_fresh,
-    load_claude_statusline,
-    query_cost_history,
-    read_claude_statusline_provider,
-    run_antigravity_local,
-    run_antigravity_remote,
-    run_claude_api,
-    run_claude_oauth,
-    run_codex_rpc,
-    run_copilot_api,
-    run_cursor_api,
-    run_gemini_web,
-    run_google_one_credits,
-    run_grok_bot,
-    run_grok_local,
-    run_openai_cookie_api,
-)
+if TYPE_CHECKING:
+    import argparse
+    import asyncio
+    import calendar
+    import copy
+    import math
+    import re
+    import signal
+    import subprocess
+    import cost_worker
+    import pricing_data
+    from accounting import default_provider, enrich_ui_formatting, now_iso
+    from cookies import (
+        collect_browser_sessions,
+        has_undecrypted_cookies,
+        host_matches_any,
+        pygobject_blocks_cookies,
+        select_session_cookies,
+    )
+    from http_helpers import bounded_provider, run_threaded_provider, scrub_credentials
+    from integrations_status import probe_integrations_status
+    from provider_status import STATUS_FETCH_TIMEOUT, has_status_feeds, load_cached_statuses, poll_provider_statuses
+    from providers import (
+        GEMINI_DOMAINS,
+        OPENAI_COOKIE_DOMAINS,
+        apply_claude_oauth_fallback,
+        apply_claude_statusline_fallback,
+        apply_cost_summaries,
+        apply_google_one_credits,
+        apply_google_tier_to_gemini,
+        choose_antigravity_result,
+        claude_needs_oauth,
+        collect_cost_history_rows,
+        compute_local_cost_summaries,
+        fold_grok_bot,
+        format_cost_csv,
+        google_one_credit_fresh,
+        load_claude_statusline,
+        query_cost_history,
+        read_claude_statusline_provider,
+        run_antigravity_local,
+        run_antigravity_remote,
+        run_claude_api,
+        run_claude_oauth,
+        run_codex_rpc,
+        run_copilot_api,
+        run_cursor_api,
+        run_gemini_web,
+        run_google_one_credits,
+        run_grok_bot,
+        run_grok_local,
+        run_openai_cookie_api,
+    )
+
+# Heavy modules deferred off fast IPC paths (--version, --last-snapshot, --set-config,
+# --set-refresh-interval, screen-locked --once --background skips). Exposed via PEP 562
+# __getattr__/__dir__ and populated with globals().setdefault so test monkeypatches survive.
+# → tests/test_fast_path_dispatch.py::test_fast_commands_skip_heavy_imports
+_LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
+    "argparse": ("argparse", None),
+    "asyncio": ("asyncio", None),
+    "calendar": ("calendar", None),
+    "copy": ("copy", None),
+    "math": ("math", None),
+    "re": ("re", None),
+    "signal": ("signal", None),
+    "subprocess": ("subprocess", None),
+    "cost_worker": ("cost_worker", None),
+    "pricing_data": ("pricing_data", None),
+    "default_provider": ("accounting", "default_provider"),
+    "enrich_ui_formatting": ("accounting", "enrich_ui_formatting"),
+    "now_iso": ("accounting", "now_iso"),
+    "collect_browser_sessions": ("cookies", "collect_browser_sessions"),
+    "has_undecrypted_cookies": ("cookies", "has_undecrypted_cookies"),
+    "host_matches_any": ("cookies", "host_matches_any"),
+    "pygobject_blocks_cookies": ("cookies", "pygobject_blocks_cookies"),
+    "select_session_cookies": ("cookies", "select_session_cookies"),
+    "bounded_provider": ("http_helpers", "bounded_provider"),
+    "run_threaded_provider": ("http_helpers", "run_threaded_provider"),
+    "scrub_credentials": ("http_helpers", "scrub_credentials"),
+    "probe_integrations_status": ("integrations_status", "probe_integrations_status"),
+    "STATUS_FETCH_TIMEOUT": ("provider_status", "STATUS_FETCH_TIMEOUT"),
+    "has_status_feeds": ("provider_status", "has_status_feeds"),
+    "load_cached_statuses": ("provider_status", "load_cached_statuses"),
+    "poll_provider_statuses": ("provider_status", "poll_provider_statuses"),
+    "GEMINI_DOMAINS": ("providers", "GEMINI_DOMAINS"),
+    "OPENAI_COOKIE_DOMAINS": ("providers", "OPENAI_COOKIE_DOMAINS"),
+    "apply_claude_oauth_fallback": ("providers", "apply_claude_oauth_fallback"),
+    "apply_claude_statusline_fallback": ("providers", "apply_claude_statusline_fallback"),
+    "apply_cost_summaries": ("providers", "apply_cost_summaries"),
+    "apply_google_one_credits": ("providers", "apply_google_one_credits"),
+    "apply_google_tier_to_gemini": ("providers", "apply_google_tier_to_gemini"),
+    "choose_antigravity_result": ("providers", "choose_antigravity_result"),
+    "claude_needs_oauth": ("providers", "claude_needs_oauth"),
+    "collect_cost_history_rows": ("providers", "collect_cost_history_rows"),
+    "compute_local_cost_summaries": ("providers", "compute_local_cost_summaries"),
+    "fold_grok_bot": ("providers", "fold_grok_bot"),
+    "format_cost_csv": ("providers", "format_cost_csv"),
+    "google_one_credit_fresh": ("providers", "google_one_credit_fresh"),
+    "load_claude_statusline": ("providers", "load_claude_statusline"),
+    "query_cost_history": ("providers", "query_cost_history"),
+    "read_claude_statusline_provider": ("providers", "read_claude_statusline_provider"),
+    "run_antigravity_local": ("providers", "run_antigravity_local"),
+    "run_antigravity_remote": ("providers", "run_antigravity_remote"),
+    "run_claude_api": ("providers", "run_claude_api"),
+    "run_claude_oauth": ("providers", "run_claude_oauth"),
+    "run_codex_rpc": ("providers", "run_codex_rpc"),
+    "run_copilot_api": ("providers", "run_copilot_api"),
+    "run_cursor_api": ("providers", "run_cursor_api"),
+    "run_gemini_web": ("providers", "run_gemini_web"),
+    "run_google_one_credits": ("providers", "run_google_one_credits"),
+    "run_grok_bot": ("providers", "run_grok_bot"),
+    "run_grok_local": ("providers", "run_grok_local"),
+    "run_openai_cookie_api": ("providers", "run_openai_cookie_api"),
+}
+
+
+def _load_lazy_symbol(name: str) -> Any:
+    if name in globals():
+        return globals()[name]
+    spec = _LAZY_IMPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr_name = spec
+    mod = importlib.import_module(mod_name)
+    value = mod if attr_name is None else getattr(mod, attr_name)
+    return globals().setdefault(name, value)
+
+
+def _ensure_runtime_imports() -> None:
+    loaded_mods: dict[str, Any] = {}
+    g = globals()
+    for name, (mod_name, attr_name) in _LAZY_IMPORTS.items():
+        if name in g:
+            continue
+        mod = loaded_mods.get(mod_name)
+        if mod is None:
+            mod = loaded_mods[mod_name] = importlib.import_module(mod_name)
+        g.setdefault(name, mod if attr_name is None else getattr(mod, attr_name))
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_IMPORTS:
+        return _load_lazy_symbol(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_IMPORTS) | set(__all__))
 
 __all__ = [
     "CONFIG_PATH",
@@ -334,6 +432,7 @@ def all_ai_month_to_date_cost(providers: dict[str, Any], config: dict[str, Any] 
     ``cost30d``, which is a trailing-30-day window and would mislabel a "monthly" budget
     near month boundaries. Guarded so a provider with no costSummary (or a degraded scan)
     contributes 0 rather than raising."""
+    _load_lazy_symbol("math")
     total = 0.0
     for provider in scoped_providers(providers, config).values():
         if not isinstance(provider, dict):
@@ -366,6 +465,7 @@ def all_ai_projected_month_cost(
     ``projectedMonthlyCost`` — that figure is a trailing-7d burn × 30, a different basis
     that would clash with a calendar-month budget. Returns mtd unchanged before day 3 of
     the month (day-1/2 extrapolation is wild — the caller skips the alert then anyway)."""
+    _load_lazy_symbol("calendar")
     lt = now or time.localtime()
     day_of_month = lt.tm_mday
     days_in_month = calendar.monthrange(lt.tm_year, lt.tm_mon)[1]
@@ -549,7 +649,15 @@ def public_config(config: dict[str, Any], providers: dict[str, Any] | None = Non
 
 
 # Legacy weekly keys ended in the limit's resetAt ISO timestamp, not a label.
-_RESET_TIMESTAMP_KEY = re.compile(r"^\d{4}-\d{2}-\d{2}T")
+_RESET_TIMESTAMP_KEY: re.Pattern[str] | None = None
+
+
+def _reset_timestamp_re() -> re.Pattern[str]:
+    global _RESET_TIMESTAMP_KEY
+    if _RESET_TIMESTAMP_KEY is None:
+        _load_lazy_symbol("re")
+        _RESET_TIMESTAMP_KEY = re.compile(r"^\d{4}-\d{2}-\d{2}T")
+    return _RESET_TIMESTAMP_KEY
 
 
 def _is_weekly_limit(limit: dict[str, Any]) -> bool:
@@ -784,7 +892,7 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                             now_fired.discard(lk)
                         for stale in [k for k in now_fired
                                       if k.startswith(f"weekly80|{pkey}|")
-                                      and _RESET_TIMESTAMP_KEY.match(k.rsplit("|", 1)[-1])]:
+                                      and _reset_timestamp_re().match(k.rsplit("|", 1)[-1])]:
                             now_fired.discard(stale)
                     # Arm each threshold this limit currently exceeds; re-arm only below
                     # t - _THRESHOLD_REARM_GAP, holding the armed state in the gap band.
@@ -884,6 +992,7 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                 projected = all_ai_projected_month_cost(active_providers, lt)
                 if mtd < budget and projected >= budget:
                     if proj_key not in previously_fired and enabled:
+                        _load_lazy_symbol("calendar")
                         dim = calendar.monthrange(lt.tm_year, lt.tm_mon)[1]
                         elapsed_pct = lt.tm_mday / dim * 100.0
                         notifications.append({
@@ -1028,10 +1137,12 @@ def carry_forward_cost_summaries(providers: dict[str, Any], cached: Any,
             continue
         target = providers.get(name)
         if not isinstance(target, dict):
+            _load_lazy_symbol("default_provider")
             target = providers[name] = default_provider(
                 str(entry.get("label") or name.title()), str(entry.get("source") or name))
         elif isinstance(target.get("costSummary"), dict):
             continue
+        _load_lazy_symbol("copy")
         summary = copy.deepcopy(entry["costSummary"])
         summary["stale"] = True
         summary["staleAsOf"] = origin[0]
@@ -1049,6 +1160,7 @@ def fill_cost_from_finished_run(providers: dict[str, Any], doc: Any, names: Any,
     if not isinstance(doc, dict) or not isinstance(doc.get("summaries"), dict):
         return filled
     started = doc.get("startedAt")
+    _load_lazy_symbol("math")
     if isinstance(started, bool) or not isinstance(started, (int, float)) or not math.isfinite(started):
         return filled
     if not 0 <= time.time() - started <= _COST_CARRY_MAX_SECONDS:
@@ -1073,10 +1185,12 @@ def fill_cost_from_finished_run(providers: dict[str, Any], doc: Any, names: Any,
             if origin_dt is not None and origin_dt > started_dt:
                 continue
         if not isinstance(target, dict):
+            _load_lazy_symbol("default_provider")
             label = entry.get("label") if isinstance(entry, dict) else None
             source = entry.get("source") if isinstance(entry, dict) else None
             target = providers[name] = default_provider(
                 str(label or name.title()), str(source or name))
+        _load_lazy_symbol("copy")
         filled_summary = copy.deepcopy(summary)
         filled_summary["stale"] = True
         filled_summary["staleAsOf"] = stamp
@@ -1206,6 +1320,7 @@ def carry_forward_provider_last_good(provider: dict[str, Any], cached: Any, key:
     if age < 0 or age > max_stale_seconds:
         return provider
 
+    _load_lazy_symbol("copy")
     frozen = copy.deepcopy(cached_entry)
     # The cost summary is LOCAL data (parsed from ~/.claude, ~/.codex, … this run), not part
     # of the network reading being frozen — carrying the cached one would shadow this run's
@@ -1273,6 +1388,7 @@ def cost_export(
                 out["degradedReason"] = reason
                 break
     if date_from is not None or date_to is not None:
+        _load_lazy_symbol("collect_cost_history_rows")
         target_providers = [provider] if provider is not None else list(PROVIDER_ORDER)
         out["history"] = collect_cost_history_rows(
             target_providers,
@@ -1424,6 +1540,7 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
+    _ensure_runtime_imports()
     cost_only = getattr(args, "cost", False) is True
     config = load_config()
     raw_provider = getattr(args, "provider", None)
@@ -2324,6 +2441,7 @@ def _screen_locked() -> bool:
     ``busctl``, no D-Bus, a non-KDE locker with different semantics, a timeout — returns
     False so a refresh is never wrongly suppressed. Used only to skip background refreshes
     while locked; a foreground/manual refresh always runs."""
+    _load_lazy_symbol("subprocess")
     try:
         proc = subprocess.run(
             ["busctl", "--user", "--timeout=1", "call",
@@ -2343,7 +2461,11 @@ def _cached_or_minimal_snapshot() -> dict[str, Any]:
     """The cached snapshot (or a minimal one) with ``diagnostics.build`` re-stamped: a replay
     after an upgrade must name the installed build, not the one that saved the cache.
     → tests/test_deploy_guard.py::test_replayed_snapshots_carry_current_build"""
-    snap = load_snapshot() or {"ok": False, "timestamp": now_iso(), "providers": {}}
+    snap = load_snapshot()
+    if not snap:
+        now_fn = globals().get("now_iso")
+        ts = now_fn() if callable(now_fn) else dt.datetime.now(dt.UTC).astimezone().isoformat(timespec="seconds")
+        snap = {"ok": False, "timestamp": ts, "providers": {}}
     diags = snap.get("diagnostics")
     if not isinstance(diags, dict):
         diags = snap["diagnostics"] = {}
@@ -2357,6 +2479,7 @@ def _cached_or_minimal_snapshot() -> dict[str, Any]:
 
 def _degraded_snapshot(detail: str, *, notifications: bool = True) -> dict[str, Any]:
     """The last cached snapshot (or a minimal one) flagged ``diagnostics.fatal``; never saved to disk."""
+    _load_lazy_symbol("scrub_credentials")
     snap = _cached_or_minimal_snapshot()
     if notifications:
         snap["notifications"] = []
@@ -2389,6 +2512,7 @@ def _format_cli_error(exc: BaseException) -> str:
 
 def _finite(obj: Any) -> Any:
     """``obj`` with every NaN/Infinity float replaced by None (JSON null)."""
+    _load_lazy_symbol("math")
     if isinstance(obj, float):
         return obj if math.isfinite(obj) else None
     if isinstance(obj, dict):
@@ -2492,6 +2616,113 @@ def _dump_json(obj: Any, pretty: bool) -> str:
         return json.dumps(_finite(obj), indent=indent, separators=separators, allow_nan=False)
 
 
+def _cached_providers_for_config(config: dict[str, Any]) -> dict[str, Any] | None:
+    """Read cached providers only when _enabled_providers() will actually inspect them."""
+    if isinstance(config.get("providers"), list):
+        return None
+    cached_providers = load_snapshot().get("providers")
+    return cached_providers if isinstance(cached_providers, dict) else None
+
+
+def _run_set_config(raw_json: str, pretty: bool) -> int:
+    try:
+        updates = json.loads(raw_json)
+        if not isinstance(updates, dict):
+            raise ValueError("--set-config expects a JSON object")
+        config = update_config_values(updates)
+    except (ValueError, json.JSONDecodeError, TimeoutError, OSError) as exc:
+        # TimeoutError (config-lock contention) and OSError (permissions, full disk)
+        # map to the same single-line stderr message and exit code 2 instead of a traceback.
+        print(_format_cli_error(exc), file=sys.stderr)
+        return 2
+    print(json.dumps(
+        {"ok": True, "config": public_config(config, _cached_providers_for_config(config))},
+        indent=2 if pretty else None,
+    ))
+    return 0
+
+
+def _run_set_refresh_interval(minutes: float, pretty: bool) -> int:
+    try:
+        config = update_refresh_interval(minutes)
+    except (ValueError, TimeoutError, OSError) as exc:
+        # TimeoutError (config-lock contention) and OSError (permissions, full disk)
+        # map to the same single-line stderr message and exit code 2 instead of a traceback.
+        print(_format_cli_error(exc), file=sys.stderr)
+        return 2
+    print(json.dumps(
+        {"ok": True, "config": public_config(config, _cached_providers_for_config(config))},
+        indent=2 if pretty else None,
+    ))
+    return 0
+
+
+def _run_last_snapshot(pretty: bool = False, omit_charts: bool = False) -> int:
+    cached = load_snapshot()
+    if cached:
+        _refresh_config(cached)
+        if omit_charts:
+            cached = _omit_chart_arrays(cached)
+    print(_dump_json(cached, pretty))
+    return 0
+
+
+def _run_screen_locked_skip(pretty: bool, omit_charts: bool = False) -> int:
+    cached = _cached_or_minimal_snapshot()
+    cached["notifications"] = []
+    _refresh_config(cached)
+    cached.setdefault("diagnostics", {})["refresh_skipped"] = "screen-locked"
+    if omit_charts:
+        cached = _omit_chart_arrays(cached)
+    print(_dump_json(cached, pretty))
+    return 0
+
+
+def _is_fast_background_once(argv: list[str]) -> bool:
+    """True when ``argv`` is a plain ``--once --background`` refresh (with optional
+    ``--timeout``, ``--provider``, ``--no-network``, ``--omit-charts``) that can check
+    ``_screen_locked()`` before importing argparse or the provider stack."""
+    has_once = False
+    has_bg = False
+    i = 0
+    n = len(argv)
+    while i < n:
+        arg = argv[i]
+        if arg == "--once":
+            has_once = True
+            i += 1
+        elif arg == "--background":
+            has_bg = True
+            i += 1
+        elif arg in ("--no-network", "--omit-charts"):
+            i += 1
+        elif arg == "--timeout":
+            if i + 1 >= n:
+                return False
+            try:
+                float(argv[i + 1])
+            except ValueError:
+                return False
+            i += 2
+        elif arg.startswith("--timeout="):
+            try:
+                float(arg[len("--timeout="):])
+            except ValueError:
+                return False
+            i += 1
+        elif arg == "--provider":
+            if i + 1 >= n or argv[i + 1] not in PROVIDER_ORDER:
+                return False
+            i += 2
+        elif arg.startswith("--provider="):
+            if arg[len("--provider="):] not in PROVIDER_ORDER:
+                return False
+            i += 1
+        else:
+            return False
+    return has_once and has_bg
+
+
 def _render_snapshot(snapshot: dict[str, Any], args: argparse.Namespace) -> str:
     fmt = getattr(args, "format", "json")
     if fmt == "json":
@@ -2546,6 +2777,7 @@ def _collect_once_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     except Exception:
         pass
 
+    _load_lazy_symbol("asyncio")
     try:
         snapshot = asyncio.run(build_snapshot(args))
     except (KeyboardInterrupt, SystemExit):
@@ -2582,12 +2814,14 @@ def _collect_once_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     except (KeyboardInterrupt, SystemExit):
         raise
     except BaseException as exc:
+        _load_lazy_symbol("scrub_credentials")
         snapshot["notifications"] = []
         snapshot.setdefault("diagnostics", {})["post_snapshot_error"] = scrub_credentials(f"{exc.__class__.__name__}: {str(exc)}")[:160]
     return snapshot
 
 
 def _run_watch(args: argparse.Namespace, interval: float) -> int:
+    _load_lazy_symbol("signal")
     stop = False
     prev_sigint = signal.getsignal(signal.SIGINT)
     prev_sigterm = signal.getsignal(signal.SIGTERM) if hasattr(signal, "SIGTERM") else None
@@ -2621,6 +2855,35 @@ def _run_watch(args: argparse.Namespace, interval: float) -> int:
 
 
 def main() -> int:
+    argv = sys.argv[1:]
+    if argv == ["--version"]:
+        print(version_line())
+        return 0
+    if argv == ["--chart-history"]:
+        print(_dump_json(_extract_chart_history(load_snapshot()), False))
+        return 0
+    if argv in (["--last-snapshot"], ["--cached"]):
+        return _run_last_snapshot()
+    if argv in (
+        ["--last-snapshot", "--omit-charts"],
+        ["--omit-charts", "--last-snapshot"],
+        ["--cached", "--omit-charts"],
+        ["--omit-charts", "--cached"],
+    ):
+        return _run_last_snapshot(omit_charts=True)
+    if len(argv) == 2 and argv[0] == "--set-config" and not argv[1].startswith("-"):
+        return _run_set_config(argv[1], pretty=False)
+    if len(argv) == 2 and argv[0] == "--set-refresh-interval":
+        try:
+            minutes = float(argv[1])
+        except ValueError:
+            minutes = None
+        if minutes is not None:
+            return _run_set_refresh_interval(minutes, pretty=False)
+    if _is_fast_background_once(argv) and _screen_locked():
+        return _run_screen_locked_skip(pretty=False, omit_charts="--omit-charts" in argv)
+
+    _load_lazy_symbol("argparse")
     parser = argparse.ArgumentParser(description="TallyBar Plasma telemetry backend")
     parser.add_argument("--version", action="store_true", help="print the widget version and build commit, then exit")
     parser.add_argument("--once", action="store_true", help="print one telemetry snapshot")
@@ -2655,22 +2918,7 @@ def main() -> int:
         return 0
 
     if args.set_config is not None:
-        try:
-            updates = json.loads(args.set_config)
-            if not isinstance(updates, dict):
-                raise ValueError("--set-config expects a JSON object")
-            config = update_config_values(updates)
-        except (ValueError, json.JSONDecodeError, TimeoutError, OSError) as exc:
-            # TimeoutError (config-lock contention) and OSError (permissions, full disk)
-            # map to the same single-line stderr message and exit code 2 instead of a traceback.
-            print(_format_cli_error(exc), file=sys.stderr)
-            return 2
-        cached_providers = load_snapshot().get("providers")
-        print(json.dumps(
-            {"ok": True, "config": public_config(config, cached_providers if isinstance(cached_providers, dict) else None)},
-            indent=2 if args.pretty else None,
-        ))
-        return 0
+        return _run_set_config(args.set_config, pretty=args.pretty)
 
     if args.last_snapshot:
         if args.format == "csv":
@@ -2683,6 +2931,8 @@ def main() -> int:
         return 0
 
     if args.cost_history:
+        _load_lazy_symbol("signal")
+        _load_lazy_symbol("query_cost_history")
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         if not args.provider:
             print(_dump_json({"ok": False, "error": "--cost-history requires --provider"}, args.pretty))
@@ -2704,6 +2954,7 @@ def main() -> int:
         if args.format not in ("json", "csv"):
             print("--cost supports only --format json or csv", file=sys.stderr)
             return 2
+        _load_lazy_symbol("signal")
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         try:
             date_from = dt.date.fromisoformat(args.date_from) if args.date_from else None
@@ -2716,6 +2967,8 @@ def main() -> int:
             return 2
 
         if args.format == "csv":
+            _load_lazy_symbol("collect_cost_history_rows")
+            _load_lazy_symbol("format_cost_csv")
             target_providers = [args.provider] if args.provider else list(PROVIDER_ORDER)
             cached = load_snapshot()
             live_summaries: dict[str, Any] = {}
@@ -2731,6 +2984,8 @@ def main() -> int:
             )
             sys.stdout.write(format_cost_csv(rows))
             return 0
+
+        _load_lazy_symbol("asyncio")
 
         fatal = False
         try:
@@ -2753,26 +3008,16 @@ def main() -> int:
         return 3 if (fatal or export.get("degraded")) else 0
 
     if args.set_refresh_interval is not None:
-        try:
-            config = update_refresh_interval(args.set_refresh_interval)
-        except (ValueError, TimeoutError, OSError) as exc:
-            # TimeoutError (config-lock contention) and OSError (permissions, full disk)
-            # map to the same single-line stderr message and exit code 2 instead of a traceback.
-            print(_format_cli_error(exc), file=sys.stderr)
-            return 2
-        cached_providers = load_snapshot().get("providers")
-        print(json.dumps(
-            {"ok": True, "config": public_config(config, cached_providers if isinstance(cached_providers, dict) else None)},
-            indent=2 if args.pretty else None,
-        ))
-        return 0
+        return _run_set_refresh_interval(args.set_refresh_interval, pretty=args.pretty)
 
     if args.watch is not None:
+        _load_lazy_symbol("math")
         if not math.isfinite(args.watch) or args.watch < 10.0:
             parser.error("--watch interval must be at least 10 seconds")
         if args.format == "csv":
             print("--format csv is only supported with --cost", file=sys.stderr)
             return 2
+        _load_lazy_symbol("signal")
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         return _run_watch(args, float(args.watch))
 
@@ -2783,6 +3028,7 @@ def main() -> int:
         print("--format csv is only supported with --cost", file=sys.stderr)
         return 2
 
+    _load_lazy_symbol("signal")
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     snapshot = _collect_once_snapshot(args)
     print(_render_snapshot(snapshot, args))
