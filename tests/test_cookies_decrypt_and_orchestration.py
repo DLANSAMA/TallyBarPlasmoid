@@ -931,3 +931,380 @@ def test_read_chromium_cookies_rotated_keys_and_undecryptable_row_preserve_parit
     # Remaining 9 new rows: 9 calls -> 47 total.
     assert evp_counts["total"] == 47
 
+
+# --- Direct read-only SQLite reads & single-pass SQL aggregation --------------------
+
+def _make_chromium_db_with_times(path: Path, rows: list[tuple[str | None, str, str, bytes, int]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(path))
+    con.execute(
+        "create table cookies (host_key text, name text, path text, value text, "
+        "encrypted_value blob, is_secure integer, expires_utc integer, last_access_utc integer)"
+    )
+    con.executemany(
+        "insert into cookies values (?, ?, '/', ?, ?, 1, 0, ?)",
+        rows,
+    )
+    con.commit()
+    con.close()
+
+
+def _make_firefox_db_with_times(path: Path, rows: list[tuple[str | None, str, str, int]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(path))
+    con.execute(
+        "create table moz_cookies (host text, name text, path text, value text, "
+        "isSecure integer, expiry integer, lastAccessed integer)"
+    )
+    con.executemany(
+        "insert into moz_cookies values (?, ?, '/', ?, 1, 0, ?)",
+        rows,
+    )
+    con.commit()
+    con.close()
+
+
+def test_direct_ro_reads_skip_sqlite_copy_and_quote_special_chars(tmp_path, monkeypatch):
+    # Special characters '?' and '#' in the path must be percent-quoted so mode=ro holds.
+    c_dir = tmp_path / "profile?one#frag"
+    c_db = c_dir / "Cookies"
+    f_db = c_dir / "cookies.sqlite"
+    _make_chromium_db_with_times(c_db, [(".claude.ai", "sid", "c-val", b"", 13434609475043128)])
+    _make_firefox_db_with_times(f_db, [(".claude.ai", "sid", "f-val", 1779234546662825)])
+
+    def _forbid_copy(*args, **kwargs):
+        raise AssertionError("sqlite_copy must not be called on steady-state read")
+
+    monkeypatch.setattr(cookies, "sqlite_copy", _forbid_copy)
+
+    c_found, c_stats = cookies.read_chromium_cookies(
+        cookies.CookieStore("Chrome", "chrome", "Default", c_db), MagicMock(), {}, ("claude.ai",)
+    )
+    assert [c.value for c in c_found] == ["c-val"]
+    assert c_stats["rows"] == 1 and c_stats["matched"] == 1 and c_stats["errors"] == 0
+
+    f_found, f_stats = cookies.read_firefox_cookies(f_db, ("claude.ai",))
+    assert [c.value for c in f_found] == ["f-val"]
+    assert f_stats["rows"] == 1 and f_stats["matched"] == 1 and f_stats["errors"] == 0
+
+
+def test_symlinked_db_and_sidecars_refused_with_zero_target_reads(tmp_path, monkeypatch):
+    real_c = tmp_path / "real_cookies"
+    _make_chromium_db_with_times(real_c, [(".claude.ai", "sid", "secret", b"", 13434609475043128)])
+    real_f = tmp_path / "real_moz_cookies.sqlite"
+    _make_firefox_db_with_times(real_f, [(".claude.ai", "sid", "secret", 1779234546662825)])
+    decoy_target = tmp_path / "sensitive_target"
+    decoy_target.write_bytes(b"do-not-read")
+
+    wal_case = tmp_path / "wal_case" / "Cookies"
+    _make_chromium_db_with_times(wal_case, [(".claude.ai", "sid", "v", b"", 0)])
+    wal_case.with_name("Cookies-wal").symlink_to(decoy_target)
+
+    dangling_case = tmp_path / "dangling_case" / "cookies.sqlite"
+    _make_firefox_db_with_times(dangling_case, [(".claude.ai", "sid", "v", 0)])
+    dangling_case.with_name("cookies.sqlite-wal").symlink_to(tmp_path / "nonexistent-target")
+
+    shm_case = tmp_path / "shm_case" / "cookies.sqlite"
+    _make_firefox_db_with_times(shm_case, [(".claude.ai", "sid", "v", 0)])
+    shm_case.with_name("cookies.sqlite-shm").symlink_to(decoy_target)
+
+    connect_calls: list[object] = []
+    copy_calls: list[object] = []
+
+    def _spy_connect(*args, **kwargs):
+        connect_calls.append((args, kwargs))
+        raise AssertionError("sqlite3.connect must not be called for symlinked DB/sidecar")
+
+    def _spy_copy(*args, **kwargs):
+        copy_calls.append((args, kwargs))
+        raise AssertionError("sqlite_copy must not be called for symlinked DB/sidecar")
+
+    monkeypatch.setattr(cookies.sqlite3, "connect", _spy_connect)
+    monkeypatch.setattr(cookies, "sqlite_copy", _spy_copy)
+
+    # 1. Symlinked Chromium DB
+    sym_c = tmp_path / "sym_Cookies"
+    sym_c.symlink_to(real_c)
+    found, stats = cookies.read_chromium_cookies(
+        cookies.CookieStore("Chrome", "chrome", "Default", sym_c), MagicMock(), {}, ("claude.ai",)
+    )
+    assert found == [] and stats["errors"] == 1
+
+    # 2. Symlinked Firefox DB
+    sym_f = tmp_path / "sym_cookies.sqlite"
+    sym_f.symlink_to(real_f)
+    found, stats = cookies.read_firefox_cookies(sym_f, ("claude.ai",))
+    assert found == [] and stats["errors"] == 1
+
+    # 3. Real DB with symlinked -wal sidecar (pointing to existing file)
+    found, stats = cookies.read_chromium_cookies(
+        cookies.CookieStore("Chrome", "chrome", "Default", wal_case), MagicMock(), {}, ("claude.ai",)
+    )
+    assert found == [] and stats["errors"] == 1
+
+    # 4. Real DB with dangling symlink -wal sidecar
+    found, stats = cookies.read_firefox_cookies(dangling_case, ("claude.ai",))
+    assert found == [] and stats["errors"] == 1
+
+    # 5. Real DB with symlinked -shm sidecar
+    found, stats = cookies.read_firefox_cookies(shm_case, ("claude.ai",))
+    assert found == [] and stats["errors"] == 1
+
+    assert connect_calls == []
+    assert copy_calls == []
+
+
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: _make_op_error("database is locked", sqlite3.SQLITE_BUSY),
+        lambda: _make_op_error("database table is locked", sqlite3.SQLITE_LOCKED),
+        lambda: _make_op_error("attempt to write a readonly database", sqlite3.SQLITE_READONLY),
+        lambda: sqlite3.DatabaseError("database disk image is malformed"),
+    ],
+    ids=["SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_READONLY", "DatabaseError"],
+)
+def test_direct_ro_errors_fall_back_to_sqlite_copy_and_wal_retry(tmp_path, monkeypatch, exc_factory):
+    c_db = tmp_path / "Cookies"
+    f_db = tmp_path / "cookies.sqlite"
+    _make_chromium_db_with_times(c_db, [(".claude.ai", "sid", "c-fallback", b"", 13434609475043128)])
+    _make_firefox_db_with_times(f_db, [(".claude.ai", "sid", "f-fallback", 1779234546662825)])
+
+    real_connect = sqlite3.connect
+    real_copy = cookies.sqlite_copy
+    real_wal_retry = cookies._query_sqlite_with_wal_retry
+    events: list[str] = []
+
+    def _flaky_connect(target, *args, **kwargs):
+        if str(c_db.name) in str(target) or str(f_db.name) in str(target):
+            if "tallybar-cookie-" not in str(target):
+                events.append("direct-fail")
+                raise exc_factory()
+        return real_connect(target, *args, **kwargs)
+
+    def _spy_copy(path):
+        events.append("sqlite_copy")
+        return real_copy(path)
+
+    def _spy_wal_retry(tmp, query_fn):
+        events.append("wal_retry")
+        return real_wal_retry(tmp, query_fn)
+
+    monkeypatch.setattr(cookies.sqlite3, "connect", _flaky_connect)
+    monkeypatch.setattr(cookies, "sqlite_copy", _spy_copy)
+    monkeypatch.setattr(cookies, "_query_sqlite_with_wal_retry", _spy_wal_retry)
+
+    c_found, c_stats = cookies.read_chromium_cookies(
+        cookies.CookieStore("Chrome", "chrome", "Default", c_db), MagicMock(), {}, ("claude.ai",)
+    )
+    assert [c.value for c in c_found] == ["c-fallback"]
+    assert c_stats["rows"] == 1 and c_stats["matched"] == 1 and c_stats["errors"] == 0
+    assert events == ["direct-fail", "sqlite_copy", "wal_retry"]
+
+    events.clear()
+    f_found, f_stats = cookies.read_firefox_cookies(f_db, ("claude.ai",))
+    assert [c.value for c in f_found] == ["f-fallback"]
+    assert f_stats["rows"] == 1 and f_stats["matched"] == 1 and f_stats["errors"] == 0
+    assert events == ["direct-fail", "sqlite_copy", "wal_retry"]
+
+
+def _make_op_error(message: str, code: int) -> sqlite3.OperationalError:
+    exc = sqlite3.OperationalError(message)
+    exc.sqlite_errorcode = code
+    return exc
+
+
+@pytest.mark.asyncio
+async def test_sweep_stale_cookie_dirs_runs_at_most_once_across_8_profiles(tmp_path, monkeypatch):
+    home = tmp_path
+    monkeypatch.setattr(cookies.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(cookies, "KWalletClient", _FakeKWallet)
+
+    for i in range(4):
+        _make_chromium_db_with_times(
+            home / ".config" / "google-chrome" / f"Profile {i}" / "Cookies",
+            [(".claude.ai", "sid", f"c-{i}", b"", 13434609475043128 + i * 1_000_000)],
+        )
+        _make_firefox_db_with_times(
+            home / ".mozilla" / "firefox" / f"p{i}.default" / "cookies.sqlite",
+            [(".claude.ai", "sid", f"f-{i}", 1779234546662825 + i * 1_000_000)],
+        )
+
+    sweep_calls = 0
+    copy_calls = 0
+    real_copy = cookies.sqlite_copy
+
+    def _count_sweep():
+        nonlocal sweep_calls
+        sweep_calls += 1
+
+    def _count_copy(path):
+        nonlocal copy_calls
+        copy_calls += 1
+        return real_copy(path)
+
+    monkeypatch.setattr(cookies, "_sweep_stale_cookie_dirs", _count_sweep)
+    monkeypatch.setattr(cookies, "sqlite_copy", _count_copy)
+
+    # Steady-state 8-profile run: zero copies, at most one sweep.
+    found, diag = await collect_browser_sessions(timeout=5.0, background=True)
+    assert len(found) == 8
+    assert len(diag["stores"]) == 8
+    assert copy_calls == 0
+    assert sweep_calls <= 1
+
+    # Fallback 8-profile run (every live read hits SQLITE_BUSY): all 8 copy, still at most one sweep.
+    sweep_calls = 0
+    copy_calls = 0
+    real_connect = sqlite3.connect
+
+    def _busy_live_connect(target, *args, **kwargs):
+        if "tallybar-cookie-" not in str(target):
+            raise _make_op_error("database is locked", sqlite3.SQLITE_BUSY)
+        return real_connect(target, *args, **kwargs)
+
+    monkeypatch.setattr(cookies.sqlite3, "connect", _busy_live_connect)
+    found_fb, diag_fb = await collect_browser_sessions(timeout=5.0, background=True)
+    assert len(found_fb) == 8
+    assert copy_calls == 8
+    assert sweep_calls <= 1
+
+
+def test_single_pass_explain_query_plan_and_exact_stats_parity(tmp_path):
+    # Noise row has the HIGHEST timestamp (crucial for mostRecentlyActiveStore),
+    # suffix false positive has the second highest, matching row has an older timestamp.
+    c_t_match = 13434609475043128
+    c_t_fp = 13434609575043128
+    c_t_noise = 13434609999043128
+    c_db = tmp_path / "Cookies"
+    _make_chromium_db_with_times(
+        c_db,
+        [
+            (".claude.ai", "s1", "ok1", b"", c_t_match),
+            ("api.claude.ai", "s2", "", b"v10" + b"\x00" * 32, c_t_match),
+            ("notclaude.ai", "fp", "bad", b"", c_t_fp),
+            ("unrelated.example.org", "u1", "noise", b"", c_t_noise),
+            (None, "nullhost", "noise2", b"", 0),
+        ],
+    )
+
+    f_t_match = 1779234546662825
+    f_t_fp = 1779234646662825
+    f_t_noise = 1779234999662825
+    f_db = tmp_path / "cookies.sqlite"
+    _make_firefox_db_with_times(
+        f_db,
+        [
+            (".claude.ai", "s1", "ok1", f_t_match),
+            ("notclaude.ai", "fp", "bad", f_t_fp),
+            ("unrelated.example.org", "u1", "noise", f_t_noise),
+            (None, "nullhost", "noise2", 0),
+        ],
+    )
+
+    # Confirm EXPLAIN QUERY PLAN performs exactly ONE table scan per store.
+    norm_domains = cookies._normalize_domains(("claude.ai", "google.com"))
+
+    c_pred, c_params = cookies._build_host_like_predicate("host_key", norm_domains)
+    with sqlite3.connect(str(c_db)) as con:
+        c_cols = {r[1] for r in con.execute("pragma table_info(cookies)")}
+        c_plan = [r[3] for r in con.execute("EXPLAIN QUERY PLAN " + cookies._build_chromium_query(c_cols, c_pred), c_params)]
+    assert sum(1 for step in c_plan if "SCAN cookies" in step) == 1
+
+    f_pred, f_params = cookies._build_host_like_predicate("host", norm_domains)
+    with sqlite3.connect(str(f_db)) as con:
+        f_cols = {r[1] for r in con.execute("pragma table_info(moz_cookies)")}
+        f_plan = [r[3] for r in con.execute("EXPLAIN QUERY PLAN " + cookies._build_firefox_query(f_cols, f_pred), f_params)]
+    assert sum(1 for step in f_plan if "SCAN moz_cookies" in step) == 1
+
+    # Confirm exact stats parity (rows, lastUsedUnix, matched, decrypted, errors, undecryptedHosts).
+    mock_crypto = MagicMock()
+    mock_crypto.decrypt_aes_128_cbc.side_effect = RuntimeError("fail")
+    mock_crypto.decrypt_aes_256_gcm.side_effect = RuntimeError("fail")
+    c_found, c_stats = cookies.read_chromium_cookies(
+        cookies.CookieStore("Chrome", "chrome", "Default", c_db), mock_crypto, {}, ("claude.ai", "google.com")
+    )
+    assert [c.value for c in c_found] == ["ok1"]
+    assert c_stats["rows"] == 5
+    assert c_stats["matched"] == 2
+    assert c_stats["decrypted"] == 0
+    assert c_stats["errors"] == 1
+    assert c_stats["undecryptedHosts"] == ["api.claude.ai"]
+    assert c_stats["lastUsedUnix"] == pytest.approx(cookies._chromium_time_unix(c_t_noise))
+
+    f_found, f_stats = cookies.read_firefox_cookies(f_db, ("claude.ai", "google.com"))
+    assert [c.value for c in f_found] == ["ok1"]
+    assert f_stats["rows"] == 4
+    assert f_stats["matched"] == 1
+    assert f_stats["errors"] == 0
+    assert f_stats["lastUsedUnix"] == pytest.approx(cookies._unix_time_any_unit(f_t_noise))
+
+    # Zero matching rows still computes exact table-wide rows and lastUsedUnix.
+    f_none, f_none_stats = cookies.read_firefox_cookies(f_db, ("chatgpt.com",))
+    assert f_none == []
+    assert f_none_stats["rows"] == 4
+    assert f_none_stats["matched"] == 0
+    assert f_none_stats["lastUsedUnix"] == pytest.approx(cookies._unix_time_any_unit(f_t_noise))
+
+    # Empty table returns rows=0, lastUsedUnix=0.0.
+    empty_db = tmp_path / "empty_cookies.sqlite"
+    _make_firefox_db_with_times(empty_db, [])
+    e_found, e_stats = cookies.read_firefox_cookies(empty_db, ("claude.ai",))
+    assert e_found == []
+    assert e_stats["rows"] == 0
+    assert e_stats["lastUsedUnix"] == 0.0
+    assert e_stats["errors"] == 0
+
+
+def test_without_rowid_table_falls_back_to_unfiltered_single_pass(tmp_path):
+    c_db = tmp_path / "without_rowid_cookies"
+    con = sqlite3.connect(str(c_db))
+    con.execute(
+        "create table cookies (host_key text, name text, path text, value text, "
+        "encrypted_value blob, is_secure integer, expires_utc integer, last_access_utc integer, "
+        "primary key (host_key, name, path)) WITHOUT ROWID"
+    )
+    con.executemany(
+        "insert into cookies values (?, ?, '/', ?, x'', 1, 0, ?)",
+        [
+            (".claude.ai", "s1", "ok-no-rowid", 13434609475043128),
+            ("unrelated.example.org", "u1", "noise", 13434609999043128),
+        ],
+    )
+    con.commit()
+    con.close()
+
+    c_found, c_stats = cookies.read_chromium_cookies(
+        cookies.CookieStore("Chrome", "chrome", "Default", c_db), MagicMock(), {}, ("claude.ai",)
+    )
+    assert [c.value for c in c_found] == ["ok-no-rowid"]
+    assert c_stats["rows"] == 2
+    assert c_stats["matched"] == 1
+    assert c_stats["errors"] == 0
+    assert c_stats["lastUsedUnix"] == pytest.approx(cookies._chromium_time_unix(13434609999043128))
+
+    f_db = tmp_path / "without_rowid_moz.sqlite"
+    con = sqlite3.connect(str(f_db))
+    con.execute(
+        "create table moz_cookies (host text, name text, path text, value text, "
+        "isSecure integer, expiry integer, lastAccessed integer, "
+        "primary key (host, name, path)) WITHOUT ROWID"
+    )
+    con.executemany(
+        "insert into moz_cookies values (?, ?, '/', ?, 1, 0, ?)",
+        [
+            (".claude.ai", "s1", "ff-no-rowid", 1779234546662825),
+            ("unrelated.example.org", "u1", "noise", 1779234999662825),
+        ],
+    )
+    con.commit()
+    con.close()
+
+    f_found, f_stats = cookies.read_firefox_cookies(f_db, ("claude.ai",))
+    assert [c.value for c in f_found] == ["ff-no-rowid"]
+    assert f_stats["rows"] == 2
+    assert f_stats["matched"] == 1
+    assert f_stats["errors"] == 0
+    assert f_stats["lastUsedUnix"] == pytest.approx(cookies._unix_time_any_unit(1779234999662825))
+
+
