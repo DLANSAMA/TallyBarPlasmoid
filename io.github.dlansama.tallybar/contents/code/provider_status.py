@@ -16,8 +16,9 @@ import json
 import math
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,7 @@ STATUS_FEEDS: tuple[dict[str, Any], ...] = (
         "host": "status.claude.com",
         "feed_url": "https://status.claude.com/api/v2/summary.json",
         "page_url": "https://status.claude.com/",
+        "allowed_hosts": ("status.claude.com", "stspg.io"),
         "kind": "statuspage",
         "providers": ("claude",),
     },
@@ -50,6 +52,7 @@ STATUS_FEEDS: tuple[dict[str, Any], ...] = (
         "host": "status.openai.com",
         "feed_url": "https://status.openai.com/api/v2/summary.json",
         "page_url": "https://status.openai.com/",
+        "allowed_hosts": ("status.openai.com", "stspg.io"),
         "kind": "statuspage",
         "providers": ("codex",),
     },
@@ -57,6 +60,7 @@ STATUS_FEEDS: tuple[dict[str, Any], ...] = (
         "host": "www.google.com",
         "feed_url": "https://www.google.com/appsstatus/dashboard/incidents.json",
         "page_url": f"{GOOGLE_STATUS_DASHBOARD_BASE}products/{GOOGLE_GEMINI_PRODUCT_ID}/history",
+        "allowed_hosts": ("www.google.com",),
         "kind": "google_apps",
         "providers": ("gemini", "antigravity"),
     },
@@ -64,6 +68,7 @@ STATUS_FEEDS: tuple[dict[str, Any], ...] = (
         "host": "www.githubstatus.com",
         "feed_url": "https://www.githubstatus.com/api/v2/summary.json",
         "page_url": "https://www.githubstatus.com/",
+        "allowed_hosts": ("www.githubstatus.com", "stspg.io"),
         "kind": "statuspage",
         "providers": ("copilot",),
         "component_names": ("copilot",),
@@ -72,6 +77,7 @@ STATUS_FEEDS: tuple[dict[str, Any], ...] = (
         "host": "status.cursor.com",
         "feed_url": "https://status.cursor.com/api/v2/summary.json",
         "page_url": "https://status.cursor.com/",
+        "allowed_hosts": ("status.cursor.com", "stspg.io"),
         "kind": "statuspage",
         "providers": ("cursor",),
     },
@@ -122,12 +128,56 @@ def _clean_text(value: Any, *, max_len: int = 200) -> str:
     return " ".join(value.split())[:max_len]
 
 
-def _safe_https_url(candidate: Any, fallback: str) -> str:
-    if isinstance(candidate, str):
-        url = candidate.strip()
-        if url.lower().startswith("https://"):
-            return url
-    return fallback
+def _default_allowed_hosts(fallback_url: str, *, include_stspg: bool = False) -> tuple[str, ...]:
+    hosts: list[str] = []
+    if isinstance(fallback_url, str) and fallback_url.strip():
+        try:
+            host = (urllib.parse.urlparse(fallback_url.strip()).hostname or "").lower()
+        except ValueError:
+            host = ""
+        if host:
+            hosts.append(host)
+    if include_stspg and "stspg.io" not in hosts:
+        hosts.append("stspg.io")
+    return tuple(hosts)
+
+
+def _safe_https_url(
+    candidate: Any,
+    fallback: str,
+    allowed_hosts: Iterable[str] | None = None,
+) -> str:
+    if not isinstance(candidate, str):
+        return fallback
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in candidate):
+        return fallback
+    url = candidate.strip()
+    if not url or any(ch.isspace() for ch in url):
+        return fallback
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return fallback
+    if parsed.scheme != "https":
+        return fallback
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return fallback
+    if "\\" in parsed.netloc:
+        return fallback
+    try:
+        port = parsed.port
+    except ValueError:
+        return fallback
+    if port is not None and port != 443:
+        return fallback
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return fallback
+    hosts_iter = _default_allowed_hosts(fallback) if allowed_hosts is None else allowed_hosts
+    allowed = {h.strip().lower() for h in hosts_iter if isinstance(h, str) and h.strip()}
+    if host not in allowed:
+        return fallback
+    return url
 
 
 def _normalize_level(raw: Any) -> str | None:
@@ -152,6 +202,7 @@ def _normalize_incident(
     updated_at: Any,
     url: Any,
     fallback_url: str,
+    allowed_hosts: Iterable[str] | None = None,
 ) -> dict[str, str] | None:
     norm_level = _normalize_level(level)
     norm_title = _clean_text(title)
@@ -161,7 +212,7 @@ def _normalize_incident(
         "level": norm_level,
         "title": norm_title,
         "updatedAt": _clean_text(updated_at, max_len=64),
-        "url": _safe_https_url(url, fallback_url),
+        "url": _safe_https_url(url, fallback_url, allowed_hosts=allowed_hosts),
     }
 
 
@@ -210,12 +261,18 @@ def _matching_incident_components(
 def parse_statuspage_summary(
     payload: Any,
     fallback_url: str,
+    allowed_hosts: Iterable[str] | None = None,
     component_names: Collection[str] | None = None,
 ) -> dict[str, str] | None:
     """Extract the highest-severity active incident from a Statuspage v2 summary payload."""
     if not isinstance(payload, dict):
         return None
 
+    hosts = (
+        tuple(allowed_hosts)
+        if allowed_hosts is not None
+        else _default_allowed_hosts(fallback_url, include_stspg=True)
+    )
     filter_tokens = tuple(
         token
         for raw in (component_names or ())
@@ -224,7 +281,7 @@ def parse_statuspage_summary(
 
     raw_page = payload.get("page")
     page: dict[str, Any] = raw_page if isinstance(raw_page, dict) else {}
-    page_url = _safe_https_url(page.get("url"), fallback_url)
+    page_url = _safe_https_url(page.get("url"), fallback_url, allowed_hosts=hosts)
     page_updated = page.get("updated_at") or ""
 
     incidents = payload.get("incidents")
@@ -267,6 +324,7 @@ def parse_statuspage_summary(
                 updated_at=updated_at,
                 url=item.get("shortlink") or page_url,
                 fallback_url=page_url,
+                allowed_hosts=hosts,
             )
             if inc is None:
                 continue
@@ -299,6 +357,7 @@ def parse_statuspage_summary(
                     updated_at=comp.get("updated_at") or page_updated,
                     url=page_url,
                     fallback_url=page_url,
+                    allowed_hosts=hosts,
                 )
                 if inc is None:
                     continue
@@ -319,6 +378,7 @@ def parse_statuspage_summary(
                 updated_at=page_updated,
                 url=page_url,
                 fallback_url=page_url,
+                allowed_hosts=hosts,
             )
     return None
 
@@ -327,10 +387,17 @@ def parse_google_apps_incidents(
     payload: Any,
     fallback_url: str,
     product_id: str = GOOGLE_GEMINI_PRODUCT_ID,
+    allowed_hosts: Iterable[str] | None = None,
 ) -> dict[str, str] | None:
     """Extract the highest-severity active incident for ``product_id`` from Google Apps Status."""
     if not isinstance(payload, list):
         return None
+
+    hosts = (
+        tuple(allowed_hosts)
+        if allowed_hosts is not None
+        else _default_allowed_hosts(fallback_url)
+    )
 
     best: tuple[tuple[int, str], dict[str, str]] | None = None
     for item in payload:
@@ -367,9 +434,13 @@ def parse_google_apps_incidents(
         raw_uri = item.get("uri")
         if isinstance(raw_uri, str) and raw_uri.strip():
             uri_clean = raw_uri.strip()
-            if uri_clean.lower().startswith("https://"):
+            try:
+                uri_scheme = urllib.parse.urlsplit(uri_clean).scheme
+            except ValueError:
+                uri_scheme = "invalid"
+            if uri_scheme == "https":
                 inc_url = uri_clean
-            elif "://" in uri_clean:
+            elif uri_scheme or uri_clean.startswith("//"):
                 inc_url = fallback_url
             else:
                 inc_url = GOOGLE_STATUS_DASHBOARD_BASE + uri_clean.lstrip("/")
@@ -382,6 +453,7 @@ def parse_google_apps_incidents(
             updated_at=updated_at,
             url=inc_url,
             fallback_url=fallback_url,
+            allowed_hosts=hosts,
         )
         if inc is None:
             continue
@@ -420,7 +492,12 @@ def _is_fresh_timestamp(fetched_at: Any, now: float, ttl: float = STATUS_CACHE_T
     return -_FUTURE_STAMP_TOLERANCE_SECONDS <= age <= ttl
 
 
-def _valid_cached_incident(raw: Any) -> dict[str, str] | None:
+def _valid_cached_incident(
+    raw: Any,
+    *,
+    fallback_url: str = "",
+    allowed_hosts: Iterable[str] | None = None,
+) -> dict[str, str] | None:
     if not isinstance(raw, dict):
         return None
     return _normalize_incident(
@@ -428,7 +505,8 @@ def _valid_cached_incident(raw: Any) -> dict[str, str] | None:
         title=raw.get("title"),
         updated_at=raw.get("updatedAt"),
         url=raw.get("url"),
-        fallback_url="",
+        fallback_url=fallback_url,
+        allowed_hosts=allowed_hosts,
     )
 
 
@@ -479,7 +557,11 @@ def _incidents_from_host_map(
         raw_inc = entry.get("incident")
         if raw_inc is None:
             continue
-        inc = _valid_cached_incident(raw_inc)
+        inc = _valid_cached_incident(
+            raw_inc,
+            fallback_url=str(feed["page_url"]),
+            allowed_hosts=feed["allowed_hosts"],
+        )
         if inc is not None:
             for provider_key in feed["providers"]:
                 if provider_set is None or provider_key in provider_set:
@@ -516,12 +598,14 @@ async def _poll_single_feed(
     except Exception as exc:
         return host, None, f"{host}: {exc.__class__.__name__}: {exc}"
 
+    allowed_hosts = tuple(feed["allowed_hosts"])
     if kind == "google_apps":
-        incident = parse_google_apps_incidents(payload, page_url)
+        incident = parse_google_apps_incidents(payload, page_url, allowed_hosts=allowed_hosts)
     else:
         incident = parse_statuspage_summary(
             payload,
             page_url,
+            allowed_hosts=allowed_hosts,
             component_names=feed.get("component_names"),
         )
     return host, incident, None

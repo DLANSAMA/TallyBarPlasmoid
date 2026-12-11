@@ -103,14 +103,20 @@ def test_cost_popout_stepper_tooltip_teardown_and_plain_tooltips():
     assert "hourStepperRow.dismissTips()" in esc_body
     assert esc_body.index("hourStepperRow.dismissTips()") < esc_body.index("root.costDrawerOpen = false")
 
+    # CostControlButton forwards hover/focus state and entered/exited signals for stepper teardown.
+    assert "readonly property alias hovered: controlArea.containsMouse" in src
+    assert "readonly property alias controlFocused: controlArea.activeFocus" in src
+    assert "onEntered: controlBtn.entered()" in src
+    assert "onExited: controlBtn.exited()" in src
+
     # Each stepper button has a PlainToolTip and restarts chartTipHideTimer on exit / focus loss.
-    for btn_id, tip_id, mouse_id in (
-        ("prevHourButton", "prevHourTip", "prevHourMouse"),
-        ("inspectHourButton", "inspectHourTip", "inspectHourMouse"),
-        ("nextHourButton", "nextHourTip", "nextHourMouse"),
-        ("copyHourButton", "copyHourTip", "copyHourMouse"),
+    for btn_id, tip_id in (
+        ("prevHourButton", "prevHourTip"),
+        ("inspectHourButton", "inspectHourTip"),
+        ("nextHourButton", "nextHourTip"),
+        ("copyHourButton", "copyHourTip"),
     ):
-        btn_match = re.search(rf"Rectangle\s*\{{\s*id:\s*{btn_id}\b", src)
+        btn_match = re.search(rf"CostControlButton\s*\{{\s*id:\s*{btn_id}\b", src)
         assert btn_match, f"{btn_id} not found"
         brace = src.index("{", btn_match.start())
         depth, i = 1, brace + 1
@@ -122,14 +128,14 @@ def test_cost_popout_stepper_tooltip_teardown_and_plain_tooltips():
         assert f"id: {tip_id}" in btn_block
         assert "PlainToolTip {" in btn_block
         assert f"parent: {btn_id}" in btn_block
-        assert f"triggerHovered: {mouse_id}.containsMouse" in btn_block
-        assert f"triggerFocused: costPopout.keyNavigating && {mouse_id}.activeFocus" in btn_block
+        assert f"triggerHovered: {btn_id}.hovered" in btn_block
+        assert f"triggerFocused: costPopout.keyNavigating && {btn_id}.controlFocused" in btn_block
         assert "enabledCondition: hourStepperRow.hasHours" in btn_block
         assert re.search(r"text:\s*i18n\(", btn_block)
 
         assert "onEntered: chartTipHideTimer.stop()" in btn_block
         assert "onExited: hourStepperRow.scheduleTipHideIfIdle()" in btn_block
-        assert "onActiveFocusChanged:" in btn_block
+        assert "onControlFocusedChanged:" in btn_block
         assert f"{tip_id}.dismiss()" in btn_block
 
 
