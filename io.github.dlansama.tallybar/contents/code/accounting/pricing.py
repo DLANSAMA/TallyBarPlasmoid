@@ -281,11 +281,17 @@ def _extract_rates(prices: dict[str, float]) -> _RateTuple:
     return (input_rate, output_rate, cache_read_rate, cache_write_rate, cache_write_1h_rate)
 
 
-def _resolve_rates(model: str | None, usage_date: str | None = None) -> _ResolvedRates:
-    """Resolve per-MTok base and long-context rates once for a ``(model, usage_date)`` pair."""
+def _lookup_prices(model: str | None, usage_date: str | None = None) -> dict[str, float]:
+    """Look up per-MTok pricing for ``model``, falling back to its provider family default."""
     prices = _dated_pricing(model, usage_date)
     if not prices and model:
         prices = _family_default_pricing(model, usage_date)
+    return prices
+
+
+def _resolve_rates(model: str | None, usage_date: str | None = None) -> _ResolvedRates:
+    """Resolve per-MTok base and long-context rates once for a ``(model, usage_date)`` pair."""
+    prices = _lookup_prices(model, usage_date)
     if not prices:
         return _ResolvedRates(None, None, 0.0, False)
     base = _extract_rates(prices)
@@ -295,6 +301,54 @@ def _resolve_rates(model: str | None, usage_date: str | None = None) -> _Resolve
     else:
         long_rates = None
     return _ResolvedRates(base, long_rates, threshold, _provider_family_for_model(model) == "claude")
+
+
+def _price_lanes(
+    tier: _RateTuple,
+    fast_claude: bool,
+    uncached_input: int,
+    output: int,
+    tool: int,
+    cache_create_1h: int,
+    cache_create_5m: int,
+    cache_read_separate: int,
+    cached_within_input: int,
+) -> tuple[float, float, float, float, float]:
+    """Price the seven billed integer token lanes and return
+    ``(total_cost, input_cost, output_cost, cache_read_cost, cache_write_cost)`` in USD.
+
+    The seven lanes are added left-to-right in their exact historical order (never
+    ``sum()``, which Python 3.12+ compensates by an ulp)."""
+    input_rate, output_rate, cache_read_rate, cache_write_rate, cache_write_1h_rate = tier
+    c0 = uncached_input * input_rate
+    c1 = output * output_rate
+    c2 = tool * input_rate
+    c3 = cache_create_1h * cache_write_1h_rate
+    c4 = cache_create_5m * cache_write_rate
+    c5 = cache_read_separate * cache_read_rate
+    c6 = cached_within_input * cache_read_rate
+
+    # Anthropic fast mode (usage "speed": "fast") bills every lane at FAST_MODE_MULTIPLIER x
+    # the standard rate, cache multipliers stacking on top (platform.claude.com pricing).
+    # → tests/test_accounting.py::test_usage_cost_usd_claude_fast_mode_doubles_every_lane
+    if fast_claude:
+        c0 *= FAST_MODE_MULTIPLIER
+        c1 *= FAST_MODE_MULTIPLIER
+        c2 *= FAST_MODE_MULTIPLIER
+        c3 *= FAST_MODE_MULTIPLIER
+        c4 *= FAST_MODE_MULTIPLIER
+        c5 *= FAST_MODE_MULTIPLIER
+        c6 *= FAST_MODE_MULTIPLIER
+
+    # Left-to-right addition in exact lane order — never sum() (Python 3.12+ compensates).
+    total_scaled = c0 + c1 + c2 + c3 + c4 + c5 + c6
+    return (
+        total_scaled / 1_000_000.0,
+        (c0 + c2) / 1_000_000.0,
+        c1 / 1_000_000.0,
+        (c5 + c6) / 1_000_000.0,
+        (c3 + c4) / 1_000_000.0,
+    )
 
 
 def _split_from_lanes(
@@ -331,36 +385,22 @@ def _split_from_lanes(
             (0.0, 0.0, 0.0, 0.0),
         )
 
-    input_rate, output_rate, cache_read_rate, cache_write_rate, cache_write_1h_rate = tier
-    c0 = uncached_input * input_rate
-    c1 = output * output_rate
-    c2 = tool * input_rate
-    c3 = cache_create_1h * cache_write_1h_rate
-    c4 = cache_create_5m * cache_write_rate
-    c5 = cache_read_separate * cache_read_rate
-    c6 = cached_within_input * cache_read_rate
-
-    if is_fast and rates.is_claude:
-        c0 *= FAST_MODE_MULTIPLIER
-        c1 *= FAST_MODE_MULTIPLIER
-        c2 *= FAST_MODE_MULTIPLIER
-        c3 *= FAST_MODE_MULTIPLIER
-        c4 *= FAST_MODE_MULTIPLIER
-        c5 *= FAST_MODE_MULTIPLIER
-        c6 *= FAST_MODE_MULTIPLIER
-
-    # Left-to-right addition in exact lane order — never sum() (Python 3.12+ compensates).
-    total_scaled = c0 + c1 + c2 + c3 + c4 + c5 + c6
+    total_cost, in_cost, out_cost, cr_cost, cw_cost = _price_lanes(
+        tier,
+        is_fast and rates.is_claude,
+        uncached_input,
+        output,
+        tool,
+        cache_create_1h,
+        cache_create_5m,
+        cache_read_separate,
+        cached_within_input,
+    )
     return UsageSplit(
         total_tokens,
-        total_scaled / 1_000_000.0,
+        total_cost,
         (in_tok, out_tok, cr_tok, cw_tok),
-        (
-            (c0 + c2) / 1_000_000.0,
-            c1 / 1_000_000.0,
-            (c5 + c6) / 1_000_000.0,
-            (c3 + c4) / 1_000_000.0,
-        ),
+        (in_cost, out_cost, cr_cost, cw_cost),
     )
 
 
@@ -370,9 +410,7 @@ def _compute_costs(n: _UsageCounts, model: str | None,
     in USD for one request. The seven billed lanes are added left-to-right in their exact
     historical order (never ``sum()``, which Python 3.12+ compensates by an ulp) so
     ``usage_cost_usd`` and ``usage_split.cost`` stay bit-identical."""
-    prices = _dated_pricing(model, usage_date)
-    if not prices and model:
-        prices = _family_default_pricing(model, usage_date)
+    prices = _lookup_prices(model, usage_date)
     if not prices:
         return (0.0, 0.0, 0.0, 0.0, 0.0)
 
@@ -388,40 +426,16 @@ def _compute_costs(n: _UsageCounts, model: str | None,
     # (their pricing pages don't say): they are part of the prompt size each API reports.
     prices = prompt_tier_prices(prices, n.input + n.tool + n.cache_create + n.cache_read_separate)
 
-    input_rate = prices.get("input", 0.0)
-    output_rate = prices.get("output", 0.0)
-    cache_read_rate = prices.get("cache_read", input_rate)
-    cache_write_rate = prices.get("cache_write", input_rate)
-    cache_write_1h_rate = prices.get("cache_write_1h", cache_write_rate)
-
-    c0 = n.uncached_input * input_rate
-    c1 = n.output * output_rate
-    c2 = n.tool * input_rate
-    c3 = n.cache_create_1h * cache_write_1h_rate
-    c4 = (n.cache_create - n.cache_create_1h) * cache_write_rate
-    c5 = n.cache_read_separate * cache_read_rate
-    c6 = n.cached_within_input * cache_read_rate
-
-    # Anthropic fast mode (usage "speed": "fast") bills every lane at FAST_MODE_MULTIPLIER x
-    # the standard rate, cache multipliers stacking on top (platform.claude.com pricing).
-    # → tests/test_accounting.py::test_usage_cost_usd_claude_fast_mode_doubles_every_lane
-    if n.fast and _provider_family_for_model(model) == "claude":
-        c0 *= FAST_MODE_MULTIPLIER
-        c1 *= FAST_MODE_MULTIPLIER
-        c2 *= FAST_MODE_MULTIPLIER
-        c3 *= FAST_MODE_MULTIPLIER
-        c4 *= FAST_MODE_MULTIPLIER
-        c5 *= FAST_MODE_MULTIPLIER
-        c6 *= FAST_MODE_MULTIPLIER
-
-    # Left-to-right addition in exact lane order — never sum() (Python 3.12+ compensates).
-    total_scaled = c0 + c1 + c2 + c3 + c4 + c5 + c6
-    return (
-        total_scaled / 1_000_000.0,
-        (c0 + c2) / 1_000_000.0,
-        c1 / 1_000_000.0,
-        (c5 + c6) / 1_000_000.0,
-        (c3 + c4) / 1_000_000.0,
+    return _price_lanes(
+        _extract_rates(prices),
+        n.fast and _provider_family_for_model(model) == "claude",
+        n.uncached_input,
+        n.output,
+        n.tool,
+        n.cache_create_1h,
+        n.cache_create - n.cache_create_1h,
+        n.cache_read_separate,
+        n.cached_within_input,
     )
 
 
@@ -492,6 +506,20 @@ _USAGE_CACHE_CREATION_FIELDS = frozenset({
 })
 
 
+def _copy_usage_extras(usage: dict[str, Any], out: dict[str, Any]) -> None:
+    """Copy positive nested ``cache_creation`` fields and fast-mode flag into ``out``."""
+    detail = usage.get("cache_creation")
+    if isinstance(detail, dict):
+        kept = {
+            k: v for k, v in detail.items()
+            if k in _USAGE_CACHE_CREATION_FIELDS and isinstance(v, (int, float)) and v > 0
+        }
+        if kept:
+            out["cache_creation"] = kept
+    if usage.get("speed") == "fast":
+        out["speed"] = "fast"
+
+
 def slim_usage(usage: Any) -> Any:
     """Project a provider usage dict onto only the fields the token/cost math reads.
 
@@ -510,16 +538,7 @@ def slim_usage(usage: Any) -> Any:
         k: v for k, v in usage.items()
         if k in _USAGE_SCALAR_FIELDS and isinstance(v, (int, float)) and v > 0
     }
-    detail = usage.get("cache_creation")
-    if isinstance(detail, dict):
-        kept = {
-            k: v for k, v in detail.items()
-            if k in _USAGE_CACHE_CREATION_FIELDS and isinstance(v, (int, float)) and v > 0
-        }
-        if kept:
-            out["cache_creation"] = kept
-    if usage.get("speed") == "fast":
-        out["speed"] = "fast"
+    _copy_usage_extras(usage, out)
     return out
 
 
@@ -542,16 +561,7 @@ def slim_usage_if_nonzero(usage: Any) -> dict[str, Any] | None:
                 has_tokens = True
     if not has_tokens:
         return None
-    detail = usage.get("cache_creation")
-    if isinstance(detail, dict):
-        kept = {
-            k: v for k, v in detail.items()
-            if k in _USAGE_CACHE_CREATION_FIELDS and isinstance(v, (int, float)) and v > 0
-        }
-        if kept:
-            out["cache_creation"] = kept
-    if usage.get("speed") == "fast":
-        out["speed"] = "fast"
+    _copy_usage_extras(usage, out)
     return out
 
 

@@ -941,12 +941,12 @@ PlasmoidItem {
         return root.mutedProvidersList().indexOf(provider) >= 0;
     }
 
-    // Same scope as the footer total and the backend budget alert: hidden and muted
-    // providers' spend doesn't count toward the budget.
+    // Same scope as the footer total and the backend budget alert: hidden providers'
+    // spend doesn't count toward the budget, while muted visible providers still do.
     function allAiMonthToDateSpend() {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         const cfg = (root.telemetry && root.telemetry.config) || ({});
-        return UIHelpers.allAiTotals(providers, cfg.providers, cfg.mutedProviders, 0).mtd;
+        return UIHelpers.allAiTotals(providers, cfg.providers, 0).mtd;
     }
 
     function monthlyBudgetOverrun() {

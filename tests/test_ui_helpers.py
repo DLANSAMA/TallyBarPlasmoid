@@ -526,8 +526,8 @@ def test_all_ai_totals_matches_scalar_cost_month_to_date_and_legacy_buckets():
             "costSummary": {"cost30d": 60.0, "costMonthToDate": 20.0},
         },
     }
-    res_legacy = _run_js_fn("allAiTotals", legacy, ["claude", "codex"], [], 200.0)
-    res_scalar = _run_js_fn("allAiTotals", scalar_only, ["claude", "codex"], [], 200.0)
+    res_legacy = _run_js_fn("allAiTotals", legacy, ["claude", "codex"], 200.0)
+    res_scalar = _run_js_fn("allAiTotals", scalar_only, ["claude", "codex"], 200.0)
     assert res_scalar["mtd"] == res_legacy["mtd"] == 100.0
     assert res_scalar["m30"] == res_legacy["m30"] == 180.0
     assert [(e["key"], e["mtd"], e["sharePct"]) for e in res_scalar["entries"]] == [
