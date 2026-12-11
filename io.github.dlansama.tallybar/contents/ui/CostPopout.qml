@@ -163,9 +163,9 @@ PlasmaCore.PopupPlasmaWindow {
         readonly property alias focusTarget: controlArea
 
         Layout.preferredWidth: controlBtn.autoWidth
-            ? Math.max(controlBtn.minButtonWidth, Math.ceil(controlLabel.implicitWidth) + 14)
-            : controlBtn.minButtonWidth
-        Layout.preferredHeight: 24
+            ? Math.max(controlBtn.uiRoot.scaledPx(controlBtn.minButtonWidth), Math.ceil(controlLabel.implicitWidth) + 14)
+            : controlBtn.uiRoot.scaledPx(controlBtn.minButtonWidth)
+        Layout.preferredHeight: controlBtn.uiRoot.scaledPx(24)
         radius: 6
         opacity: controlBtn.active ? 1.0 : 0.45
         color: (controlArea.containsMouse && controlBtn.active)
@@ -185,7 +185,7 @@ PlasmaCore.PopupPlasmaWindow {
                 : controlBtn.uiRoot.mutedTextColor(0.68)
             elide: controlBtn.elideLabel ? Text.ElideRight : Text.ElideNone
             font.family: controlBtn.uiRoot.uiFont
-            font.pixelSize: controlBtn.fontSize
+            font.pixelSize: controlBtn.uiRoot.scaledPx(controlBtn.fontSize)
             font.weight: controlBtn.fontWeight
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
@@ -274,6 +274,31 @@ PlasmaCore.PopupPlasmaWindow {
             costPopout.selectedTabFocusRequested();
     }
 
+    function inColumn(item) {
+        for (let it = item; it; it = it.parent) {
+            if (it === costColumn)
+                return true;
+        }
+        return false;
+    }
+
+    function reveal(item) {
+        const view = costScroller;
+        if (view.height <= 0 || !view.interactive)
+            return;
+        const top = item.mapToItem(view.contentItem, 0, 0).y;
+        if (top < view.contentY)
+            view.contentY = Math.max(0, top - 8);
+        else if (top + item.height > view.contentY + view.height)
+            view.contentY = Math.min(Math.max(0, view.contentHeight - view.height), top + item.height - view.height + 8);
+    }
+
+    onActiveFocusItemChanged: {
+        const item = costPopout.activeFocusItem;
+        if (item && costPopout.inColumn(item))
+            costPopout.reveal(item);
+    }
+
     function restoreFocusOrFallback(preferredItem) {
         if (!costPopout.visible)
             return false;
@@ -302,7 +327,8 @@ PlasmaCore.PopupPlasmaWindow {
         readonly property string activeBreakdownTab: costPopout.visible ? root.effectiveCostBreakdownTab() : "models"
 
         implicitWidth: root.drawerWidth
-        implicitHeight: root.drawerHeight
+        implicitHeight: Math.min(root.drawerHeight,
+                                 (Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight : 1000) - 48)
         focus: true
 
         Keys.onEscapePressed: (event) => {
@@ -362,17 +388,32 @@ PlasmaCore.PopupPlasmaWindow {
             copiedTimer.restart();
         }
 
-        ColumnLayout {
+        Flickable {
+            id: costScroller
+
             anchors.fill: parent
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
-            anchors.topMargin: 12
-            anchors.bottomMargin: 12
+            contentWidth: width
+            contentHeight: Math.max(root.drawerHeight, costColumn.implicitHeight + 24)
+            interactive: contentHeight > height
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+
+            HoverHandler {
+                id: costHover
+            }
+
+        ColumnLayout {
+            id: costColumn
+
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 12
             spacing: 10
 
             RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 34
+                Layout.preferredHeight: root.scaledPx(34)
                 spacing: 8
 
                 ColumnLayout {
@@ -384,7 +425,7 @@ PlasmaCore.PopupPlasmaWindow {
 	                            color: root.primaryTextColor()
 	                            elide: Text.ElideRight
 	                            font.family: root.displayFont
-	                            font.pixelSize: 13
+	                            font.pixelSize: root.scaledPx(13)
 	                            font.weight: Font.DemiBold
 	                            text: i18n("Token usage")
 	                        }
@@ -396,7 +437,7 @@ PlasmaCore.PopupPlasmaWindow {
                         color: root.mutedTextColor(0.64)
                         elide: Text.ElideRight
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         textFormat: Text.PlainText
                         text: costPopout.visible ? root.costGraphSubtitle() : ""
                         hideWhenInactive: false
@@ -406,11 +447,11 @@ PlasmaCore.PopupPlasmaWindow {
                 }
 
                 Text {
-                    Layout.preferredWidth: 24
-                    Layout.preferredHeight: 24
+                    Layout.preferredWidth: root.scaledPx(24)
+                    Layout.preferredHeight: root.scaledPx(24)
                     color: closeCostDrawerMouse.containsMouse ? root.primaryTextColor() : root.mutedTextColor(0.7)
                     font.family: root.uiFont
-                    font.pixelSize: 21
+                    font.pixelSize: root.scaledPx(21)
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                     text: "×"
@@ -434,7 +475,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                 Item {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 26
+                    Layout.preferredHeight: root.scaledPx(26)
 
                     RowLayout {
                         id: periodTabRow
@@ -480,8 +521,8 @@ PlasmaCore.PopupPlasmaWindow {
                                 }
 
                                 Layout.fillHeight: true
-                                Layout.minimumWidth: Math.min(96, Math.max(56, Math.ceil(graphModeLabel.implicitWidth) + 16))
-                                Layout.preferredWidth: Math.max(84, Math.ceil(graphModeLabel.implicitWidth) + 16)
+                                Layout.minimumWidth: Math.min(root.scaledPx(96), Math.max(root.scaledPx(56), Math.ceil(graphModeLabel.implicitWidth) + 16))
+                                Layout.preferredWidth: Math.max(root.scaledPx(84), Math.ceil(graphModeLabel.implicitWidth) + 16)
                                 radius: 7
                                 color: selected ? Qt.rgba(1, 1, 1, 0.18) : (graphModeMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.1) : Qt.rgba(1, 1, 1, 0.04))
                                 border.width: selected ? 1 : 0
@@ -494,7 +535,7 @@ PlasmaCore.PopupPlasmaWindow {
                                     color: parent.selected ? root.primaryTextColor(0.96) : root.mutedTextColor(0.72)
                                     elide: Text.ElideRight
                                     font.family: root.uiFont
-                                    font.pixelSize: 11
+                                    font.pixelSize: root.scaledPx(11)
                                     font.weight: parent.selected ? Font.DemiBold : Font.Medium
                                     horizontalAlignment: Text.AlignHCenter
                                     textFormat: Text.PlainText
@@ -597,7 +638,7 @@ PlasmaCore.PopupPlasmaWindow {
                 Item {
                     id: chartArea
 
-                    readonly property int chartHeight: 150 + (root.costGraphMode === "month" ? root.costMonthHeaderHeight : 0)
+                    readonly property int chartHeight: root.scaledPx(150) + (root.costGraphMode === "month" ? root.costMonthHeaderHeight : 0)
 
                     Layout.fillWidth: true
                     Layout.fillHeight: false
@@ -872,7 +913,7 @@ PlasmaCore.PopupPlasmaWindow {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
-                        anchors.bottomMargin: root.costGraphMode === "day" ? 19 : 21
+                        anchors.bottomMargin: root.scaledPx(root.costGraphMode === "day" ? 19 : 21)
                         height: 1
                         // Sits at the bar baseline above dayLabel (Week) and hourLabel (Day).
                         visible: !chartArea.hasInlineState && root.costGraphMode !== "month" && !chartArea.isEmptyChart
@@ -914,11 +955,11 @@ PlasmaCore.PopupPlasmaWindow {
                                     anchors.left: parent.left
                                     anchors.right: parent.right
                                     anchors.bottom: tokenBar.top
-                                    anchors.bottomMargin: 6
+                                    anchors.bottomMargin: root.scaledPx(6)
                                     color: root.mutedTextColor(0.68)
                                     elide: Text.ElideRight
                                     font.family: root.uiFont
-                                    font.pixelSize: 11
+                                    font.pixelSize: root.scaledPx(11)
                                     horizontalAlignment: Text.AlignHCenter
                                     textFormat: Text.PlainText
                                     text: dayColumn.tokens > 0 ? Fmt.compactCount(dayColumn.tokens) : ""
@@ -930,9 +971,9 @@ PlasmaCore.PopupPlasmaWindow {
                                     uiRoot: root
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     anchors.bottom: dayLabel.top
-                                    anchors.bottomMargin: 8
+                                    anchors.bottomMargin: root.scaledPx(8)
                                     width: Math.max(10, parent.width - 6)
-                                    height: Math.max(5, (parent.height - 44) * dayColumn.barRatio)
+                                    height: Math.max(5, (parent.height - root.scaledPx(44)) * dayColumn.barRatio)
                                     radius: 3
                                     tokens: dayColumn.tokens
                                     usageRatio: dayColumn.usageRatio
@@ -948,7 +989,7 @@ PlasmaCore.PopupPlasmaWindow {
                                     color: root.primaryTextColor(0.82)
                                     elide: Text.ElideRight
                                     font.family: root.uiFont
-                                    font.pixelSize: 11
+                                    font.pixelSize: root.scaledPx(11)
                                     font.weight: Font.Medium
                                     horizontalAlignment: Text.AlignHCenter
                                     textFormat: Text.PlainText
@@ -1016,9 +1057,9 @@ PlasmaCore.PopupPlasmaWindow {
                                     uiRoot: root
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     anchors.bottom: parent.bottom
-                                    anchors.bottomMargin: 20
+                                    anchors.bottomMargin: root.scaledPx(20)
                                     width: Math.max(4, parent.width - 1)
-                                    height: Math.max(3, (parent.height - 30) * hourColumn.barRatio)
+                                    height: Math.max(3, (parent.height - root.scaledPx(30)) * hourColumn.barRatio)
                                     radius: 2
                                     tokens: hourColumn.tokens
                                     usageRatio: hourColumn.usageRatio
@@ -1033,7 +1074,7 @@ PlasmaCore.PopupPlasmaWindow {
                                     anchors.bottomMargin: 2
                                     color: root.primaryTextColor(0.7)
                                     font.family: root.uiFont
-                                    font.pixelSize: 11
+                                    font.pixelSize: root.scaledPx(11)
                                     font.weight: Font.Medium
                                     horizontalAlignment: Text.AlignHCenter
                                     // Unconstrained width centred on the column so the label can
@@ -1109,7 +1150,7 @@ PlasmaCore.PopupPlasmaWindow {
                                     height: monthWeekdayHeader.height
                                     color: root.mutedTextColor(0.56)
                                     font.family: root.uiFont
-                                    font.pixelSize: 10
+                                    font.pixelSize: root.scaledPx(10)
                                     font.weight: Font.Medium
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
@@ -1184,7 +1225,7 @@ PlasmaCore.PopupPlasmaWindow {
                                             visible: monthCell.bucket.inMonth === true
                                             color: root.monthCellTextColor(monthCell.bucket, monthCell.fillOpacity)
                                             font.family: root.uiFont
-                                            font.pixelSize: 10
+                                            font.pixelSize: root.scaledPx(10)
                                             font.weight: monthCell.isToday ? Font.Medium : Font.Normal
                                             horizontalAlignment: Text.AlignHCenter
                                             verticalAlignment: Text.AlignVCenter
@@ -1235,7 +1276,7 @@ PlasmaCore.PopupPlasmaWindow {
                         width: Math.max(0, parent.width - 24)
                         color: root.mutedTextColor(0.68)
                         font.family: root.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: root.scaledPx(12)
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
                         textFormat: Text.PlainText
@@ -1284,7 +1325,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 Layout.fillWidth: true
                                 color: root.mutedTextColor(0.76)
                                 font.family: root.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: root.scaledPx(11)
                                 font.weight: Font.Medium
                                 horizontalAlignment: Text.AlignHCenter
                                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere
@@ -1312,10 +1353,10 @@ PlasmaCore.PopupPlasmaWindow {
                                 id: historyErrorText
 
                                 Layout.fillWidth: true
-                                Layout.maximumHeight: Math.max(24, chartArea.height - 54)
+                                Layout.maximumHeight: Math.max(root.scaledPx(24), chartArea.height - root.scaledPx(54))
                                 color: root.primaryTextColor(0.88)
                                 font.family: root.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: root.scaledPx(11)
                                 lineHeight: 1.3
                                 horizontalAlignment: Text.AlignHCenter
                                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere
@@ -1329,8 +1370,8 @@ PlasmaCore.PopupPlasmaWindow {
                                 id: retryHistoryButton
 
                                 Layout.alignment: Qt.AlignHCenter
-                                Layout.preferredWidth: Math.max(68, Math.ceil(retryHistoryLabel.implicitWidth) + 20)
-                                Layout.preferredHeight: 26
+                                Layout.preferredWidth: Math.max(root.scaledPx(68), Math.ceil(retryHistoryLabel.implicitWidth) + 20)
+                                Layout.preferredHeight: root.scaledPx(26)
                                 radius: 6
                                 color: retryHistoryMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)
                                 border.width: 1
@@ -1342,7 +1383,7 @@ PlasmaCore.PopupPlasmaWindow {
                                     anchors.centerIn: parent
                                     color: root.primaryTextColor(0.92)
                                     font.family: root.uiFont
-                                    font.pixelSize: 11
+                                    font.pixelSize: root.scaledPx(11)
                                     font.weight: Font.Medium
                                     text: i18n("Retry")
                                 }
@@ -1385,7 +1426,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 Layout.fillWidth: true
                                 color: root.primaryTextColor(0.92)
                                 font.family: root.displayFont
-                                font.pixelSize: 12
+                                font.pixelSize: root.scaledPx(12)
                                 font.weight: Font.DemiBold
                                 horizontalAlignment: Text.AlignHCenter
                                 text: i18n("Archived summary")
@@ -1398,7 +1439,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 visible: chartArea.archivedSummaryLine.length > 0
                                 color: root.primaryTextColor(0.84)
                                 font.family: root.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: root.scaledPx(11)
                                 font.weight: Font.Medium
                                 horizontalAlignment: Text.AlignHCenter
                                 textFormat: Text.PlainText
@@ -1411,7 +1452,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 Layout.fillWidth: true
                                 color: root.mutedTextColor(0.68)
                                 font.family: root.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: root.scaledPx(11)
                                 lineHeight: 1.3
                                 horizontalAlignment: Text.AlignHCenter
                                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere
@@ -1430,7 +1471,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         visible: false
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         lineHeight: 1.25
                         textFormat: Text.PlainText
                         text: chartArea.tipText
@@ -1502,7 +1543,7 @@ PlasmaCore.PopupPlasmaWindow {
                             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                             color: root.primaryTextColor(0.95)
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             // Two-line tips (date + total) stay centred; once the per-model
                             // rows are appended the ragged list reads better left-aligned.
                             horizontalAlignment: chartArea.tipText.split("\n").length > 2
@@ -1607,7 +1648,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         uiRoot: root
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 24
+                        Layout.minimumWidth: root.scaledPx(24)
                         minButtonWidth: 120
                         label: hourStepperRow.activeHourLabel
                         active: hourStepperRow.hasHours
@@ -1740,23 +1781,23 @@ PlasmaCore.PopupPlasmaWindow {
                         spacing: 10
 
                         Text {
-                            Layout.minimumWidth: 64
-                            Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                            Layout.minimumWidth: root.scaledPx(64)
+                            Layout.preferredWidth: Math.max(root.scaledPx(82), Math.ceil(implicitWidth))
                             Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                             color: root.mutedTextColor(0.68)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             text: i18n("Today")
                         }
 
                         Text {
                             Layout.fillWidth: true
-                            Layout.minimumWidth: 80
+                            Layout.minimumWidth: root.scaledPx(80)
                             color: root.primaryTextColor(0.92)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: root.scaledPx(13)
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
                             text: costPopout.visible ? root.todayCostValue(tokenCard.activeCostSummary) : ""
@@ -1770,23 +1811,23 @@ PlasmaCore.PopupPlasmaWindow {
                         spacing: 10
 
                         Text {
-                            Layout.minimumWidth: 64
-                            Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                            Layout.minimumWidth: root.scaledPx(64)
+                            Layout.preferredWidth: Math.max(root.scaledPx(82), Math.ceil(implicitWidth))
                             Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                             color: root.mutedTextColor(0.68)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             text: i18n("Last 7 days")
                         }
 
                         Text {
                             Layout.fillWidth: true
-                            Layout.minimumWidth: 80
+                            Layout.minimumWidth: root.scaledPx(80)
                             color: root.primaryTextColor(0.86)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: root.scaledPx(13)
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
                             text: costPopout.visible ? root.weekCostValue(tokenCard.activeCostSummary) : ""
@@ -1800,23 +1841,23 @@ PlasmaCore.PopupPlasmaWindow {
                         spacing: 10
 
                         Text {
-                            Layout.minimumWidth: 64
-                            Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                            Layout.minimumWidth: root.scaledPx(64)
+                            Layout.preferredWidth: Math.max(root.scaledPx(82), Math.ceil(implicitWidth))
                             Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                             color: root.mutedTextColor(0.68)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             text: i18n("Last 30 days")
                         }
 
                         Text {
                             Layout.fillWidth: true
-                            Layout.minimumWidth: 80
+                            Layout.minimumWidth: root.scaledPx(80)
                             color: root.primaryTextColor(0.8)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: root.scaledPx(13)
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
                             text: costPopout.visible ? root.monthCostValue(tokenCard.activeCostSummary) : ""
@@ -1832,23 +1873,23 @@ PlasmaCore.PopupPlasmaWindow {
                         visible: costPopout.visible && Number(tokenCard.activeCostSummary.burnRatePerDay || 0) > 0
 
                         Text {
-                            Layout.minimumWidth: 64
-                            Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                            Layout.minimumWidth: root.scaledPx(64)
+                            Layout.preferredWidth: Math.max(root.scaledPx(82), Math.ceil(implicitWidth))
                             Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                             color: root.mutedTextColor(0.68)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             text: i18n("Burn rate")
                         }
 
                         Text {
                             Layout.fillWidth: true
-                            Layout.minimumWidth: 80
+                            Layout.minimumWidth: root.scaledPx(80)
                             color: costPopout.visible ? root.accentTextColor() : root.primaryTextColor(0.86)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: root.scaledPx(13)
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
                             text: {
@@ -1872,19 +1913,19 @@ PlasmaCore.PopupPlasmaWindow {
                         visible: root.monthlyBudgetValue() > 0
 
                         Text {
-                            Layout.minimumWidth: 64
-                            Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                            Layout.minimumWidth: root.scaledPx(64)
+                            Layout.preferredWidth: Math.max(root.scaledPx(82), Math.ceil(implicitWidth))
                             Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                             color: root.mutedTextColor(0.68)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             text: i18n("Budget pace")
                         }
 
                         Text {
                             Layout.fillWidth: true
-                            Layout.minimumWidth: 80
+                            Layout.minimumWidth: root.scaledPx(80)
                             color: {
                                 if (!costPopout.visible)
                                     return root.primaryTextColor(0.86);
@@ -1897,7 +1938,7 @@ PlasmaCore.PopupPlasmaWindow {
                             }
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: root.scaledPx(13)
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
                             text: costPopout.visible ? root.budgetPaceText() : ""
@@ -1919,7 +1960,7 @@ PlasmaCore.PopupPlasmaWindow {
                         Layout.fillWidth: true
                         color: root.mutedTextColor(0.55)
                         font.family: root.uiFont
-                        font.pixelSize: 10
+                        font.pixelSize: root.scaledPx(10)
                         font.weight: Font.DemiBold
                         text: root.costTypePeriod() === "today"
                             ? i18n("BY TYPE · TODAY")
@@ -1947,7 +1988,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 color: root.primaryTextColor(0.86)
                                 elide: Text.ElideRight
                                 font.family: root.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: root.scaledPx(11)
                                 textFormat: Text.PlainText
                                 text: root.costTypeLabel(typeRow.row.kind)
                             }
@@ -1955,7 +1996,7 @@ PlasmaCore.PopupPlasmaWindow {
                             Text {
                                 color: root.mutedTextColor(0.72)
                                 font.family: root.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: root.scaledPx(11)
                                 horizontalAlignment: Text.AlignRight
                                 textFormat: Text.PlainText
                                 text: root.compactUsd(Number(typeRow.row.cost || 0)) + " · "
@@ -1981,24 +2022,24 @@ PlasmaCore.PopupPlasmaWindow {
                         spacing: 10
 
                         Text {
-                            Layout.minimumWidth: 64
-                            Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                            Layout.minimumWidth: root.scaledPx(64)
+                            Layout.preferredWidth: Math.max(root.scaledPx(82), Math.ceil(implicitWidth))
                             Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
                             color: root.mutedTextColor(0.68)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             textFormat: Text.PlainText
                             text: root.costHistoryPeriodLabel()
                         }
 
                         Text {
                             Layout.fillWidth: true
-                            Layout.minimumWidth: 80
+                            Layout.minimumWidth: root.scaledPx(80)
                             color: root.primaryTextColor(0.92)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: root.scaledPx(13)
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
                             text: root.costHistorySummaryValue()
@@ -2016,7 +2057,7 @@ PlasmaCore.PopupPlasmaWindow {
                         color: root.mutedTextColor(0.55)
                         elide: Text.ElideRight
                         font.family: root.uiFont
-                        font.pixelSize: 10
+                        font.pixelSize: root.scaledPx(10)
                         textFormat: Text.PlainText
                         text: noteText
                         visible: noteText.length > 0
@@ -2047,7 +2088,7 @@ PlasmaCore.PopupPlasmaWindow {
                         color: root.mutedTextColor(0.55)
                         elide: Text.ElideRight
                         font.family: root.uiFont
-                        font.pixelSize: 10
+                        font.pixelSize: root.scaledPx(10)
                         font.weight: Font.DemiBold
                         text: root.costModelBreakdownHeader()
                         visible: root.isViewingHistory()
@@ -2069,7 +2110,7 @@ PlasmaCore.PopupPlasmaWindow {
                             anchors.centerIn: parent
                             color: parent.selected ? root.primaryTextColor(0.94) : root.mutedTextColor(0.6)
                             font.family: root.uiFont
-                            font.pixelSize: 10
+                            font.pixelSize: root.scaledPx(10)
                             font.weight: parent.selected ? Font.DemiBold : Font.Medium
                             textFormat: Text.PlainText
                             text: i18n("Models")
@@ -2102,7 +2143,7 @@ PlasmaCore.PopupPlasmaWindow {
                             anchors.centerIn: parent
                             color: parent.selected ? root.primaryTextColor(0.94) : root.mutedTextColor(0.6)
                             font.family: root.uiFont
-                            font.pixelSize: 10
+                            font.pixelSize: root.scaledPx(10)
                             font.weight: parent.selected ? Font.DemiBold : Font.Medium
                             textFormat: Text.PlainText
                             text: i18n("Projects")
@@ -2135,7 +2176,7 @@ PlasmaCore.PopupPlasmaWindow {
                             anchors.centerIn: parent
                             color: parent.selected ? root.primaryTextColor(0.94) : root.mutedTextColor(0.6)
                             font.family: root.uiFont
-                            font.pixelSize: 10
+                            font.pixelSize: root.scaledPx(10)
                             font.weight: parent.selected ? Font.DemiBold : Font.Medium
                             textFormat: Text.PlainText
                             text: i18n("Sessions")
@@ -2160,7 +2201,7 @@ PlasmaCore.PopupPlasmaWindow {
                     Text {
                         color: root.mutedTextColor(0.55)
                         font.family: root.uiFont
-                        font.pixelSize: 10
+                        font.pixelSize: root.scaledPx(10)
                         font.weight: Font.DemiBold
                         textFormat: Text.PlainText
                         visible: !root.isViewingHistory()
@@ -2207,7 +2248,7 @@ PlasmaCore.PopupPlasmaWindow {
                             color: root.primaryTextColor(0.86)
                             elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             textFormat: Text.PlainText
                             text: root.costBreakdownRowLabel(modelRow.row)
                         }
@@ -2215,7 +2256,7 @@ PlasmaCore.PopupPlasmaWindow {
                         Text {
                             color: root.mutedTextColor(0.72)
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
                             text: root.compactUsd(Number(modelRow.row.cost || 0)) + " · "
@@ -2232,11 +2273,40 @@ PlasmaCore.PopupPlasmaWindow {
                 color: root.mutedTextColor(0.55)
                 elide: Text.ElideRight
                 font.family: root.uiFont
-                font.pixelSize: 10
+                font.pixelSize: root.scaledPx(10)
                 textFormat: Text.PlainText
                 text: i18n("Estimates at list prices, not a bill")
             }
 
+        }
+        }
+
+        Rectangle {
+            // A sibling of the Flickable, not a child: children land in its contentItem and
+            // would scroll away with the content.
+            anchors.right: costScroller.right
+            anchors.rightMargin: 1
+            y: costScroller.y + Math.max(0, Math.min(costScroller.height - height, costScroller.visibleArea.yPosition * costScroller.height))
+            width: 3
+            height: Math.max(28, costScroller.visibleArea.heightRatio * costScroller.height)
+            radius: width / 2
+            visible: costScroller.interactive
+            color: Qt.rgba(1, 1, 1, (costScroller.moving || costHover.hovered) ? 0.32 : 0.24)
+            opacity: (costScroller.moving || costHover.hovered) ? 0.85 : 0
+
+            Behavior on opacity {
+                NumberAnimation {
+                    duration: costScroller.moving ? 120 : 450
+                    easing.type: Easing.OutCubic
+                }
+            }
+
+            Behavior on color {
+                ColorAnimation {
+                    duration: 160
+                    easing.type: Easing.OutCubic
+                }
+            }
         }
 
         // Transient confirmation badge for right-click bucket copy. Lives outside
@@ -2267,7 +2337,7 @@ PlasmaCore.PopupPlasmaWindow {
                 anchors.centerIn: parent
                 color: root.primaryTextColor(0.95)
                 font.family: root.uiFont
-                font.pixelSize: 11
+                font.pixelSize: root.scaledPx(11)
                 font.weight: Font.Medium
                 text: i18n("Copied")
                 active: tokenCard.copiedVisible

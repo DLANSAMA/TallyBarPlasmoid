@@ -35,11 +35,11 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.topMargin: 18
+        anchors.topMargin: root.scaledPx(18)
         color: root.primaryTextColor()
         elide: Text.ElideRight
         font.family: root.uiFont
-        font.pixelSize: 13
+        font.pixelSize: root.scaledPx(13)
         font.weight: Font.DemiBold
         text: i18n("Extra usage")
     }
@@ -75,7 +75,7 @@ Item {
         color: root.primaryTextColor(0.92)
         elide: Text.ElideRight
         font.family: root.uiFont
-        font.pixelSize: 11
+        font.pixelSize: root.scaledPx(11)
         textFormat: Text.PlainText
         text: root.extraUsageDetail()
     }
@@ -89,7 +89,7 @@ Item {
         anchors.topMargin: 7
         color: root.mutedTextColor(0.64)
         font.family: root.uiFont
-        font.pixelSize: 11
+        font.pixelSize: root.scaledPx(11)
         horizontalAlignment: Text.AlignRight
         textFormat: Text.PlainText
         text: extraUsageSection.hasBar ? root.metricUsedText(extraUsageSection.extraLimit) : ""

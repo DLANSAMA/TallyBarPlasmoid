@@ -151,18 +151,26 @@ Item {
     property string costHistoryError: ""
     property var costHistoryData: null
     property bool _historyStepPending: false
-    // Wide enough for all 7 providers' 14 reorder buttons to meet the 24 px WCAG 2.2 SC 2.5.8 target floor:
-    // (390 - 28 - 2 * 13) / 14 = 24.0 px.
-    readonly property real settingsWidth: 390
     // QML font.family takes a single family name (not a CSS fallback stack), so
     // resolve to the first installed family from an Apple-first preference list via Fmt.pickFont.
     // SF Pro Text/Display mirror macOS's optical-size split (body vs. headings).
     readonly property var availableFonts: Qt.fontFamilies()
     readonly property string uiFont: Fmt.pickFont(root.availableFonts, ["SF Pro Text", "SF Pro", "Inter", "Roboto", "Noto Sans"])
     readonly property string displayFont: Fmt.pickFont(root.availableFonts, ["SF Pro Display", "SF Pro", "Inter", "Roboto", "Noto Sans"])
-    readonly property real contentWidth: 380
+    FontMetrics {
+        id: systemFontMetrics
+    }
+    readonly property real textScale: Fmt.textScale(
+        Qt.application.font.pointSize,
+        Qt.application.font.pixelSize > 0 ? Qt.application.font.pixelSize : systemFontMetrics.font.pixelSize)
+    function scaledPx(basePx) {
+        return Fmt.scaledPx(basePx, root.textScale);
+    }
+    readonly property real availableScreenWidth: screenGeometry && Number(screenGeometry.width) > 0 ? Number(screenGeometry.width) : Number(Screen.width || 1280)
     readonly property real availableScreenHeight: screenGeometry && Number(screenGeometry.height) > 0 ? Number(screenGeometry.height) : Number(Screen.height || 760)
-    readonly property real drawerWidth: 312
+    readonly property real settingsWidth: Math.min(Math.max(390, root.availableScreenWidth - 48), root.scaledPx(390))
+    readonly property real contentWidth: Math.min(Math.max(380, root.availableScreenWidth - 48), root.scaledPx(380))
+    readonly property real drawerWidth: Math.min(Math.max(312, root.availableScreenWidth - 48), root.scaledPx(312))
     // WCAG 2.2 SC 2.5.8 minimum interactive pointer target size (24x24 px). → tests/test_qml_render.py::test_popout_close_buttons_and_toggles_meet_minimum_target_size
     readonly property int minPointerTargetSize: 24
     // The cost popout sizes to its footer content (chartArea is fixed at 150) so a sparse
@@ -172,37 +180,40 @@ Item {
     // (the same metricsBodyHeight() mirror foot-gun CLAUDE.md documents — but with a single
     // source of truth here). A row contributes its preferredHeight + the footer ColumnLayout
     // spacing (5). Change a row's height in ONE place and both the row and the mirror follow.
-    readonly property int costFooterSpacing: 5
-    readonly property int costSummaryRowHeight: 18
-    readonly property int costHistoryNoteHeight: 14
-    readonly property int costBurnRowHeight: 18
-    readonly property int costBudgetPaceRowHeight: 18
-    readonly property int costModelRowHeight: 16
-    readonly property int costTypeRowHeight: 16
+    readonly property int costFooterSpacing: root.scaledPx(5)
+    readonly property int costSummaryRowHeight: root.scaledPx(18)
+    readonly property int costHistoryNoteHeight: root.scaledPx(14)
+    readonly property int costBurnRowHeight: root.scaledPx(18)
+    readonly property int costBudgetPaceRowHeight: root.scaledPx(18)
+    readonly property int costModelRowHeight: root.scaledPx(16)
+    readonly property int costTypeRowHeight: root.scaledPx(16)
     // Header + tabs + chart + the three Today/7d/30d rows.
-    readonly property int costDrawerBaseHeight: 360
+    readonly property int costDrawerBaseHeight: root.scaledPx(360)
     // Period navigation + Copy CSV control row below the Day/Week/Month tabs, mirrored in drawerHeightFor().
-    readonly property int costPeriodControlHeight: 26
+    readonly property int costPeriodControlHeight: root.scaledPx(26)
     // Weekday header row above the Month calendar grid, mirrored in drawerHeightFor().
-    readonly property int costMonthHeaderHeight: 18
+    readonly property int costMonthHeaderHeight: root.scaledPx(18)
     // Day-mode hour-stepper bar below chartArea (mirrored in drawerHeightFor()).
-    readonly property int costHourControlHeight: 28
+    readonly property int costHourControlHeight: root.scaledPx(28)
     // The estimate note under the footer: its height plus the column spacing (10) above it.
-    readonly property int costEstimateNoteHeight: 14
+    readonly property int costEstimateNoteHeight: root.scaledPx(14)
     // "BY TYPE": separator (3 top margin + 1 + 5 spacing) plus the header.
-    readonly property int costTypeSeparatorHeight: 9
-    readonly property int costTypeHeaderHeight: 19
+    readonly property int costTypeSeparatorHeight: root.scaledPx(9)
+    readonly property int costTypeHeaderHeight: root.scaledPx(19)
     // "TOP MODELS": separator plus the header.
-    readonly property int costModelSeparatorHeight: 6
-    readonly property int costModelHeaderHeight: 18
+    readonly property int costModelSeparatorHeight: root.scaledPx(6)
+    readonly property int costModelHeaderHeight: root.scaledPx(18)
     // Extra-usage section height — single source shared by the section's own
     // Layout.preferredHeight AND metricsBodyHeight()'s mirror, so the two can't drift
     // (the documented foot-gun; the metric rows + cost section are already single-sourced
     // via rowMetricHeight()/costSectionHeight()).
-    readonly property int extraUsageBodyHeight: 86
+    readonly property int extraUsageBodyHeight: root.scaledPx(86)
     // Single-sourced height for each compact row in the "All" overview tab, shared by
     // OverviewProviderRow's Layout.preferredHeight and metricsBodyHeight().
-    readonly property int overviewRowHeight: 62
+    readonly property int overviewRowHeight: root.scaledPx(62)
+    // Single-sourced chrome heights shared by ProviderTabBar/ProviderHeader and popupChromeFixedHeight.
+    readonly property int providerTabBarHeight: root.scaledPx(58)
+    readonly property int providerHeaderHeight: root.scaledPx(50)
 
     property int lastCostModelCount: 0
     readonly property int currentCostModelCount: root.costModelBreakdown().length
@@ -622,9 +633,9 @@ Item {
 
     // Tab widths sized for legible labels inside the adaptive scrollable dock.
     function switcherTabWidth(provider) {
-        if (provider === "claude" || provider === "gemini" || provider === "copilot") return 56;
-        if (provider === "antigravity") return 66;
-        return 54;
+        if (provider === "claude" || provider === "gemini" || provider === "copilot") return root.scaledPx(56);
+        if (provider === "antigravity") return root.scaledPx(66);
+        return root.scaledPx(54);
     }
 
     readonly property var cachedSwitcherTabs: {
@@ -672,7 +683,7 @@ Item {
     }
 
     function providerTabFontSize(provider) {
-        return 11;
+        return root.scaledPx(11);
     }
 
     function primaryTextColor(alpha) {
@@ -1467,8 +1478,8 @@ Item {
 
     // The compact strip: a message of up to three 12 px lines, plus any action buttons
     // (32 px and one 8 px gap each).
-    readonly property int emptyStateCompactMessageHeight: 50
-    readonly property int emptyStateCompactButtonHeight: 40
+    readonly property int emptyStateCompactMessageHeight: root.scaledPx(50)
+    readonly property int emptyStateCompactButtonHeight: root.scaledPx(40)
     function emptyStateCompactHeight() {
         return root.emptyStateCompactMessageHeight
             + (root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0)
@@ -2838,16 +2849,16 @@ Item {
     }
 
     function actionRowHeight(row, index) {
-        return 30;
+        return root.scaledPx(30);
     }
 
     // Single-sourced All-AI footer heights shared by ActionFooter.qml and actionFooterHeight():
     // the header row (27, or 37 with the 4 px budget progress track) plus the expanded
     // per-provider breakdown.
-    readonly property int allAiRowBaseHeight: 27
-    readonly property int allAiBudgetTrackHeight: 10
-    readonly property int allAiBreakdownRowHeight: root.minPointerTargetSize
-    readonly property int allAiBreakdownPadding: 6
+    readonly property int allAiRowBaseHeight: root.scaledPx(27)
+    readonly property int allAiBudgetTrackHeight: root.scaledPx(10)
+    readonly property int allAiBreakdownRowHeight: root.scaledPx(root.minPointerTargetSize)
+    readonly property int allAiBreakdownPadding: root.scaledPx(6)
 
     function allAiHeaderHeight() {
         return root.allAiRowBaseHeight + (root.monthlyBudgetValue() > 0 ? root.allAiBudgetTrackHeight : 0);
@@ -3168,16 +3179,16 @@ Item {
     function rowMetricHeight(limit) {
         const hasSplit = String(root.metricDetailLeftText(limit)).length > 0 || String(root.metricDetailRightText(limit)).length > 0;
         const hasLine = String(root.metricDetailText(limit)).length > 0;
-        return 58 + (hasSplit ? 16 : 0) + (hasLine ? 18 : 0);
+        return root.scaledPx(58) + (hasSplit ? root.scaledPx(16) : 0) + (hasLine ? root.scaledPx(18) : 0);
     }
 
     // SINGLE source for the cost section's height — used by BOTH the section's own
     // Layout.preferredHeight AND the metricsBodyHeight() mirror, so the two can never
     // diverge (the documented scrollbar foot-gun).
-    readonly property int costSectionBaseHeight: 107
-    readonly property int costWeekLineHeight: 21
-    readonly property int costBreakdownLineHeight: 20
-    readonly property int costUnpricedLineHeight: 20
+    readonly property int costSectionBaseHeight: root.scaledPx(107)
+    readonly property int costWeekLineHeight: root.scaledPx(21)
+    readonly property int costBreakdownLineHeight: root.scaledPx(20)
+    readonly property int costUnpricedLineHeight: root.scaledPx(20)
     function costSectionHeight() {
         if (!root.hasCostSection())
             return 0;
@@ -3428,7 +3439,7 @@ Item {
         if (root.isAllView()) {
             const count = root.overviewProviders().length;
             if (count === 0)
-                return 130;
+                return root.scaledPx(130);
             return count * root.overviewRowHeight + (count - 1) * 8;
         }
         let parts = [];
@@ -3449,8 +3460,8 @@ Item {
             // Empty state. Recovery actions need ~44px more than the bare message, and the
             // secondary Hide Tab action in full mode adds another row — keep this mirror in
             // lockstep with the empty-state ColumnLayout.
-            return (root.emptyStateShowsAction() ? 174 : 130)
-                + ((root.emptyStateShowsHideTab() || root.emptyStateShowsChangeProfile()) ? 44 : 0);
+            return (root.emptyStateShowsAction() ? root.scaledPx(174) : root.scaledPx(130))
+                + ((root.emptyStateShowsHideTab() || root.emptyStateShowsChangeProfile()) ? root.scaledPx(44) : 0);
         }
 
         let total = 0;
@@ -3461,13 +3472,13 @@ Item {
     }
 
     // Chrome around the scrollable body, excluding the footer (actionFooterHeight()).
-    readonly property int popupChromeFixedHeight: 6 + 58 + 8 + 50 + 8 + 10 + 8 + 10
+    readonly property int popupChromeFixedHeight: 6 + root.providerTabBarHeight + 8 + root.providerHeaderHeight + 8 + 10 + 8 + 10
     // Inline service incident strip, when shown: its own strip plus one ColumnLayout gap.
-    readonly property int incidentBannerHeight: 28 + 8
+    readonly property int incidentBannerHeight: root.scaledPx(28) + 8
     // The degraded banner, when shown: its own strip (collapsed degradedBannerStripHeight
     // or expanded content) plus one ColumnLayout gap above the body.
-    readonly property int degradedBannerStripHeight: 32
-    readonly property int degradedBannerExpandedHeight: Math.max(68, Math.ceil(degradedBannerContent.implicitHeight) + 16)
+    readonly property int degradedBannerStripHeight: root.scaledPx(32)
+    readonly property int degradedBannerExpandedHeight: Math.max(root.scaledPx(68), Math.ceil(degradedBannerContent.implicitHeight) + 16)
     readonly property int degradedBannerHeight: (root.degradedBannerExpanded ? root.degradedBannerExpandedHeight : root.degradedBannerStripHeight) + 8
     readonly property real popupChromeHeight: root.popupChromeFixedHeight + root.actionFooterHeight() + (root.incidentBannerText().length > 0 ? root.incidentBannerHeight : 0) + (root.degradedText().length > 0 ? root.degradedBannerHeight : 0)
     readonly property real popupScreenCap: Math.max(440, root.availableScreenHeight - 96)
@@ -3598,7 +3609,7 @@ Item {
             id: incidentBanner
 
             Layout.fillWidth: true
-            Layout.preferredHeight: visible ? 28 : 0
+            Layout.preferredHeight: visible ? root.scaledPx(28) : 0
             visible: root.incidentBannerText().length > 0
             radius: 6
             color: incidentMouse.containsMouse ? Qt.rgba(0.92, 0.6, 0.2, 0.24) : Qt.rgba(0.92, 0.6, 0.2, 0.16)
@@ -3630,7 +3641,7 @@ Item {
                     elide: Text.ElideRight
                     color: Qt.rgba(1, 0.92, 0.78, 0.96)
                     font.family: root.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: root.scaledPx(11)
                     font.weight: Font.Medium
                     textFormat: Text.PlainText
                     text: root.incidentBannerText()
@@ -3642,7 +3653,7 @@ Item {
                     Layout.alignment: Qt.AlignVCenter
                     color: Qt.rgba(1, 0.88, 0.68, 0.8)
                     font.family: root.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: root.scaledPx(11)
                     text: "↗"
                 }
             }
@@ -3726,7 +3737,7 @@ Item {
                         elide: Text.ElideRight
                         color: Qt.rgba(1, 0.92, 0.78, 0.95)
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         textFormat: Text.PlainText
                         text: root.degradedText()
                         active: root.hostExpanded
@@ -3757,8 +3768,8 @@ Item {
                         : (actionKind === "dismiss-notify" ? i18n("Dismiss") : i18n("Retry"))
 
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.preferredHeight: root.minPointerTargetSize
-                    Layout.preferredWidth: Math.max(root.minPointerTargetSize, degradedActionText.implicitWidth + 16)
+                    Layout.preferredHeight: root.scaledPx(root.minPointerTargetSize)
+                    Layout.preferredWidth: Math.max(root.scaledPx(root.minPointerTargetSize), degradedActionText.implicitWidth + 16)
                     visible: actionKind.length > 0
                     opacity: root.loading ? 0.5 : 1.0
                     radius: 12
@@ -3777,7 +3788,7 @@ Item {
                         text: degradedActionButton.actionLabel
                         color: Qt.rgba(1, 0.95, 0.84, 0.96)
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         font.weight: Font.DemiBold
                     }
 
@@ -3835,7 +3846,7 @@ Item {
                         anchors.right: parent.right
                         color: Qt.rgba(1, 0.92, 0.78, 0.95)
                         font.family: root.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: root.scaledPx(11)
                         wrapMode: Text.Wrap
                         textFormat: Text.PlainText
                         text: root.degradedFullText()
@@ -3860,7 +3871,7 @@ Item {
 
                     Rectangle {
                         width: bannerRetryLabel.implicitWidth + 20
-                        height: 24
+                        height: root.scaledPx(24)
                         radius: 12
                         opacity: root.loading ? 0.5 : 1.0
                         color: (!root.loading && bannerRetryMouse.containsMouse) ? Qt.rgba(0.96, 0.7, 0.3, 0.34) : Qt.rgba(0.96, 0.7, 0.3, 0.22)
@@ -3872,7 +3883,7 @@ Item {
                             anchors.centerIn: parent
                             color: Qt.rgba(1, 0.92, 0.78, 0.98)
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             font.weight: Font.Medium
                             textFormat: Text.PlainText
                             text: root.loading ? i18n("Refreshing…") : i18n("Retry")
@@ -3895,7 +3906,7 @@ Item {
 
                     Rectangle {
                         width: bannerCopyLabel.implicitWidth + 20
-                        height: 24
+                        height: root.scaledPx(24)
                         radius: 12
                         color: bannerCopyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)
                         border.width: 1
@@ -3906,7 +3917,7 @@ Item {
                             anchors.centerIn: parent
                             color: root.primaryTextColor(0.9)
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: root.scaledPx(11)
                             font.weight: Font.Medium
                             textFormat: Text.PlainText
                             text: root.copiedFeedbackKey === "banner-error" ? i18n("Copied") : i18n("Copy error")

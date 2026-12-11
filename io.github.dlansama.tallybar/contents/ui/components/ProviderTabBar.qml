@@ -11,7 +11,7 @@ Item {
     Layout.fillWidth: true
     Layout.leftMargin: -5
     Layout.rightMargin: -5
-    Layout.preferredHeight: 58
+    Layout.preferredHeight: root.providerTabBarHeight
 
     readonly property var tabsList: root ? root.switcherTabs() : []
     readonly property real unchevronedWidth: Math.max(0, providerDock.width - root.switcherOuterPadding() * 2)
@@ -192,7 +192,7 @@ Item {
                             const pctText = UIHelpers.displayQuotaPercent(providerTab.sessionPct, showRem);
                             return showRem ? i18n("%1% left", pctText) : i18n("%1% used", pctText);
                         }
-                        readonly property real tabContentWidth: Math.max(root.switcherTabWidth(providerKey), 54)
+                        readonly property real tabContentWidth: Math.max(root.switcherTabWidth(providerKey), root.scaledPx(54))
                         readonly property bool statusBad: root.tabStatusBad(providerTab.providerKey)
                         readonly property bool muted: root.providerMuted(providerTab.providerKey)
                         readonly property bool hasStatusTip: providerTab.statusBad || providerTab.muted
@@ -283,8 +283,8 @@ Item {
 
                             anchors.horizontalCenter: tabSurface.horizontalCenter
                             anchors.top: tabSurface.top
-                            anchors.topMargin: 6
-                            width: root.logoPixelSize(providerTab.providerKey, 16)
+                            anchors.topMargin: root.scaledPx(6)
+                            width: root.logoPixelSize(providerTab.providerKey, root.scaledPx(16))
                             height: width
                             source: root.switcherIconSource(providerTab.providerKey, providerTab.selected)
                             // Recolor every provider glyph to the provider-name colour (white when

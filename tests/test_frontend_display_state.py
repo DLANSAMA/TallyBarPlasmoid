@@ -816,7 +816,7 @@ def test_cookie_source_save_refreshes_provider_and_queues_when_loading():
 
 def test_cost_section_height_definition_subtracts_missing_week_line():
     src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    assert "readonly property int costWeekLineHeight: 21" in src
+    assert "readonly property int costWeekLineHeight: root.scaledPx(21)" in src
     body = re.search(r"function costSectionHeight\(\)\s*\{.*?\n    \}", src, re.S).group(0)
     assert "root.weekCostText(" in body and "root.costWeekLineHeight" in body
 
@@ -1000,7 +1000,7 @@ def test_empty_state_has_keyboard_accessible_retry_button_and_lockstep_height():
     assert "Accessible.role: Accessible.Button" in empty_qml
     assert "function emptyStateShowsRetry()" in full_qml
     assert "root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0" in full_qml
-    assert "root.emptyStateShowsAction() ? 174 : 130" in full_qml
+    assert "root.emptyStateShowsAction() ? root.scaledPx(174) : root.scaledPx(130)" in full_qml
     assert 'status === "cookie-decrypt-failed"' in full_qml
 
 
@@ -1225,7 +1225,7 @@ def test_empty_state_disables_unlock_button_while_loading():
     action_btn = re.search(r"Rectangle\s*\{\s*id:\s*actionButton\b.*?\n            \}", src, re.S)
     assert action_btn, "actionButton block not found"
     body = action_btn.group(0)
-    assert "height: 32" in body
+    assert "height: emptyStateSection.sp(32)" in body
     assert 'actionButton.modelData === "unlock"' in body
     assert "opacity: actionButton.isBusy ?" in body
     assert "textFormat: Text.PlainText" in body

@@ -11,7 +11,7 @@ Rectangle {
     property string glyph: ""
     property string iconSource: ""
     property int iconSize: 12
-    property int glyphPixelSize: 12
+    property int glyphPixelSize: btn.root && btn.root.scaledPx ? btn.root.scaledPx(12) : 12
     property bool controlEnabled: true
     property bool busy: false
     property var keyNavHost: null

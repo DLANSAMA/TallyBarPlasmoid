@@ -9,6 +9,10 @@ Item {
     required property var root
     required property int index
 
+    function sp(px) {
+        return (root && root.scaledPx) ? root.scaledPx(px) : px;
+    }
+
     property string providerKey: (root && root.overviewProviders) ? (root.overviewProviders()[index] || "") : ""
     property var provider: (root && root.telemetry && root.telemetry.providers && providerKey)
         ? (root.telemetry.providers[providerKey] || ({})) : ({})
@@ -89,9 +93,9 @@ Item {
         Accessible.ignored: true
         anchors.left: parent.left
         anchors.top: parent.top
-        anchors.topMargin: 7
-        width: 15
-        height: 15
+        anchors.topMargin: row.sp(7)
+        width: row.sp(15)
+        height: row.sp(15)
         source: (root && root.switcherIconSource) ? root.switcherIconSource(row.providerKey, true) : ""
         isMask: true
         color: rowMouse.containsMouse
@@ -109,7 +113,7 @@ Item {
         color: (root && root.primaryTextColor) ? root.primaryTextColor() : "#ffffff"
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""
-        font.pixelSize: 13
+        font.pixelSize: row.sp(13)
         font.weight: Font.DemiBold
         textFormat: Text.PlainText
         text: row.providerLabel
@@ -157,7 +161,7 @@ Item {
         color: (root && root.mutedTextColor) ? root.mutedTextColor(0.64) : "#888888"
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""
-        font.pixelSize: 11
+        font.pixelSize: row.sp(11)
         horizontalAlignment: Text.AlignRight
         textFormat: Text.PlainText
         text: row.resetText
@@ -196,7 +200,7 @@ Item {
             : ((root && root.mutedTextColor) ? root.mutedTextColor(0.68) : "#aaaaaa")
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""
-        font.pixelSize: 11
+        font.pixelSize: row.sp(11)
         font.weight: Font.Normal
         textFormat: Text.PlainText
         text: row.summaryText()
@@ -212,7 +216,7 @@ Item {
             ? ((root && root.primaryTextColor) ? root.primaryTextColor(0.9) : "#ffffff")
             : ((root && root.mutedTextColor) ? root.mutedTextColor(0.55) : "#888888")
         font.family: (root && root.uiFont) ? root.uiFont : ""
-        font.pixelSize: 13
+        font.pixelSize: row.sp(13)
         text: "›"
     }
 
