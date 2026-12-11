@@ -248,6 +248,8 @@ Item {
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
     signal configChangeRequested(var changes)
+    signal manualCookieImportRequested(string provider)
+    signal manualCookieClearRequested(string provider)
     signal claudeStatusLineActionRequested(string action)
     signal retryConfigWriteRequested()
     signal clearConfigErrorRequested()
@@ -517,7 +519,30 @@ Item {
     function hasExtraUsage() {
         if (root.isAllView())
             return false;
-        return root.extraUsageDetail().length > 0;
+        const provider = root.providerData();
+        const creditBalance = provider.creditBalance;
+        const balanceAmount = creditBalance ? Number(creditBalance.amount) : NaN;
+        if (creditBalance && isFinite(balanceAmount) && balanceAmount > 0)
+            return true;
+
+        const extraLimit = root.extraUsageLimit();
+        if (extraLimit) {
+            const used = Number(extraLimit.used);
+            const cap = Number(extraLimit.limit);
+            if (extraLimit.used !== undefined && extraLimit.limit !== undefined && isFinite(used) && isFinite(cap) && cap > 0)
+                return true;
+            const reset = String(extraLimit.reset || "").trim();
+            if (String(extraLimit.resetKey || "") === "monthly-credit-pool" || reset.length > 0)
+                return true;
+            if (extraLimit.percent !== undefined && extraLimit.percent !== null && isFinite(Number(extraLimit.percent)))
+                return true;
+        }
+
+        const prepaidCents = Number(provider.prepaidSpentCents);
+        if (provider.prepaidSpentCents !== undefined && provider.prepaidSpentCents !== null && isFinite(prepaidCents) && prepaidCents > 0)
+            return true;
+
+        return String(provider.formattedExtraUsageDetail || provider.extraUsageText || "").trim().length > 0;
     }
 
     function safePercent(value) {
@@ -571,8 +596,8 @@ Item {
         return root.currentAccentColor;
     }
 
-    function accentTextColor() {
-        return Fmt.accentTextColor(root.accentColor());
+    function accentTextColor(minContrast) {
+        return Fmt.accentTextColor(root.accentColor(), minContrast);
     }
 
     function tabAccentColor(providerKey) {
@@ -1749,10 +1774,10 @@ Item {
     // The cost block's title, marked "as of" when the backend kept previous totals because
     // the cost scan timed out.
     function costTitleText(cost) {
-        const _ = root.nowTick;
         const title = String(cost.title || "") || i18n("Cost");
         if (!cost.stale)
             return title;
+        const _ = root.nowTick;
         const at = UIHelpers.parseIsoMs(cost.staleAsOf);
         if (isNaN(at))
             return i18n("%1 · stale", title);
@@ -2096,14 +2121,20 @@ Item {
     }
 
     // Optional YYYY-MM-DD override for offscreen render baselines (tools/preview/screenshot.qml);
-    // empty in the live widget so local today advances automatically via nowTick.
+    // empty in the live widget so local today advances only when localTodayIso rolls over.
     property string todayOverride: ""
+    property string localTodayIso: UIHelpers.localIsoDate(Date.now())
+
+    function syncLocalTodayIso() {
+        const next = UIHelpers.localIsoDate(Date.now());
+        if (next !== root.localTodayIso)
+            root.localTodayIso = next;
+    }
 
     function todayIsoDate() {
-        const _ = root.nowTick;
         if (root.todayOverride && root.todayOverride.length > 0)
             return root.todayOverride;
-        return UIHelpers.localIsoDate(Date.now());
+        return root.localTodayIso;
     }
 
     function monthGraphName() {
@@ -2564,6 +2595,9 @@ Item {
     function cookieSourceFor(providerKey) {
         return UIHelpers.cookieSourceForProvider(root.telemetry, providerKey);
     }
+    function manualCookieStatusFor(providerKey) {
+        return UIHelpers.manualCookieStatusForProvider(root.telemetry, providerKey);
+    }
     function setCookieSource(providerKey, source) {
         const next = root.cookieSourcesValue();
         next[providerKey] = source;
@@ -2847,6 +2881,7 @@ Item {
     // Bumped every 30 s by main.qml so updatedText() and reset countdowns advance
     // between refreshes (defaults to 0 for standalone previews without main.qml).
     property int nowTick: 0
+    onNowTickChanged: root.syncLocalTodayIso()
 
     // The last background refresh was skipped because the screen was locked, so the
     // painted snapshot is deliberately stale ("paused"), not a failure.
@@ -2856,28 +2891,36 @@ Item {
     }
 
     // Age in seconds of the reading the selected provider shows, or -1 without a usable
-    // timestamp. A stale (carried / logged) provider ages from its own fetch time: the
-    // snapshot's timestamp is fresh whenever the OTHER providers refreshed.
-    function snapshotAgeSeconds() {
-        const _ = root.nowTick;  // register the per-minute tick as a binding dependency
+    // timestamp. Computed once per tick and shared by snapshotAgeSeconds(), stalenessLevel(),
+    // updatedText(), and ProviderHeader so UIHelpers.readingAgeSeconds() runs once per tick.
+    readonly property real currentSnapshotAgeSeconds: {
+        const _ = root.nowTick;  // register the 30 s tick as a binding dependency
         const p = root.isAllView() ? null : root.providerData();
         return UIHelpers.readingAgeSeconds(p, root.telemetry ? root.telemetry.timestamp : "", Date.now());
+    }
+
+    function snapshotAgeSeconds() {
+        return root.currentSnapshotAgeSeconds;
     }
 
     function isSelectedProviderRefreshing() {
         return root.loading && (root.refreshingProvider === "" || root.refreshingProvider === root.selectedProvider);
     }
 
-    // 0 = fresh, 1 = stale (older than ~2× the refresh interval). Keyed off nowTick so it
-    // advances while the popup is open. While loading we treat data as fresh (a refresh is
+    // 0 = fresh, 1 = stale (older than ~2× the refresh interval). Keyed off currentSnapshotAgeSeconds
+    // so it advances while the popup is open. While loading we treat data as fresh (a refresh is
     // already in flight). Cache paints keep their original timestamp, so age is honest.
-    function stalenessLevel() {
+    readonly property int currentStalenessLevel: {
         if (root.isSelectedProviderRefreshing())
             return 0;
-        const secs = root.snapshotAgeSeconds();
+        const secs = root.currentSnapshotAgeSeconds;
         if (secs < 0)
             return 0;
         return secs > root.currentRefreshInterval() * 2 * 60 ? 1 : 0;
+    }
+
+    function stalenessLevel() {
+        return root.currentStalenessLevel;
     }
 
     // Per-provider staleness: the backend's carry_forward_provider_last_good replaces a
@@ -3039,6 +3082,7 @@ Item {
         }
     }
     onTelemetryChanged: {
+        root.syncLocalTodayIso();
         if (root.costDrawerOpen && !root.hasCostSection())
             root.costDrawerOpen = false;
         if (root.degradedText().length === 0)

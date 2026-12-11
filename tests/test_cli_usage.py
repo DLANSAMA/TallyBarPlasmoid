@@ -1092,6 +1092,166 @@ def test_ledger_family_resolution_is_memoized(monkeypatch, tmp_path):
     assert len(set(calls)) == 3
 
 
+def test_ledger_rate_and_model_resolution_cached_across_live_and_history(monkeypatch, tmp_path):
+    """_resolve_model_key, _normalize_model_name, and prompt_tier_prices run once per
+    distinct model or (norm_key, day) rate group rather than once per ledger entry in both
+    antigravity_ledger_cost_summary and _iter_antigravity_cached_records."""
+    from providers import cost as cm
+    from providers import cost_history as ch
+
+    monkeypatch.setattr(cm, "ANTIGRAVITY_CONVERSATION_DIRS", ())
+    monkeypatch.setattr(cm, "ANTIGRAVITY_CLI_USAGE_PATH", tmp_path / "cli.json")
+    ledger = tmp_path / "ledger.json"
+    monkeypatch.setattr(cm, "ANTIGRAVITY_LEDGER_PATH", ledger)
+
+    today = dt.date.today()
+    yesterday = today - dt.timedelta(days=1)
+    days = (today.isoformat(), yesterday.isoformat())
+    entries = {}
+    # 3 distinct (me, model) pairs x 2 days x 10 entries = 60 entries (half over 200K prompt tier).
+    for enum in (1016, 1026, 1132):
+        for d in days:
+            for i in range(10):
+                u = 210_000 if i % 2 == 0 else 1_000
+                entries[f"stem{enum}_{d}:{i}"] = {
+                    "d": d, "h": i % 4, "me": enum, "u": u, "c": 500, "o": 250,
+                }
+    ledger.write_text(json.dumps({"trackingStarted": yesterday.isoformat(), "entries": entries}))
+
+    key_calls: list[tuple] = []
+    norm_calls: list[str] = []
+    tier_calls: list[float] = []
+    real_key = cm._resolve_model_key
+    real_norm = cm._normalize_model_name
+    real_tier = cm.prompt_tier_prices
+
+    def count_key(e, learned=None):
+        key_calls.append((e.get("me"), e.get("model")))
+        return real_key(e, learned)
+
+    def count_norm(name):
+        norm_calls.append(name)
+        return real_norm(name)
+
+    def count_tier(prices, prompt_tokens):
+        tier_calls.append(prompt_tokens)
+        return real_tier(prices, prompt_tokens)
+
+    monkeypatch.setattr(cm, "_resolve_model_key", count_key)
+    monkeypatch.setattr(cm, "_normalize_model_name", count_norm)
+    monkeypatch.setattr(cm, "prompt_tier_prices", count_tier)
+
+    summary = cm.antigravity_ledger_cost_summary()
+    assert summary is not None
+    assert len(key_calls) == 3
+    assert len(norm_calls) == 3
+    # Gemini 3.1 Pro (enum 1016) has a long-context tier -> 1 call per distinct day (2 days).
+    assert 1 <= len(tier_calls) <= 6
+
+    key_calls.clear()
+    norm_calls.clear()
+    tier_calls.clear()
+    rows = ch._iter_antigravity_cached_records(yesterday, today)
+    assert len(key_calls) == 3
+    assert len(norm_calls) == 3
+    assert 1 <= len(tier_calls) <= 6
+    # Aggregated groups emit far fewer rows than the 60 raw entries and match live totals.
+    assert len(rows) < len(entries)
+    assert sum(r[2] for r in rows) == summary["tokens30d"]
+    assert round(sum(r[3] for r in rows), 6) == pytest.approx(summary["cost30d"], abs=1e-5)
+
+
+def test_merge_antigravity_entries_skips_stem_scan_without_cli_keys(monkeypatch, tmp_path):
+    """_merge_antigravity_entries skips the 3-separator covered_stems scan and avoids copying
+    ledger_entries when cli_entries has no 'cli:' keys, while still superseding covered
+    'cli:' entries when present."""
+    from providers import cost as cm
+
+    cli_path = tmp_path / "cli.json"
+    monkeypatch.setattr(cm, "ANTIGRAVITY_CLI_USAGE_PATH", cli_path)
+
+    class CountingDict(dict):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.iter_count = 0
+
+        def __iter__(self):
+            self.iter_count += 1
+            return super().__iter__()
+
+    today = dt.date.today().isoformat()
+    base = CountingDict({
+        "stemA#0": {"d": today, "u": 100, "c": 0, "o": 50},
+        "stemB:1": {"d": today, "u": 200, "c": 0, "o": 50},
+    })
+
+    # Case 1: no CLI usage file -> returns ledger_entries directly with zero scans/copies.
+    merged, _learned = cm._merge_antigravity_entries({"entries": base})
+    assert merged is base
+    assert base.iter_count == 0
+
+    # Case 2: CLI file with no "cli:" keys -> no covered_stems scan on ledger_entries.
+    cli_path.write_text(json.dumps({"entries": {"other:0": {"d": today, "u": 10, "c": 0, "o": 5}}}))
+    merged2, _learned = cm._merge_antigravity_entries({"entries": base})
+    assert "other:0" in merged2 and "stemA#0" in merged2
+    assert base.iter_count == 0  # dict unpacking copies via C mapping protocol without __iter__
+
+    # Case 3: CLI file with "cli:" keys -> covered stem dropped, uncovered stem kept.
+    cli_path.write_text(json.dumps({"entries": {
+        "cli:stemA": {"d": today, "u": 999, "c": 0, "o": 1},
+        "cli:stemC": {"d": today, "u": 300, "c": 0, "o": 20},
+    }}))
+    merged3, _learned = cm._merge_antigravity_entries({"entries": base})
+    assert "cli:stemA" not in merged3
+    assert "cli:stemC" in merged3
+    assert base.iter_count == 1
+
+
+def test_aggregated_groups_keep_unmapped_enums_and_tiers_distinct(monkeypatch, tmp_path):
+    """Unmapped enums (Model M999 vs Model M998) stay separate in breakdowns, same-family
+    models with distinct rates (Opus vs Sonnet) bill at their own rates, and cumulative cli:
+    or n>1 entries stay on base rates even when u+c > 200K."""
+    from providers import cost as cm
+    from providers import cost_history as ch
+
+    monkeypatch.setattr(cm, "ANTIGRAVITY_CONVERSATION_DIRS", ())
+    cli_path = tmp_path / "cli.json"
+    monkeypatch.setattr(cm, "ANTIGRAVITY_CLI_USAGE_PATH", cli_path)
+    ledger = tmp_path / "ledger.json"
+    monkeypatch.setattr(cm, "ANTIGRAVITY_LEDGER_PATH", ledger)
+
+    today = dt.date.today()
+    today_iso = today.isoformat()
+    entries = {
+        "u1#0": {"d": today_iso, "h": 10, "me": 1999, "u": 1_000, "c": 0, "o": 500},
+        "u2#0": {"d": today_iso, "h": 10, "me": 1998, "u": 2_000, "c": 0, "o": 500},
+        "c1#0": {"d": today_iso, "h": 10, "me": 1026, "u": 10_000, "c": 0, "o": 1_000},
+        "c2#0": {"d": today_iso, "h": 10, "me": 1035, "u": 10_000, "c": 0, "o": 1_000},
+        # Gemini 3.1 Pro: one single call > 200K (long tier) + one multi-record n=2 > 200K (base).
+        "g1#0": {"d": today_iso, "h": 10, "me": 1016, "u": 250_000, "c": 0, "o": 1_000},
+        "g2:0": {"d": today_iso, "h": 10, "me": 1016, "u": 250_000, "c": 0, "o": 1_000, "n": 2},
+    }
+    ledger.write_text(json.dumps({"trackingStarted": today_iso, "entries": entries}))
+    cli_path.write_text(json.dumps({"entries": {
+        "cli:sess1": {"d": today_iso, "me": 1016, "u": 250_000, "c": 0, "o": 1_000},
+    }}))
+
+    summary = cm.antigravity_ledger_cost_summary()
+    assert summary is not None
+    families = {row["model"]: row["tokens"] for row in summary["modelBreakdown"]}
+    assert families["Model M999"] == 1_500
+    assert families["Model M998"] == 2_500
+    assert families["Claude"] == 22_000
+    assert families["Gemini 3.1 Pro"] == 753_000
+
+    # Verify history scan agrees with live summary totals and preserves distinct families.
+    rows = ch._iter_antigravity_cached_records(today, today)
+    assert sum(r[2] for r in rows) == summary["tokensToday"]
+    assert round(sum(r[3] for r in rows), 6) == pytest.approx(summary["costToday"], abs=1e-5)
+    hist_families = {r[4] for r in rows}
+    assert {"Model M999", "Model M998", "Claude", "Gemini 3.1 Pro"} <= hist_families
+
+
 def _pb_varint(n: int) -> bytes:
     out = bytearray()
     while True:

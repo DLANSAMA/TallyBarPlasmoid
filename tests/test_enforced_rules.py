@@ -279,7 +279,7 @@ def test_muted_text_color_floor_and_accent_text_bindings():
     assert not sub_floor, "mutedTextColor() called below 0.55 alpha floor: " + ", ".join(sub_floor)
 
     compact = _strip_qml_comments((UI / "CompactRepresentation.qml").read_text())
-    assert "Fmt.accentTextColor(root.accentColor())" in _function_body(full, "accentTextColor")
+    assert "Fmt.accentTextColor(root.accentColor(), minContrast)" in _function_body(full, "accentTextColor")
     compact_accent_body = _function_body(compact, "accentTextColor")
     assert "Fmt.accentTextColor(root.accentColor(), undefined, String(Kirigami.Theme.backgroundColor))" in compact_accent_body
     primary_track = _qml_block_by_id(compact, "primaryTrack")
@@ -298,6 +298,53 @@ def test_muted_text_color_floor_and_accent_text_bindings():
     assert "color: costPopout.visible ? root.accentTextColor()" in cost_popout, (
         "CostPopout burn rate must bind color to root.accentTextColor() when visible"
     )
+    settings_popout = _strip_qml_comments((UI / "SettingsPopout.qml").read_text())
+    assert 'import "lib/format.js" as Fmt' in settings_popout, (
+        "SettingsPopout must import lib/format.js as Fmt"
+    )
+    status_color_body = _function_body(settings_popout, "integrationStatusColor")
+    assert 'Fmt.accentTextColor("#2f74f5")' in status_color_body, (
+        "SettingsPopout integrationStatusColor must lift configured-waiting via Fmt.accentTextColor"
+    )
+    assert 'root.copiedFeedbackKey === "diagnostics" ? root.accentTextColor(6.6)' in settings_popout, (
+        "SettingsPopout Diagnostics Copied label must bind color to root.accentTextColor(6.6)"
+    )
+
+    node = shutil.which("node")
+    if node is not None:
+        format_js = UI / "lib" / "format.js"
+        all_providers = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+        script = (
+            "const f = require(process.argv[1]);"
+            "const providers = JSON.parse(process.argv[2]);"
+            "const out = {"
+            "  waiting: f.accentTextColor('#2f74f5'),"
+            "  copied: Object.fromEntries(providers.map(p => [p, f.accentTextColor(f.providerAccent(p), 6.6)]))"
+            "};"
+            "console.log(JSON.stringify(out));"
+        )
+        proc = subprocess.run(
+            [node, "-e", script, str(format_js), json.dumps(all_providers)],
+            capture_output=True, text=True, timeout=20, check=True,
+        )
+        data = json.loads(proc.stdout)
+
+        waiting_rgb = _hex_to_rgb(data["waiting"])
+        assert data["waiting"] == "#79a5f9"
+        for surface_hex, bg in _DARK_SURFACES.items():
+            card_bg = _composite((255.0, 255.0, 255.0), bg, 0.04)
+            assert _contrast_ratio(waiting_rgb, card_bg) >= 4.5, (
+                f"Waiting ({data['waiting']}) < 4.5 on +4% white over {surface_hex}"
+            )
+
+        for provider, hex_color in data["copied"].items():
+            rgb = _hex_to_rgb(hex_color)
+            for surface_hex, bg in _DARK_SURFACES.items():
+                for alpha in (0.04, 0.06, 0.12):
+                    overlay_bg = _composite((255.0, 255.0, 255.0), bg, alpha)
+                    assert _contrast_ratio(rgb, overlay_bg) >= 4.5, (
+                        f"{provider} ({hex_color}) < 4.5 on +{int(alpha * 100)}% white over {surface_hex}"
+                    )
 
 
 def test_contrast_text_color_meets_wcag_contrast():

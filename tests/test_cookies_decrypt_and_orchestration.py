@@ -166,6 +166,103 @@ def test_discover_firefox_cookie_stores_finds_profiles(tmp_path):
     assert paths == [profile / "cookies.sqlite"]
 
 
+def test_discover_sandboxed_and_additional_linux_browsers(tmp_path):
+    from cookies import chromium_key_candidates, discover_gecko_cookie_stores
+
+    home = tmp_path
+    expected_chromium = [
+        (
+            home / ".var/app/com.google.Chrome/config/google-chrome/Default/Network/Cookies",
+            "Chrome (Flatpak)",
+            "chrome",
+            "Default",
+        ),
+        (
+            home / ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/Profile 1/Cookies",
+            "Brave (Flatpak)",
+            "brave",
+            "Profile 1",
+        ),
+        (
+            home / ".var/app/com.microsoft.Edge/config/microsoft-edge/Default/Network/Cookies",
+            "Edge (Flatpak)",
+            "chrome",
+            "Default",
+        ),
+        (
+            home / ".config/opera/Network/Cookies",
+            "Opera",
+            "opera",
+            "opera",
+        ),
+        (
+            home / ".var/app/com.opera.Opera/config/opera/Cookies",
+            "Opera (Flatpak)",
+            "opera",
+            "opera",
+        ),
+    ]
+    for path, *_ in expected_chromium:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"sqlite-stub")
+
+    chromium_stores = {s.path: s for s in discover_cookie_stores(home)}
+    for path, browser, family, profile in expected_chromium:
+        assert path in chromium_stores, f"missing {browser} store at {path}"
+        store = chromium_stores[path]
+        assert store.browser == browser
+        assert store.family == family
+        assert store.profile == profile
+
+    # Opera family must try the dedicated opera key bucket before chrome/generic.
+    keys = chromium_key_candidates("opera", {"opera": [b"opera-secret"], "chrome": [b"chrome-secret"]})
+    assert keys[0] == b"opera-secret"
+
+    expected_gecko = [
+        (
+            home / "snap/firefox/common/.mozilla/firefox/snap123.default/cookies.sqlite",
+            "Firefox (Snap)",
+            "gecko",
+            "snap123.default",
+        ),
+        (
+            home / ".floorp/flp1.default/cookies.sqlite",
+            "Floorp",
+            "gecko",
+            "flp1.default",
+        ),
+        (
+            home / ".var/app/one.ablaze.floorp/.floorp/flp2.default/cookies.sqlite",
+            "Floorp",
+            "gecko",
+            "flp2.default",
+        ),
+        (
+            home / ".waterfox/wf1.default/cookies.sqlite",
+            "Waterfox",
+            "gecko",
+            "wf1.default",
+        ),
+        (
+            home / ".var/app/net.waterfox.waterfox/.waterfox/wf2.default/cookies.sqlite",
+            "Waterfox",
+            "gecko",
+            "wf2.default",
+        ),
+    ]
+    for path, *_ in expected_gecko:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"sqlite-stub")
+
+    gecko_stores = {s.path: s for s in discover_gecko_cookie_stores(home)}
+    for path, browser, family, profile in expected_gecko:
+        assert path in gecko_stores, f"missing {browser} store at {path}"
+        store = gecko_stores[path]
+        assert store.browser == browser
+        assert store.family == family
+        assert store.profile == profile
+
+
 # --- cookiejar_for_domains -----------------------------------------------------------
 
 def test_cookiejar_for_domains_filters_and_normalizes_domain():
@@ -930,4 +1027,178 @@ def test_read_chromium_cookies_rotated_keys_and_undecryptable_row_preserve_parit
     # First new row: tries preferred (1,"cbc") + scans keys 0,1(gcm),2 + (3,"cbc") = 10 calls (updates hint to (3,"cbc"));
     # Remaining 9 new rows: 9 calls -> 47 total.
     assert evp_counts["total"] == 47
+
+
+def _make_gecko_db(path: Path, host: str, value: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(path))
+    con.execute(
+        "create table moz_cookies (host text, name text, path text, value text, "
+        "isSecure integer, expiry integer, lastAccessed integer)"
+    )
+    con.execute(
+        "insert into moz_cookies values (?, 'sessionKey', '/', ?, 1, 0, 0)",
+        (host, value),
+    )
+    con.commit()
+    con.close()
+
+
+@pytest.mark.asyncio
+async def test_collect_browser_sessions_gecko_only_auto_skips_both_keyrings(tmp_path, monkeypatch):
+    home = tmp_path
+    monkeypatch.setattr(cookies.Path, "home", classmethod(lambda cls: home))
+
+    ff_db = home / ".mozilla" / "firefox" / "p1.default-release" / "cookies.sqlite"
+    _make_gecko_db(ff_db, ".claude.ai", "firefox-only-session")
+
+    class _FailIfCalled:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("Keyring client must not be probed when zero Chromium stores exist")
+
+    monkeypatch.setattr(cookies, "KWalletClient", _FailIfCalled)
+    monkeypatch.setattr(cookies, "SecretServiceClient", _FailIfCalled)
+
+    found, diagnostics = await collect_browser_sessions(timeout=5.0, background=True)
+
+    assert len(found) == 1
+    assert found[0].browser == "Firefox"
+    assert found[0].value == "firefox-only-session"
+    assert diagnostics["kwallet"]["status"] == "skipped"
+    assert diagnostics["secretService"]["status"] == "skipped"
+    assert diagnostics["keyring"]["status"] == "skipped"
+    assert "no Chromium stores found" in diagnostics["kwallet"]["message"]
+    assert "no Chromium stores found" in diagnostics["secretService"]["message"]
+    assert diagnostics["activeKeyring"] == ""
+    assert len(diagnostics["availableStores"]) == 1
+    assert diagnostics["availableStores"][0]["browser"] == "Firefox"
+
+
+@pytest.mark.asyncio
+async def test_collect_browser_sessions_pinned_gecko_only_distinguishes_skip_message(tmp_path, monkeypatch):
+    home = tmp_path
+    monkeypatch.setattr(cookies.Path, "home", classmethod(lambda cls: home))
+
+    _make_plaintext_chromium_db(
+        home / ".config" / "google-chrome" / "Default" / "Cookies",
+        "claude.ai",
+        "chrome-session",
+    )
+    _make_gecko_db(
+        home / ".mozilla" / "firefox" / "p1.default-release" / "cookies.sqlite",
+        ".claude.ai",
+        "firefox-pinned-session",
+    )
+
+    class _FailIfCalled:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("Keyring client must not be probed when only Gecko stores are pinned")
+
+    monkeypatch.setattr(cookies, "KWalletClient", _FailIfCalled)
+    monkeypatch.setattr(cookies, "SecretServiceClient", _FailIfCalled)
+
+    found, diagnostics = await collect_browser_sessions(
+        timeout=5.0,
+        background=True,
+        only_stores={("Firefox", "p1.default-release")},
+    )
+
+    assert len(found) == 1
+    assert found[0].value == "firefox-pinned-session"
+    assert diagnostics["kwallet"]["status"] == "skipped"
+    assert diagnostics["secretService"]["status"] == "skipped"
+    assert "no Chromium stores pinned" in diagnostics["kwallet"]["message"]
+    assert "no Chromium stores pinned" in diagnostics["secretService"]["message"]
+    assert {s["browser"] for s in diagnostics["availableStores"]} == {"Chrome", "Firefox"}
+
+
+@pytest.mark.asyncio
+async def test_collect_browser_sessions_runs_gecko_concurrently_with_keyring(tmp_path, monkeypatch):
+    import threading
+
+    home = tmp_path
+    monkeypatch.setattr(cookies.Path, "home", classmethod(lambda cls: home))
+
+    _make_plaintext_chromium_db(
+        home / ".config" / "google-chrome" / "Default" / "Cookies",
+        "claude.ai",
+        "chrome-concurrent-session",
+    )
+    _make_gecko_db(
+        home / ".mozilla" / "firefox" / "p1.default-release" / "cookies.sqlite",
+        ".gemini.google.com",
+        "firefox-concurrent-session",
+    )
+
+    gecko_started = threading.Event()
+    observed_overlap = {"yes": False}
+    seen_families: list[set[str] | None] = []
+    real_read_firefox = cookies.read_firefox_cookies
+
+    def instrumented_read_firefox(store, domain_filter):
+        gecko_started.set()
+        return real_read_firefox(store, domain_filter)
+
+    class _SpyKWallet:
+        def __init__(self, background: bool = False) -> None:
+            self.background = background
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            return None
+
+        def safe_storage_passwords(self, families=None):
+            seen_families.append(families)
+            # Wait briefly for Gecko reader thread to start concurrently while keyring is active.
+            observed_overlap["yes"] = gecko_started.wait(timeout=2.0)
+            return {"chrome": [], "generic": []}
+
+        def diagnostics(self, passwords=None):
+            return {
+                "available": True,
+                "status": "ok",
+                "locked": False,
+                "background": self.background,
+                "message": "KWallet opened",
+                "missingDependency": "",
+                "safeStorageKeys": {},
+            }
+
+    class _NoopSecretService:
+        def __init__(self, background: bool = False) -> None:
+            self.background = background
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            return None
+
+        def safe_storage_passwords(self):
+            return {"generic": []}
+
+        def diagnostics(self, passwords=None):
+            return {
+                "available": False,
+                "status": "unavailable",
+                "locked": False,
+                "background": self.background,
+                "message": "Secret Service unavailable",
+                "missingDependency": "",
+                "safeStorageKeys": {},
+            }
+
+    monkeypatch.setattr(cookies, "read_firefox_cookies", instrumented_read_firefox)
+    monkeypatch.setattr(cookies, "KWalletClient", _SpyKWallet)
+    monkeypatch.setattr(cookies, "SecretServiceClient", _NoopSecretService)
+
+    found, diagnostics = await collect_browser_sessions(timeout=5.0, background=True)
+
+    assert observed_overlap["yes"] is True
+    assert seen_families == [{"chrome"}]
+    assert {c.value for c in found} == {"chrome-concurrent-session", "firefox-concurrent-session"}
+    assert diagnostics["matchedCookies"] == 2
+
 
