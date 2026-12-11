@@ -254,24 +254,12 @@ PlasmaCore.PopupPlasmaWindow {
         settingsPopout.pendingReorderFocusDelta = 0;
         if (!settingsPopout.visible || key.length === 0)
             return;
-        const buttons = root.providerReorderButtons();
-        let targetIdx = -1;
-        let fallbackIdx = -1;
-        for (let i = 0; i < buttons.length; ++i) {
-            if (buttons[i].key === key) {
-                if (buttons[i].delta === delta && buttons[i].enabled) {
-                    targetIdx = i;
-                    break;
-                }
-                if (buttons[i].enabled)
-                    fallbackIdx = i;
+        for (let i = 0; i < showProvidersRepeater.count; ++i) {
+            const tile = showProvidersRepeater.itemAt(i);
+            if (tile && tile.providerKey === key && tile.focusMoveButton) {
+                tile.focusMoveButton(delta);
+                return;
             }
-        }
-        const idx = targetIdx >= 0 ? targetIdx : fallbackIdx;
-        if (idx >= 0 && idx < reorderRepeater.count) {
-            const item = reorderRepeater.itemAt(idx);
-            if (item && item.takeFocus)
-                item.takeFocus();
         }
     }
 
@@ -541,9 +529,8 @@ PlasmaCore.PopupPlasmaWindow {
         id: settingsCard
 
         // Empty while the popout is hidden so background refreshes and config writes
-        // instantiate no provider or reorder delegates.
+        // instantiate no provider delegates.
         readonly property var orderedKeys: settingsPopout.visible ? root.orderedProviderKeys() : []
-        readonly property var reorderButtons: settingsPopout.visible ? root.providerReorderButtons() : []
         readonly property var openOnKeys: settingsPopout.visible ? ["all"].concat(root.orderedProviderKeys()) : []
 
         implicitWidth: root.settingsWidth
@@ -930,86 +917,98 @@ PlasmaCore.PopupPlasmaWindow {
                     id: showProvidersRepeater
                     model: settingsCard.orderedKeys.length
 
-                    delegate: OptionChip {
-                        id: provChip
+                    delegate: Column {
+                        id: provTile
                         required property int index
                         readonly property string providerKey: String(settingsCard.orderedKeys[index] || "")
+                        readonly property var enabledKeys: root.providersValue()
+                        readonly property int enabledIndex: enabledKeys.indexOf(providerKey)
+                        readonly property bool isEnabled: enabledIndex >= 0
+                        readonly property bool showReorderPair: isEnabled && enabledKeys.length >= 2
+                        readonly property bool canMoveLeft: showReorderPair && enabledIndex > 0
+                        readonly property bool canMoveRight: showReorderPair && enabledIndex < enabledKeys.length - 1
 
-                        // 4 chips per row across the 300px settings card (28px horizontal margins, 3×6px gaps).
-                        width: (root.settingsWidth - 28 - 6 * 3) / 4
-                        chipHeight: 28
-                        label: root.providerShortLabel(provChip.providerKey)
-                        selected: root.providerEnabled(provChip.providerKey)
-                        activeColor: root.tabAccentTintColor(provChip.providerKey, 0.24)
-                        activeBorderColor: root.tabAccentTintColor(provChip.providerKey, 0.45)
-                        inactiveTextAlpha: 0.55
-                        // The protected last-on provider reads as non-deselectable.
-                        controlCursorShape: (provChip.selected && root.providersValue().length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
-                        accessibleRole: Accessible.CheckBox
-                        accessibleName: i18n("Show %1", root.providerShortLabel(provChip.providerKey))
-                        onActivated: root.toggleProvider(provChip.providerKey)
-                    }
-                }
-            }
-
-            // Reorder enabled providers left/right; flat Flow so ActivateArea Left/Right
-            // arrow keys step across every move button while matching the 4-provider Flow above.
-            Flow {
-                Layout.fillWidth: true
-                Layout.topMargin: -5
-                visible: root.providersValue().length >= 2
-                spacing: 2
-
-                Repeater {
-                    id: reorderRepeater
-                    model: settingsCard.reorderButtons.length
-
-                    delegate: Rectangle {
-                        id: reorderBtn
-                        required property int index
-                        readonly property var entry: settingsCard.reorderButtons[index] || ({ "key": "", "delta": -1, "enabled": false })
-                        readonly property string providerKey: String(entry.key || "")
-                        readonly property int moveDelta: Number(entry.delta || 0)
-                        readonly property bool moveEnabled: Boolean(entry.enabled)
-
-                        function takeFocus() {
-                            moveMouse.forceActiveFocus(Qt.OtherFocusReason);
-                        }
-
-                        // 4 providers (8 buttons) per row across the 300px settings card, matching SHOW PROVIDERS above.
-                        readonly property int slotCount: Math.min(root.allProviderKeys.length, 4) * 2
-                        width: (root.settingsWidth - 28 - 2 * (slotCount - 1)) / slotCount
-                        height: root.minPointerTargetSize
-                        radius: 5
-                        opacity: reorderBtn.moveEnabled ? 1.0 : 0.28
-                        color: (reorderBtn.moveEnabled && moveMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.04)
-
-                        Text {
-                            anchors.centerIn: parent
-                            color: root.primaryTextColor(0.82)
-                            font.family: root.uiFont
-                            font.pixelSize: 12
-                            textFormat: Text.PlainText
-                            text: reorderBtn.moveDelta < 0 ? "‹" : "›"
-                        }
-
-                        ActivateArea {
-                            id: moveMouse
-                            anchors.fill: parent
-                            ringRadius: 5
-                            hoverEnabled: true
-                            busy: root.configSaving
-                            enabled: reorderBtn.moveEnabled
-                            idleCursorShape: reorderBtn.moveEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onActivated: {
-                                settingsPopout.pendingReorderFocusKey = reorderBtn.providerKey;
-                                settingsPopout.pendingReorderFocusDelta = reorderBtn.moveDelta;
-                                root.moveProvider(reorderBtn.providerKey, reorderBtn.moveDelta);
+                        function focusMoveButton(delta) {
+                            if (delta < 0 && moveLeftBtn.controlEnabled) {
+                                moveLeftBtn.takeFocus();
+                                return true;
                             }
-                            Accessible.role: Accessible.Button
-                            Accessible.name: reorderBtn.moveDelta < 0
-                                ? i18n("Move %1 left", root.providerShortLabel(reorderBtn.providerKey))
-                                : i18n("Move %1 right", root.providerShortLabel(reorderBtn.providerKey))
+                            if (delta > 0 && moveRightBtn.controlEnabled) {
+                                moveRightBtn.takeFocus();
+                                return true;
+                            }
+                            if (moveLeftBtn.controlEnabled) {
+                                moveLeftBtn.takeFocus();
+                                return true;
+                            }
+                            if (moveRightBtn.controlEnabled) {
+                                moveRightBtn.takeFocus();
+                                return true;
+                            }
+                            return false;
+                        }
+
+                        // 4 provider tiles per row across the settings card (28px horizontal margins, 3×6px gaps).
+                        width: (root.settingsWidth - 28 - 6 * 3) / 4
+                        spacing: 2
+
+                        OptionChip {
+                            id: provChip
+
+                            width: provTile.width
+                            chipHeight: 28
+                            label: root.providerShortLabel(provTile.providerKey)
+                            selected: provTile.isEnabled
+                            activeColor: root.tabAccentTintColor(provTile.providerKey, 0.24)
+                            activeBorderColor: root.tabAccentTintColor(provTile.providerKey, 0.45)
+                            inactiveTextAlpha: 0.55
+                            // The protected last-on provider reads as non-deselectable.
+                            controlCursorShape: (provChip.selected && provTile.enabledKeys.length <= 1) ? Qt.ArrowCursor : Qt.PointingHandCursor
+                            accessibleRole: Accessible.CheckBox
+                            accessibleName: i18n("Show %1", root.providerShortLabel(provTile.providerKey))
+                            onActivated: root.toggleProvider(provTile.providerKey)
+                        }
+
+                        Row {
+                            id: reorderPairRow
+
+                            visible: provTile.showReorderPair
+                            width: provTile.width
+                            spacing: 3
+
+                            StepTargetButton {
+                                id: moveLeftBtn
+
+                                root: settingsPopout.root
+                                width: (provTile.width - 3) / 2
+                                height: root.minPointerTargetSize
+                                glyph: "‹"
+                                busy: root.configSaving
+                                controlEnabled: provTile.canMoveLeft
+                                accessibleName: i18n("Move %1 left", root.providerShortLabel(provTile.providerKey))
+                                onActivated: {
+                                    settingsPopout.pendingReorderFocusKey = provTile.providerKey;
+                                    settingsPopout.pendingReorderFocusDelta = -1;
+                                    root.moveProvider(provTile.providerKey, -1);
+                                }
+                            }
+
+                            StepTargetButton {
+                                id: moveRightBtn
+
+                                root: settingsPopout.root
+                                width: (provTile.width - 3) / 2
+                                height: root.minPointerTargetSize
+                                glyph: "›"
+                                busy: root.configSaving
+                                controlEnabled: provTile.canMoveRight
+                                accessibleName: i18n("Move %1 right", root.providerShortLabel(provTile.providerKey))
+                                onActivated: {
+                                    settingsPopout.pendingReorderFocusKey = provTile.providerKey;
+                                    settingsPopout.pendingReorderFocusDelta = 1;
+                                    root.moveProvider(provTile.providerKey, 1);
+                                }
+                            }
                         }
                     }
                 }

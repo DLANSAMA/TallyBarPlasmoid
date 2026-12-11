@@ -1974,7 +1974,7 @@ def test_provider_dock_add_button_chevrons_and_focus_reveal_contracts():
     assert "width += root.switcherAddButtonWidth;" in full
 
     # 24px chevron gutters + tooltips + focus-reveal helpers.
-    assert tab_bar.count("width: root.minPointerTargetSize") >= 2
+    assert tab_bar.count("Layout.preferredWidth: root.minPointerTargetSize") >= 2
     assert 'i18n("Scroll provider tabs left")' in tab_bar
     assert 'i18n("Scroll provider tabs right")' in tab_bar
     assert "function ensureItemVisible(item)" in tab_bar
@@ -1995,7 +1995,8 @@ _DOCK_GEOMETRY = (
     "if(!c||!c.visible||c.width<=0)continue;"
     "if(c.providerKey!==undefined)tabs.push({x:c.x,w:c.width,key:c.providerKey});"
     "else if(c.width===item.switcherAddButtonWidth)addBtn={x:c.x,w:c.width,visible:c.visible};}}"
-    "const chevrons=[];for(let i=0;i<dock.children.length;++i){const c=dock.children[i];"
+    "const host=(flick&&flick.parent)||dock;"
+    "const chevrons=[];for(let i=0;i<host.children.length;++i){const c=host.children[i];"
     "if(c&&c!==flick&&c.height===36)chevrons.push({x:c.x,w:c.width,visible:c.visible});}"
     "return {overflows:dock.overflows,flickX:flick?flick.x:-1,flickW:flick?flick.width:-1,"
     "tabs:tabs,addBtn:addBtn,chevrons:chevrons};"
