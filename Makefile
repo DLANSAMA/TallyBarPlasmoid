@@ -1,15 +1,17 @@
-.PHONY: help install upgrade remove build test lint qmllint typecheck check preview screenshots render-baselines pot clean
+.PHONY: help install install-cli upgrade remove build test lint qmllint typecheck check preview screenshots render-baselines pot clean
 
 APPLET := io.github.dlansama.tallybar
 VENV := .venv/bin
+BINDIR ?= $(HOME)/.local/bin
 
 .DEFAULT_GOAL := help
 
 help:
 	@echo "TallyBar make targets:"
-	@echo "  install           install the widget (first time)"
+	@echo "  install           install the widget and tallybar CLI (first time)"
+	@echo "  install-cli       install only the tallybar CLI launcher into $(BINDIR)"
 	@echo "  upgrade           reinstall after changes (refuses to drop installed features; FORCE=1 overrides)"
-	@echo "  remove            uninstall the widget"
+	@echo "  remove            uninstall the widget and tallybar CLI"
 	@echo "  build             package $(APPLET).plasmoid"
 	@echo "  test              run the pytest suite"
 	@echo "  check             lint + qmllint + typecheck (the CI gates)"
@@ -27,7 +29,13 @@ install:
 	@sh tools/build_info.sh $(APPLET)
 	@kpackagetool6 -t Plasma/Applet -i $(APPLET); rc=$$?; \
 	if [ $$rc -eq 4 ]; then echo "Already installed: upgrading."; $(MAKE) --no-print-directory upgrade; \
+	elif [ $$rc -eq 0 ]; then $(MAKE) --no-print-directory install-cli; \
 	else exit $$rc; fi
+
+install-cli:
+	@mkdir -p "$(BINDIR)"
+	@install -m 0755 tools/tallybar "$(BINDIR)/tallybar"
+	@echo "Installed CLI launcher to $(BINDIR)/tallybar"
 
 # Refuses when the installed copy has files the source lacks or was built from a commit that
 # is not an ancestor of HEAD; FORCE=1 overrides (tools/deploy_guard.sh).
@@ -36,9 +44,11 @@ upgrade:
 	@find $(APPLET) -type d -name "__pycache__" -prune -exec rm -rf {} +
 	@sh tools/build_info.sh $(APPLET)
 	kpackagetool6 -t Plasma/Applet -u $(APPLET)
+	@$(MAKE) --no-print-directory install-cli
 
 remove:
 	kpackagetool6 -t Plasma/Applet -r $(APPLET)
+	@rm -f "$(BINDIR)/tallybar"
 
 build:
 	@echo "Building $(APPLET).plasmoid..."
