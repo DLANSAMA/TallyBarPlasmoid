@@ -9,6 +9,8 @@ import org.kde.kirigami as Kirigami
 QQC2.ToolTip {
     id: tip
 
+    property var coordinator: null
+    property var _registeredCoordinator: null
     property bool triggerHovered: false
     property bool triggerFocused: false
     property bool enabledCondition: true
@@ -21,6 +23,16 @@ QQC2.ToolTip {
         && tip.text.length > 0
         && (tip.triggerFocused || tip.triggerHovered || tip.tooltipHovered || tip.hoverLatched)
 
+    function _syncCoordinator() {
+        if (tip._registeredCoordinator === tip.coordinator)
+            return;
+        if (tip._registeredCoordinator && tip._registeredCoordinator.unregisterTooltip)
+            tip._registeredCoordinator.unregisterTooltip(tip);
+        tip._registeredCoordinator = tip.coordinator;
+        if (tip._registeredCoordinator && tip._registeredCoordinator.registerTooltip)
+            tip._registeredCoordinator.registerTooltip(tip);
+    }
+
     function dismiss() {
         tip.dismissed = true;
         tip.hoverLatched = false;
@@ -29,6 +41,14 @@ QQC2.ToolTip {
 
     function resetDismissed() {
         tip.dismissed = false;
+    }
+
+    onCoordinatorChanged: tip._syncCoordinator()
+    Component.onCompleted: tip._syncCoordinator()
+    Component.onDestruction: {
+        if (tip._registeredCoordinator && tip._registeredCoordinator.unregisterTooltip)
+            tip._registeredCoordinator.unregisterTooltip(tip);
+        tip._registeredCoordinator = null;
     }
 
     closePolicy: QQC2.Popup.NoAutoClose
