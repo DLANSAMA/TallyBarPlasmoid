@@ -45,6 +45,7 @@ Item {
         if (root.configError.length > 0) {
             root.pendingRefreshInterval = 0;
             if (root.hostExpanded && root.visible) {
+                root.settingsTargetSection = "";
                 root.settingsOpenedByKeyboard = false;
                 root.settingsDrawerOpen = true;
             }
@@ -68,6 +69,8 @@ Item {
     // The item that had keyboard focus when Settings opened; SettingsPopout refocuses it on close.
     property Item settingsOpener: null
     property bool settingsOpenedByKeyboard: false
+    // Optional section target (e.g. "browserProfiles") consumed by SettingsPopout on open.
+    property string settingsTargetSection: ""
     // The item that had keyboard focus when CostPopout opened; CostPopout refocuses it on close.
     property Item costOpener: null
     property bool costOpenedByKeyboard: false
@@ -1116,7 +1119,7 @@ Item {
         case "codex": return i18n("Codex isn't running — start the Codex app to read usage.");
         case "antigravity": return i18n("Antigravity isn't running — open it to read live session usage.");
         case "grok": return i18n("No Grok usage found — use the grok CLI or sign in to the Grok Bot app to see the shared weekly limit.");
-        case "copilot": return i18n("No GitHub Copilot credentials found — sign in to Copilot in VS Code or your editor, then refresh.");
+        case "copilot": return i18n("No GitHub Copilot credentials found — sign in with Copilot editor config or run gh auth login, then refresh.");
         case "cursor": return i18n("No Cursor credentials found — open Cursor and sign in, then refresh.");
         default: return i18n("%1 isn't running.", root.tabLabel(providerKey));
         }
@@ -1165,8 +1168,13 @@ Item {
     // Actionable hint for a missing-cookies state: name the pinned browser profile when set,
     // or the most recently active Chromium/Gecko profile in Auto mode.
     function cookieHint() {
-        const site = root.providerLoginSite(root.selectedProvider);
         const target = UIHelpers.resolveCookieHintTarget(root.telemetry, root.selectedProvider);
+        if (root.refreshingProvider.length > 0 && root.refreshingProvider === root.selectedProvider) {
+            return target
+                ? i18n("Refreshing %1 from %2…", root.tabLabel(root.selectedProvider), target.label)
+                : i18n("Refreshing %1…", root.tabLabel(root.selectedProvider));
+        }
+        const site = root.providerLoginSite(root.selectedProvider);
         let hint = "";
         if (!target)
             hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser (native, Flatpak, or Snap).", site);
@@ -2182,6 +2190,7 @@ Item {
 
     function toggleSettingsPopout(fromKeyboard) {
         root.costDrawerOpen = false;  // mutually exclusive with the cost flyout
+        root.settingsTargetSection = "";
         if (!root.settingsDrawerOpen) {
             const win = root.Window.window;
             root.settingsOpener = win ? win.activeFocusItem : null;
@@ -2196,6 +2205,7 @@ Item {
         const win = root.Window.window;
         root.settingsOpener = opener || (win ? win.activeFocusItem : null);
         root.settingsOpenedByKeyboard = !!(root.settingsOpener && root.settingsOpener.lastActivatedByKeyboard === true);
+        root.settingsTargetSection = "browserProfiles";
         root.settingsDrawerOpen = true;
     }
 
@@ -2207,6 +2217,7 @@ Item {
         // that isn't mapped yet.
         Qt.callLater(() => {
             root.costDrawerOpen = false;
+            root.settingsTargetSection = "";
             root.settingsOpenedByKeyboard = false;
             root.settingsDrawerOpen = true;
         });
@@ -2966,6 +2977,38 @@ Item {
     // The token-usage graph is a SEPARATE floating window beside the widget (see
     // costPopout below), so the widget keeps its normal size when it opens.
     readonly property bool drawerExpanded: root.costDrawerOpen && root.hasCostSection()
+
+    function inMetricsContent(item) {
+        for (let it = item; it; it = it.parent) {
+            if (it === metricsContent)
+                return true;
+        }
+        return false;
+    }
+
+    function revealMetricsItem(item) {
+        if (!item || !metricsScroller.interactive || metricsScroller.height <= 0)
+            return;
+        const top = item.mapToItem(metricsScroller.contentItem, 0, 0).y;
+        if (top < metricsScroller.contentY)
+            metricsScroller.contentY = Math.max(0, top - 8);
+        else if (top + item.height > metricsScroller.contentY + metricsScroller.height)
+            metricsScroller.contentY = Math.min(
+                Math.max(0, metricsScroller.contentHeight - metricsScroller.height),
+                top + item.height - metricsScroller.height + 8
+            );
+    }
+
+    Connections {
+        target: root.Window.window
+
+        function onActiveFocusItemChanged() {
+            const win = root.Window.window;
+            const item = win ? win.activeFocusItem : null;
+            if (item && root.inMetricsContent(item))
+                root.revealMetricsItem(item);
+        }
+    }
 
     implicitWidth: root.contentWidth
     implicitHeight: root.popupFitHeight

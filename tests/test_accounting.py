@@ -843,7 +843,7 @@ def test_parse_cache_gemini_transparent(tmp_path):
     assert fresh is not None
     assert fresh == cold == warm
     assert "Today: $1.10" in warm["today"]   # the pruned duplicate would make it $2.20
-    assert (cache / "gemini_logs.json").is_file()
+    assert (cache / "gemini_logs.hot.json").is_file()
 
 
 # ---------------------------------------------------------------------------
@@ -1034,14 +1034,14 @@ def test_local_summary_deadline_threads_through_gemini_walker(tmp_path):
             pytest.raises(accounting.LogScanIncomplete):
         accounting.local_gemini_token_summary(
             gemini_dir=tmp_path, now=_NOW, cache_dir=cache, deadline=time.time() - 1000)
-    assert not (cache / "gemini_logs.json").exists()
+    assert not list(cache.glob("gemini_logs*"))
 
     with patch("accounting.pricing.model_pricing", return_value=_FLAT_PRICES):
         complete = accounting.local_gemini_token_summary(
             gemini_dir=tmp_path, now=_NOW, cache_dir=cache, deadline=time.time() + 1000)
     assert complete is not None
     assert "Today: $1.10" in complete["today"]
-    assert (cache / "gemini_logs.json").is_file()
+    assert (cache / "gemini_logs.hot.json").is_file()
 
 
 def test_empty_hourly_buckets():
@@ -1838,25 +1838,82 @@ def test_safe_resume_offset_stops_at_the_last_complete_line(tmp_path):
     assert _lp._safe_resume_offset(tmp_path / "missing.jsonl") is None   # unreadable != empty
 
 
-def test_stateful_parsers_are_not_wired_for_incremental():
-    """Codex carries current_model and Grok carries model_by_sid across lines, so resuming
-    mid-file would silently mis-attribute models. Only the stateless Claude parser resumes,
-    through _cached_claude_states; the walk the others share always parses a file whole."""
-    import inspect
-    source = inspect.getsource(_lp)
-    calls = []
-    for m in re.finditer(r"(?<!def )_cached_log_records\(", source):
-        depth, i = 1, m.end()
-        while i < len(source) and depth:
-            depth += {"(": 1, ")": -1}.get(source[i], 0)
-            i += 1
-        calls.append(source[m.end():i - 1])
-    assert len(calls) == 3, f"expected one call per non-Claude provider, found {len(calls)}"
-    assert not any("_parse_claude_file" in call for call in calls)
-    assert "_tail_parse" not in inspect.getsource(_lp._cached_log_records)
-    tail_calls = [m.start() for m in re.finditer(r"(?<!def )_tail_parse\(", source)]
-    assert len(tail_calls) == 1
-    assert "_parse_claude_file" in source[tail_calls[0]:tail_calls[0] + 120]
+def test_stateful_parsers_are_not_wired_for_incremental(tmp_path, monkeypatch):
+    """Stateful parsers (Codex and Grok) persist end-of-file resume state (``ps``) beside
+    ``off`` and ``fp`` in the sharded store, so mid-session appends resume from ``off``
+    and match uncached full parses."""
+    cache = tmp_path / "cache"
+
+    # Codex: model set on line 1, token_count on line 2, then appended repeat + new turn.
+    codex_dir = tmp_path / "codex"
+    codex_dir.mkdir()
+    cf = codex_dir / "rollout.jsonl"
+    t1 = {"input_tokens": 1000, "output_tokens": 100, "total_tokens": 1100}
+    t2 = {"input_tokens": 3000, "output_tokens": 300, "total_tokens": 3300}
+    cf.write_text(
+        json.dumps({"timestamp": _NOW.isoformat(), "payload": {"model": "gpt-5-codex"}}) + "\n"
+        + _codex_tc(last=t1, total=t1) + "\n",
+        encoding="utf-8",
+    )
+    with patch("accounting.pricing.model_pricing", return_value=_FLAT_PRICES):
+        assert accounting.local_codex_token_summary(sessions_dir=codex_dir, now=_NOW, cache_dir=cache) == (
+            accounting.local_codex_token_summary(sessions_dir=codex_dir, now=_NOW, cache_dir=None)
+        )
+    hot = json.loads((cache / "codex_logs.hot.json").read_text(encoding="utf-8"))["files"]
+    assert hot[str(cf)]["ps"] == {"m": "gpt-5-codex", "pt": t1}
+
+    codex_starts = []
+    real_codex = _lp._parse_codex_file
+    monkeypatch.setattr(_lp, "_parse_codex_file",
+                        lambda p, start=0, end=None, state=None: (codex_starts.append(start),
+                                                                  real_codex(p, start, end, state))[1])
+    with cf.open("a", encoding="utf-8") as handle:
+        handle.write(_codex_tc(last=t1, total=t1) + "\n")  # repeat must still be skipped
+        handle.write(_codex_tc(last={"input_tokens": 2000, "output_tokens": 200, "total_tokens": 2200},
+                               total=t2) + "\n")
+    _bump_mtime(cf)
+    with patch("accounting.pricing.model_pricing", return_value=_FLAT_PRICES):
+        appended = accounting.local_codex_token_summary(sessions_dir=codex_dir, now=_NOW, cache_dir=cache)
+        monkeypatch.setattr(_lp, "_parse_codex_file", real_codex)
+        truth = accounting.local_codex_token_summary(sessions_dir=codex_dir, now=_NOW, cache_dir=None)
+    assert appended == truth
+    assert len(codex_starts) == 1 and codex_starts[0] > 0
+
+    # Grok: model set for sid s1 before append, then inference_done appended for s1.
+    grok_dir = tmp_path / "grok" / "logs"
+    grok_dir.mkdir(parents=True)
+    gf = grok_dir / "unified.jsonl"
+    gf.write_text(
+        json.dumps({"ts": _NOW.isoformat(), "sid": "s1", "msg": "model changed",
+                    "ctx": {"model": "grok-4.6"}}) + "\n"
+        + json.dumps({"ts": _NOW.isoformat(), "sid": "s1", "msg": "shell.turn.inference_done",
+                      "ctx": {"prompt_tokens": 1000, "completion_tokens": 100, "loop_index": 0}}) + "\n",
+        encoding="utf-8",
+    )
+    with patch("accounting.pricing.model_pricing", return_value=_FLAT_PRICES):
+        assert accounting.local_grok_token_summary(logs_dir=grok_dir, now=_NOW, cache_dir=cache) == (
+            accounting.local_grok_token_summary(logs_dir=grok_dir, now=_NOW, cache_dir=None)
+        )
+    ghot = json.loads((cache / "grok_logs.hot.json").read_text(encoding="utf-8"))["files"]
+    assert ghot[str(gf)]["ps"] == {"ms": {"s1": "grok-4.6"}, "lg": "grok-4.6"}
+
+    grok_starts = []
+    real_grok = _lp._parse_grok_file
+    monkeypatch.setattr(_lp, "_parse_grok_file",
+                        lambda p, start=0, end=None, state=None: (grok_starts.append(start),
+                                                                  real_grok(p, start, end, state))[1])
+    with gf.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"ts": (_NOW + dt.timedelta(seconds=5)).isoformat(), "sid": "s1",
+                                 "msg": "shell.turn.inference_done",
+                                 "ctx": {"prompt_tokens": 2000, "completion_tokens": 200,
+                                         "loop_index": 1}}) + "\n")
+    _bump_mtime(gf)
+    with patch("accounting.pricing.model_pricing", return_value=_FLAT_PRICES):
+        g_appended = accounting.local_grok_token_summary(logs_dir=grok_dir, now=_NOW, cache_dir=cache)
+        monkeypatch.setattr(_lp, "_parse_grok_file", real_grok)
+        g_truth = accounting.local_grok_token_summary(logs_dir=grok_dir, now=_NOW, cache_dir=None)
+    assert g_appended == g_truth
+    assert len(grok_starts) == 1 and grok_starts[0] > 0
 
 
 def _codex_tc(last=None, total=None):
@@ -2620,7 +2677,7 @@ def test_claude_summary_lane_aggregation_matches_per_request_pricing(tmp_path, m
         parsed = _lp._parse_claude_file(f)
         assert parsed is not None
         for rec in parsed:
-            local = _lp.parse_timestamp(rec["t"])
+            local = accounting.parse_timestamp(rec["t"])
             assert local is not None
             day_key = local.date().isoformat()
             hour = local.hour
