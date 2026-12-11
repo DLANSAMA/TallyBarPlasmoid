@@ -13,7 +13,8 @@ Item {
     Layout.rightMargin: -5
     Layout.preferredHeight: 58
 
-    readonly property bool overflows: tabRow.width > tabFlickable.width + 1
+    readonly property real baseViewportWidth: Math.max(0, providerDock.width - root.switcherOuterPadding() * 2)
+    readonly property bool overflows: tabRow.width > baseViewportWidth + 1
     readonly property bool canScrollLeft: overflows && tabFlickable.contentX > 1
     readonly property bool canScrollRight: overflows && tabFlickable.contentX < (tabFlickable.contentWidth - tabFlickable.width - 1)
 
@@ -45,9 +46,9 @@ Item {
     }
 
     function ensureItemVisible(item) {
-        if (!providerDock.overflows || !item)
+        if (!providerDock.overflows || !item || tabFlickable.width <= 0)
             return;
-        // 12px clearance keeps the 2px focus ring outside the 4px edge-chevron overlap.
+        // 12px clearance keeps the 2px focus ring comfortably inside the scrollable viewport.
         const clearance = 12;
         const itemLeft = tabRow.x + item.x;
         const itemRight = itemLeft + item.width;
@@ -84,8 +85,8 @@ Item {
         id: tabFlickable
 
         anchors.fill: parent
-        anchors.leftMargin: root.switcherOuterPadding()
-        anchors.rightMargin: root.switcherOuterPadding()
+        anchors.leftMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()
+        anchors.rightMargin: providerDock.overflows ? root.minPointerTargetSize : root.switcherOuterPadding()
         clip: true
         flickableDirection: Flickable.HorizontalFlick
         boundsBehavior: Flickable.StopAtBounds
@@ -395,17 +396,25 @@ Item {
         }
     }
 
-    // Subtle edge-scroll chevrons shown only when the tab strip overflows the dock width.
+    // Dedicated edge-scroll chevron gutters shown only when the tab strip overflows the dock width.
     Item {
         id: leftChevron
 
         anchors.left: parent.left
-        anchors.leftMargin: 2
         anchors.verticalCenter: parent.verticalCenter
-        width: 18
+        width: root.minPointerTargetSize
         height: 36
         visible: providerDock.canScrollLeft
         z: 2
+
+        PlainToolTip {
+            id: leftChevronTip
+            parent: leftChevron
+            delay: 350
+            text: i18n("Scroll provider tabs left")
+            triggerHovered: leftChevronMouse.containsMouse
+            triggerFocused: leftChevronMouse.keyboardFocused
+        }
 
         Kirigami.Icon {
             anchors.centerIn: parent
@@ -427,6 +436,12 @@ Item {
             Accessible.role: Accessible.Button
             Accessible.name: i18n("Scroll provider tabs left")
             onActivated: providerDock.scrollBy(-64)
+            Keys.onPressed: (event) => {
+                if (event.key === Qt.Key_Escape && (leftChevronTip.visible || leftChevronTip.shouldShow)) {
+                    event.accepted = true;
+                    leftChevronTip.dismiss();
+                }
+            }
         }
     }
 
@@ -434,12 +449,20 @@ Item {
         id: rightChevron
 
         anchors.right: parent.right
-        anchors.rightMargin: 2
         anchors.verticalCenter: parent.verticalCenter
-        width: 18
+        width: root.minPointerTargetSize
         height: 36
         visible: providerDock.canScrollRight
         z: 2
+
+        PlainToolTip {
+            id: rightChevronTip
+            parent: rightChevron
+            delay: 350
+            text: i18n("Scroll provider tabs right")
+            triggerHovered: rightChevronMouse.containsMouse
+            triggerFocused: rightChevronMouse.keyboardFocused
+        }
 
         Kirigami.Icon {
             anchors.centerIn: parent
@@ -461,6 +484,12 @@ Item {
             Accessible.role: Accessible.Button
             Accessible.name: i18n("Scroll provider tabs right")
             onActivated: providerDock.scrollBy(64)
+            Keys.onPressed: (event) => {
+                if (event.key === Qt.Key_Escape && (rightChevronTip.visible || rightChevronTip.shouldShow)) {
+                    event.accepted = true;
+                    rightChevronTip.dismiss();
+                }
+            }
         }
     }
 }
