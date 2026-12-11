@@ -5,6 +5,7 @@ inside the ``.plasmoid`` package alongside ``backend.py``.
 """
 from __future__ import annotations
 
+import html
 import json
 import math
 import os
@@ -30,6 +31,12 @@ _SHORT_STATUS_LABELS = {
     "wallet-state-unknown": "locked",
     "unauthorized": "auth",
     "missing-cookies": "auth",
+    "missing-cli": "nocli",
+    "missing-oauth": "auth",
+    "missing-dependency": "deps",
+    "cookie-decrypt-failed": "decrypt",
+    "partial": "partial",
+    "cookies-ready": "ready",
     "not-running": "off",
     "timeout": "timeout",
     "api-error": "err",
@@ -231,12 +238,14 @@ def _truncate(text: str, limit: int = 52) -> str:
 def _format_status_cell(pdata: dict[str, Any], *, color: bool) -> str:
     status = str(pdata.get("status") or "unknown").strip() or "unknown"
     if status == "ok":
+        if pdata.get("stale"):
+            return _style("ok (stale)", _ANSI_YELLOW, color=color)
         label = "ok (cached)" if pdata.get("cached") else "ok"
         return _style(label, _ANSI_GREEN, color=color)
 
     msg = str(pdata.get("message") or "").strip()
     detail = f"{status}: {_truncate(msg)}" if msg else status
-    tone = _ANSI_YELLOW if status in ("not-running", "api-empty") else _ANSI_RED
+    tone = _ANSI_YELLOW if status in ("not-running", "api-empty", "partial") else _ANSI_RED
     return _style(detail, tone, color=color)
 
 
@@ -356,19 +365,25 @@ def format_statusline(
             any_cost = True
 
         limits = _primary_limits(pdata)
+        is_stale = bool(pdata.get("stale"))
         if status == "ok":
             if limits:
                 primary_pct = _finite_float(limits[0].get("percent"))
                 if primary_pct is not None:
-                    pct_txt = _color_percent(_percent_text(primary_pct), primary_pct, color=color)
+                    if is_stale:
+                        pct_txt = _style(f"{_percent_text(primary_pct)} (stale)", _ANSI_YELLOW, color=color)
+                    else:
+                        pct_txt = _color_percent(_percent_text(primary_pct), primary_pct, color=color)
                     segments.append(f"{label} {pct_txt}")
                 else:
-                    segments.append(f"{label} ok")
+                    ok_txt = _style("ok (stale)", _ANSI_YELLOW, color=color) if is_stale else "ok"
+                    segments.append(f"{label} {ok_txt}")
             else:
-                segments.append(f"{label} ok")
+                ok_txt = _style("ok (stale)", _ANSI_YELLOW, color=color) if is_stale else "ok"
+                segments.append(f"{label} {ok_txt}")
         else:
             short = _short_status(status)
-            tone = _ANSI_YELLOW if status in ("not-running", "api-empty") else _ANSI_RED
+            tone = _ANSI_YELLOW if status in ("not-running", "api-empty", "partial") else _ANSI_RED
             segments.append(f"{label} {_style(short, tone, color=color)}")
 
     if any_cost and total_today > 0:
@@ -394,26 +409,30 @@ def format_waybar(
 
     selected = _select_providers(snapshot, provider=provider)
     if not selected:
+        tooltip_raw = (
+            f"Provider '{provider}' not found in snapshot."
+            if provider
+            else "No providers available in snapshot."
+        )
         payload = {
             "text": "tallybar: --",
-            "tooltip": (
-                f"Provider '{provider}' not found in snapshot."
-                if provider
-                else "No providers available in snapshot."
-            ),
+            "tooltip": html.escape(tooltip_raw, quote=False),
             "class": "inactive",
         }
         return json.dumps(payload, separators=(",", ":"), allow_nan=False)
 
-    text = format_statusline(snapshot, provider=provider, color=False)
-    tooltip = format_table(snapshot, provider=provider, color=False)
+    text = html.escape(format_statusline(snapshot, provider=provider, color=False), quote=False)
+    tooltip = f"<tt>{html.escape(format_table(snapshot, provider=provider, color=False), quote=False)}</tt>"
 
     max_pct: float | None = None
     has_error = False
+    has_stale = False
     for _, pdata in selected:
         status = str(pdata.get("status") or "unknown").strip()
         if status != "ok":
             has_error = True
+        elif pdata.get("stale"):
+            has_stale = True
         for lim in _primary_limits(pdata):
             pct = _finite_float(lim.get("percent"))
             if pct is not None and (max_pct is None or pct > max_pct):
@@ -424,7 +443,7 @@ def format_waybar(
 
     if has_fatal or (max_pct is not None and max_pct >= 90.0):
         css_class = "critical"
-    elif has_error or (max_pct is not None and max_pct >= 75.0):
+    elif has_error or has_stale or (max_pct is not None and max_pct >= 75.0):
         css_class = "warning"
     else:
         css_class = "ok"

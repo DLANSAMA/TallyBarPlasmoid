@@ -24,7 +24,16 @@ from http.cookiejar import Cookie, CookieJar, DefaultCookiePolicy
 from pathlib import Path
 from typing import Any
 
-from crypto import GCM_TAG_LEN, LINUX_IV, SALT, KeyringClient, KWalletClient, OpenSslEvp, SecretServiceClient
+from crypto import (
+    GCM_TAG_LEN,
+    LINUX_IV,
+    SALT,
+    KeyringClient,
+    KWalletClient,
+    OpenSslEvp,
+    SecretServiceClient,
+    _empty_password_buckets,
+)
 
 _DEFAULT_KWALLET_CLIENT = KWalletClient
 _DEFAULT_SECRET_SERVICE_CLIENT = SecretServiceClient
@@ -951,40 +960,34 @@ def cookiejar_for_domains(
     return jar
 
 
-def _open_kwallet_and_collect_passwords(
+def _collect_keyring_passwords(
+    client_cls: Callable[..., Any],
     background: bool,
     families: set[str] | None = None,
 ) -> tuple[dict[str, list[bytes]], dict[str, Any]]:
     # diagnostics() is built before the `with` closes the keyring: its `available` field
     # reads the live handle/session, so after close() it would report false on a successful run.
-    client_cls = KWalletClient if KWalletClient is not _DEFAULT_KWALLET_CLIENT else KeyringClient
-    with client_cls(background=background) as keyring:
+    with client_cls(background=background) as client:
         if families is not None:
             try:
-                passwords = keyring.safe_storage_passwords(families=families)
+                passwords = client.safe_storage_passwords(families=families)
             except TypeError:
-                passwords = keyring.safe_storage_passwords()
+                passwords = client.safe_storage_passwords()
         else:
-            passwords = keyring.safe_storage_passwords()
-        return passwords, keyring.diagnostics(passwords)
+            passwords = client.safe_storage_passwords()
+        return passwords, client.diagnostics(passwords)
 
 
-def _open_secret_service_and_collect_passwords(background: bool) -> tuple[dict[str, list[bytes]], dict[str, Any]]:
-    # diagnostics() is built before the `with` closes the session, mirroring KWallet above.
-    with SecretServiceClient(background=background) as secret_service:
-        passwords = secret_service.safe_storage_passwords()
-        return passwords, secret_service.diagnostics(passwords)
+def _open_kwallet_and_collect_passwords(
+    background: bool,
+    families: set[str] | None = None,
+) -> tuple[dict[str, list[bytes]], dict[str, Any]]:
+    client_cls = KWalletClient if KWalletClient is not _DEFAULT_KWALLET_CLIENT else KeyringClient
+    return _collect_keyring_passwords(client_cls, background, families=families)
 
 
 def _merge_password_buckets(*sources: dict[str, list[bytes]]) -> dict[str, list[bytes]]:
-    merged: dict[str, list[bytes]] = {
-        "chrome": [],
-        "chromium": [],
-        "brave": [],
-        "antigravity": [],
-        "electron": [],
-        "generic": [],
-    }
+    merged = _empty_password_buckets()
     for source in sources:
         for bucket, values in (source or {}).items():
             target = merged.setdefault(bucket, [])
@@ -1077,11 +1080,12 @@ async def collect_browser_sessions(
         if chromium_stores:
             chromium_families = {s.family for s in chromium_stores}
             if KWalletClient is not _DEFAULT_KWALLET_CLIENT or SecretServiceClient is not _DEFAULT_SECRET_SERVICE_CLIENT:
+                kwallet_cls = KWalletClient if KWalletClient is not _DEFAULT_KWALLET_CLIENT else KeyringClient
                 (kwallet_passwords, kwallet_diagnostics), (secret_service_passwords, secret_service_diagnostics) = (
                     await asyncio.wait_for(
                         asyncio.gather(
-                            to_daemon_thread(_open_kwallet_and_collect_passwords, background, chromium_families),
-                            to_daemon_thread(_open_secret_service_and_collect_passwords, background),
+                            to_daemon_thread(_collect_keyring_passwords, kwallet_cls, background, chromium_families),
+                            to_daemon_thread(_collect_keyring_passwords, SecretServiceClient, background),
                         ),
                         timeout,
                     )
@@ -1094,7 +1098,7 @@ async def collect_browser_sessions(
                 )
             else:
                 passwords, keyring_diagnostics = await asyncio.wait_for(
-                    to_daemon_thread(_open_kwallet_and_collect_passwords, background, chromium_families),
+                    to_daemon_thread(_collect_keyring_passwords, KeyringClient, background, chromium_families),
                     timeout,
                 )
                 backends = keyring_diagnostics.get("backends") if isinstance(keyring_diagnostics, dict) else None

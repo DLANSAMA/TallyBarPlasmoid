@@ -71,4 +71,5 @@ if [ "$is_info_only" -eq 0 ]; then
     fi
 fi
 
+export TALLYBAR_PROG=tallybar
 exec python3 "$backend" "$@"

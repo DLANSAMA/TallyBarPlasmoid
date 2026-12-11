@@ -968,3 +968,52 @@ def test_kwallet_safe_storage_passwords_filters_by_families():
             assert set(entry_list_folders) == set(folder_entries.keys())
             assert set(read_password_folders) == set(folder_entries.keys())
 
+
+def test_kwallet_client_handles_session_bus_error_and_scrubs_credentials():
+    mock_gio = MagicMock()
+    mock_glib = _make_mock_glib()
+    mock_gio.bus_get_sync.side_effect = RuntimeError("D-Bus connect failed Bearer kwallet-secret-99999")
+
+    with patch.dict("sys.modules", {"gi": MagicMock(), "gi.repository": MagicMock(Gio=mock_gio, GLib=mock_glib)}):
+        with KWalletClient(background=True) as client:
+            diag = client.diagnostics()
+
+    assert client.available is False
+    assert client.status == "unavailable"
+    assert "kwallet-secret-99999" not in client.message
+    assert "Bearer [REDACTED]" in client.message
+    assert "kwallet-secret-99999" not in diag["message"]
+    assert "Bearer [REDACTED]" in diag["message"]
+    assert diag["wallet"] == ""
+
+
+def test_kwallet_diagnostics_scrubs_credentials_and_preserves_wallet_field():
+    with patch.dict("sys.modules", {"gi": None}):
+        client = KWalletClient()
+        client.wallet = "kdewallet"
+        client.message = "Unexpected error Bearer kwallet-diag-token-abc"
+        diag = client.diagnostics()
+
+    assert diag["wallet"] == "kdewallet"
+    assert "kwallet-diag-token-abc" not in diag["message"]
+    assert "Bearer [REDACTED]" in diag["message"]
+
+
+def test_password_buckets_include_vivaldi_across_helpers_and_clients():
+    from cookies import _merge_password_buckets
+    from crypto import SecretServiceClient, _empty_password_buckets
+
+    empty = _empty_password_buckets()
+    assert "vivaldi" in empty
+    assert empty["vivaldi"] == []
+
+    merged = _merge_password_buckets()
+    assert "vivaldi" in merged
+    assert merged["vivaldi"] == []
+
+    with patch.dict("sys.modules", {"gi": None}):
+        kw_passwords = KWalletClient().safe_storage_passwords()
+        ss_passwords = SecretServiceClient().safe_storage_passwords()
+    assert "vivaldi" in kw_passwords
+    assert "vivaldi" in ss_passwords
+
