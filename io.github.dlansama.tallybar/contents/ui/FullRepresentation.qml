@@ -143,11 +143,14 @@ Item {
     // answered with settingsRequestHandled once the popup is showing.
     property bool settingsRequested: false
     property string costGraphMode: "week"
+    property string costBreakdownTab: "models"
     property string costHistoryDate: ""
     property bool costHistoryLoading: false
     property string costHistoryError: ""
     property var costHistoryData: null
     property bool _historyStepPending: false
+    // Wide enough for all 7 providers' 14 reorder buttons to meet the 24 px WCAG 2.2 SC 2.5.8 target floor:
+    // (390 - 28 - 2 * 13) / 14 = 24.0 px.
     readonly property real settingsWidth: 390
     // QML font.family takes a single family name (not a CSS fallback stack), so
     // resolve to the first installed family from an Apple-first preference list via Fmt.pickFont.
@@ -243,12 +246,29 @@ Item {
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
     signal configChangeRequested(var changes)
+    signal retryConfigWriteRequested()
+    signal clearConfigErrorRequested()
+    signal clearNotifyErrorRequested()
     signal testNotificationRequested()
     // Request a FOREGROUND refresh (backend run without --background) so a locked
     // KWallet pops its native unlock dialog. main.qml builds the flag conditionally.
     signal unlockWalletRequested()
     signal costHistoryRequested(string provider, string mode, string dateIso)
     signal costHistoryCleared()
+
+    function retryLastConfigWrite() {
+        if (root.configSaving)
+            return ;
+        root.retryConfigWriteRequested();
+    }
+
+    function clearConfigError() {
+        root.clearConfigErrorRequested();
+    }
+
+    function clearNotifyError() {
+        root.clearNotifyErrorRequested();
+    }
 
     readonly property var refreshIntervalOptions: [1, 2, 5, 15, 30]
     // Optimistic selection so the segmented control updates the instant it is
@@ -983,12 +1003,16 @@ Item {
         return Number(root.configValue("monthlyBudget", 0)) || 0;
     }
 
+    function activeNotifyError() {
+        return (root.notificationsEnabledValue() && root.notifyError.length > 0) ? root.notifyError : "";
+    }
+
     // Degraded-state banner text from telemetry.diagnostics — values the backend computes
     // but the UI showed nowhere. Empty string = no banner.
     function degradedText() {
         const d = root.telemetry && root.telemetry.diagnostics;
         if (!d)
-            return root.refreshFailedText() || root.configErrorBannerText() || root.notifyError;
+            return root.refreshFailedText() || root.configErrorBannerText() || root.activeNotifyError();
         // A whole-refresh fatal, or a post-snapshot (cache/notify) failure, reprints STALE
         // cached data with ok:true — the most severe cases, surfaced first. Truncate to ~80
         // chars so a stack string can't overflow the one-line banner (no raw tracebacks).
@@ -1026,8 +1050,8 @@ Item {
             return i18n("Price list is %1 days old — costs use those rates", d.pricing_catalog_age_days);
         if (d.pricing_catalog === "built-in")
             return i18n("No downloaded price list — costs use built-in rates");
-        if (root.notifyError.length > 0)
-            return root.notifyError;
+        if (root.activeNotifyError().length > 0)
+            return root.activeNotifyError();
         // refresh_skipped === "screen-locked" is deliberately NOT a banner: it happens on
         // every unlock, and the banner's +32px chrome (popupChromeHeight) squeezes the
         // metrics body into a scrollbar. The paused state rides the "Updated…" subtitle
@@ -1047,13 +1071,23 @@ Item {
     }
 
     // Action chip shown on the right of the degraded banner: "unlock" for KWallet lock states,
-    // "retry" for recoverable refresh/backend/cost/orchestrator errors, or "" when informational.
+    // "retry" for recoverable refresh/backend/cost/orchestrator errors, "retry-config" for
+    // failed config writes, "dismiss-notify" for notification errors, or "" when informational.
     function degradedAction() {
         const d = root.telemetry && root.telemetry.diagnostics;
-        if (!d)
-            return root.refreshFailedText().length > 0 ? "retry" : "";
+        if (!d) {
+            if (root.refreshFailedText().length > 0)
+                return "retry";
+            if (root.configErrorBannerText().length > 0)
+                return "retry-config";
+            if (root.activeNotifyError().length > 0)
+                return "dismiss-notify";
+            return "";
+        }
         if (d.fatal || d.post_snapshot_error || root.refreshFailedText().length > 0)
             return "retry";
+        if (root.configErrorBannerText().length > 0)
+            return "retry-config";
         if (d.cost_scan_running)
             return "";
         if (d.cost_summary_timeout)
@@ -1063,6 +1097,10 @@ Item {
             return "unlock";
         if (d.cost_summary_error || d.orchestrator_error || d.pricing_refresh_error)
             return "retry";
+        if (d.pricing_catalog_old || d.pricing_catalog === "built-in")
+            return "";
+        if (root.activeNotifyError().length > 0)
+            return "dismiss-notify";
         return "";
     }
 
@@ -1072,6 +1110,10 @@ Item {
             root.unlockWalletRequested();
         else if (action === "retry")
             root.refreshRequested();
+        else if (action === "retry-config")
+            root.retryLastConfigWrite();
+        else if (action === "dismiss-notify")
+            root.clearNotifyError();
     }
 
     // A refresh that failed while readings are on screen: the values below are the last good
@@ -1105,7 +1147,7 @@ Item {
             ? i18n("Settings save failed: %1", root.configError)
             : "";
         if (!d)
-            return root.refreshFailedFullText() || cfgFull || root.notifyError;
+            return root.refreshFailedFullText() || cfgFull || root.activeNotifyError();
         if (d.fatal)
             return i18n("Backend error — showing last values (%1)", String(d.fatal));
         if (d.post_snapshot_error)
@@ -1445,6 +1487,31 @@ Item {
         return UIHelpers.statusIsBad(status);
     }
 
+    function statusLabel(status) {
+        switch (UIHelpers.statusLabelKey(status)) {
+        case "sign-in":
+            return i18n("Sign-in needed");
+        case "cookie-error":
+            return i18n("Cookie decryption failed");
+        case "not-installed":
+            return i18n("Not installed");
+        case "missing-dependency":
+            return i18n("PyGObject missing");
+        case "wallet-locked":
+            return i18n("KWallet locked");
+        case "not-running":
+            return i18n("Not running");
+        case "timed-out":
+            return i18n("Timed out");
+        case "partial":
+            return i18n("Partial data");
+        case "unavailable":
+            return i18n("Unavailable");
+        default:
+            return "";
+        }
+    }
+
     function providerIncident(providerKey) {
         const key = providerKey !== undefined ? providerKey : root.selectedProvider;
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
@@ -1533,7 +1600,9 @@ Item {
                 const k = enabled[i];
                 if (root.tabStatusBad(k)) {
                     const p = providers[k] || {};
-                    msgs.push((p.label || root.tabLabel(k)) + ": " + root.providerStatusSummary(k, p));
+                    const detail = root.tabStatusMessage(k);
+                    if (detail.length > 0)
+                        msgs.push((p.label || root.tabLabel(k)) + ": " + detail);
                 }
             }
             return msgs.join("\n");
@@ -1544,13 +1613,15 @@ Item {
         const inc = root.providerIncident(providerKey);
         const incTitle = inc ? String(inc.title || "").trim() : "";
         const statusBad = root.statusIsBad(String(p.status || ""));
-        if (incTitle.length > 0 && statusBad) {
-            const msg = root.providerStatusSummary(providerKey, p);
-            return msg ? (incTitle + " · " + msg) : incTitle;
-        }
+        const keyMsg = statusBad && root.localizedMessageKey ? root.localizedMessageKey(providerKey, p) : "";
+        const statusFallback = statusBad
+            ? (keyMsg || String(p.message || "").trim() || root.statusLabel(String(p.status || "")))
+            : "";
+        if (incTitle.length > 0 && statusFallback.length > 0)
+            return incTitle + " · " + statusFallback;
         if (incTitle.length > 0)
             return incTitle;
-        return root.providerStatusSummary(providerKey, p);
+        return statusFallback;
     }
 
     // The cost block's title, marked "as of" when the backend kept previous totals because
@@ -2994,8 +3065,10 @@ Item {
 
     // Top per-model cost rows for costModelBreakdownPeriod() (from the backend's
     // modelBreakdown1d / modelBreakdown7d / modelBreakdown, already top-6 by $), capped to
-    // a handful for the popout.
-    function costModelBreakdown(limit) {
+    // a handful for the popout. When the user switches the breakdown header to Projects or
+    // Sessions (and data exists for that tab), returns the active tab's rows so both the
+    // single 4-row Repeater and drawerHeightFor() stay deterministically synchronized.
+    function costModelOnlyBreakdown(limit) {
         if (root.isViewingHistory()) {
             const match = root.activeHistoryMatch();
             const rows = (match && match.models) ? match.models : [];
@@ -3006,6 +3079,94 @@ Item {
         const rows = period === "day" ? cost.modelBreakdown1d
             : (period === "week" ? cost.modelBreakdown7d : cost.modelBreakdown);
         return (Array.isArray(rows) ? rows : []).slice(0, limit || 4);
+    }
+
+    function costProjectBreakdownPeriod() {
+        const cost = root.costSummary() || ({});
+        if (root.costGraphMode === "day" && Array.isArray(cost.projectBreakdown1d))
+            return "day";
+        if (root.costGraphMode === "week" && Array.isArray(cost.projectBreakdown7d))
+            return "week";
+        return "month";
+    }
+
+    function costProjectBreakdown(limit) {
+        if (root.isViewingHistory())
+            return [];
+        const cost = root.costSummary() || ({});
+        const period = root.costProjectBreakdownPeriod();
+        const rows = period === "day" ? cost.projectBreakdown1d
+            : (period === "week" ? cost.projectBreakdown7d : cost.projectBreakdown);
+        return (Array.isArray(rows) ? rows : []).slice(0, limit || 4);
+    }
+
+    function costSessionBreakdownPeriod() {
+        const cost = root.costSummary() || ({});
+        if (root.costGraphMode === "day" && Array.isArray(cost.sessionBreakdown1d))
+            return "day";
+        if (root.costGraphMode === "week" && Array.isArray(cost.sessionBreakdown7d))
+            return "week";
+        return "month";
+    }
+
+    function costSessionBreakdown(limit) {
+        if (root.isViewingHistory())
+            return [];
+        const cost = root.costSummary() || ({});
+        const period = root.costSessionBreakdownPeriod();
+        const rows = period === "day" ? cost.sessionBreakdown1d
+            : (period === "week" ? cost.sessionBreakdown7d : cost.sessionBreakdown);
+        return (Array.isArray(rows) ? rows : []).slice(0, limit || 4);
+    }
+
+    function effectiveCostBreakdownTab() {
+        if (root.costBreakdownTab === "projects" && root.costProjectBreakdown(1).length > 0)
+            return "projects";
+        if (root.costBreakdownTab === "sessions" && root.costSessionBreakdown(1).length > 0)
+            return "sessions";
+        return "models";
+    }
+
+    function costModelBreakdown(limit) {
+        const tab = root.effectiveCostBreakdownTab();
+        if (tab === "projects")
+            return root.costProjectBreakdown(limit);
+        if (tab === "sessions")
+            return root.costSessionBreakdown(limit);
+        return root.costModelOnlyBreakdown(limit);
+    }
+
+    function shortSessionLabel(sid) {
+        const s = String(sid || "").trim();
+        if (s.length <= 12)
+            return s;
+        return s.slice(0, 8);
+    }
+
+    function costBreakdownRowLabel(row) {
+        const tab = root.effectiveCostBreakdownTab();
+        if (tab === "projects")
+            return String(row && row.project || "");
+        if (tab === "sessions") {
+            const proj = String(row && row.project || "").trim();
+            const shortSid = root.shortSessionLabel(row && row.session);
+            return proj.length > 0 ? (proj + " · " + shortSid) : shortSid;
+        }
+        return root.prettyModelName(row && row.model);
+    }
+
+    function costBreakdownRowTooltip(row) {
+        const tab = root.effectiveCostBreakdownTab();
+        if (tab === "projects") {
+            const p = String(row && row.path || "").trim();
+            return p.length > 0 ? p : String(row && row.project || "");
+        }
+        if (tab === "sessions") {
+            const proj = String(row && (row.path || row.project) || "").trim();
+            const sid = String(row && row.session || "").trim();
+            return proj.length > 0 ? (proj + "\n" + sid) : sid;
+        }
+        return "";
     }
 
     // Prettify a pricing-catalog key for display: "claude-opus-4-7" -> "Claude Opus 4.7",
@@ -3251,6 +3412,17 @@ Item {
                 Accessible.name: i18n("Service incident: %1. Open status page.", root.incidentBannerText())
                 onActivated: root.openExternalUrlSafe(root.incidentBannerUrl())
             }
+
+            PlainToolTip {
+                id: incidentTip
+                parent: incidentBanner
+                delay: 300
+                text: root.incidentBannerText()
+                coordinator: root
+                enabledCondition: root.incidentBannerText().length > 0
+                triggerHovered: incidentMouse.containsMouse
+                triggerFocused: incidentMouse.activeFocus
+            }
         }
 
         // Degraded-state banner: first UI consumer of telemetry.diagnostics (cost-scan
@@ -3331,7 +3503,9 @@ Item {
                 Rectangle {
                     id: degradedActionButton
                     readonly property string actionKind: root.degradedAction()
-                    readonly property string actionLabel: actionKind === "unlock" ? i18n("Unlock") : i18n("Retry")
+                    readonly property string actionLabel: actionKind === "unlock"
+                        ? i18n("Unlock")
+                        : (actionKind === "dismiss-notify" ? i18n("Dismiss") : i18n("Retry"))
 
                     Layout.alignment: Qt.AlignVCenter
                     Layout.preferredHeight: root.minPointerTargetSize
@@ -3368,12 +3542,22 @@ Item {
                         Accessible.role: Accessible.Button
                         Accessible.name: root.loading
                             ? i18n("Refreshing…")
-                            : (degradedActionButton.actionKind === "unlock" ? i18n("Unlock KWallet") : i18n("Retry refresh"))
+                            : (degradedActionButton.actionKind === "unlock"
+                                ? i18n("Unlock KWallet")
+                                : (degradedActionButton.actionKind === "retry-config"
+                                    ? i18n("Retry saving settings")
+                                    : (degradedActionButton.actionKind === "dismiss-notify"
+                                        ? i18n("Dismiss notification error")
+                                        : i18n("Retry refresh"))))
                         Accessible.description: root.loading
                             ? i18n("A refresh is already in progress")
                             : (degradedActionButton.actionKind === "unlock"
                                 ? i18n("Run a foreground refresh that prompts for the KWallet password")
-                                : i18n("Refresh usage data now"))
+                                : (degradedActionButton.actionKind === "retry-config"
+                                    ? i18n("Retry the last settings save")
+                                    : (degradedActionButton.actionKind === "dismiss-notify"
+                                        ? i18n("Clear the notification error banner")
+                                        : i18n("Refresh usage data now"))))
                         onActivated: root.triggerDegradedAction()
                     }
                 }

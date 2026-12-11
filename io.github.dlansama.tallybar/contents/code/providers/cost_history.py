@@ -70,6 +70,16 @@ def _add_record_to_buckets(
         bucket_add(monthly[day_key], tokens, cost, model)
 
 
+def _project_matches(project_name: str, project_path: str, query: str | None) -> bool:
+    """Case-insensitive substring match against a project's display name or full path."""
+    if not query:
+        return True
+    q = query.strip().lower()
+    if not q:
+        return True
+    return q in (project_name or "").lower() or q in (project_path or "").lower()
+
+
 def _claude_window_bounds(
     start_date: dt.date | None,
     end_date: dt.date | None,
@@ -118,14 +128,16 @@ def _claude_has_zero_live_overlap(
     return True
 
 
-def _iter_claude_cached_records(
+def _iter_claude_attributed_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
-) -> list[tuple[str, int, int, float, str]]:
+) -> list[tuple[str, int, int, float, str, str, str, str]]:
     """Read-only scan of Claude's parse cache store (idx + monthly shards + hot + legacy)."""
     cache_path = _lp._PARSE_CACHE_DIR / "claude_logs.json"
     primary = Path.home() / ".claude" / "projects"
-    store = _lp._ClaudeLogStore(cache_path, primary)
+    extra_roots = _lp._claude_extra_roots(primary)
+    all_roots = (primary, *extra_roots)
+    store = _lp._ClaudeLogStore(cache_path, primary, extra_roots=extra_roots)
     store.load()
 
     window_start, window_end_excl = _claude_window_bounds(start_date, end_date)
@@ -138,7 +150,7 @@ def _iter_claude_cached_records(
                 seen_keys.add(k)
                 all_keys.append(k)
 
-    def _read_only_states() -> Iterator[dict[str, Any]]:
+    def _read_only_states() -> Iterator[tuple[dict[str, Any], str, str, str]]:
         for key in all_keys:
             if window_start is not None or window_end_excl is not None:
                 bounds = store.peek_bounds(key)
@@ -157,7 +169,8 @@ def _iter_claude_cached_records(
                 continue
             state = entry.get("s")
             if isinstance(state, dict):
-                yield state
+                project_name, project_path, session_id = _lp._claude_path_attribution(Path(key), all_roots)
+                yield state, project_name, project_path, session_id
 
     records, _estimated = _lp._fold_claude_states(
         _read_only_states(),
@@ -166,32 +179,45 @@ def _iter_claude_cached_records(
     )
     start_iso = start_date.isoformat() if start_date is not None else None
     end_iso = end_date.isoformat() if end_date is not None else None
-    out_rows: list[tuple[str, int, int, float, str]] = []
-    for _t, day_key, hour, part_model, split in _lp._iter_claude_priced_parts(
-        records, start_iso=start_iso, end_iso=end_iso
+    out_rows: list[tuple[str, int, int, float, str, str, str, str]] = []
+    for _t, day_key, hour, part_model, split, project_name, project_path, session_id in (
+        _lp._iter_claude_attributed_priced_parts(records, start_iso=start_iso, end_iso=end_iso)
     ):
         if split.tokens > 0 or split.cost > 0.0:
-            out_rows.append((day_key, hour, split.tokens, split.cost, str(part_model)))
+            out_rows.append((
+                day_key, hour, split.tokens, split.cost, str(part_model),
+                project_name, project_path, session_id,
+            ))
     return out_rows
 
 
-def _iter_parse_cache_records(
+def _iter_claude_cached_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+) -> list[tuple[str, int, int, float, str]]:
+    return [
+        (d, h, tok, c, m)
+        for d, h, tok, c, m, _proj, _ppath, _sid in _iter_claude_attributed_records(start_date, end_date)
+    ]
+
+
+def _iter_parse_cache_records_with_keys(
     cache_name: str,
     version: int,
     start_date: dt.date | None,
     end_date: dt.date | None,
     *,
     dedupe: bool = False,
-) -> Iterator[tuple[dict[str, Any], dt.datetime, str]]:
-    """Yield ``(record, timestamp, day_key)`` from a provider parse cache within date bounds."""
+) -> Iterator[tuple[str, dict[str, Any], dt.datetime, str]]:
+    """Yield ``(file_key, record, timestamp, day_key)`` from a provider parse cache within date bounds."""
     files = _lp._load_parse_cache(_lp._PARSE_CACHE_DIR / cache_name, version)
     start_iso = start_date.isoformat() if start_date is not None else None
     end_iso = end_date.isoformat() if end_date is not None else None
     seen: set[str] = set()
-    for entry in files.values():
+    for file_key, entry in files.items():
         if not isinstance(entry, dict):
             continue
-        for record in entry.get("r") or []:
+        for record in entry.get("records") or entry.get("r") or []:
             if not isinstance(record, dict):
                 continue
             ts = parse_timestamp(record.get("t") or "")
@@ -208,30 +234,62 @@ def _iter_parse_cache_records(
                 continue
             if end_iso is not None and day_key > end_iso:
                 continue
-            yield record, ts, day_key
+            yield str(file_key), record, ts, day_key
+
+
+def _iter_parse_cache_records(
+    cache_name: str,
+    version: int,
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    dedupe: bool = False,
+) -> Iterator[tuple[dict[str, Any], dt.datetime, str]]:
+    """Yield ``(record, timestamp, day_key)`` from a provider parse cache within date bounds."""
+    for _file_key, record, ts, day_key in _iter_parse_cache_records_with_keys(
+        cache_name, version, start_date, end_date, dedupe=dedupe
+    ):
+        yield record, ts, day_key
+
+
+def _iter_codex_attributed_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+) -> list[tuple[str, int, int, float, str, str, str, str]]:
+    out_rows: list[tuple[str, int, int, float, str, str, str, str]] = []
+    for file_key, record, ts, day_key in _iter_parse_cache_records_with_keys(
+        "codex_logs.json", _lp._CODEX_PARSE_VERSION, start_date, end_date
+    ):
+        model = record.get("m") or DEFAULT_MODEL_FOR_PROVIDER["codex"]
+        split = usage_split(record.get("u"), model, day_key)
+        if split.tokens > 0 or split.cost > 0.0:
+            project_path = str(record.get("p") or "")
+            project_name = _lp._project_display_name(project_path)
+            session_id = str(record.get("s") or Path(file_key).stem)
+            out_rows.append((
+                day_key, ts.hour, split.tokens, split.cost, str(model),
+                project_name, project_path, session_id,
+            ))
+    return out_rows
 
 
 def _iter_codex_cached_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
 ) -> list[tuple[str, int, int, float, str]]:
-    out_rows: list[tuple[str, int, int, float, str]] = []
-    for record, ts, day_key in _iter_parse_cache_records(
-        "codex_logs.json", _lp._CODEX_PARSE_VERSION, start_date, end_date
-    ):
-        model = record.get("m") or DEFAULT_MODEL_FOR_PROVIDER["codex"]
-        split = usage_split(record.get("u"), model, day_key)
-        if split.tokens > 0 or split.cost > 0.0:
-            out_rows.append((day_key, ts.hour, split.tokens, split.cost, str(model)))
-    return out_rows
+    return [
+        (d, h, tok, c, m)
+        for d, h, tok, c, m, _proj, _ppath, _sid in _iter_codex_attributed_records(start_date, end_date)
+    ]
 
 
-def _iter_gemini_cached_records(
+def _iter_gemini_attributed_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
-) -> list[tuple[str, int, int, float, str]]:
-    out_rows: list[tuple[str, int, int, float, str]] = []
-    for record, ts, day_key in _iter_parse_cache_records(
+) -> list[tuple[str, int, int, float, str, str, str, str]]:
+    gemini_root = Path.home() / ".gemini"
+    out_rows: list[tuple[str, int, int, float, str, str, str, str]] = []
+    for file_key, record, ts, day_key in _iter_parse_cache_records_with_keys(
         "gemini_logs.json", _lp._GEMINI_PARSE_VERSION, start_date, end_date, dedupe=True
     ):
         tokens_data = record.get("u")
@@ -240,38 +298,48 @@ def _iter_gemini_cached_records(
         model = record.get("m") or DEFAULT_MODEL_FOR_PROVIDER["gemini"]
         split = usage_split(tokens_data, model, day_key)
         if split.tokens > 0 or split.cost > 0.0:
-            out_rows.append((day_key, ts.hour, split.tokens, split.cost, str(model)))
+            project_name, project_path, session_id = _lp._gemini_path_attribution(Path(file_key), gemini_root)
+            out_rows.append((
+                day_key, ts.hour, split.tokens, split.cost, str(model),
+                project_name, project_path, session_id,
+            ))
     return out_rows
 
 
-def _iter_grok_cached_records(
+def _iter_grok_attributed_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
-) -> list[tuple[str, int | None, int, float, str]]:
-    session_models = _lp._load_grok_session_models()
+) -> list[tuple[str, int | None, int, float, str, str, str, str]]:
+    session_models, session_projects = _lp._load_grok_session_meta()
     start_iso = start_date.isoformat() if start_date is not None else None
     end_iso = end_date.isoformat() if end_date is not None else None
-    live_by_day: dict[str, list[tuple[int, int, float, str]]] = {}
+    live_by_day: dict[str, list[tuple[int, int, float, str, str, str, str]]] = {}
     live_day_tokens: dict[str, int] = {}
 
     for record, ts, day_key in _iter_parse_cache_records(
         "grok_logs.json", _lp._GROK_PARSE_VERSION, start_date, end_date, dedupe=True
     ):
         request_key = str(record.get("r") or "")
+        sid = request_key.split(":", 1)[0] if request_key else ""
         raw_model = record.get("m")
-        if not raw_model and request_key:
-            raw_model = session_models.get(request_key.split(":", 1)[0])
+        if not raw_model and sid:
+            raw_model = session_models.get(sid)
+        project_path = session_projects.get(sid, "") if sid else ""
+        project_name = _lp._project_display_name(project_path)
         display_model = _lp._display_grok_model(raw_model)
         pricing_model = _lp._grok_cli_pricing_model(raw_model or display_model)
         split = usage_split(record.get("u"), pricing_model, day_key)
         if split.tokens <= 0 and split.cost <= 0.0:
             continue
-        live_by_day.setdefault(day_key, []).append((ts.hour, split.tokens, split.cost, str(display_model)))
+        live_by_day.setdefault(day_key, []).append((
+            ts.hour, split.tokens, split.cost, str(display_model),
+            project_name, project_path, sid,
+        ))
         live_day_tokens[day_key] = live_day_tokens.get(day_key, 0) + split.tokens
 
     archive = _lp._load_grok_archive()
     arch_days = archive.get("days") if isinstance(archive, dict) else {}
-    out_rows: list[tuple[str, int | None, int, float, str]] = []
+    out_rows: list[tuple[str, int | None, int, float, str, str, str, str]] = []
     archive_wins: set[str] = set()
 
     if isinstance(arch_days, dict):
@@ -298,15 +366,18 @@ def _iter_grok_cached_records(
                                 int(mrec.get("tokens") or 0),
                                 float(mrec.get("cost") or 0.0),
                                 str(mname),
+                                "",
+                                "",
+                                "",
                             ))
                 else:
-                    out_rows.append((day_key, None, d_tokens, d_cost, "Grok Build"))
+                    out_rows.append((day_key, None, d_tokens, d_cost, "Grok Build", "", "", ""))
 
     for day_key, day_rows in live_by_day.items():
         if day_key in archive_wins:
             continue
-        for hour, tokens, cost, model in day_rows:
-            out_rows.append((day_key, hour, tokens, cost, model))
+        for hour, tokens, cost, model, project_name, project_path, sid in day_rows:
+            out_rows.append((day_key, hour, tokens, cost, model, project_name, project_path, sid))
     return out_rows
 
 
@@ -355,22 +426,45 @@ def _iter_antigravity_cached_records(
     return out_rows
 
 
+def _iter_provider_attributed_records(
+    provider: str,
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+) -> list[tuple[str, int | None, int, float, str, str, str, str]]:
+    if provider == "claude":
+        return [
+            (d, h, tok, c, m, proj, ppath, sid)
+            for d, h, tok, c, m, proj, ppath, sid in _iter_claude_attributed_records(start_date, end_date)
+        ]
+    if provider == "codex":
+        return [
+            (d, h, tok, c, m, proj, ppath, sid)
+            for d, h, tok, c, m, proj, ppath, sid in _iter_codex_attributed_records(start_date, end_date)
+        ]
+    if provider == "gemini":
+        return [
+            (d, h, tok, c, m, proj, ppath, sid)
+            for d, h, tok, c, m, proj, ppath, sid in _iter_gemini_attributed_records(start_date, end_date)
+        ]
+    if provider == "grok":
+        return _iter_grok_attributed_records(start_date, end_date)
+    if provider == "antigravity":
+        return [
+            (d, h, tok, c, m, "", "", "")
+            for d, h, tok, c, m in _iter_antigravity_cached_records(start_date, end_date)
+        ]
+    return []
+
+
 def _iter_provider_cached_records(
     provider: str,
     start_date: dt.date | None,
     end_date: dt.date | None,
 ) -> list[tuple[str, int | None, int, float, str]]:
-    if provider == "claude":
-        return [(d, h, tok, c, m) for d, h, tok, c, m in _iter_claude_cached_records(start_date, end_date)]
-    if provider == "codex":
-        return [(d, h, tok, c, m) for d, h, tok, c, m in _iter_codex_cached_records(start_date, end_date)]
-    if provider == "gemini":
-        return [(d, h, tok, c, m) for d, h, tok, c, m in _iter_gemini_cached_records(start_date, end_date)]
-    if provider == "grok":
-        return _iter_grok_cached_records(start_date, end_date)
-    if provider == "antigravity":
-        return _iter_antigravity_cached_records(start_date, end_date)
-    return []
+    return [
+        (d, h, tok, c, m)
+        for d, h, tok, c, m, _proj, _ppath, _sid in _iter_provider_attributed_records(provider, start_date, end_date)
+    ]
 
 
 def _apply_archive_day(bucket: dict[str, Any], day_entry: dict[str, Any], default_model: str) -> None:
@@ -702,16 +796,139 @@ def collect_cost_history_rows(
     date_to: dt.date | None = None,
     granularity: str = "day",
     live_summaries: dict[str, Any] | None = None,
+    group_by: str = "provider",
+    project: str | None = None,
     live_summaries_authoritative: bool = False,
     now: dt.datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Collect filtered daily or monthly ``{date, provider, tokens, cost_usd}`` rows across
-    providers from local parse caches, ledgers, ``cost_archive.json``, and optional live
-    cost summaries."""
+    """Collect filtered daily/monthly ``{date, provider, tokens, cost_usd}`` rows, or
+    project/session-grouped rows (``group_by='project'|'session'``) with optional
+    ``project`` filtering across providers from local parse caches, ledgers,
+    ``cost_archive.json``, and optional live cost summaries."""
     if granularity not in ("day", "month"):
         raise ValueError(f"unsupported granularity: {granularity}")
+    if group_by not in ("provider", "project", "session"):
+        raise ValueError(f"unsupported group_by: {group_by}")
 
     provider_list = list(providers)
+
+    if group_by == "project":
+        proj_totals: dict[tuple[str, str, str], list[Any]] = {}
+        seen_provs: set[str] = set()
+        for prov in provider_list:
+            for _day_key, _hour, tokens, cost, _model, proj_name, proj_path, _sid in (
+                _iter_provider_attributed_records(prov, date_from, date_to)
+            ):
+                if not proj_name or not _project_matches(proj_name, proj_path, project):
+                    continue
+                seen_provs.add(prov)
+                key = (prov, proj_name, proj_path or proj_name)
+                slot = proj_totals.get(key)
+                if slot is None:
+                    proj_totals[key] = [int(tokens), float(cost)]
+                else:
+                    slot[0] += int(tokens)
+                    slot[1] += float(cost)
+        if isinstance(live_summaries, dict) and date_from is None and date_to is None:
+            for prov in provider_list:
+                if prov in seen_provs:
+                    continue
+                summary = live_summaries.get(prov)
+                if not isinstance(summary, dict):
+                    continue
+                for row in summary.get("projectBreakdown") or []:
+                    if not isinstance(row, dict):
+                        continue
+                    proj_name = str(row.get("project") or "")
+                    proj_path = str(row.get("path") or proj_name)
+                    if not proj_name or not _project_matches(proj_name, proj_path, project):
+                        continue
+                    tok = int(row.get("tokens") or 0)
+                    cost_val = float(row.get("cost") or 0.0)
+                    if tok <= 0 and cost_val <= 0.0:
+                        continue
+                    key = (prov, proj_name, proj_path)
+                    slot = proj_totals.get(key)
+                    if slot is None:
+                        proj_totals[key] = [tok, cost_val]
+                    else:
+                        slot[0] += tok
+                        slot[1] += cost_val
+        rows: list[dict[str, Any]] = [
+            {
+                "provider": prov,
+                "project": proj_name,
+                "path": proj_path,
+                "tokens": int(vals[0]),
+                "cost_usd": round(float(vals[1]), 6),
+            }
+            for (prov, proj_name, proj_path), vals in proj_totals.items()
+            if int(vals[0]) > 0 or float(vals[1]) > 0.0
+        ]
+        rows.sort(key=lambda r: (-float(r["cost_usd"]), -int(r["tokens"]), str(r["provider"]), str(r["project"]), str(r["path"])))
+        return rows
+
+    if group_by == "session":
+        sess_totals: dict[tuple[str, str], list[Any]] = {}
+        seen_provs = set()
+        for prov in provider_list:
+            for _day_key, _hour, tokens, cost, _model, proj_name, proj_path, sid in (
+                _iter_provider_attributed_records(prov, date_from, date_to)
+            ):
+                if not sid or not _project_matches(proj_name, proj_path, project):
+                    continue
+                seen_provs.add(prov)
+                skey = (prov, sid)
+                slot = sess_totals.get(skey)
+                if slot is None:
+                    sess_totals[skey] = [proj_name, proj_path, int(tokens), float(cost)]
+                else:
+                    slot[2] += int(tokens)
+                    slot[3] += float(cost)
+                    if not slot[0] and proj_name:
+                        slot[0] = proj_name
+                    if not slot[1] and proj_path:
+                        slot[1] = proj_path
+        if isinstance(live_summaries, dict) and date_from is None and date_to is None:
+            for prov in provider_list:
+                if prov in seen_provs:
+                    continue
+                summary = live_summaries.get(prov)
+                if not isinstance(summary, dict):
+                    continue
+                for row in summary.get("sessionBreakdown") or []:
+                    if not isinstance(row, dict):
+                        continue
+                    sid = str(row.get("session") or "")
+                    proj_name = str(row.get("project") or "")
+                    proj_path = str(row.get("path") or proj_name)
+                    if not sid or not _project_matches(proj_name, proj_path, project):
+                        continue
+                    tok = int(row.get("tokens") or 0)
+                    cost_val = float(row.get("cost") or 0.0)
+                    if tok <= 0 and cost_val <= 0.0:
+                        continue
+                    skey = (prov, sid)
+                    slot = sess_totals.get(skey)
+                    if slot is None:
+                        sess_totals[skey] = [proj_name, proj_path, tok, cost_val]
+                    else:
+                        slot[2] += tok
+                        slot[3] += cost_val
+        rows = [
+            {
+                "provider": prov,
+                "project": str(vals[0]),
+                "session": sid,
+                "tokens": int(vals[2]),
+                "cost_usd": round(float(vals[3]), 6),
+            }
+            for (prov, sid), vals in sess_totals.items()
+            if int(vals[2]) > 0 or float(vals[3]) > 0.0
+        ]
+        rows.sort(key=lambda r: (-float(r["cost_usd"]), -int(r["tokens"]), str(r["provider"]), str(r["project"]), str(r["session"])))
+        return rows
+
     start_iso = date_from.isoformat() if date_from is not None else None
     end_iso = date_to.isoformat() if date_to is not None else None
     start_month = start_iso[:7] if start_iso is not None else None
@@ -727,6 +944,58 @@ def collect_cost_history_rows(
 
     # Per-(day_iso, provider) accumulator: [tokens, cost]
     daily_totals: dict[tuple[str, str], list[Any]] = {}
+
+    if project is not None:
+        for prov in provider_list:
+            for day_key, _hour, tokens, cost, _model, proj_name, proj_path, _sid in (
+                _iter_provider_attributed_records(prov, date_from, date_to)
+            ):
+                if not _project_matches(proj_name, proj_path, project):
+                    continue
+                slot = daily_totals.get((day_key, prov))
+                if slot is None:
+                    daily_totals[(day_key, prov)] = [int(tokens), float(cost)]
+                else:
+                    slot[0] += int(tokens)
+                    slot[1] += float(cost)
+        if granularity == "day":
+            rows = [
+                {
+                    "date": day_key,
+                    "provider": prov,
+                    "tokens": int(vals[0]),
+                    "cost_usd": round(float(vals[1]), 6),
+                }
+                for (day_key, prov), vals in daily_totals.items()
+                if int(vals[0]) > 0 or float(vals[1]) > 0.0
+            ]
+            rows.sort(key=lambda r: (r["date"], r["provider"]))
+            return rows
+        proj_monthly: dict[tuple[str, str], list[Any]] = {}
+        for (day_key, prov), vals in daily_totals.items():
+            m_key = day_key[:7]
+            if start_month is not None and m_key < start_month:
+                continue
+            if end_month is not None and m_key > end_month:
+                continue
+            slot = proj_monthly.get((m_key, prov))
+            if slot is None:
+                proj_monthly[(m_key, prov)] = [int(vals[0]), float(vals[1])]
+            else:
+                slot[0] += int(vals[0])
+                slot[1] += float(vals[1])
+        rows = [
+            {
+                "date": m_key,
+                "provider": prov,
+                "tokens": int(vals[0]),
+                "cost_usd": round(float(vals[1]), 6),
+            }
+            for (m_key, prov), vals in proj_monthly.items()
+            if int(vals[0]) > 0 or float(vals[1]) > 0.0
+        ]
+        rows.sort(key=lambda r: (r["date"], r["provider"]))
+        return rows
 
     for prov in provider_list:
         covered = _covered_intervals_for_provider(
@@ -874,10 +1143,38 @@ def collect_cost_history_rows(
     return rows
 
 
-def format_cost_csv(rows: Iterable[dict[str, Any]]) -> str:
-    """Serialize cost history rows as RFC 4180 CSV with header ``date,provider,tokens,cost_usd``."""
+def format_cost_csv(rows: Iterable[dict[str, Any]], *, group_by: str = "provider") -> str:
+    """Serialize cost history rows as RFC 4180 CSV.
+
+    Header depends on ``group_by``:
+    - ``provider`` (default): ``date,provider,tokens,cost_usd``
+    - ``project``: ``provider,project,path,tokens,cost_usd``
+    - ``session``: ``provider,project,session,tokens,cost_usd``
+    """
     buf = io.StringIO()
     writer = csv.writer(buf, dialect="excel", lineterminator="\r\n")
+    if group_by == "project":
+        writer.writerow(["provider", "project", "path", "tokens", "cost_usd"])
+        for row in rows:
+            writer.writerow([
+                str(row.get("provider") or ""),
+                str(row.get("project") or ""),
+                str(row.get("path") or ""),
+                int(row.get("tokens") or 0),
+                f"{float(row.get('cost_usd') or 0.0):.6f}",
+            ])
+        return buf.getvalue()
+    if group_by == "session":
+        writer.writerow(["provider", "project", "session", "tokens", "cost_usd"])
+        for row in rows:
+            writer.writerow([
+                str(row.get("provider") or ""),
+                str(row.get("project") or ""),
+                str(row.get("session") or ""),
+                int(row.get("tokens") or 0),
+                f"{float(row.get('cost_usd') or 0.0):.6f}",
+            ])
+        return buf.getvalue()
     writer.writerow(["date", "provider", "tokens", "cost_usd"])
     for row in rows:
         writer.writerow([

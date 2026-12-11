@@ -209,6 +209,49 @@ function statusIsBad(status) {
     }
 }
 
+// Structured localization key for every bad status in statusIsBad(), so QML surfaces
+// render localized i18n() copy instead of raw status slugs. Healthy / unknown statuses
+// return "" so they never render as "Claude: ok".
+function statusLabelKey(status) {
+    switch (String(status || "")) {
+    case "missing-cookies":
+    case "unauthorized":
+    case "missing-oauth":
+    case "oauth-expired":
+        return "sign-in";
+    case "cookie-decrypt-failed":
+        return "cookie-error";
+    case "missing-cli":
+        return "not-installed";
+    case "missing-dependency":
+        return "missing-dependency";
+    case "wallet-locked":
+    case "wallet-state-unknown":
+        return "wallet-locked";
+    case "not-running":
+    case "no-port":
+        return "not-running";
+    case "timeout":
+        return "timed-out";
+    case "partial":
+        return "partial";
+    case "api-error":
+    case "api-empty":
+    case "error":
+    case "oauth-unavailable":
+        return "unavailable";
+    default:
+        return "";
+    }
+}
+
+// True when a provider has an active service incident (a non-empty incident.title).
+function hasActiveIncident(provider) {
+    if (!provider || !provider.incident || typeof provider.incident !== "object")
+        return false;
+    return String(provider.incident.title || "").trim().length > 0;
+}
+
 // Shell command copied by the "Copy install command" inline recovery action.
 function installCommandFor(status, providerKey) {
     const s = String(status || "");
@@ -430,8 +473,8 @@ function anyNeedsAttention(providers, enabledKeys, mutedKeys, isBudgetOverrun, n
     return false;
 }
 
-// Enabled, non-muted providers that have ever worked and are currently in a bad status,
-// preserving enabledKeys order.
+// Enabled, non-muted providers that have ever worked and are currently in a bad status
+// or have an active service incident, preserving enabledKeys order.
 function badStatusProviderKeys(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
     const map = providers || {};
     const keys = enabledKeys || [];
@@ -443,13 +486,14 @@ function badStatusProviderKeys(providers, enabledKeys, mutedKeys, neverWorkedKey
         if (!key || muted.indexOf(key) >= 0 || never.indexOf(key) >= 0)
             continue;
         const p = map[key];
-        if (p && statusIsBad(String(p.status || "")))
+        if (p && (statusIsBad(String(p.status || "")) || hasActiveIncident(p)))
             out.push(key);
     }
     return out;
 }
 
-// True when any enabled, non-muted provider that has ever worked is in a bad status.
+// True when any enabled, non-muted provider that has ever worked is in a bad status
+// or has an active service incident.
 function anyStatusBad(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
     return badStatusProviderKeys(providers, enabledKeys, mutedKeys, neverWorkedKeys).length > 0;
 }
@@ -1082,6 +1126,23 @@ function allAiProjectedMonthCost(mtd, nowDate) {
     return val / dayOfMonth * daysInMonth;
 }
 
+// Collapse multi-line stderr (including Python tracebacks) into a single plain summary line.
+function sanitizeStderr(stderr) {
+    const raw = String(stderr || "");
+    const parts = raw.split(/\r?\n/);
+    const lines = [];
+    for (let i = 0; i < parts.length; ++i) {
+        const line = parts[i].trim();
+        if (line.length > 0)
+            lines.push(line);
+    }
+    if (lines.length === 0)
+        return "";
+    if (lines.length > 1 && lines[0].indexOf("Traceback (") === 0)
+        return lines[lines.length - 1].replace(/\s+/g, " ");
+    return lines.join(" ").replace(/\s+/g, " ");
+}
+
 // Step an ISO date ("YYYY-MM-DD") by `delta` periods in day, week, or month mode.
 // Month steps anchor to day 1 so stepping from Jan 31 never skips February.
 function stepPeriodDate(baseIso, mode, delta) {
@@ -1275,6 +1336,8 @@ if (typeof module !== 'undefined') {
         statusAllowedHosts: statusAllowedHosts,
         safeIncidentUrl: safeIncidentUrl,
         statusIsBad: statusIsBad,
+        statusLabelKey: statusLabelKey,
+        hasActiveIncident: hasActiveIncident,
         installCommandFor: installCommandFor,
         recoveryActionsFor: recoveryActionsFor,
         buildDiagnosticsPayload: buildDiagnosticsPayload,
@@ -1321,6 +1384,7 @@ if (typeof module !== 'undefined') {
         allAiTotals: allAiTotals,
         allAiBudgetStatus: allAiBudgetStatus,
         allAiProjectedMonthCost: allAiProjectedMonthCost,
+        sanitizeStderr: sanitizeStderr,
         stepPeriodDate: stepPeriodDate,
         isPeriodCurrent: isPeriodCurrent,
         costHistoryCacheKey: costHistoryCacheKey,

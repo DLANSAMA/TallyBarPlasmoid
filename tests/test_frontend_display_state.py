@@ -1317,6 +1317,55 @@ def test_probe_config_error_never_reopens_settings_when_popup_closed(tmp_path):
     assert res[1] is False
 
 
+def test_sanitize_stderr_collapses_multiline_and_tracebacks():
+    assert _js("sanitizeStderr", "Permission denied: /tmp/config.json\n") == "Permission denied: /tmp/config.json"
+    assert _js("sanitizeStderr", "   \n\t\n  ") == ""
+    tb = (
+        "Traceback (most recent call last):\n"
+        "  File \"backend.py\", line 1991, in main\n"
+        "    config = update_config_values(updates)\n"
+        "PermissionError: [Errno 13] Permission denied: '/tmp/config.json'\n"
+    )
+    assert _js("sanitizeStderr", tb) == "PermissionError: [Errno 13] Permission denied: '/tmp/config.json'"
+    assert _js("sanitizeStderr", "first line\n  second   line\n") == "first line second line"
+
+
+def test_config_error_recovery_focus_retention_and_notify_clear_contracts():
+    main = (UI / "main.qml").read_text(encoding="utf-8")
+    assert "property var lastConfigWrite: null" in main
+    assert "function retryLastConfigWrite()" in main
+    assert "function clearConfigError()" in main
+    assert "function clearNotifyError()" in main
+    assert "UIHelpers.sanitizeStderr(stderr)" in main
+    assert "if (parsed.config.notificationsEnabled === false)" in main
+    assert 'root.notifyError = "";' in main
+    assert "onRetryConfigWriteRequested:" in main
+    assert "onClearConfigErrorRequested:" in main
+    assert "onClearNotifyErrorRequested:" in main
+
+    popout = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    assert "enabled: !root.configSaving" not in popout
+    assert "opacity: root.configSaving ? 0.55 : 1.0" in popout
+    assert "id: configErrorCard" in popout
+    assert "id: retryConfigMouse" in popout
+    assert "id: dismissConfigMouse" in popout
+    assert "root.retryLastConfigWrite()" in popout
+    assert "root.clearConfigError()" in popout
+    assert "id: notifyErrorRow" in popout
+    assert "visible: root.notificationsEnabledValue() && root.notifyError.length > 0" in popout
+    assert "id: dismissNotifyMouse" in popout
+    assert "root.clearNotifyError()" in popout
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "signal retryConfigWriteRequested()" in full
+    assert "signal clearConfigErrorRequested()" in full
+    assert "signal clearNotifyErrorRequested()" in full
+    assert 'return "retry-config";' in full
+    assert 'return "dismiss-notify";' in full
+    assert 'else if (action === "retry-config")' in full
+    assert 'else if (action === "dismiss-notify")' in full
+
+
 # ---- accessibility status helpers & non-color text cues -------------------------------
 
 def test_updated_text_has_localized_stale_cue_for_aged_snapshot():
@@ -1587,6 +1636,254 @@ def test_probe_extra_usage_section_remaining_mode_idle_and_credit_only(tmp_path)
     assert scroller is not None and scroller[0] is False, scroller
 
 
+# ---- shared status helpers, loading tooltips & All-tab incidents -----------------------
+
+def _extract_qml_function(path: Path, name: str) -> str:
+    src = path.read_text(encoding="utf-8")
+    m = re.search(r"function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{", src)
+    assert m, f"{name} not found in {path.name}"
+    depth, i = 1, m.end()
+    while depth:
+        ch = src[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        i += 1
+    return src[m.start():i]
+
+
+def _eval_main_tooltip(state: dict) -> str:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    status_fn = _extract_qml_function(UI / "main.qml", "statusLabel")
+    limit_label_fn = _extract_qml_function(UI / "main.qml", "localizedLimitLabel")
+    status_key_fn = _extract_qml_function(UI / "main.qml", "localizedStatusKey")
+    tooltip_fn = _extract_qml_function(UI / "main.qml", "tooltipText")
+    ago_fn = _extract_qml_function(UI / "main.qml", "agoText")
+    reset_fn = _extract_qml_function(UI / "main.qml", "formatResetText")
+    script = f"""
+    const UIHelpers = require(process.argv[1]);
+    const st = JSON.parse(process.argv[2]);
+    function i18n(s, ...args) {{
+        let out = String(s);
+        for (let i = 0; i < args.length; ++i)
+            out = out.split("%" + (i + 1)).join(String(args[i]));
+        return out;
+    }}
+    const root = {{
+        nowTick: 0,
+        selectedProvider: st.selectedProvider || "claude",
+        activeProviders: st.activeProviders || ["codex", "claude"],
+        loading: Boolean(st.loading),
+        refreshingProvider: st.refreshingProvider || "",
+        telemetry: st.telemetry || {{ timestamp: "", config: {{}}, providers: {{}} }},
+        showRemainingUsage: () => Boolean(st.showRemaining),
+        providerData: (k) => (st.telemetry && st.telemetry.providers && st.telemetry.providers[k])
+            || {{ label: k, limits: [], status: "" }},
+    }};
+    {ago_fn}
+    {reset_fn}
+    {status_fn}
+    {limit_label_fn}
+    {status_key_fn}
+    {tooltip_fn}
+    root.agoText = agoText;
+    root.formatResetText = formatResetText;
+    root.statusLabel = statusLabel;
+    root.localizedLimitLabel = localizedLimitLabel;
+    root.localizedStatusKey = localizedStatusKey;
+    console.log(JSON.stringify(tooltipText()));
+    """
+    proc = subprocess.run(
+        [node, "-e", script, str(UI_HELPERS_JS), json.dumps(state)],
+        capture_output=True, text=True, timeout=20, check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def _eval_full_tab_status(providers: dict, enabled: list[str], muted: list[str], never_worked: list[str], key: str):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    status_fn = _extract_qml_function(UI / "FullRepresentation.qml", "statusLabel")
+    inc_fn = _extract_qml_function(UI / "FullRepresentation.qml", "providerIncident")
+    bad_fn = _extract_qml_function(UI / "FullRepresentation.qml", "tabStatusBad")
+    msg_fn = _extract_qml_function(UI / "FullRepresentation.qml", "tabStatusMessage")
+    payload = {
+        "providers": providers,
+        "enabled": enabled,
+        "muted": muted,
+        "neverWorked": never_worked,
+        "key": key,
+    }
+    script = f"""
+    const UIHelpers = require(process.argv[1]);
+    const st = JSON.parse(process.argv[2]);
+    function i18n(s, ...args) {{
+        let out = String(s);
+        for (let i = 0; i < args.length; ++i)
+            out = out.split("%" + (i + 1)).join(String(args[i]));
+        return out;
+    }}
+    const root = {{
+        selectedProvider: st.key,
+        telemetry: {{ providers: st.providers }},
+        overviewProviders: () => st.enabled,
+        mutedProvidersValue: () => st.muted,
+        providerMuted: (k) => st.muted.indexOf(k) >= 0,
+        providerNeverWorked: (k) => st.neverWorked.indexOf(k) >= 0,
+        statusIsBad: (s) => UIHelpers.statusIsBad(s),
+        tabLabel: (k) => UIHelpers.tabLabel(k),
+    }};
+    {status_fn}
+    {inc_fn}
+    {bad_fn}
+    {msg_fn}
+    root.statusLabel = statusLabel;
+    root.providerIncident = providerIncident;
+    root.tabStatusBad = tabStatusBad;
+    root.tabStatusMessage = tabStatusMessage;
+    console.log(JSON.stringify({{
+        bad: tabStatusBad(st.key),
+        msg: tabStatusMessage(st.key),
+    }}));
+    """
+    proc = subprocess.run(
+        [node, "-e", script, str(UI_HELPERS_JS), json.dumps(payload)],
+        capture_output=True, text=True, timeout=20, check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def test_panel_tooltip_preserves_cached_limits_while_loading_and_localizes_status_slugs():
+    providers = {
+        "claude": {
+            "label": "Claude",
+            "status": "ok",
+            "limits": [{"label": "Session", "percent": 68, "reset": "Resets in 1h 12m"}],
+            "incident": {"title": "Elevated API errors on Claude"},
+        },
+        "codex": {
+            "label": "Codex",
+            "status": "wallet-locked",
+            "message": "",
+            "limits": [],
+        },
+    }
+    # Single provider with cached limits while loading: keeps limits + countdown + incident and appends Refreshing…
+    loading_single = _eval_main_tooltip({
+        "selectedProvider": "claude",
+        "loading": True,
+        "refreshingProvider": "",
+        "telemetry": {"timestamp": "", "providers": providers},
+    })
+    assert "Session 68% · Resets in 1h 12m" in loading_single
+    assert "Elevated API errors on Claude" in loading_single
+    assert loading_single.endswith("\nRefreshing…")
+
+    # Single provider with no limits while loading: falls back to "Refreshing <provider> usage".
+    loading_empty = _eval_main_tooltip({
+        "selectedProvider": "codex",
+        "loading": True,
+        "refreshingProvider": "codex",
+        "telemetry": {"timestamp": "", "providers": providers},
+    })
+    assert loading_empty == "Refreshing Codex usage"
+
+    # Single provider with no limits when idle: localized copy, never raw slug.
+    idle_empty = _eval_main_tooltip({
+        "selectedProvider": "codex",
+        "loading": False,
+        "telemetry": {"timestamp": "", "providers": providers},
+    })
+    assert idle_empty == "Codex: KWallet locked"
+    assert "wallet-locked" not in idle_empty
+
+    # All tab while loading with cached readings: keeps readings, localized bad status, incident, and Refreshing…
+    loading_all = _eval_main_tooltip({
+        "selectedProvider": "all",
+        "activeProviders": ["claude", "codex"],
+        "loading": True,
+        "telemetry": {"timestamp": "", "providers": providers},
+    })
+    assert "Claude 68% · Resets in 1h 12m · Elevated API errors on Claude" in loading_all
+    assert "Codex: KWallet locked" in loading_all
+    assert "wallet-locked" not in loading_all
+    assert loading_all.endswith("\nRefreshing…")
+
+    # All tab while loading with zero readings: falls back to "Refreshing usage".
+    loading_all_empty = _eval_main_tooltip({
+        "selectedProvider": "all",
+        "activeProviders": ["codex"],
+        "loading": True,
+        "telemetry": {"timestamp": "", "providers": providers},
+    })
+    assert loading_all_empty == "Refreshing usage"
+
+
+def test_all_tab_status_surfaces_active_incidents_and_never_prints_raw_slugs_or_ok():
+    providers = {
+        "claude": {
+            "label": "Claude",
+            "status": "ok",
+            "message": "",
+            "incident": {"title": "Elevated API errors on Claude"},
+        },
+        "codex": {
+            "label": "Codex",
+            "status": "ok",
+            "message": "",
+        },
+        "gemini": {
+            "label": "Gemini",
+            "status": "missing-cookies",
+            "message": "",
+        },
+    }
+    res = _eval_full_tab_status(providers, ["codex", "claude"], [], [], "all")
+    assert res["bad"] is True
+    assert res["msg"] == "Claude: Elevated API errors on Claude"
+    assert "Claude: ok" not in res["msg"]
+
+    res_with_bad = _eval_full_tab_status(providers, ["codex", "claude", "gemini"], [], [], "all")
+    assert res_with_bad["bad"] is True
+    assert res_with_bad["msg"] == "Claude: Elevated API errors on Claude\nGemini: Sign-in needed"
+    assert "missing-cookies" not in res_with_bad["msg"]
+
+    # Muted provider with active incident is excluded from All tab status.
+    res_muted = _eval_full_tab_status(providers, ["codex", "claude"], ["claude"], [], "all")
+    assert res_muted == {"bad": False, "msg": ""}
+
+    # Healthy provider never prints "ok".
+    res_healthy = _eval_full_tab_status(providers, ["codex"], [], [], "codex")
+    assert res_healthy == {"bad": False, "msg": ""}
+
+
+def test_all_tab_incident_aggregation_probe(tmp_path):
+    snap = _snapshot(
+        claude={
+            "status": "ok",
+            "stale": True,
+            "incident": {
+                "level": "major",
+                "title": "Elevated API errors on Claude",
+                "updatedAt": "2026-12-09T12:00:00Z",
+                "url": "https://status.claude.com/",
+            },
+        },
+    )
+    all_bad, all_msg = _probe(
+        tmp_path,
+        snap,
+        ["item.tabStatusBad('all')", "item.tabStatusMessage('all')"],
+        provider="all",
+    )
+    assert all_bad is True
+    assert all_msg == "Claude: Elevated API errors on Claude"
+
+
 def test_ui_helpers_consolidated_provider_and_telemetry_lookups():
     keys = _node(UI_HELPERS_JS, "console.log(JSON.stringify(m.ALL_PROVIDER_KEYS))")
     assert keys == ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
@@ -1676,7 +1973,7 @@ def test_provider_dock_add_button_chevrons_and_focus_reveal_contracts():
     assert "width += root.switcherAddButtonWidth;" in full
 
     # 24px chevron gutters + tooltips + focus-reveal helpers.
-    assert tab_bar.count("width: root.minPointerTargetSize") >= 2
+    assert tab_bar.count("Layout.preferredWidth: root.minPointerTargetSize") >= 2
     assert 'i18n("Scroll provider tabs left")' in tab_bar
     assert 'i18n("Scroll provider tabs right")' in tab_bar
     assert "function ensureItemVisible(item)" in tab_bar
@@ -1697,7 +1994,8 @@ _DOCK_GEOMETRY = (
     "if(!c||!c.visible||c.width<=0)continue;"
     "if(c.providerKey!==undefined)tabs.push({x:c.x,w:c.width,key:c.providerKey});"
     "else if(c.width===item.switcherAddButtonWidth)addBtn={x:c.x,w:c.width,visible:c.visible};}}"
-    "const chevrons=[];for(let i=0;i<dock.children.length;++i){const c=dock.children[i];"
+    "const host=(flick&&flick.parent)||dock;"
+    "const chevrons=[];for(let i=0;i<host.children.length;++i){const c=host.children[i];"
     "if(c&&c!==flick&&c.height===36)chevrons.push({x:c.x,w:c.width,visible:c.visible});}"
     "return {overflows:dock.overflows,flickX:flick?flick.x:-1,flickW:flick?flick.width:-1,"
     "tabs:tabs,addBtn:addBtn,chevrons:chevrons};"
