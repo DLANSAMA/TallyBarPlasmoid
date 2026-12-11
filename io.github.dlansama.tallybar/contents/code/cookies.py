@@ -951,12 +951,21 @@ def cookiejar_for_domains(
     return jar
 
 
-def _open_kwallet_and_collect_passwords(background: bool) -> tuple[dict[str, list[bytes]], dict[str, Any]]:
+def _open_kwallet_and_collect_passwords(
+    background: bool,
+    families: set[str] | None = None,
+) -> tuple[dict[str, list[bytes]], dict[str, Any]]:
     # diagnostics() is built before the `with` closes the keyring: its `available` field
     # reads the live handle/session, so after close() it would report false on a successful run.
     client_cls = KWalletClient if KWalletClient is not _DEFAULT_KWALLET_CLIENT else KeyringClient
     with client_cls(background=background) as keyring:
-        passwords = keyring.safe_storage_passwords()
+        if families is not None:
+            try:
+                passwords = keyring.safe_storage_passwords(families=families)
+            except TypeError:
+                passwords = keyring.safe_storage_passwords()
+        else:
+            passwords = keyring.safe_storage_passwords()
         return passwords, keyring.diagnostics(passwords)
 
 
@@ -1051,102 +1060,117 @@ async def collect_browser_sessions(
         chromium_stores = all_chromium
         gecko_stores = all_gecko
 
-    # KeyringClient / KWalletClient / SecretServiceClient make synchronous Gio D-Bus
-    # round-trips or bounded CLI subprocesses: run them on daemon threads, or a wedged
-    # keyring daemon parks the event loop and asyncio.wait_for can't fire. Each client is
-    # closed inside its thread; diagnostics() reads cached state.
-    if only_stores is None or chromium_stores:
-        if KWalletClient is not _DEFAULT_KWALLET_CLIENT or SecretServiceClient is not _DEFAULT_SECRET_SERVICE_CLIENT:
-            (kwallet_passwords, kwallet_diagnostics), (secret_service_passwords, secret_service_diagnostics) = (
-                await asyncio.wait_for(
-                    asyncio.gather(
-                        to_daemon_thread(_open_kwallet_and_collect_passwords, background),
-                        to_daemon_thread(_open_secret_service_and_collect_passwords, background),
-                    ),
-                    timeout,
-                )
-            )
-            passwords = _merge_password_buckets(kwallet_passwords, secret_service_passwords)
-            keyring_diagnostics = (
-                secret_service_diagnostics
-                if not kwallet_diagnostics.get("available") and secret_service_diagnostics.get("available")
-                else kwallet_diagnostics
-            )
-        else:
-            passwords, keyring_diagnostics = await asyncio.wait_for(
-                to_daemon_thread(_open_kwallet_and_collect_passwords, background),
-                timeout,
-            )
-            backends = keyring_diagnostics.get("backends") if isinstance(keyring_diagnostics, dict) else None
-            if isinstance(backends, dict):
-                kwallet_diagnostics = backends.get("kwallet") or keyring_diagnostics
-                secret_service_diagnostics = (
-                    backends.get("secretService")
-                    or backends.get("secretServiceCli")
-                    or {
-                        "available": False,
-                        "status": "unavailable",
-                        "locked": False,
-                        "background": background,
-                        "message": "Secret Service unavailable",
-                        "missingDependency": keyring_diagnostics.get("missingDependency") or "",
-                        "safeStorageKeys": {},
-                    }
-                )
-            else:
-                kwallet_diagnostics = keyring_diagnostics
-                secret_service_diagnostics = {
-                    "available": False,
-                    "status": "unavailable",
-                    "locked": False,
-                    "background": background,
-                    "message": "Secret Service unavailable",
-                    "missingDependency": "",
-                    "safeStorageKeys": {},
-                }
-    else:
-        passwords = {}
-        keyring_diagnostics = {
-            "available": False,
-            "status": "skipped",
-            "locked": False,
-            "background": background,
-            "message": "Skipped keyring (no Chromium stores pinned)",
-            "missingDependency": None,
-            "safeStorageKeys": {},
-        }
-        kwallet_diagnostics = keyring_diagnostics
-        secret_service_diagnostics = {
-            "available": False,
-            "status": "skipped",
-            "locked": False,
-            "background": background,
-            "message": "Skipped Secret Service (no Chromium stores pinned)",
-            "missingDependency": None,
-            "safeStorageKeys": {},
-        }
-    crypto_evp = OpenSslEvp()
-    cookies: list[BrowserCookie] = []
-    stats: list[dict[str, Any]] = []
-
-    chromium_tasks = [
-        to_daemon_thread(read_chromium_cookies, store, crypto_evp, passwords, domain_filter)
-        for store in chromium_stores
-    ]
+    # Launch Gecko cookie readers concurrently with keyring probing: Firefox/Zen/LibreWolf
+    # SQLite stores are plaintext and never need KWallet or Secret Service passwords.
     gecko_tasks = [
         to_daemon_thread(read_firefox_cookies, store, domain_filter)
         for store in gecko_stores
     ]
 
-    if chromium_tasks or gecko_tasks:
-        # On timeout this raises, which the orchestrator turns into an empty cookie
-        # jar + "timeout" browser diagnostic.
-        results = await asyncio.wait_for(
-            asyncio.gather(*chromium_tasks, *gecko_tasks), timeout
-        )
-        for store_cookies, store_stats in results:
-            cookies.extend(store_cookies)
-            stats.append(store_stats)
+    cookies: list[BrowserCookie] = []
+    stats: list[dict[str, Any]] = []
+    try:
+        # KeyringClient / KWalletClient / SecretServiceClient make synchronous Gio D-Bus
+        # round-trips or bounded CLI subprocesses: run them on daemon threads, or a wedged
+        # keyring daemon parks the event loop and asyncio.wait_for can't fire. Each client is
+        # closed inside its thread; diagnostics() reads cached state.
+        if chromium_stores:
+            chromium_families = {s.family for s in chromium_stores}
+            if KWalletClient is not _DEFAULT_KWALLET_CLIENT or SecretServiceClient is not _DEFAULT_SECRET_SERVICE_CLIENT:
+                (kwallet_passwords, kwallet_diagnostics), (secret_service_passwords, secret_service_diagnostics) = (
+                    await asyncio.wait_for(
+                        asyncio.gather(
+                            to_daemon_thread(_open_kwallet_and_collect_passwords, background, chromium_families),
+                            to_daemon_thread(_open_secret_service_and_collect_passwords, background),
+                        ),
+                        timeout,
+                    )
+                )
+                passwords = _merge_password_buckets(kwallet_passwords, secret_service_passwords)
+                keyring_diagnostics = (
+                    secret_service_diagnostics
+                    if not kwallet_diagnostics.get("available") and secret_service_diagnostics.get("available")
+                    else kwallet_diagnostics
+                )
+            else:
+                passwords, keyring_diagnostics = await asyncio.wait_for(
+                    to_daemon_thread(_open_kwallet_and_collect_passwords, background, chromium_families),
+                    timeout,
+                )
+                backends = keyring_diagnostics.get("backends") if isinstance(keyring_diagnostics, dict) else None
+                if isinstance(backends, dict):
+                    kwallet_diagnostics = backends.get("kwallet") or keyring_diagnostics
+                    secret_service_diagnostics = (
+                        backends.get("secretService")
+                        or backends.get("secretServiceCli")
+                        or {
+                            "available": False,
+                            "status": "unavailable",
+                            "locked": False,
+                            "background": background,
+                            "message": "Secret Service unavailable",
+                            "missingDependency": keyring_diagnostics.get("missingDependency") or "",
+                            "safeStorageKeys": {},
+                        }
+                    )
+                else:
+                    kwallet_diagnostics = keyring_diagnostics
+                    secret_service_diagnostics = {
+                        "available": False,
+                        "status": "unavailable",
+                        "locked": False,
+                        "background": background,
+                        "message": "Secret Service unavailable",
+                        "missingDependency": "",
+                        "safeStorageKeys": {},
+                    }
+        else:
+            passwords = {}
+            skip_reason = "no Chromium stores pinned" if only_stores is not None else "no Chromium stores found"
+            keyring_diagnostics = {
+                "available": False,
+                "status": "skipped",
+                "locked": False,
+                "background": background,
+                "message": f"Skipped keyring ({skip_reason})",
+                "missingDependency": None,
+                "safeStorageKeys": {},
+            }
+            kwallet_diagnostics = keyring_diagnostics
+            secret_service_diagnostics = {
+                "available": False,
+                "status": "skipped",
+                "locked": False,
+                "background": background,
+                "message": f"Skipped Secret Service ({skip_reason})",
+                "missingDependency": None,
+                "safeStorageKeys": {},
+            }
+
+        chromium_tasks: list[asyncio.Future[Any]] = []
+        if chromium_stores:
+            crypto_evp = OpenSslEvp()
+            chromium_tasks = [
+                to_daemon_thread(read_chromium_cookies, store, crypto_evp, passwords, domain_filter)
+                for store in chromium_stores
+            ]
+
+        if chromium_tasks or gecko_tasks:
+            # On timeout this raises, which the orchestrator turns into an empty cookie
+            # jar + "timeout" browser diagnostic.
+            results = await asyncio.wait_for(
+                asyncio.gather(*chromium_tasks, *gecko_tasks), timeout
+            )
+            for store_cookies, store_stats in results:
+                cookies.extend(store_cookies)
+                stats.append(store_stats)
+    except BaseException:
+        for fut in gecko_tasks:
+            if not fut.done():
+                fut.cancel()
+            elif not fut.cancelled():
+                fut.exception()
+        raise
 
     return cookies, {
         "kwallet": kwallet_diagnostics,

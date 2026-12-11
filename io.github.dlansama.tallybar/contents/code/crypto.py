@@ -431,7 +431,7 @@ class KWalletClient:
         except Exception:
             return None
 
-    def safe_storage_passwords(self) -> dict[str, list[bytes]]:
+    def safe_storage_passwords(self, families: set[str] | None = None) -> dict[str, list[bytes]]:
         found: dict[str, list[bytes]] = {
             "chrome": [],
             "chromium": [],
@@ -457,6 +457,8 @@ class KWalletClient:
         for folder in self.folders():
             family = folder_map.get(folder, "generic" if folder.endswith(" Keys") else "")
             if not family:
+                continue
+            if families is not None and family != "generic" and family not in families:
                 continue
             for entry in self.entries(folder):
                 if "Safe Storage" not in entry:
@@ -699,6 +701,18 @@ class SecretServiceClient:
         )
         return unpacked[0] if unpacked else None
 
+    def _get_all_properties(self, path: str, interface: str) -> dict[str, Any]:
+        assert self._glib is not None
+        unpacked = self._call(
+            path,
+            _DBUS_PROPERTIES_IFACE,
+            "GetAll",
+            self._glib.Variant("(s)", (interface,)),
+            "(a{sv})",
+        )
+        raw = unpacked[0] if unpacked else {}
+        return dict(raw) if isinstance(raw, dict) else {}
+
     def _unlock_objects(self, object_paths: list[str]) -> list[str]:
         if not object_paths or self.background:
             return []
@@ -726,13 +740,17 @@ class SecretServiceClient:
     def _check_collections(self) -> tuple[list[str], list[str]] | None:
         """Return (unlocked_collections, locked_collections), or None if lock state could not be read."""
         collection_paths: list[str] = []
+        unlocked_cols: list[str] = []
+        locked_cols: list[str] = []
+        any_checked = False
         try:
             default_locked = bool(
                 self._get_property(_DEFAULT_COLLECTION_PATH, _SECRET_COLLECTION_IFACE, "Locked")
             )
             if not default_locked:
                 return ([_DEFAULT_COLLECTION_PATH], [])
-            collection_paths.append(_DEFAULT_COLLECTION_PATH)
+            locked_cols.append(_DEFAULT_COLLECTION_PATH)
+            any_checked = True
         except Exception:
             pass
 
@@ -740,18 +758,15 @@ class SecretServiceClient:
             all_collections = self._get_property(_SECRET_SERVICE_PATH, _SECRET_SERVICE_IFACE, "Collections")
             for path in all_collections or []:
                 path_str = str(path)
-                if path_str and path_str not in collection_paths:
+                if path_str and path_str not in locked_cols and path_str not in collection_paths:
                     collection_paths.append(path_str)
         except Exception:
-            if not collection_paths:
+            if not any_checked:
                 return None
 
-        if not collection_paths:
+        if not collection_paths and not any_checked:
             return ([], [])
 
-        unlocked_cols: list[str] = []
-        locked_cols: list[str] = []
-        any_checked = False
         for col_path in collection_paths:
             try:
                 is_locked = bool(self._get_property(col_path, _SECRET_COLLECTION_IFACE, "Locked"))
@@ -861,13 +876,41 @@ class SecretServiceClient:
 
         readable_paths: list[str] = []
         locked_paths: list[str] = [str(p) for p in (locked_items or []) if p]
+        item_meta: dict[str, tuple[dict[str, str], str]] = {}
+        getall_supported = True
 
         for raw_path in unlocked_items or []:
             item_path = str(raw_path)
             if not item_path:
                 continue
+            props: dict[str, Any] | None = None
+            if getall_supported:
+                try:
+                    props = self._get_all_properties(item_path, _SECRET_ITEM_IFACE)
+                except Exception:
+                    props = None
+
+            if props is not None:
+                if bool(props.get("Locked", False)):
+                    if item_path not in locked_paths:
+                        locked_paths.append(item_path)
+                    continue
+                raw_attrs = props.get("Attributes")
+                attributes = (
+                    {str(k): str(v) for k, v in raw_attrs.items()}
+                    if isinstance(raw_attrs, dict)
+                    else {}
+                )
+                label = str(props.get("Label") or "")
+                item_meta[item_path] = (attributes, label)
+                readable_paths.append(item_path)
+                continue
+
             try:
-                if bool(self._get_property(item_path, _SECRET_ITEM_IFACE, "Locked")):
+                is_locked = bool(self._get_property(item_path, _SECRET_ITEM_IFACE, "Locked"))
+                # Get succeeded where GetAll failed: daemon does not support GetAll on Item.
+                getall_supported = False
+                if is_locked:
                     if item_path not in locked_paths:
                         locked_paths.append(item_path)
                     continue
@@ -894,37 +937,80 @@ class SecretServiceClient:
                 except Exception as exc:
                     self.message = f"Secret Service item unlock failed: {scrub_credentials(str(exc))}"
 
+        if not readable_paths:
+            return found
+
+        secrets_by_path: dict[str, bytes] = {}
+        try:
+            raw_secrets = self._call(
+                _SECRET_SERVICE_PATH,
+                _SECRET_SERVICE_IFACE,
+                "GetSecrets",
+                self._glib.Variant("(aoo)", (readable_paths, self.session_path)),
+                "(a{o(oayays)})",
+            )[0]
+            if not isinstance(raw_secrets, dict):
+                raise TypeError("GetSecrets returned non-dict")
+            for raw_item_path, secret_tuple in raw_secrets.items():
+                if isinstance(secret_tuple, (tuple, list)) and len(secret_tuple) >= 3:
+                    secret_bytes = _secret_value_to_bytes(secret_tuple[2])
+                    if secret_bytes:
+                        secrets_by_path[str(raw_item_path)] = secret_bytes
+        except Exception:
+            for item_path in readable_paths:
+                try:
+                    secret_tuple = self._call(
+                        item_path,
+                        _SECRET_ITEM_IFACE,
+                        "GetSecret",
+                        self._glib.Variant("(o)", (self.session_path,)),
+                        "((oayays))",
+                    )[0]
+                    secret_bytes = _secret_value_to_bytes(secret_tuple[2]) if len(secret_tuple) >= 3 else b""
+                    if secret_bytes:
+                        secrets_by_path[item_path] = secret_bytes
+                except Exception as exc:
+                    self.message = f"Secret Service secret read failed: {scrub_credentials(str(exc))}"
+                    continue
+
         for item_path in readable_paths:
-            try:
-                raw_attrs = self._get_property(item_path, _SECRET_ITEM_IFACE, "Attributes")
-                attributes = (
-                    {str(k): str(v) for k, v in raw_attrs.items()}
-                    if isinstance(raw_attrs, dict)
-                    else {}
-                )
-            except Exception:
-                attributes = {}
-
-            try:
-                label = str(self._get_property(item_path, _SECRET_ITEM_IFACE, "Label") or "")
-            except Exception:
-                label = ""
-
-            try:
-                secret_tuple = self._call(
-                    item_path,
-                    _SECRET_ITEM_IFACE,
-                    "GetSecret",
-                    self._glib.Variant("(o)", (self.session_path,)),
-                    "((oayays))",
-                )[0]
-                secret_bytes = _secret_value_to_bytes(secret_tuple[2]) if len(secret_tuple) >= 3 else b""
-            except Exception as exc:
-                self.message = f"Secret Service secret read failed: {scrub_credentials(str(exc))}"
-                continue
-
+            secret_bytes = secrets_by_path.get(item_path, b"")
             if not secret_bytes:
                 continue
+
+            if item_path in item_meta:
+                attributes, label = item_meta[item_path]
+            else:
+                fetched_props: dict[str, Any] | None = None
+                if getall_supported:
+                    try:
+                        fetched_props = self._get_all_properties(item_path, _SECRET_ITEM_IFACE)
+                    except Exception:
+                        fetched_props = None
+                        getall_supported = False
+                if fetched_props is not None:
+                    raw_attrs = fetched_props.get("Attributes")
+                    attributes = (
+                        {str(k): str(v) for k, v in raw_attrs.items()}
+                        if isinstance(raw_attrs, dict)
+                        else {}
+                    )
+                    label = str(fetched_props.get("Label") or "")
+                else:
+                    try:
+                        raw_attrs = self._get_property(item_path, _SECRET_ITEM_IFACE, "Attributes")
+                        attributes = (
+                            {str(k): str(v) for k, v in raw_attrs.items()}
+                            if isinstance(raw_attrs, dict)
+                            else {}
+                        )
+                    except Exception:
+                        attributes = {}
+
+                    try:
+                        label = str(self._get_property(item_path, _SECRET_ITEM_IFACE, "Label") or "")
+                    except Exception:
+                        label = ""
 
             family = _classify_secret_service_family(attributes, label)
             if secret_bytes not in found[family]:
@@ -1592,13 +1678,13 @@ class KeyringClient:
         self.missing_dependency = ""
         self.message = "No enabled KWallet or Secret Service responded"
 
-    def safe_storage_passwords(self) -> dict[str, list[bytes]]:
+    def safe_storage_passwords(self, families: set[str] | None = None) -> dict[str, list[bytes]]:
         if self._cli is not None:
             return self._cli.safe_storage_passwords()
 
         parts: list[dict[str, list[bytes]]] = []
         if self._kwallet is not None and self._kwallet.available:
-            parts.append(self._kwallet.safe_storage_passwords())
+            parts.append(self._kwallet.safe_storage_passwords(families=families))
         if self._secret_service is not None and self._secret_service.available:
             parts.append(self._secret_service.safe_storage_passwords())
             # Secret Service may discover locked items during SearchItems in background/foreground.
