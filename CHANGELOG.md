@@ -7,6 +7,7 @@ Notable changes to TallyBar. Format follows
 ## [Unreleased]
 
 ### Added
+- Quota-reset desktop alerts: when a live, non-extra-usage limit reaches 100% and later resets to 20% or below, TallyBar sends one localized desktop notification so you know when to resume work. Rolling-window dips, stale cached readings, transient provider errors, and muted/hidden providers hold the depleted state without false alerts. A new **Quota reset alerts** toggle in Settings lets you enable or disable reset notifications independently while still tracking depleted state in the background.
 - Per-provider data source selector in Settings (**DATA SOURCES**): choose `Auto`, `Browser`, `OAuth`, or `StatusLine` for Claude, `Auto`, `CLI`, or `Browser` for Codex, and `Auto`, `Billing`, `Local log`, or `Grok Bot` for Grok (`providerSources` in `~/.tallybar/config.json`). Selecting non-cookie sources skips browser cookie collection when no other enabled provider needs cookies, and Claude's `OAuth` choice displays Anthropic's terms notice as an explicit opt-in while preserving `claudeSignInFallback` in `Auto` mode.
 - Read-only **INTEGRATIONS** status section in Settings (`diagnostics.integrations`) inspecting `claude_code/statusline_capture.py` and `antigravity_cli/cli_statusline_capture.py` (`Active`, `Stale`, `Waiting`, or `Not configured`) with a one-click **Copy snippet** button for each hook's JSON configuration — without modifying external CLI settings files.
 - Historical cost navigation and CSV export in the Cost popout and CLI: step backward and

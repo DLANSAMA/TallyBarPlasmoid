@@ -109,7 +109,7 @@ def test_incident_and_degraded_banners_use_plain_tooltip_contract_without_visibl
     assert "id: degradedTip" in deg
     assert "triggerHovered: degradedBannerHover.hovered" in deg
     assert "triggerFocused:" in deg
-    assert "enabledCondition: root.degradedText().length > 0" in deg
+    assert "enabledCondition: !root.degradedBannerExpanded && root.degradedText().length > 0" in deg
     assert "Qt.Key_Escape" in deg
     assert "degradedTip.dismiss()" in deg
     assert not re.search(r"PlainToolTip\s*\{[^}]*\bvisible\s*:", deg, re.S)
