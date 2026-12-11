@@ -9,8 +9,9 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from accounting import (
     DEFAULT_MODEL_FOR_PROVIDER,
@@ -23,12 +24,10 @@ from accounting import (
     model_breakdown_rows,
     monthly_token_usage,
     parse_timestamp,
-    prompt_tier_prices,
     usage_split,
     weekly_token_usage,
 )
 from accounting import log_parsers as _lp
-from accounting.pricing import model_pricing
 from parsers import as_dict
 from . import cost as _cost
 
@@ -139,100 +138,56 @@ def _iter_claude_cached_records(
                 seen_keys.add(k)
                 all_keys.append(k)
 
-    default_model = DEFAULT_MODEL_FOR_PROVIDER["claude"]
-    best: dict[str, list[Any]] = {}
-    keyless: list[list[Any]] = []
-    final_requests: set[str] = set()
-    visible_chars: dict[str, dict[str, int]] = {}
+    def _read_only_states() -> Iterator[dict[str, Any]]:
+        for key in all_keys:
+            if window_start is not None or window_end_excl is not None:
+                bounds = store.peek_bounds(key)
+                if bounds is not None:
+                    lo, hi = bounds
+                    if hi is None:
+                        continue
+                    if window_start is not None and hi < window_start:
+                        continue
+                    if window_end_excl is not None and lo is not None and lo >= window_end_excl:
+                        continue
+            entry = store.resolve(key)
+            if entry is None and key in store.legacy:
+                entry = store.from_legacy(key)
+            if not isinstance(entry, dict):
+                continue
+            state = entry.get("s")
+            if isinstance(state, dict):
+                yield state
 
-    for key in all_keys:
-        if window_start is not None or window_end_excl is not None:
-            bounds = store.peek_bounds(key)
-            if bounds is not None:
-                lo, hi = bounds
-                if hi is None:
-                    continue
-                if window_start is not None and hi < window_start:
-                    continue
-                if window_end_excl is not None and lo is not None and lo >= window_end_excl:
-                    continue
-        entry = store.resolve(key)
-        if entry is None and key in store.legacy:
-            entry = store.from_legacy(key)
-        if not isinstance(entry, dict):
-            continue
-        state = entry.get("s")
-        if not isinstance(state, dict):
-            continue
-        state_hi = state.get("hi")
-        state_lo = state.get("lo")
-        if state_hi is None:
-            continue
-        if window_start is not None and state_hi < window_start:
-            continue
-        if window_end_excl is not None and state_lo is not None and state_lo >= window_end_excl:
-            continue
-        for request_key, (t, model, usage, g_lo, hi, final, visible) in state.get("g", {}).items():
-            if window_start is not None and hi < window_start:
-                continue
-            if window_end_excl is not None and g_lo >= window_end_excl:
-                continue
-            if final:
-                final_requests.add(request_key)
-            if visible:
-                visible_chars.setdefault(request_key, {}).update(visible)
-            out = _lp._out_tokens(usage)
-            prev = best.get(request_key)
-            if prev is None or out > prev[3]:
-                best[request_key] = [usage, model or default_model, t, out]
-        for t, model, usage in state.get("k", []):
-            if window_start is not None and t < window_start:
-                continue
-            if window_end_excl is not None and t >= window_end_excl:
-                continue
-            keyless.append([usage, model or default_model, t, _lp._out_tokens(usage)])
-
-    for request_key, chars in visible_chars.items():
-        if request_key in final_requests or request_key not in best:
-            continue
-        entry_rec = best[request_key]
-        estimate = sum(chars.values()) // 4
-        if estimate > entry_rec[3]:
-            entry_rec[0] = {**entry_rec[0], "output_tokens": estimate}
-            entry_rec[3] = estimate
-
+    records, _estimated = _lp._fold_claude_states(
+        _read_only_states(),
+        window_start=window_start,
+        window_end_excl=window_end_excl,
+    )
     start_iso = start_date.isoformat() if start_date is not None else None
     end_iso = end_date.isoformat() if end_date is not None else None
-    local_slots: dict[int, tuple[str, int]] = {}
     out_rows: list[tuple[str, int, int, float, str]] = []
-    for usage, model, t, _out in (*best.values(), *keyless):
-        slot = local_slots.get(t // 60)
-        if slot is None:
-            local = dt.datetime.fromtimestamp(t // 60 * 60)
-            slot = local_slots[t // 60] = (local.date().isoformat(), local.hour)
-        day_key, hour = slot
-        if start_iso is not None and day_key < start_iso:
-            continue
-        if end_iso is not None and day_key > end_iso:
-            continue
-        parts = [(usage, model)]
-        if type(usage) is dict and "advisor" in usage:
-            parts += _lp._advisor_parts(usage, model)
-        for part_usage, part_model in parts:
-            split = usage_split(part_usage, part_model, day_key)
-            if split.tokens > 0 or split.cost > 0.0:
-                out_rows.append((day_key, hour, split.tokens, split.cost, str(part_model)))
+    for _t, day_key, hour, part_model, split in _lp._iter_claude_priced_parts(
+        records, start_iso=start_iso, end_iso=end_iso
+    ):
+        if split.tokens > 0 or split.cost > 0.0:
+            out_rows.append((day_key, hour, split.tokens, split.cost, str(part_model)))
     return out_rows
 
 
-def _iter_codex_cached_records(
+def _iter_parse_cache_records(
+    cache_name: str,
+    version: int,
     start_date: dt.date | None,
     end_date: dt.date | None,
-) -> list[tuple[str, int, int, float, str]]:
-    files = _lp._load_parse_cache(_lp._PARSE_CACHE_DIR / "codex_logs.json", _lp._CODEX_PARSE_VERSION)
+    *,
+    dedupe: bool = False,
+) -> Iterator[tuple[dict[str, Any], dt.datetime, str]]:
+    """Yield ``(record, timestamp, day_key)`` from a provider parse cache within date bounds."""
+    files = _lp._load_parse_cache(_lp._PARSE_CACHE_DIR / cache_name, version)
     start_iso = start_date.isoformat() if start_date is not None else None
     end_iso = end_date.isoformat() if end_date is not None else None
-    out_rows: list[tuple[str, int, int, float, str]] = []
+    seen: set[str] = set()
     for entry in files.values():
         if not isinstance(entry, dict):
             continue
@@ -242,15 +197,32 @@ def _iter_codex_cached_records(
             ts = parse_timestamp(record.get("t") or "")
             if ts is None:
                 continue
+            if dedupe:
+                dedupe_key = str(record.get("r") or "")
+                if dedupe_key:
+                    if dedupe_key in seen:
+                        continue
+                    seen.add(dedupe_key)
             day_key = ts.date().isoformat()
             if start_iso is not None and day_key < start_iso:
                 continue
             if end_iso is not None and day_key > end_iso:
                 continue
-            model = record.get("m") or DEFAULT_MODEL_FOR_PROVIDER["codex"]
-            split = usage_split(record.get("u"), model, day_key)
-            if split.tokens > 0 or split.cost > 0.0:
-                out_rows.append((day_key, ts.hour, split.tokens, split.cost, str(model)))
+            yield record, ts, day_key
+
+
+def _iter_codex_cached_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+) -> list[tuple[str, int, int, float, str]]:
+    out_rows: list[tuple[str, int, int, float, str]] = []
+    for record, ts, day_key in _iter_parse_cache_records(
+        "codex_logs.json", _lp._CODEX_PARSE_VERSION, start_date, end_date
+    ):
+        model = record.get("m") or DEFAULT_MODEL_FOR_PROVIDER["codex"]
+        split = usage_split(record.get("u"), model, day_key)
+        if split.tokens > 0 or split.cost > 0.0:
+            out_rows.append((day_key, ts.hour, split.tokens, split.cost, str(model)))
     return out_rows
 
 
@@ -258,37 +230,17 @@ def _iter_gemini_cached_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
 ) -> list[tuple[str, int, int, float, str]]:
-    files = _lp._load_parse_cache(_lp._PARSE_CACHE_DIR / "gemini_logs.json", _lp._GEMINI_PARSE_VERSION)
-    start_iso = start_date.isoformat() if start_date is not None else None
-    end_iso = end_date.isoformat() if end_date is not None else None
-    seen_ids: set[str] = set()
     out_rows: list[tuple[str, int, int, float, str]] = []
-    for entry in files.values():
-        if not isinstance(entry, dict):
+    for record, ts, day_key in _iter_parse_cache_records(
+        "gemini_logs.json", _lp._GEMINI_PARSE_VERSION, start_date, end_date, dedupe=True
+    ):
+        tokens_data = record.get("u")
+        if not isinstance(tokens_data, dict):
             continue
-        for record in entry.get("r") or []:
-            if not isinstance(record, dict):
-                continue
-            ts = parse_timestamp(record.get("t") or "")
-            if ts is None:
-                continue
-            msg_id = record.get("r")
-            if msg_id:
-                if msg_id in seen_ids:
-                    continue
-                seen_ids.add(msg_id)
-            day_key = ts.date().isoformat()
-            if start_iso is not None and day_key < start_iso:
-                continue
-            if end_iso is not None and day_key > end_iso:
-                continue
-            tokens_data = record.get("u")
-            if not isinstance(tokens_data, dict):
-                continue
-            model = record.get("m") or DEFAULT_MODEL_FOR_PROVIDER["gemini"]
-            split = usage_split(tokens_data, model, day_key)
-            if split.tokens > 0 or split.cost > 0.0:
-                out_rows.append((day_key, ts.hour, split.tokens, split.cost, str(model)))
+        model = record.get("m") or DEFAULT_MODEL_FOR_PROVIDER["gemini"]
+        split = usage_split(tokens_data, model, day_key)
+        if split.tokens > 0 or split.cost > 0.0:
+            out_rows.append((day_key, ts.hour, split.tokens, split.cost, str(model)))
     return out_rows
 
 
@@ -296,43 +248,26 @@ def _iter_grok_cached_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
 ) -> list[tuple[str, int | None, int, float, str]]:
-    files = _lp._load_parse_cache(_lp._PARSE_CACHE_DIR / "grok_logs.json", _lp._GROK_PARSE_VERSION)
     session_models = _lp._load_grok_session_models()
     start_iso = start_date.isoformat() if start_date is not None else None
     end_iso = end_date.isoformat() if end_date is not None else None
-    seen: set[str] = set()
     live_by_day: dict[str, list[tuple[int, int, float, str]]] = {}
     live_day_tokens: dict[str, int] = {}
 
-    for entry in files.values():
-        if not isinstance(entry, dict):
+    for record, ts, day_key in _iter_parse_cache_records(
+        "grok_logs.json", _lp._GROK_PARSE_VERSION, start_date, end_date, dedupe=True
+    ):
+        request_key = str(record.get("r") or "")
+        raw_model = record.get("m")
+        if not raw_model and request_key:
+            raw_model = session_models.get(request_key.split(":", 1)[0])
+        display_model = _lp._display_grok_model(raw_model)
+        pricing_model = _lp._grok_cli_pricing_model(raw_model or display_model)
+        split = usage_split(record.get("u"), pricing_model, day_key)
+        if split.tokens <= 0 and split.cost <= 0.0:
             continue
-        for record in entry.get("r") or []:
-            if not isinstance(record, dict):
-                continue
-            ts = parse_timestamp(record.get("t") or "")
-            if ts is None:
-                continue
-            request_key = str(record.get("r") or "")
-            if request_key:
-                if request_key in seen:
-                    continue
-                seen.add(request_key)
-            day_key = ts.date().isoformat()
-            if start_iso is not None and day_key < start_iso:
-                continue
-            if end_iso is not None and day_key > end_iso:
-                continue
-            raw_model = record.get("m")
-            if not raw_model and request_key:
-                raw_model = session_models.get(request_key.split(":", 1)[0])
-            display_model = _lp._display_grok_model(raw_model)
-            pricing_model = _lp._grok_cli_pricing_model(raw_model or display_model)
-            split = usage_split(record.get("u"), pricing_model, day_key)
-            if split.tokens <= 0 and split.cost <= 0.0:
-                continue
-            live_by_day.setdefault(day_key, []).append((ts.hour, split.tokens, split.cost, str(display_model)))
-            live_day_tokens[day_key] = live_day_tokens.get(day_key, 0) + split.tokens
+        live_by_day.setdefault(day_key, []).append((ts.hour, split.tokens, split.cost, str(display_model)))
+        live_day_tokens[day_key] = live_day_tokens.get(day_key, 0) + split.tokens
 
     archive = _lp._load_grok_archive()
     arch_days = archive.get("days") if isinstance(archive, dict) else {}
@@ -381,64 +316,14 @@ def _iter_antigravity_cached_records(
 ) -> list[tuple[str, int | None, int, float, str]]:
     """Read-only scan of Antigravity's persisted token ledger and CLI usage file."""
     ledger = _cost._load_antigravity_ledger()
-    learned_raw = ledger.get("learnedModelNames")
-    learned_names: dict[int, str] = {}
-    if isinstance(learned_raw, dict):
-        for k, v in learned_raw.items():
-            try:
-                learned_names[int(k)] = str(v)
-            except (TypeError, ValueError):
-                continue
-    raw_ledger_entries = ledger.get("entries")
-    ledger_entries: dict[str, Any] = raw_ledger_entries if isinstance(raw_ledger_entries, dict) else {}
-    covered_stems = {
-        k.rsplit(sep, 1)[0]
-        for k in ledger_entries
-        for sep in ("#", "@", ":")
-        if sep in k
-    }
-    cli = _cost._load_usage_file(_cost.ANTIGRAVITY_CLI_USAGE_PATH)
-    raw_cli_entries = cli.get("entries")
-    cli_raw: dict[str, Any] = raw_cli_entries if isinstance(raw_cli_entries, dict) else {}
-    cli_entries = {
-        k: v
-        for k, v in cli_raw.items()
-        if not (k.startswith("cli:") and k[4:] in covered_stems)
-    }
-    entries: dict[str, Any] = {**ledger_entries, **cli_entries}
+    entries, learned_names = _cost._merge_antigravity_entries(ledger)
     if not entries:
         return []
 
     start_iso = start_date.isoformat() if start_date is not None else None
     end_iso = end_date.isoformat() if end_date is not None else None
-    default_cache: dict[str | None, dict[str, Any]] = {}
-    price_cache: dict[tuple[str, str | None], dict[str, Any]] = {}
+    pricer = _cost._AntigravityEntryPricer(learned_names)
     family_cache: dict[tuple[Any, Any], str] = {}
-
-    def _prices_for(e: dict[str, Any]) -> dict[str, Any]:
-        day = e.get("d") or None
-        default_prices = default_cache.get(day)
-        if default_prices is None:
-            default_prices = default_cache[day] = model_pricing("gemini-3.1-pro", day)
-        m = _cost._resolve_model_key(e, learned_names)
-        if not m:
-            return default_prices
-        key = _cost._normalize_model_name(m)
-        if (key, day) not in price_cache:
-            spellings = [key, key.replace(".", "-")]
-            if "claude" in key:
-                spellings.reverse()
-            chosen = default_prices
-            for cand in spellings:
-                p = model_pricing(cand, day)
-                if p.get("input"):
-                    chosen = p
-                    break
-                if cand in _cost._EXTRA_MODEL_PRICES:
-                    chosen = _cost._EXTRA_MODEL_PRICES[cand]
-                    break
-            price_cache[(key, day)] = chosen
-        return price_cache[(key, day)]
 
     out_rows: list[tuple[str, int | None, int, float, str]] = []
     for key, e in entries.items():
@@ -457,15 +342,8 @@ def _iter_antigravity_cached_records(
         tok = u + c_tok + o
         if tok <= 0:
             continue
-        p = _prices_for(e)
         per_call = not key.startswith("cli:") and e.get("n", 1) == 1
-        if per_call:
-            p = prompt_tier_prices(p, u + c_tok)
-        cost = (
-            u * (p.get("input", 0.0) or 0.0)
-            + c_tok * (p.get("cache_read", 0.0) or 0.0)
-            + o * (p.get("output", 0.0) or 0.0)
-        ) / 1_000_000.0
+        cost, _parts = pricer.cost_of(e, per_call=per_call)
         fk = (e.get("me"), e.get("model"))
         mname = family_cache.get(fk)
         if mname is None:
