@@ -347,6 +347,8 @@ Item {
             return "KWallet";
         if (browser.activeKeyring && String(browser.activeKeyring).length > 0)
             return String(browser.activeKeyring);
+        if (root.isSecretServiceKeyring())
+            return "Secret Service";
         return "KWallet";
     }
 
@@ -357,11 +359,12 @@ Item {
             return "";
         const kw = browser.kwallet && browser.kwallet.status ? String(browser.kwallet.status) : "";
         const ss = browser.secretService && browser.secretService.status ? String(browser.secretService.status) : "";
-        if (kw === "ok" || ss === "ok")
+        const kr = browser.keyring && browser.keyring.status ? String(browser.keyring.status) : "";
+        if (kw === "ok" || ss === "ok" || kr === "ok")
             return "";
-        if (kw === "wallet-locked" || ss === "wallet-locked")
+        if (kw === "wallet-locked" || ss === "wallet-locked" || kr === "wallet-locked")
             return "wallet-locked";
-        if (kw === "wallet-state-unknown" || ss === "wallet-state-unknown")
+        if (kw === "wallet-state-unknown" || ss === "wallet-state-unknown" || kr === "wallet-state-unknown")
             return "wallet-state-unknown";
         return "";
     }
@@ -409,9 +412,13 @@ Item {
         case "request-rejected":
             return i18n("%1 usage service rejected the request", label);
         case "wallet-locked":
-            return i18n("KWallet is locked — unlock it to read the Grok Bot sign-in");
+            return root.isSecretServiceKeyring()
+                ? i18n("Desktop keyring is locked — unlock it to read the Grok Bot sign-in")
+                : i18n("KWallet is locked — unlock it to read the Grok Bot sign-in");
         case "wallet-state-unknown":
-            return i18n("KWallet couldn't be checked, so the Grok Bot sign-in is unreadable");
+            return root.isSecretServiceKeyring()
+                ? i18n("Desktop keyring couldn't be checked, so the Grok Bot sign-in is unreadable")
+                : i18n("KWallet couldn't be checked, so the Grok Bot sign-in is unreadable");
         case "grok-bot-not-signed-in":
             return i18n("Open Grok Bot and sign in to see its weekly usage");
         case "grok-bot-sign-in-again":
@@ -448,7 +455,7 @@ Item {
         case "cookie-decrypt-failed":
             return i18n("Cookie decrypt failed");
         case "missing-dependency":
-            return i18n("PyGObject missing");
+            return i18n("Keyring tools missing");
         case "not-running":
         case "no-port":
             return i18n("Not running");
@@ -1045,10 +1052,20 @@ Item {
         if (d.cost_summary_timeout)
             return i18n("Cost scan timed out — totals may be stale");
         const wallet = root.keyringLockStatus();
-        if (wallet === "wallet-locked")
+        if (wallet === "wallet-locked") {
+            if (root.activeKeyringName() === "KWallet")
+                return i18n("KWallet is locked — unlock it for full usage data");
+            if (root.isSecretServiceKeyring() && !(d.browser && d.browser.secretService))
+                return i18n("Keyring is locked — unlock it for full usage data");
             return i18n("%1 is locked — unlock it for full usage data", root.activeKeyringName());
-        if (wallet === "wallet-state-unknown")
+        }
+        if (wallet === "wallet-state-unknown") {
+            if (root.activeKeyringName() === "KWallet")
+                return i18n("KWallet state couldn't be checked — some usage may be missing");
+            if (root.isSecretServiceKeyring() && !(d.browser && d.browser.secretService))
+                return i18n("Keyring state couldn't be checked — some usage may be missing");
             return i18n("%1 state couldn't be checked — some usage may be missing", root.activeKeyringName());
+        }
         if (d.cost_summary_error)
             return i18n("Cost summary error — totals may be incomplete");
         if (d.orchestrator_error)
@@ -1081,7 +1098,18 @@ Item {
         return false;
     }
 
-    // Action chip shown on the right of the degraded banner: "unlock" for KWallet lock states,
+    function keyringBackend() {
+        const d = root.telemetry && root.telemetry.diagnostics;
+        const k = d && d.browser && (d.browser.keyring || d.browser.kwallet) ? (d.browser.keyring || d.browser.kwallet) : null;
+        return k ? String(k.backend || "") : "";
+    }
+
+    function isSecretServiceKeyring() {
+        const b = root.keyringBackend();
+        return b === "secret-service" || b === "secret-service-cli";
+    }
+
+    // Action chip shown on the right of the degraded banner: "unlock" for keyring lock states,
     // "retry" for recoverable refresh/backend/cost/orchestrator errors, "retry-config" for
     // failed config writes, "dismiss-notify" for notification errors, or "" when informational.
     function degradedAction() {
@@ -1293,7 +1321,7 @@ Item {
 
     function emptyStateActionLabel(actionId, compact) {
         if (actionId === "unlock")
-            return i18n("Unlock KWallet");
+            return root.isSecretServiceKeyring() ? i18n("Unlock Keyring") : i18n("Unlock KWallet");
         if (actionId === "signin")
             return compact ? i18n("Sign in") : i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider));
         if (actionId === "retry")
@@ -1311,7 +1339,7 @@ Item {
 
     function emptyStateActionAccessibleName(actionId) {
         if (actionId === "unlock")
-            return i18n("Unlock KWallet");
+            return root.isSecretServiceKeyring() ? i18n("Unlock Keyring") : i18n("Unlock KWallet");
         if (actionId === "signin")
             return i18n("Sign in to %1", root.providerLoginSite(root.selectedProvider));
         if (actionId === "retry")
@@ -1448,15 +1476,21 @@ Item {
             return i18n("Fetching usage data…");
         // Grok's wallet need is the Grok Bot sign-in, not browser cookies.
         if (status === "wallet-locked" && root.selectedProvider === "grok")
-            return i18n("KWallet is locked. Unlock it to read your Grok Bot sign-in.");
+            return root.isSecretServiceKeyring()
+                ? i18n("Your desktop keyring is locked. Unlock it to read your Grok Bot sign-in.")
+                : i18n("KWallet is locked. Unlock it to read your Grok Bot sign-in.");
         if (status === "wallet-state-unknown" && root.selectedProvider === "grok")
-            return i18n("KWallet state couldn't be checked. Unlock it and refresh to read your Grok Bot sign-in.");
+            return root.isSecretServiceKeyring()
+                ? i18n("Your desktop keyring state couldn't be checked. Unlock it and refresh to read your Grok Bot sign-in.")
+                : i18n("KWallet state couldn't be checked. Unlock it and refresh to read your Grok Bot sign-in.");
         if (status === "wallet-locked")
             return i18n("%1 is locked. Unlock it to read this provider's session cookies.", root.activeKeyringName());
         if (status === "wallet-state-unknown")
             return i18n("%1 state couldn't be checked. Unlock it and refresh to read this provider's session cookies.", root.activeKeyringName());
+        if (status === "missing-dependency" && root.selectedProvider === "grok")
+            return i18n("PyGObject and libsecret tools aren't installed, so TallyBar can't decrypt your Grok Bot sign-in. Install python-gobject (Arch), python3-gi (Debian/Ubuntu), python3-gobject (Fedora), or libsecret-tools, then refresh.");
         if (status === "missing-dependency")
-            return i18n("PyGObject isn't installed, so TallyBar can't decrypt your browser's cookies. Install python-gobject (Arch), python3-gi (Debian/Ubuntu) or python3-gobject (Fedora), then refresh.");
+            return i18n("PyGObject and libsecret tools aren't installed, so TallyBar can't decrypt your browser's cookies. Install python-gobject (Arch), python3-gi (Debian/Ubuntu), python3-gobject (Fedora), or libsecret-tools, then refresh.");
         if (status === "cookie-decrypt-failed")
             return i18n("TallyBar found your %1 session cookies, but couldn't decrypt them with %2. Check your keyring or browser profile (native, Flatpak, or Snap), then retry.", root.providerLoginSite(root.selectedProvider), root.activeKeyringName());
         if (status === "missing-cookies")
@@ -1578,9 +1612,9 @@ Item {
             return i18n("Sign-in needed");
         case "wallet-locked":
         case "wallet-state-unknown":
-            return i18n("KWallet locked");
+            return root.isSecretServiceKeyring() ? i18n("Keyring locked") : i18n("KWallet locked");
         case "missing-dependency":
-            return i18n("PyGObject missing");
+            return i18n("Keyring tools missing");
         case "cookie-decrypt-failed":
             return i18n("Cookie error");
         case "not-running":
@@ -3554,7 +3588,7 @@ Item {
                         Accessible.name: root.loading
                             ? i18n("Refreshing…")
                             : (degradedActionButton.actionKind === "unlock"
-                                ? i18n("Unlock KWallet")
+                                ? (root.isSecretServiceKeyring() ? i18n("Unlock keyring") : i18n("Unlock KWallet"))
                                 : (degradedActionButton.actionKind === "retry-config"
                                     ? i18n("Retry saving settings")
                                     : (degradedActionButton.actionKind === "dismiss-notify"
@@ -3563,7 +3597,9 @@ Item {
                         Accessible.description: root.loading
                             ? i18n("A refresh is already in progress")
                             : (degradedActionButton.actionKind === "unlock"
-                                ? i18n("Run a foreground refresh that prompts for the KWallet password")
+                                ? (root.isSecretServiceKeyring()
+                                    ? i18n("Run a foreground refresh that prompts to unlock the desktop keyring")
+                                    : i18n("Run a foreground refresh that prompts for the KWallet password"))
                                 : (degradedActionButton.actionKind === "retry-config"
                                     ? i18n("Retry the last settings save")
                                     : (degradedActionButton.actionKind === "dismiss-notify"
