@@ -23,6 +23,7 @@ Item {
     property string providerLabel: String(provider.label || ((root && root.tabLabel) ? root.tabLabel(providerKey) : providerKey))
     property string statusCue: (root && root.overviewStatusCue) ? root.overviewStatusCue(providerKey) : ""
     readonly property string statusTipText: (root && root.tabStatusMessage) ? root.tabStatusMessage(row.providerKey) : ""
+    readonly property string resetText: row.resetDisplayText()
 
     function summaryText() {
         if (!row.hasLimit)
@@ -46,7 +47,7 @@ Item {
         const summary = String(row.summaryText() || "").trim();
         if (summary.length > 0)
             parts.push(summary);
-        const reset = String(row.resetDisplayText() || "").trim();
+        const reset = String(row.resetText || "").trim();
         if (reset.length > 0)
             parts.push(reset);
         if (track.pacePct >= 0)
@@ -159,7 +160,7 @@ Item {
         font.pixelSize: 11
         horizontalAlignment: Text.AlignRight
         textFormat: Text.PlainText
-        text: row.resetDisplayText()
+        text: row.resetText
     }
 
     UsageProgressBar {
@@ -177,8 +178,8 @@ Item {
         fillColor: (root && root.tabAccentColor) ? root.tabAccentColor(row.providerKey) : "#3daee9"
         pacePct: (row.hasLimit && root && root.metricPacePercent) ? root.metricPacePercent(row.primaryLimit) : -1
         accessibleName: i18n("%1 usage", row.providerLabel)
-        accessibleDescription: row.resetDisplayText().length > 0
-            ? i18n("%1. %2", row.summaryText(), row.resetDisplayText())
+        accessibleDescription: row.resetText.length > 0
+            ? i18n("%1. %2", row.summaryText(), row.resetText)
             : row.summaryText()
     }
 

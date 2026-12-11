@@ -65,6 +65,7 @@ PlasmoidItem {
     // Provider key (or "all") queued for refresh when --set-config finishes while root.loading is true.
     property string pendingRefreshProvider: ""
     property string configError: ""
+    property string pendingManualRefreshProvider: ""
     property string notifyError: ""
     // Last attempted config write so Retry can replay it after a failure without re-toggling.
     property var lastConfigWrite: null
@@ -254,8 +255,48 @@ PlasmoidItem {
         root.configSaving = true;
         root.pendingConfigHadCookieSources = !!(obj && obj.cookieSources !== undefined);
         root.configError = "";
+        root.pendingManualRefreshProvider = "";
         configWatchdog.restart();
         configExecutable.exec(root.setConfigCommand(obj));
+    }
+
+    // Manual cookie IPC never passes raw cookie values in command arguments (/proc/<pid>/cmdline).
+    function setManualCookieFromClipboardCommand(provider) {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend)
+            + " --set-manual-cookie --provider " + provider + " --from-clipboard";
+    }
+
+    function clearManualCookieCommand(provider) {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend)
+            + " --clear-manual-cookie --provider " + provider;
+    }
+
+    function importManualCookieFromClipboard(provider) {
+        if (root.configSaving)
+            return;
+        if (provider !== "claude" && provider !== "gemini" && provider !== "codex")
+            return;
+        root.lastConfigWrite = { "kind": "manual-import", "provider": provider };
+        root.configSaving = true;
+        root.configError = "";
+        root.pendingManualRefreshProvider = provider;
+        configWatchdog.restart();
+        configExecutable.exec(root.setManualCookieFromClipboardCommand(provider));
+    }
+
+    function clearManualCookie(provider) {
+        if (root.configSaving)
+            return;
+        if (provider !== "claude" && provider !== "gemini" && provider !== "codex")
+            return;
+        root.lastConfigWrite = { "kind": "manual-clear", "provider": provider };
+        root.configSaving = true;
+        root.configError = "";
+        root.pendingManualRefreshProvider = provider;
+        configWatchdog.restart();
+        configExecutable.exec(root.clearManualCookieCommand(provider));
     }
 
     function retryLastConfigWrite() {
@@ -265,6 +306,10 @@ PlasmoidItem {
             root.writeRefreshInterval(root.lastConfigWrite.minutes);
         else if (root.lastConfigWrite.kind === "config")
             root.writeConfig(root.lastConfigWrite.payload);
+        else if (root.lastConfigWrite.kind === "manual-import")
+            root.importManualCookieFromClipboard(root.lastConfigWrite.provider);
+        else if (root.lastConfigWrite.kind === "manual-clear")
+            root.clearManualCookie(root.lastConfigWrite.provider);
         else if (root.lastConfigWrite.kind === "claudeStatusLine")
             root.runClaudeStatusLineAction(root.lastConfigWrite.action);
     }
@@ -437,14 +482,40 @@ PlasmoidItem {
             root.selectedProvider = tabs[0];
     }
 
-    // Ticks every 30 s so the tooltip's and the panel's reset countdowns and ages advance
-    // between refreshes (the countdowns are computed from each limit's resetAt).
-    property int nowTick: 0
+    // Surface-scoped 30 s tick counters so each visible surface advances its own
+    // countdowns and ages without waking idle or hidden bindings.
+    property int popupTick: 0
+    property int tooltipTick: 0
+    property int panelTick: 0
+    property bool compactHovered: false
+    readonly property bool panelResetModeActive: {
+        const cfg = root.telemetry && root.telemetry.config;
+        const mode = cfg && cfg.panelDisplayMode ? String(cfg.panelDisplayMode) : "percent";
+        return mode === "reset" && Plasmoid.formFactor !== PlasmaCore.Types.Vertical;
+    }
+
+    onCompactHoveredChanged: {
+        if (root.compactHovered)
+            root.tooltipTick = root.tooltipTick + 1;
+    }
+    onPanelResetModeActiveChanged: {
+        if (root.panelResetModeActive)
+            root.panelTick = root.panelTick + 1;
+    }
+
     Timer {
+        id: displayTickTimer
         interval: 30000
         repeat: true
-        running: true
-        onTriggered: root.nowTick = root.nowTick + 1
+        running: root.expanded || root.compactHovered || root.panelResetModeActive
+        onTriggered: {
+            if (root.expanded)
+                root.popupTick = root.popupTick + 1;
+            if (root.compactHovered)
+                root.tooltipTick = root.tooltipTick + 1;
+            if (root.panelResetModeActive)
+                root.panelTick = root.panelTick + 1;
+        }
     }
 
     // "3m ago" / "2h ago" / "1d ago" for a reading's age in seconds.
@@ -564,7 +635,7 @@ PlasmoidItem {
     }
 
     function formatResetText(limit) {
-        const _ = root.nowTick;
+        const _ = root.tooltipTick;
         return UIHelpers.formatResetText(limit, Date.now(), i18n);
     }
 
@@ -598,7 +669,7 @@ PlasmoidItem {
     }
 
     function tooltipText() {
-        const _ = root.nowTick;  // re-evaluate with the shared tick
+        const _ = root.tooltipTick;  // re-evaluate on hover and while hovered
         const target = root.panelProvider;
         if (target === "all") {
             const showRemaining = root.showRemainingUsage();
@@ -896,12 +967,12 @@ PlasmoidItem {
         return root.mutedProvidersList().indexOf(provider) >= 0;
     }
 
-    // Same scope as the footer total and the backend budget alert: hidden and muted
-    // providers' spend doesn't count toward the budget.
+    // Same scope as the footer total and the backend budget alert: hidden providers'
+    // spend doesn't count toward the budget, while muted visible providers still do.
     function allAiMonthToDateSpend() {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         const cfg = (root.telemetry && root.telemetry.config) || ({});
-        return UIHelpers.allAiTotals(providers, cfg.providers, cfg.mutedProviders, 0).mtd;
+        return UIHelpers.allAiTotals(providers, cfg.providers, 0).mtd;
     }
 
     function monthlyBudgetOverrun() {
@@ -930,6 +1001,7 @@ PlasmoidItem {
     preferredRepresentation: compactRepresentation
     onExpandedChanged: {
         if (root.expanded) {
+            root.popupTick = root.popupTick + 1;
             // Debounce: only refresh on open when the last successful refresh is stale enough.
             // The periodic Timer keeps data fresh in the background, so a just-opened popup
             // already shows recent numbers — re-fetching on every open only adds API load.
@@ -1333,6 +1405,8 @@ PlasmoidItem {
             root.pendingConfigHadCookieSources = false;
             
             const result = root.parseBackendResponse("config", exitCode, stdout, stderr);
+            const refreshProv = root.pendingManualRefreshProvider;
+            root.pendingManualRefreshProvider = "";
             root.configError = result.error;
             if (root.configError === "" && exitCode === 0 && result.parsed) {
                 try {
@@ -1352,6 +1426,8 @@ PlasmoidItem {
                         root.syncActiveProviders();
                         if (prevSources !== nextSources) {
                             Qt.callLater(root.refresh);
+                        } else if (refreshProv.length > 0) {
+                            root.scheduleCookieSourceRefresh([refreshProv]);
                         } else if (hadCookieSources) {
                             const changed = UIHelpers.changedCookieSourceProviders(prevConfig, parsed.config);
                             root.scheduleCookieSourceRefresh(changed);
@@ -1388,7 +1464,10 @@ PlasmoidItem {
         selectedProvider: root.panelProvider
         activeProviders: root.activeProviders
         telemetry: root.telemetry
-        nowTick: root.nowTick
+        nowTick: root.panelTick
+        onHoveredChanged: {
+            root.compactHovered = hovered;
+        }
         onToggleRequested: () => {
             root.expanded = !root.expanded;
         }
@@ -1416,7 +1495,7 @@ PlasmoidItem {
         screenGeometry: Plasmoid.containment ? Plasmoid.containment.screenGeometry : null
         tabs: root.activeProviders
         telemetry: root.telemetry
-        nowTick: root.nowTick
+        nowTick: root.popupTick
         chartHistory: root.chartHistory
         loading: root.loading
         onCostDrawerOpenChanged: {
@@ -1462,6 +1541,12 @@ PlasmoidItem {
         }
         onConfigChangeRequested: (changes) => {
             root.writeConfig(changes);
+        }
+        onManualCookieImportRequested: (provider) => {
+            root.importManualCookieFromClipboard(provider);
+        }
+        onManualCookieClearRequested: (provider) => {
+            root.clearManualCookie(provider);
         }
         onClaudeStatusLineActionRequested: (action) => {
             root.runClaudeStatusLineAction(action);

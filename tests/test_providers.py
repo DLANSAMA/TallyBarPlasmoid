@@ -2817,6 +2817,173 @@ def test_grok_bot_store_path_lives_under_config():
     assert grok_bot.GROK_BOT_SECRETS_PATH.parts[-3:] == (".config", "Grok Bot", "sand-secrets.json")
 
 
+@pytest.mark.skipif(_GB_OPENSSL is None, reason="openssl CLI not available")
+def test_grok_bot_reuses_single_tls_connection_across_three_endpoints(tmp_path):
+    """Real local TLS loopback: GetSandUsageStatus, GetCurrentPeriodUsage, and
+    GetUserPrepaidBilling must all travel over a single accepted TCP + TLS connection."""
+    import http.server
+    import ssl
+    import threading
+    import http_helpers
+
+    cert = tmp_path / "cert.pem"
+    key = tmp_path / "key.pem"
+    subprocess.run(
+        [
+            _GB_OPENSSL, "req", "-x509", "-newkey", "rsa:2048",
+            "-keyout", str(key), "-out", str(cert),
+            "-days", "1", "-nodes",
+            "-subj", "/CN=127.0.0.1",
+            "-addext", "subjectAltName=IP:127.0.0.1",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    accepted_connections = 0
+    handled_paths: list[str] = []
+    connection_headers: list[str] = []
+
+    usage_payload = json.dumps({
+        **_GB_USAGE,
+        "hasNonZeroIncludedLimit": True,
+        "isUnified": True,
+    }).encode()
+    period_payload = json.dumps({
+        "spendLimitUsage": {"individualUsed": 1250, "individualLimit": 5000},
+    }).encode()
+    prepaid_payload = json.dumps({
+        "billingMode": "BILLING_MODE_PREPAID",
+        "spentThisMonthCents": "450",
+    }).encode()
+
+    class _CountingTlsServer(http.server.HTTPServer):
+        def get_request(self):
+            nonlocal accepted_connections
+            conn, addr = super().get_request()
+            accepted_connections += 1
+            return conn, addr
+
+    class _GrokBotHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):  # noqa: N802
+            length = int(self.headers.get("Content-Length") or "0")
+            if length:
+                self.rfile.read(length)
+            handled_paths.append(self.path)
+            connection_headers.append((self.headers.get("Connection") or "").lower())
+            if self.path.endswith("/GetSandUsageStatus"):
+                payload = usage_payload
+            elif self.path.endswith("/GetCurrentPeriodUsage"):
+                payload = period_payload
+            elif self.path.endswith("/GetUserPrepaidBilling"):
+                payload = prepaid_payload
+            else:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            pass
+
+    srv = _CountingTlsServer(("127.0.0.1", 0), _GrokBotHandler)
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(certfile=str(cert), keyfile=str(key))
+    srv.socket = server_ctx.wrap_socket(srv.socket, server_side=True)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    client_ctx = ssl.create_default_context(cafile=str(cert))
+    base = f"https://127.0.0.1:{port}/aiserver.v1.DashboardService"
+    try:
+        with patch.object(http_helpers, "_verified_ssl_context", return_value=client_ctx), \
+                patch("urllib.request.getproxies", return_value={}), \
+                patch.object(grok_bot, "GROK_BOT_USAGE_URL", f"{base}/GetSandUsageStatus"), \
+                patch.object(grok_bot, "GROK_BOT_PERIOD_URL", f"{base}/GetCurrentPeriodUsage"), \
+                patch.object(grok_bot, "GROK_BOT_PREPAID_URL", f"{base}/GetUserPrepaidBilling"):
+            res = grok_bot.run_grok_bot(
+                5.0,
+                background=True,
+                secrets_path=_gb_store(tmp_path),
+                http_text=None,
+                wallet_factory=lambda **kw: _GbWallet(),
+                now_ms=_GB_NOW_MS,
+            )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    assert res["status"] == "ok"
+    assert [lim["label"] for lim in res["limits"]] == ["Weekly", "On-demand"]
+    assert res["prepaidSpentCents"] == 450
+    assert res["extraUsageText"] == "Prepaid usage: $4.50 this month"
+    assert handled_paths == [
+        "/aiserver.v1.DashboardService/GetSandUsageStatus",
+        "/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+        "/aiserver.v1.DashboardService/GetUserPrepaidBilling",
+    ]
+    assert connection_headers == ["keep-alive", "keep-alive", "keep-alive"]
+    assert accepted_connections == 1
+    _gb_assert_no_secrets(res)
+
+
+def test_grok_bot_keep_alive_timeout_and_error_redaction_and_close(tmp_path):
+    """When http_text is None, run_grok_bot maps TimeoutError to timeout, scrubs/hides
+    secret exception text behind fixed messages, and closes the scoped session."""
+    closed = []
+
+    class _FailingSession:
+        def __init__(self, exc):
+            self._exc = exc
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            closed.append(True)
+
+        def request_text(self, *args, **kwargs):
+            raise self._exc
+
+    with patch.object(grok_bot, "HttpsKeepAliveSession", return_value=_FailingSession(TimeoutError("read timed out"))):
+        res = grok_bot.run_grok_bot(
+            5.0,
+            background=True,
+            secrets_path=_gb_store(tmp_path),
+            http_text=None,
+            wallet_factory=lambda **kw: _GbWallet(),
+            now_ms=_GB_NOW_MS,
+        )
+    assert res["status"] == "timeout"
+    assert res["message"] == "Grok Bot request timed out"
+    assert res["messageKey"] == "timeout"
+    assert len(closed) == 1
+
+    with patch.object(grok_bot, "HttpsKeepAliveSession", return_value=_FailingSession(OSError(f"Bearer {_GB_TOKEN}"))):
+        res = grok_bot.run_grok_bot(
+            5.0,
+            background=True,
+            secrets_path=_gb_store(tmp_path),
+            http_text=None,
+            wallet_factory=lambda **kw: _GbWallet(),
+            now_ms=_GB_NOW_MS,
+        )
+    assert res["status"] == "api-error"
+    assert res["message"] == "Couldn't reach the Grok Bot usage service"
+    assert res["messageKey"] == "unreachable"
+    assert len(closed) == 2
+    _gb_assert_no_secrets(res)
+
+
 @pytest.mark.parametrize("limits", [[{"label": "Session", "percent": 12.0, "unit": "%"}], []])
 def test_gemini_web_result_never_carries_a_tier(monkeypatch, limits):
     """gemini.google.com never reports the subscription tier; it arrives only through

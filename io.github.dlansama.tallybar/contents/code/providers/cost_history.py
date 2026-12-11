@@ -393,37 +393,20 @@ def _iter_antigravity_cached_records(
 
     start_iso = start_date.isoformat() if start_date is not None else None
     end_iso = end_date.isoformat() if end_date is not None else None
-    pricer = _cost._AntigravityEntryPricer(learned_names)
-    family_cache: dict[tuple[Any, Any], str] = {}
-
-    out_rows: list[tuple[str, int | None, int, float, str]] = []
-    for key, e in entries.items():
-        if not isinstance(e, dict):
-            continue
-        day_key = str(e.get("d") or "")
-        if len(day_key) != 10:
-            continue
-        if start_iso is not None and day_key < start_iso:
-            continue
-        if end_iso is not None and day_key > end_iso:
-            continue
-        u = int(e.get("u") or 0)
-        c_tok = int(e.get("c") or 0)
-        o = int(e.get("o") or 0)
-        tok = u + c_tok + o
-        if tok <= 0:
-            continue
-        per_call = not key.startswith("cli:") and e.get("n", 1) == 1
-        cost, _parts = pricer.cost_of(e, per_call=per_call)
-        fk = (e.get("me"), e.get("model"))
-        mname = family_cache.get(fk)
-        if mname is None:
-            mname = _cost._model_family(_cost._resolve_model_display(e, learned=learned_names))
-            family_cache[fk] = mname
-        h = e.get("h")
-        hour = h if (isinstance(h, int) and 0 <= h <= 23) else None
-        out_rows.append((day_key, hour, tok, cost, str(mname)))
-    return out_rows
+    groups = _cost._aggregate_antigravity_entries(
+        entries,
+        learned_names,
+        start_iso=start_iso,
+        end_iso=end_iso,
+        require_iso_day=True,
+        skip_zero_tokens=True,
+        hour_day=None,
+        track_estimated=False,
+    )
+    return [
+        (g.day, g.hour, g.u + g.c + g.o, g.cost, g.family)
+        for g in groups
+    ]
 
 
 def _iter_provider_attributed_records(
