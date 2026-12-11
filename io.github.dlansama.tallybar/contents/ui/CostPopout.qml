@@ -1621,236 +1621,304 @@ epsilon: 0.01
 
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 5
+                spacing: root.costFooterSpacing
 
-                RowLayout {
+                ColumnLayout {
+                    id: liveFooterSection
+
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 18
-                    spacing: 10
+                    spacing: root.costFooterSpacing
+                    visible: !root.isViewingHistory()
 
-                    Text {
-                        Layout.minimumWidth: 64
-                        Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
-                        Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
-                        color: root.mutedTextColor(0.68)
-                        elide: Text.ElideRight
-                        font.family: root.uiFont
-                        font.pixelSize: 11
-                        text: i18n("Today")
-                    }
-
-                    Text {
+                    RowLayout {
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 80
-                        color: root.primaryTextColor(0.92)
-                        elide: Text.ElideRight
-                        font.family: root.uiFont
-                        font.pixelSize: 13
-                        horizontalAlignment: Text.AlignRight
-                        textFormat: Text.PlainText
-                        text: costPopout.visible ? root.todayCostValue(tokenCard.activeCostSummary) : ""
-                    }
-
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 18
-                    spacing: 10
-
-                    Text {
-                        Layout.minimumWidth: 64
-                        Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
-                        Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
-                        color: root.mutedTextColor(0.68)
-                        elide: Text.ElideRight
-                        font.family: root.uiFont
-                        font.pixelSize: 11
-                        text: i18n("Last 7 days")
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 80
-                        color: root.primaryTextColor(0.86)
-                        elide: Text.ElideRight
-                        font.family: root.uiFont
-                        font.pixelSize: 13
-                        horizontalAlignment: Text.AlignRight
-                        textFormat: Text.PlainText
-                        text: costPopout.visible ? root.weekCostValue(tokenCard.activeCostSummary) : ""
-                    }
-
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 18
-                    spacing: 10
-
-                    Text {
-                        Layout.minimumWidth: 64
-                        Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
-                        Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
-                        color: root.mutedTextColor(0.68)
-                        elide: Text.ElideRight
-                        font.family: root.uiFont
-                        font.pixelSize: 11
-                        text: i18n("Last 30 days")
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 80
-                        color: root.primaryTextColor(0.8)
-                        elide: Text.ElideRight
-                        font.family: root.uiFont
-                        font.pixelSize: 13
-                        horizontalAlignment: Text.AlignRight
-                        textFormat: Text.PlainText
-                        text: costPopout.visible ? root.monthCostValue(tokenCard.activeCostSummary) : ""
-                    }
-
-                }
-
-                // Burn rate: trailing-7-day average $/day + projected month at that rate.
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.costBurnRowHeight  // mirrored in drawerHeightFor()
-                    spacing: 10
-                    visible: costPopout.visible && Number(tokenCard.activeCostSummary.burnRatePerDay || 0) > 0
-
-                    Text {
-                        Layout.minimumWidth: 64
-                        Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
-                        Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
-                        color: root.mutedTextColor(0.68)
-                        elide: Text.ElideRight
-                        font.family: root.uiFont
-                        font.pixelSize: 11
-                        text: i18n("Burn rate")
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 80
-                        color: costPopout.visible ? root.accentTextColor() : root.primaryTextColor(0.86)
-                        elide: Text.ElideRight
-                        font.family: root.uiFont
-                        font.pixelSize: 13
-                        horizontalAlignment: Text.AlignRight
-                        textFormat: Text.PlainText
-                        text: {
-                            if (!costPopout.visible)
-                                return "";
-                            const c = tokenCard.activeCostSummary;
-                            return i18n("%1/day · ~%2/mo",
-                                root.compactUsd(Number(c.burnRatePerDay || 0)),
-                                root.compactUsd(Number(c.projectedMonthlyCost || 0)));
-                        }
-                    }
-
-                }
-
-                // Budget pace: active provider's projected share + scoped All-AI calendar pace vs budget.
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.costBudgetPaceRowHeight  // mirrored in drawerHeightFor()
-                    spacing: 10
-                    visible: root.monthlyBudgetValue() > 0
-
-                    Text {
-                        Layout.preferredWidth: 82
-                        color: root.mutedTextColor(0.68)
-                        elide: Text.ElideRight
-                        font.family: root.uiFont
-                        font.pixelSize: 11
-                        text: i18n("Budget pace")
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        color: {
-                            if (!costPopout.visible)
-                                return root.primaryTextColor(0.86);
-                            const status = root.budgetPaceStatus();
-                            if (status === "over")
-                                return "#e88358";
-                            if (status === "near")
-                                return "#e0a23c";
-                            return root.primaryTextColor(0.86);
-                        }
-                        elide: Text.ElideRight
-                        font.family: root.uiFont
-                        font.pixelSize: 12
-                        horizontalAlignment: Text.AlignRight
-                        textFormat: Text.PlainText
-                        text: costPopout.visible ? root.budgetPaceText() : ""
-                    }
-
-                }
-
-                // Usage by type (uncached input, output, cache reads, cache writes) for the
-                // window the Day / Week / Month switch shows.
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 3
-                    Layout.preferredHeight: 1
-                    color: root.separatorColor(0.1)
-                    visible: tokenCard.typeRows.length > 0
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    color: root.mutedTextColor(0.55)
-                    font.family: root.uiFont
-                    font.pixelSize: 10
-                    font.weight: Font.DemiBold
-                    textFormat: Text.PlainText
-                    text: root.costTypePeriod() === "today"
-                        ? i18n("BY TYPE · TODAY")
-                        : (root.costTypePeriod() === "7d"
-                            ? i18n("BY TYPE · 7 DAYS")
-                            : i18n("BY TYPE · 30 DAYS"))
-                    visible: tokenCard.typeRows.length > 0
-                }
-
-                Repeater {
-                    model: tokenCard.typeRows.length
-
-                    delegate: RowLayout {
-                        id: typeRow
-
-                        required property int index
-                        readonly property var row: tokenCard.typeRows[index] || ({})
-
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: root.costTypeRowHeight  // mirrored in drawerHeightFor()
+                        Layout.preferredHeight: root.costSummaryRowHeight
                         spacing: 10
 
                         Text {
+                            Layout.minimumWidth: 64
+                            Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                            Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
+                            color: root.mutedTextColor(0.68)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            text: i18n("Today")
+                        }
+
+                        Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 80
+                            color: root.primaryTextColor(0.92)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: 13
+                            horizontalAlignment: Text.AlignRight
+                            textFormat: Text.PlainText
+                            text: costPopout.visible ? root.todayCostValue(tokenCard.activeCostSummary) : ""
+                        }
+
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.costSummaryRowHeight
+                        spacing: 10
+
+                        Text {
+                            Layout.minimumWidth: 64
+                            Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                            Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
+                            color: root.mutedTextColor(0.68)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            text: i18n("Last 7 days")
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 80
                             color: root.primaryTextColor(0.86)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: 13
+                            horizontalAlignment: Text.AlignRight
+                            textFormat: Text.PlainText
+                            text: costPopout.visible ? root.weekCostValue(tokenCard.activeCostSummary) : ""
+                        }
+
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.costSummaryRowHeight
+                        spacing: 10
+
+                        Text {
+                            Layout.minimumWidth: 64
+                            Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                            Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
+                            color: root.mutedTextColor(0.68)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            text: i18n("Last 30 days")
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 80
+                            color: root.primaryTextColor(0.8)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: 13
+                            horizontalAlignment: Text.AlignRight
+                            textFormat: Text.PlainText
+                            text: costPopout.visible ? root.monthCostValue(tokenCard.activeCostSummary) : ""
+                        }
+
+                    }
+
+                    // Burn rate: trailing-7-day average $/day + projected month at that rate.
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.costBurnRowHeight  // mirrored in drawerHeightFor()
+                        spacing: 10
+                        visible: costPopout.visible && Number(tokenCard.activeCostSummary.burnRatePerDay || 0) > 0
+
+                        Text {
+                            Layout.minimumWidth: 64
+                            Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                            Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
+                            color: root.mutedTextColor(0.68)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            text: i18n("Burn rate")
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 80
+                            color: costPopout.visible ? root.accentTextColor() : root.primaryTextColor(0.86)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: 13
+                            horizontalAlignment: Text.AlignRight
+                            textFormat: Text.PlainText
+                            text: {
+                                if (!costPopout.visible)
+                                    return "";
+                                const c = tokenCard.activeCostSummary;
+                                return i18n("%1/day · ~%2/mo",
+                                    root.compactUsd(Number(c.burnRatePerDay || 0)),
+                                    root.compactUsd(Number(c.projectedMonthlyCost || 0)));
+                            }
+                        }
+
+                    }
+
+                    // Budget pace: active provider's projected share + scoped All-AI calendar pace vs budget.
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.costBudgetPaceRowHeight  // mirrored in drawerHeightFor()
+                        spacing: 10
+                        visible: root.monthlyBudgetValue() > 0
+
+                        Text {
+                            Layout.preferredWidth: 82
+                            color: root.mutedTextColor(0.68)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: 11
+                            text: i18n("Budget pace")
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            color: {
+                                if (!costPopout.visible)
+                                    return root.primaryTextColor(0.86);
+                                const status = root.budgetPaceStatus();
+                                if (status === "over")
+                                    return "#e88358";
+                                if (status === "near")
+                                    return "#e0a23c";
+                                return root.primaryTextColor(0.86);
+                            }
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: 12
+                            horizontalAlignment: Text.AlignRight
+                            textFormat: Text.PlainText
+                            text: costPopout.visible ? root.budgetPaceText() : ""
+                        }
+
+                    }
+
+                    // Usage by type (uncached input, output, cache reads, cache writes) for the
+                    // window the Day / Week / Month switch shows.
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 3
+                        Layout.preferredHeight: 1
+                        color: root.separatorColor(0.1)
+                        visible: tokenCard.typeRows.length > 0
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.mutedTextColor(0.55)
+                        font.family: root.uiFont
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        textFormat: Text.PlainText
+                        text: root.costTypePeriod() === "today"
+                            ? i18n("BY TYPE · TODAY")
+                            : (root.costTypePeriod() === "7d"
+                                ? i18n("BY TYPE · 7 DAYS")
+                                : i18n("BY TYPE · 30 DAYS"))
+                        visible: tokenCard.typeRows.length > 0
+                    }
+
+                    Repeater {
+                        model: tokenCard.typeRows.length
+
+                        delegate: RowLayout {
+                            id: typeRow
+
+                            required property int index
+                            readonly property var row: tokenCard.typeRows[index] || ({})
+
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: root.costTypeRowHeight  // mirrored in drawerHeightFor()
+                            spacing: 10
+
+                            Text {
+                                Layout.fillWidth: true
+                                color: root.primaryTextColor(0.86)
+                                elide: Text.ElideRight
+                                font.family: root.uiFont
+                                font.pixelSize: 11
+                                textFormat: Text.PlainText
+                                text: root.costTypeLabel(typeRow.row.kind)
+                            }
+
+                            Text {
+                                color: root.mutedTextColor(0.72)
+                                font.family: root.uiFont
+                                font.pixelSize: 11
+                                horizontalAlignment: Text.AlignRight
+                                textFormat: Text.PlainText
+                                text: root.compactUsd(Number(typeRow.row.cost || 0)) + " · "
+                                    + i18n("%1 tok", Fmt.compactCount(Number(typeRow.row.tokens || 0)))
+                            }
+                        }
+                    }
+
+                }
+
+                ColumnLayout {
+                    id: historyFooterSection
+
+                    Layout.fillWidth: true
+                    spacing: root.costFooterSpacing
+                    visible: root.isViewingHistory()
+
+                    RowLayout {
+                        id: historySummaryRow
+
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.costSummaryRowHeight  // mirrored in drawerHeightFor()
+                        spacing: 10
+
+                        Text {
+                            Layout.minimumWidth: 64
+                            Layout.preferredWidth: Math.max(82, Math.ceil(implicitWidth))
+                            Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
+                            color: root.mutedTextColor(0.68)
                             elide: Text.ElideRight
                             font.family: root.uiFont
                             font.pixelSize: 11
                             textFormat: Text.PlainText
-                            text: root.costTypeLabel(typeRow.row.kind)
+                            text: root.costHistoryPeriodLabel()
                         }
 
                         Text {
-                            color: root.mutedTextColor(0.72)
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 80
+                            color: root.primaryTextColor(0.92)
+                            elide: Text.ElideRight
                             font.family: root.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: 13
                             horizontalAlignment: Text.AlignRight
                             textFormat: Text.PlainText
-                            text: root.compactUsd(Number(typeRow.row.cost || 0)) + " · "
-                                + i18n("%1 tok", Fmt.compactCount(Number(typeRow.row.tokens || 0)))
+                            text: root.costHistorySummaryValue()
                         }
+
                     }
+
+                    Text {
+                        id: historyProvenanceNote
+
+                        readonly property string noteText: root.costHistoryProvenanceNote()
+
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.costHistoryNoteHeight  // mirrored in drawerHeightFor()
+                        color: root.mutedTextColor(0.55)
+                        elide: Text.ElideRight
+                        font.family: root.uiFont
+                        font.pixelSize: 10
+                        textFormat: Text.PlainText
+                        text: noteText
+                        visible: noteText.length > 0
+                    }
+
                 }
 
-                // Breakdown attribution (Models | Projects | Sessions) for Today / 7d / 30d.
+                // Breakdown attribution (Models | Projects | Sessions for live periods;
+                // top models scoped to the selected historical period when viewing history).
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.topMargin: 3
@@ -1867,11 +1935,24 @@ epsilon: 0.01
                     spacing: 4
                     visible: tokenCard.modelRows.length > 0
 
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.mutedTextColor(0.55)
+                        elide: Text.ElideRight
+                        font.family: root.uiFont
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        textFormat: Text.PlainText
+                        text: root.costModelBreakdownHeader()
+                        visible: root.isViewingHistory()
+                    }
+
                     Rectangle {
                         id: breakdownModelsTab
 
                         readonly property bool selected: tokenCard.activeBreakdownTab === "models"
 
+                        visible: !root.isViewingHistory()
                         Layout.preferredHeight: root.costModelHeaderHeight
                         Layout.preferredWidth: breakdownModelsLabel.implicitWidth + 10
                         radius: 4
@@ -1967,6 +2048,7 @@ epsilon: 0.01
 
                     Item {
                         Layout.fillWidth: true
+                        visible: !root.isViewingHistory()
                     }
 
                     Text {
@@ -1975,6 +2057,7 @@ epsilon: 0.01
                         font.pixelSize: 10
                         font.weight: Font.DemiBold
                         textFormat: Text.PlainText
+                        visible: !root.isViewingHistory()
                         text: root.costModelBreakdownPeriod() === "day"
                             ? i18n("TODAY")
                             : (root.costModelBreakdownPeriod() === "week"
