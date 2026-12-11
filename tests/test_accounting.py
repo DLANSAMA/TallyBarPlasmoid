@@ -2827,3 +2827,303 @@ def test_epoch_seconds_parity_with_parse_timestamp():
     assert _lp._epoch_seconds("1969-12-31T23:59:59.500000Z") == -1
 
 
+def test_slim_claude_usage_if_nonzero_parity():
+    import accounting.pricing as pricing
+
+    cases = [
+        None,
+        "bad",
+        {},
+        {"input_tokens": 0, "output_tokens": -3},
+        {"input_tokens": 100, "output_tokens": 25, "service_tier": "standard"},
+        {
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 500,
+            "cache_read_input_tokens": 1200,
+            "cache_creation": {
+                "ephemeral_1h_input_tokens": 300,
+                "ephemeral_5m_input_tokens": 200,
+                "ignored": 99,
+            },
+            "speed": "fast",
+        },
+        {"input_tokens": 10, "speed": "standard"},
+        {"total_tokens": 42},
+        {"cached_input_tokens": 100, "input_tokens": 200},
+        {"promptTokenCount": 50, "candidatesTokenCount": 10},
+        {"cache_creation": {"ephemeral_5m_input_tokens": 1000}},
+        {"input_tokens": 0, "cache_creation": {"ephemeral_1h_input_tokens": 400}},
+        {"input_tokens": 0.5},
+        {"input_tokens": 0.99, "output_tokens": 0.1},
+        {"input_tokens": 0.5, "output_tokens": 2},
+    ]
+    for usage in cases:
+        assert pricing.slim_claude_usage_if_nonzero(usage) == pricing.slim_usage_if_nonzero(usage), (
+            f"mismatch for {usage!r}"
+        )
+
+
+def test_claude_bytes_fast_path_matches_full_json_across_edge_cases(tmp_path, monkeypatch):
+    ts1 = _NOW.isoformat().replace("+00:00", "Z")
+    ts2 = (_NOW + dt.timedelta(seconds=5)).isoformat().replace("+00:00", "Z")
+    ts3 = (_NOW + dt.timedelta(seconds=10)).isoformat().replace("+00:00", "Z")
+
+    lines = [
+        # 1. Standard compact main-session line with large content
+        json.dumps({
+            "parentUuid": "p1",
+            "type": "assistant",
+            "message": {
+                "model": "claude-sonnet-4-5-20250929",
+                "id": "msg_std",
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "text", "text": "hello " * 500}],
+                "stop_reason": "end_turn",
+                "usage": {
+                    "input_tokens": 100,
+                    "output_tokens": 40,
+                    "cache_creation_input_tokens": 200,
+                    "cache_creation": {"ephemeral_5m_input_tokens": 200},
+                },
+            },
+            "requestId": "req_std",
+            "uuid": "u_std",
+            "timestamp": ts1,
+        }, separators=(",", ":")).encode("utf-8"),
+        # 2. UTF-8 BOM prefix
+        b"\xef\xbb\xbf" + json.dumps({
+            "type": "assistant",
+            "timestamp": ts1,
+            "message": {
+                "id": "msg_bom",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [{"type": "text", "text": "bom body"}],
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            },
+        }, separators=(",", ":")).encode("utf-8"),
+        # 3. Escaped string values and \u00 Unicode escapes
+        (
+            '{"type":"\\u0061ssistant","timestamp":"' + ts2 + '",'
+            '"message":{"id":"msg_\\u0065sc","model":"claude-opus-4",'
+            '"usage":{"input_tokens":30,"output_tokens":12}}}'
+        ).encode("utf-8"),
+        # 4. Escaped quote inside model/id
+        json.dumps({
+            "type": "assistant",
+            "timestamp": ts2,
+            "message": {
+                "id": 'msg_"quoted"',
+                "model": "claude-sonnet-4",
+                "usage": {"input_tokens": 20, "output_tokens": 8},
+            },
+        }, separators=(",", ":")).encode("utf-8"),
+        # 5. Nested "usage" text and tool_use object inside message.content (with real usage)
+        json.dumps({
+            "type": "assistant",
+            "timestamp": ts2,
+            "message": {
+                "id": "msg_nested_real",
+                "model": "claude-sonnet-4",
+                "content": [
+                    {"type": "text", "text": 'raw "usage":{"input_tokens":999999}'},
+                    {"type": "tool_use", "id": "toolu_1", "name": "Write",
+                     "input": {"usage": {"input_tokens": 888888}}},
+                ],
+                "usage": {"input_tokens": 45, "output_tokens": 15},
+            },
+        }, separators=(",", ":")).encode("utf-8"),
+        # 6. Fake "usage" inside message.content tool_use input with NO real message.usage
+        json.dumps({
+            "type": "assistant",
+            "timestamp": ts2,
+            "message": {
+                "id": "msg_fake_only",
+                "model": "claude-sonnet-4",
+                "content": [
+                    {"type": "tool_use", "id": "toolu_2", "name": "Write",
+                     "input": {"usage": {"input_tokens": 777777}}},
+                ],
+            },
+        }, separators=(",", ":")).encode("utf-8"),
+        # 7. Top-level usage and top-level model
+        json.dumps({
+            "type": "assistant",
+            "timestamp": ts3,
+            "requestId": "req_top",
+            "model": "claude-haiku-4-5",
+            "usage": {"input_tokens": 60, "output_tokens": 20},
+        }, separators=(",", ":")).encode("utf-8"),
+        # 8. message.id and message.model placed AFTER message.content
+        json.dumps({
+            "type": "assistant",
+            "timestamp": ts3,
+            "message": {
+                "content": [{"type": "text", "text": "body first"}],
+                "id": "msg_after_content",
+                "model": "claude-sonnet-4",
+                "usage": {"input_tokens": 70, "output_tokens": 25},
+            },
+        }, separators=(",", ":")).encode("utf-8"),
+        # 9. Keyless record (no id, requestId, or uuid)
+        json.dumps({
+            "type": "assistant",
+            "timestamp": ts3,
+            "message": {
+                "model": "claude-sonnet-4",
+                "usage": {"input_tokens": 15, "output_tokens": 5},
+            },
+        }, separators=(",", ":")).encode("utf-8"),
+        # 10. Advisor iterations inside usage
+        json.dumps({
+            "type": "assistant",
+            "timestamp": ts3,
+            "message": {
+                "id": "msg_adv",
+                "model": "claude-sonnet-4",
+                "content": [{"type": "text", "text": "with advisor"}],
+                "usage": {
+                    "input_tokens": 100,
+                    "output_tokens": 20,
+                    "iterations": [
+                        {"type": "message", "input_tokens": 100, "output_tokens": 20},
+                        {"type": "advisor_message", "model": "claude-opus-4",
+                         "input_tokens": 50, "output_tokens": 10},
+                    ],
+                },
+            },
+        }, separators=(",", ":")).encode("utf-8"),
+        # 11. User line mentioning "assistant" and "usage" inside content
+        json.dumps({
+            "type": "user",
+            "timestamp": ts3,
+            "message": {
+                "role": "user",
+                "content": 'assistant said "usage":{"input_tokens":1}',
+            },
+        }, separators=(",", ":")).encode("utf-8"),
+    ]
+
+    main_file = tmp_path / "proj" / "session.jsonl"
+    main_file.parent.mkdir(parents=True)
+    main_file.write_bytes(b"\n".join(lines) + b"\n")
+
+    sub_file = tmp_path / "proj" / "session" / "subagents" / "agent-1.jsonl"
+    sub_file.parent.mkdir(parents=True)
+    sub_lines = [
+        json.dumps({
+            "type": "assistant",
+            "timestamp": ts1,
+            "uuid": "sub_u1",
+            "message": {
+                "id": "sub_msg_1",
+                "model": "claude-sonnet-4",
+                "content": [{"type": "text", "text": "visible subagent output"}],
+                "stop_reason": None,
+                "usage": {"input_tokens": 100, "output_tokens": 1},
+            },
+        }, separators=(",", ":")),
+        json.dumps({
+            "type": "assistant",
+            "timestamp": ts2,
+            "uuid": "sub_u2",
+            "message": {
+                "id": "sub_msg_2",
+                "model": "claude-sonnet-4",
+                "content": [{"type": "text", "text": "final subagent output"}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 120, "output_tokens": 30},
+            },
+        }, separators=(",", ":")),
+    ]
+    sub_file.write_text("\n".join(sub_lines) + "\n", encoding="utf-8")
+
+    for path in (main_file, sub_file):
+        fast_records = _lp._parse_claude_file(path)
+        fast_state = _lp._claude_state(fast_records)
+        direct_state = _lp._parse_claude_file_to_state(path)
+
+        # Compare against forcing full-line json.loads for every line.
+        monkeypatch.setattr(_lp, "_extract_claude_main_bytes",
+                            lambda *_a, **_k: _lp._CLAUDE_FALLBACK)
+        full_records = _lp._parse_claude_file(path)
+        full_state = _lp._claude_state(full_records)
+        monkeypatch.undo()
+
+        assert fast_records == full_records, f"record parity mismatch for {path.name}"
+        assert fast_state == full_state, f"state parity mismatch for {path.name}"
+        assert direct_state == full_state, f"direct-fold parity mismatch for {path.name}"
+
+        # Also verify window_start direct folding matches _claude_state filtered by window.
+        win_start = _lp._epoch_seconds(ts2)
+        assert win_start is not None
+        direct_win = _lp._parse_claude_file_to_state(path, window_start=win_start)
+        expected_win = _lp._claude_state([
+            r for r in full_records
+            if (t := _lp._epoch_seconds(r["t"])) is not None and t >= win_start
+        ])
+        assert direct_win == expected_win
+
+
+def test_claude_bytes_fast_path_avoids_full_line_json_loads(tmp_path, monkeypatch):
+    ts = _NOW.isoformat().replace("+00:00", "Z")
+    big_marker = "LARGE_CONTENT_PAYLOAD_" + ("A" * 16384)
+    line = json.dumps({
+        "parentUuid": "p0",
+        "type": "assistant",
+        "message": {
+            "model": "claude-sonnet-4-5-20250929",
+            "id": "msg_fast_01",
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "text", "text": big_marker}],
+            "stop_reason": "end_turn",
+            "usage": {
+                "input_tokens": 500,
+                "output_tokens": 120,
+                "cache_read_input_tokens": 2000,
+                "cache_creation_input_tokens": 300,
+                "cache_creation": {"ephemeral_5m_input_tokens": 300},
+                "service_tier": "standard",
+            },
+        },
+        "requestId": "req_fast_01",
+        "uuid": "uuid_fast_01",
+        "timestamp": ts,
+    }, separators=(",", ":"))
+    f = tmp_path / "proj" / "fast.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text(line + "\n", encoding="utf-8")
+
+    loaded_payloads: list[str] = []
+    real_loads = _lp.json.loads
+
+    def spy_loads(raw, *args, **kwargs):
+        loaded_payloads.append(raw if isinstance(raw, str) else raw.decode("utf-8", "replace"))
+        return real_loads(raw, *args, **kwargs)
+
+    monkeypatch.setattr(_lp.json, "loads", spy_loads)
+    records = _lp._parse_claude_file(f)
+    assert records is not None and len(records) == 1
+    assert records[0]["r"] == "msg_fast_01"
+    assert records[0]["m"] == "claude-sonnet-4-5-20250929"
+    assert records[0]["u"] == {
+        "input_tokens": 500,
+        "output_tokens": 120,
+        "cache_read_input_tokens": 2000,
+        "cache_creation_input_tokens": 300,
+        "cache_creation": {"ephemeral_5m_input_tokens": 300},
+    }
+    assert len(loaded_payloads) == 1
+    assert big_marker not in loaded_payloads[0]
+    assert len(loaded_payloads[0]) < 512
+
+    # Direct state folding must also avoid full-line json.loads.
+    loaded_payloads.clear()
+    state = _lp._parse_claude_file_to_state(f)
+    assert state == _lp._claude_state(records)
+    assert len(loaded_payloads) == 1
+    assert big_marker not in loaded_payloads[0]
+
+
+
