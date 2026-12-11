@@ -169,20 +169,100 @@ def test_discover_firefox_cookie_stores_finds_profiles(tmp_path):
 # --- cookiejar_for_domains -----------------------------------------------------------
 
 def test_cookiejar_for_domains_filters_and_normalizes_domain():
+    import urllib.request
+
     cookies_list = [
-        BrowserCookie(browser="Chrome", profile="Default", host="claude.ai", name="sid",
+        BrowserCookie(browser="Chrome", profile="Default", host="Claude.AI", name="sid",
                       path="/", value="abc123", secure=True, expires_utc=0),
+        BrowserCookie(browser="Chrome", profile="Default", host=".CLAUDE.AI", name="wild",
+                      path="/", value="def456", secure=True, expires_utc=0),
+        BrowserCookie(browser="Chrome", profile="Default", host=".claude.ai", name="__Host-session",
+                      path="/", value="host-secret", secure=True, expires_utc=0),
         BrowserCookie(browser="Chrome", profile="Default", host="unrelated.com", name="sid",
                       path="/", value="xyz", secure=False, expires_utc=0),
     ]
     jar = cookiejar_for_domains(cookies_list, ("claude.ai",))
-    entries = list(jar)
-    assert len(entries) == 1
-    entry = entries[0]
-    assert entry.name == "sid"
-    assert entry.value == "abc123"
-    assert entry.domain == ".claude.ai"
-    assert entry.secure is True
+    by_name = {entry.name: entry for entry in jar}
+    assert set(by_name) == {"sid", "wild", "__Host-session"}
+
+    host_only = by_name["sid"]
+    assert host_only.value == "abc123"
+    assert host_only.domain == "claude.ai"
+    assert host_only.domain_specified is False
+    assert host_only.domain_initial_dot is False
+    assert host_only.secure is True
+
+    domain_cookie = by_name["wild"]
+    assert domain_cookie.value == "def456"
+    assert domain_cookie.domain == ".claude.ai"
+    assert domain_cookie.domain_specified is True
+    assert domain_cookie.domain_initial_dot is True
+
+    host_prefix = by_name["__Host-session"]
+    assert host_prefix.value == "host-secret"
+    assert host_prefix.domain == "claude.ai"
+    assert host_prefix.domain_specified is False
+    assert host_prefix.domain_initial_dot is False
+
+    exact_req = urllib.request.Request("https://claude.ai/api/organizations")
+    jar.add_cookie_header(exact_req)
+    exact_header = exact_req.get_header("Cookie") or ""
+    assert "sid=abc123" in exact_header
+    assert "wild=def456" in exact_header
+    assert "__Host-session=host-secret" in exact_header
+
+    sub_req = urllib.request.Request("https://sub.claude.ai/")
+    jar.add_cookie_header(sub_req)
+    sub_header = sub_req.get_header("Cookie") or ""
+    assert "wild=def456" in sub_header
+    assert "sid=abc123" not in sub_header
+    assert "__Host-session=host-secret" not in sub_header
+
+
+def test_cookiejar_for_domains_blocks_google_host_only_cookies_on_gemini(tmp_path):
+    import urllib.request
+
+    db_path = tmp_path / "cookies.sqlite"
+    con = sqlite3.connect(str(db_path))
+    con.execute(
+        "create table moz_cookies (host text, name text, path text, value text, "
+        "isSecure integer, expiry integer, lastAccessed integer)"
+    )
+    con.executemany(
+        "insert into moz_cookies values (?, ?, '/', ?, 1, 0, 0)",
+        [
+            ("claude.ai", "INERT_CLAUDE_HOST_ONLY", "claude-host-val"),
+            (".claude.ai", "CLAUDE_DOMAIN", "claude-domain-val"),
+            ("google.com", "INERT_GOOGLE_HOST_ONLY", "google-host-val"),
+            (".google.com", "SID", "google-domain-val"),
+        ],
+    )
+    con.commit()
+    con.close()
+
+    parsed, _ = cookies.read_firefox_cookies(db_path, ("claude.ai", "google.com"))
+
+    claude_jar = cookiejar_for_domains(parsed, ("claude.ai",))
+    claude_exact_req = urllib.request.Request("https://claude.ai/api/organizations")
+    claude_jar.add_cookie_header(claude_exact_req)
+    assert "INERT_CLAUDE_HOST_ONLY=claude-host-val" in (claude_exact_req.get_header("Cookie") or "")
+    assert "CLAUDE_DOMAIN=claude-domain-val" in (claude_exact_req.get_header("Cookie") or "")
+
+    sub_req = urllib.request.Request("https://sub.claude.ai/redirect-target")
+    claude_jar.add_cookie_header(sub_req)
+    assert "INERT_CLAUDE_HOST_ONLY" not in (sub_req.get_header("Cookie") or "")
+    assert "CLAUDE_DOMAIN=claude-domain-val" in (sub_req.get_header("Cookie") or "")
+
+    gemini_jar = cookiejar_for_domains(parsed, ("gemini.google.com", "google.com", "accounts.google.com"))
+    gemini_req = urllib.request.Request("https://gemini.google.com/usage")
+    gemini_jar.add_cookie_header(gemini_req)
+    gemini_header = gemini_req.get_header("Cookie") or ""
+    assert "INERT_GOOGLE_HOST_ONLY" not in gemini_header
+    assert "SID=google-domain-val" in gemini_header
+
+    google_exact_req = urllib.request.Request("https://google.com/")
+    gemini_jar.add_cookie_header(google_exact_req)
+    assert "INERT_GOOGLE_HOST_ONLY=google-host-val" in (google_exact_req.get_header("Cookie") or "")
 
 
 # --- _open_kwallet_and_collect_passwords --------------------------------------------
@@ -470,6 +550,129 @@ def test_read_chromium_cookies_falls_back_to_decrypt_chromium_value_for_mock_cry
     assert found[0].value == "mock-decrypted-value"
     assert stats["decrypted"] == 1
     assert mock_crypto.decrypt_aes_128_cbc.called
+
+
+# --- Sandboxed (Flatpak & Snap) store discovery & Secret Service merge --------------
+
+def test_discover_cookie_stores_finds_native_flatpak_and_snap_without_duplicates(tmp_path):
+    home = tmp_path
+    files = [
+        home / ".config" / "google-chrome" / "Default" / "Network" / "Cookies",
+        home / ".var" / "app" / "com.google.Chrome" / "config" / "google-chrome" / "Default" / "Network" / "Cookies",
+        home / ".var" / "app" / "org.chromium.Chromium" / "config" / "chromium" / "Default" / "Cookies",
+        home / ".var" / "app" / "com.brave.Browser" / "config" / "BraveSoftware" / "Brave-Browser" / "Profile 1" / "Network" / "Cookies",
+        home / ".var" / "app" / "com.microsoft.Edge" / "config" / "microsoft-edge" / "Default" / "Cookies",
+        home / "snap" / "chromium" / "common" / "chromium" / "Default" / "Network" / "Cookies",
+        home / "snap" / "brave" / "common" / ".config" / "BraveSoftware" / "Brave-Browser" / "Default" / "Cookies",
+    ]
+    for f in files:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"sqlite-stub")
+
+    # Versioned Snap symlink directory (~/snap/chromium/current/...) must NOT be discovered.
+    snap_current = home / "snap" / "chromium" / "current" / ".config" / "chromium" / "Default"
+    snap_current.mkdir(parents=True, exist_ok=True)
+    (snap_current / "Cookies").write_bytes(b"sqlite-stub")
+
+    stores = discover_cookie_stores(home)
+    by_path = {s.path: s for s in stores}
+
+    for f in files:
+        assert f in by_path, f"Missing expected store: {f}"
+    assert (snap_current / "Cookies") not in by_path
+
+    # Distinct browser labels ensure native, Flatpak, and Snap "Default" profiles never merge.
+    assert by_path[files[0]].browser == "Chrome"
+    assert by_path[files[1]].browser == "Chrome (Flatpak)"
+    assert by_path[files[2]].browser == "Chromium (Flatpak)"
+    assert by_path[files[5]].browser == "Chromium (Snap)"
+    assert by_path[files[5]].profile == "Default"
+    assert by_path[files[6]].browser == "Brave (Snap)"
+
+    paths = [s.path for s in stores]
+    assert len(paths) == len(set(paths))
+
+
+def test_discover_firefox_cookie_stores_finds_native_flatpak_and_snap(tmp_path):
+    home = tmp_path
+    native = home / ".mozilla" / "firefox" / "p1.default-release" / "cookies.sqlite"
+    flatpak = home / ".var" / "app" / "org.mozilla.firefox" / ".mozilla" / "firefox" / "p2.default-release" / "cookies.sqlite"
+    snap = home / "snap" / "firefox" / "common" / ".mozilla" / "firefox" / "p3.default-release" / "cookies.sqlite"
+    for f in (native, flatpak, snap):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"sqlite-stub")
+
+    paths = discover_firefox_cookie_stores(home)
+    assert set(paths) == {native, flatpak, snap}
+    assert len(paths) == len(set(paths))
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(_OPENSSL is None, reason="openssl CLI not available")
+async def test_collect_browser_sessions_merges_secret_service_and_decrypts_v11(tmp_path, evp, monkeypatch):
+    home = tmp_path
+    monkeypatch.setattr(cookies.Path, "home", classmethod(lambda cls: home))
+
+    class _UnavailableKWallet:
+        def __init__(self, background: bool = False) -> None:
+            self.background = background
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            return None
+
+        def safe_storage_passwords(self):
+            return {"chrome": [], "chromium": [], "brave": [], "antigravity": [], "electron": [], "generic": []}
+
+        def diagnostics(self, passwords=None):
+            return {"available": False, "status": "unavailable", "locked": False, "background": self.background,
+                    "message": "No enabled KWallet service responded", "missingDependency": "", "safeStorageKeys": {}}
+
+    class _FakeSecretService:
+        def __init__(self, background: bool = False) -> None:
+            self.background = background
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            return None
+
+        def safe_storage_passwords(self):
+            return {"chromium": [b"secret-service-v11-pw"], "generic": [b"secret-service-v11-pw"]}
+
+        def diagnostics(self, passwords=None):
+            return {"available": True, "status": "ok", "locked": False, "background": self.background,
+                    "service": "org.freedesktop.secrets", "message": "Secret Service session opened",
+                    "missingDependency": "", "safeStorageKeys": {"chromium": 1, "generic": 1}}
+
+    monkeypatch.setattr(cookies, "KWalletClient", _UnavailableKWallet)
+    monkeypatch.setattr(cookies, "SecretServiceClient", _FakeSecretService)
+
+    # Create a Flatpak Chromium store with a real v11 AES-128-CBC encrypted cookie.
+    db_path = home / ".var" / "app" / "org.chromium.Chromium" / "config" / "chromium" / "Default" / "Network" / "Cookies"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    v10_ct = _encrypt_v10_cbc(b"secret-service-v11-pw", b"claude-session-from-secret-service")
+    v11_ct = b"v11" + v10_ct[3:]
+    con = sqlite3.connect(str(db_path))
+    con.execute(
+        "create table cookies (host_key text, name text, path text, value text, "
+        "encrypted_value blob, is_secure integer, expires_utc integer, last_access_utc integer)"
+    )
+    con.execute("insert into cookies values ('.claude.ai', 'sessionKey', '/', '', ?, 1, 0, 0)", (v11_ct,))
+    con.commit()
+    con.close()
+
+    found_cookies, diagnostics = await collect_browser_sessions(timeout=5.0, background=True)
+
+    assert len(found_cookies) == 1
+    assert found_cookies[0].browser == "Chromium (Flatpak)"
+    assert found_cookies[0].value == "claude-session-from-secret-service"
+    assert diagnostics["secretService"]["status"] == "ok"
+    assert diagnostics["activeKeyring"] == "Secret Service"
+    assert diagnostics["matchedCookies"] == 1
 
 
 # --- Per-prefix key/cipher hoisting regression tests --------------------------------
