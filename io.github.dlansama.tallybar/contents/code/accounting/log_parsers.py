@@ -20,6 +20,7 @@ from .pricing import (
     DEFAULT_MODEL_FOR_PROVIDER,
     UsageSplit,
     _ResolvedRates,
+    _claude_usage_lanes,
     _resolve_rates,
     _split_from_lanes,
     _usage_counts,
@@ -2656,32 +2657,99 @@ def _accumulate_claude_records(
             lanes[7] += n.cache_create_tokens
             lanes[8] += unsplit
 
+    today = acc.today
+    month_window_start = acc.month_window_start
+    recent_block_start = acc.recent_block_start
+    active_hours_add = acc._active_hours.add
+    quota_window = acc._quota_window
+    if quota_window is not None:
+        quota_start, quota_end = quota_window
+        has_quota = True
+    else:
+        quota_start = quota_end = 0
+        has_quota = False
+    local_slots_get = local_slots.get
+    rate_cache_get = rate_cache.get
+    groups_get = groups.get
+    fromtimestamp = dt.datetime.fromtimestamp
+    claude_lanes = _claude_usage_lanes
+    resolve_rates = _resolve_rates
+
     for rec in records:
+        usage = rec[0]
+        model = rec[1]
+        t = rec[2]
         if len(rec) >= 7:
-            usage, model, t, _out, project_name, project_path, session_id = rec[:7]
+            project_name = rec[4]
+            project_path = rec[5]
+            session_id = rec[6]
         else:
-            usage, model, t, _out = rec[:4]
             project_name = project_path = session_id = ""
         minute = t // 60
-        slot = local_slots.get(minute)
+        slot = local_slots_get(minute)
         if slot is None:
-            local = dt.datetime.fromtimestamp(minute * 60)
-            is_today = local.date() == acc.today
+            local = fromtimestamp(minute * 60)
+            local_date = local.date()
+            is_today = local_date == today
             slot = local_slots[minute] = (
-                local.date().isoformat(),
+                local_date.isoformat(),
                 local.hour,
                 is_today,
                 local.hour if is_today else -1,
             )
         day_key, hour, is_today, hour_key = slot
-        in_30d = t >= acc.month_window_start
-        acc._active_hours.add(t // 3600)
-        block_minute = minute if t >= acc.recent_block_start else -1
-        in_quota = bool(acc._quota_window is not None and acc._quota_window[0] <= t < acc._quota_window[1])
+        in_30d = t >= month_window_start
+        active_hours_add(t // 3600)
+        block_minute = minute if t >= recent_block_start else -1
+        in_quota = has_quota and quota_start <= t < quota_end
         # The request itself, then each advisor sub-inference it carried: every part is
         # one inference, priced alone (its own prompt picks its own tier) under its own
         # model. → tests/test_claude_advisor.py
-        _accum_part(usage, model, day_key, hour, in_30d, is_today, hour_key, project_name, project_path, session_id, t, block_minute, in_quota)
+        parsed = claude_lanes(usage)
+        if parsed is not None:
+            in_tok, out_tok, cc_1h, cc_5m, cr_tok, cc_tok, fast = parsed
+            rate_key = (model, day_key)
+            rates = rate_cache_get(rate_key)
+            if rates is None:
+                rates = rate_cache[rate_key] = resolve_rates(model, day_key)
+            threshold = rates.threshold
+            is_long = threshold != 0.0 and (in_tok + cc_1h + cc_5m + cr_tok) > threshold
+            is_fast = fast and rates.is_claude
+            group_key = (
+                day_key,
+                in_30d,
+                hour_key,
+                model,
+                is_long,
+                is_fast,
+                project_name,
+                project_path,
+                session_id,
+                block_minute,
+                in_quota,
+            )
+            lanes = groups_get(group_key)
+            if lanes is None:
+                groups[group_key] = [
+                    in_tok,
+                    out_tok,
+                    0,
+                    cc_1h,
+                    cc_5m,
+                    cr_tok,
+                    0,
+                    cc_tok,
+                    0,
+                ]
+            else:
+                lanes[0] += in_tok
+                lanes[1] += out_tok
+                lanes[3] += cc_1h
+                lanes[4] += cc_5m
+                lanes[5] += cr_tok
+                lanes[7] += cc_tok
+        else:
+            _accum_part(usage, model, day_key, hour, in_30d, is_today, hour_key, project_name, project_path, session_id, t, block_minute, in_quota)
         if type(usage) is dict and "advisor" in usage:
             for part_usage, part_model in _advisor_parts(usage, model):
                 _accum_part(part_usage, part_model, day_key, hour, in_30d, is_today, hour_key, project_name, project_path, session_id, t, block_minute, in_quota)
