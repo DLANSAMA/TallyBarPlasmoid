@@ -11,7 +11,7 @@ import datetime as dt
 import io
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Generic, TypeVar
 
 _BucketKey = TypeVar("_BucketKey")
 
@@ -25,7 +25,6 @@ from accounting import (
     hourly_token_usage,
     model_breakdown_rows,
     monthly_token_usage,
-    parse_timestamp,
     usage_split,
     weekly_token_usage,
 )
@@ -88,7 +87,10 @@ def _project_matches(project_name: str, project_path: str, query: str | None) ->
     return q in (project_name or "").lower() or q in (project_path or "").lower()
 
 
-def _claude_window_bounds(
+_SHARDED_PROVIDERS = frozenset({"claude", "codex", "gemini", "grok"})
+
+
+def _window_bounds(
     start_date: dt.date | None,
     end_date: dt.date | None,
 ) -> tuple[int | None, int | None]:
@@ -103,6 +105,43 @@ def _claude_window_bounds(
     return window_start, window_end_excl
 
 
+_claude_window_bounds = _window_bounds
+
+
+def _prepare_gap_filters(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
+) -> tuple[
+    list[tuple[int | None, int | None]],
+    list[tuple[str | None, str | None]],
+    int | None,
+    int | None,
+]:
+    effective_gaps = list(gaps) if gaps is not None else [(start_date, end_date)]
+    if not effective_gaps:
+        return [], [], None, None
+    gap_windows = [_window_bounds(g_start, g_end) for g_start, g_end in effective_gaps]
+    gap_iso_ranges = [
+        (
+            g_start.isoformat() if g_start is not None else None,
+            g_end.isoformat() if g_end is not None else None,
+        )
+        for g_start, g_end in effective_gaps
+    ]
+    min_start: int | None = (
+        None
+        if any(ws is None for ws, _ in gap_windows)
+        else min(ws for ws, _ in gap_windows if ws is not None)
+    )
+    max_end_excl: int | None = (
+        None
+        if any(we is None for _, we in gap_windows)
+        else max(we for _, we in gap_windows if we is not None)
+    )
+    return gap_windows, gap_iso_ranges, min_start, max_end_excl
+
+
 def _load_claude_store(*, include_extra_roots: bool = False) -> _lp._ClaudeLogStore:
     cache_path = _lp._PARSE_CACHE_DIR / "claude_logs.json"
     primary = Path.home() / ".claude" / "projects"
@@ -110,6 +149,59 @@ def _load_claude_store(*, include_extra_roots: bool = False) -> _lp._ClaudeLogSt
     store = _lp._ClaudeLogStore(cache_path, primary, extra_roots=extra_roots)
     store.load()
     return store
+
+
+def _load_codex_store() -> _lp._ShardedLogStore:
+    store = _lp._ShardedLogStore(
+        _lp._PARSE_CACHE_DIR / "codex_logs.json",
+        _lp._CODEX_PARSE_VERSION,
+        _lp._RECORD_STATE_VERSION,
+        _lp._valid_record_state,
+        _lp._merge_list_state,
+        _lp._codex_state,
+        valid_ps=_lp._valid_codex_ps,
+    )
+    store.load()
+    return store
+
+
+def _load_gemini_store() -> _lp._ShardedLogStore:
+    store = _lp._ShardedLogStore(
+        _lp._PARSE_CACHE_DIR / "gemini_logs.json",
+        _lp._GEMINI_PARSE_VERSION,
+        _lp._RECORD_STATE_VERSION,
+        _lp._valid_record_state,
+        _lp._merge_gemini_state,
+        _lp._gemini_state,
+    )
+    store.load()
+    return store
+
+
+def _load_grok_store() -> _lp._ShardedLogStore:
+    store = _lp._ShardedLogStore(
+        _lp._PARSE_CACHE_DIR / "grok_logs.json",
+        _lp._GROK_PARSE_VERSION,
+        _lp._RECORD_STATE_VERSION,
+        _lp._valid_record_state,
+        _lp._merge_list_state,
+        _lp._grok_state,
+        valid_ps=_lp._valid_grok_ps,
+    )
+    store.load()
+    return store
+
+
+def _load_sharded_store(provider: str) -> _lp._ShardedLogStore | None:
+    if provider == "claude":
+        return _load_claude_store()
+    if provider == "codex":
+        return _load_codex_store()
+    if provider == "gemini":
+        return _load_gemini_store()
+    if provider == "grok":
+        return _load_grok_store()
+    return None
 
 
 def _bounds_overlap_window(
@@ -127,19 +219,16 @@ def _bounds_overlap_window(
     return True
 
 
-def _claude_has_zero_live_overlap(
+def _store_has_zero_live_overlap(
+    store: _lp._ShardedLogStore,
     start_date: dt.date | None,
     end_date: dt.date | None,
-    *,
-    store: _lp._ClaudeLogStore | None = None,
 ) -> bool:
-    """True when Claude's index + hot metadata prove no live transcript overlaps
+    """True when a sharded store's index + hot metadata prove no live transcript overlaps
     ``[start_date, end_date]`` without opening any monthly shard."""
-    if store is None:
-        store = _load_claude_store()
     if store.legacy:
         return False
-    window_start, window_end_excl = _claude_window_bounds(start_date, end_date)
+    window_start, window_end_excl = _window_bounds(start_date, end_date)
     seen_keys: set[str] = set()
     for source_keys in (store.index.keys(), store.hot_raw.keys()):
         for key in source_keys:
@@ -155,11 +244,52 @@ def _claude_has_zero_live_overlap(
     return True
 
 
-def _iter_claude_store_states(
-    store: _lp._ClaudeLogStore,
+def _grok_archive_has_overlap(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+) -> bool:
+    """True when ``grok_archive.json`` carries any positive day inside ``[start_date, end_date]``."""
+    archive = _lp._load_grok_archive()
+    arch_days = archive.get("days") if isinstance(archive, dict) else {}
+    if not isinstance(arch_days, dict) or not arch_days:
+        return False
+    start_iso = start_date.isoformat() if start_date is not None else None
+    end_iso = end_date.isoformat() if end_date is not None else None
+    for day_key, rec in arch_days.items():
+        if not isinstance(day_key, str) or not isinstance(rec, dict):
+            continue
+        if start_iso is not None and day_key < start_iso:
+            continue
+        if end_iso is not None and day_key > end_iso:
+            continue
+        if int(rec.get("tokens") or 0) > 0 or float(rec.get("cost") or 0.0) > 0.0:
+            return True
+    return False
+
+
+def _claude_has_zero_live_overlap(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ClaudeLogStore | None = None,
+) -> bool:
+    """True when Claude's index + hot metadata prove no live transcript overlaps
+    ``[start_date, end_date]`` without opening any monthly shard."""
+    if store is None:
+        store = _load_claude_store()
+    return _store_has_zero_live_overlap(store, start_date, end_date)
+
+
+def _iter_store_states(
+    store: _lp._ShardedLogStore,
     windows: Sequence[tuple[int | None, int | None]],
 ) -> Iterator[tuple[str, dict[str, Any]]]:
-    """Yield ``(key, state)`` for Claude cache entries whose bounds overlap any window."""
+    """Yield ``(key, state)`` for sharded cache entries whose bounds overlap any window.
+
+    Keys present only in ``store.legacy`` have ``peek_bounds(key) is None`` and remain
+    unpruned. For sharded Gemini and Grok stores, file-level bounds pruning matches
+    ``local_gemini_token_summary`` and ``local_grok_token_summary``.
+    """
     has_bounds = any(ws is not None or we is not None for ws, we in windows)
     all_keys: list[str] = []
     seen_keys: set[str] = set()
@@ -185,6 +315,95 @@ def _iter_claude_store_states(
             yield key, state
 
 
+_iter_claude_store_states = _iter_store_states
+
+
+class _LaneAccumulator(Generic[_BucketKey]):
+    """Aggregate integer token lanes per bucket and price each bucket once via ``_split_from_lanes``."""
+
+    __slots__ = ("_rate_cache", "_groups", "_fallback")
+
+    def __init__(self) -> None:
+        self._rate_cache: dict[tuple[Any, str], _ResolvedRates] = {}
+        self._groups: dict[tuple[_BucketKey, Any, str, bool, bool], list[int]] = {}
+        self._fallback: list[tuple[_BucketKey, int, float]] = []
+
+    def add(self, bucket_key: _BucketKey, usage: Any, pricing_model: Any, day_key: str) -> None:
+        if not isinstance(usage, dict):
+            split = usage_split(usage, pricing_model, day_key)
+            if split.tokens > 0 or split.cost > 0.0:
+                self._fallback.append((bucket_key, split.tokens, split.cost))
+            return
+        n = _usage_counts(usage)
+        typed_total = (
+            n.uncached_input + n.tool + n.output
+            + n.cache_read_separate + n.cached_within_input
+            + n.cache_create_tokens
+        )
+        if n.explicit_total is not None:
+            unsplit = n.explicit_total - typed_total
+            if unsplit < 0:
+                split = usage_split(usage, pricing_model, day_key)
+                if split.tokens > 0 or split.cost > 0.0:
+                    self._fallback.append((bucket_key, split.tokens, split.cost))
+                return
+        else:
+            unsplit = 0
+        rate_key = (pricing_model, day_key)
+        rates = self._rate_cache.get(rate_key)
+        if rates is None:
+            rates = self._rate_cache[rate_key] = _resolve_rates(pricing_model, day_key)
+        prompt = n.input + n.tool + n.cache_create + n.cache_read_separate
+        is_long = bool(rates.threshold and prompt > rates.threshold)
+        is_fast = n.fast and rates.is_claude
+        group_key = (bucket_key, pricing_model, day_key, is_long, is_fast)
+        lanes = self._groups.get(group_key)
+        if lanes is None:
+            self._groups[group_key] = [
+                n.uncached_input,
+                n.output,
+                n.tool,
+                n.cache_create_1h,
+                n.cache_create - n.cache_create_1h,
+                n.cache_read_separate,
+                n.cached_within_input,
+                n.cache_create_tokens,
+                unsplit,
+            ]
+        else:
+            lanes[0] += n.uncached_input
+            lanes[1] += n.output
+            lanes[2] += n.tool
+            lanes[3] += n.cache_create_1h
+            lanes[4] += n.cache_create - n.cache_create_1h
+            lanes[5] += n.cache_read_separate
+            lanes[6] += n.cached_within_input
+            lanes[7] += n.cache_create_tokens
+            lanes[8] += unsplit
+
+    def iter_priced(self) -> Iterator[tuple[_BucketKey, int, float]]:
+        yield from self._fallback
+        rate_cache = self._rate_cache
+        for (bucket_key, pricing_model, day_key, is_long, is_fast), lanes in self._groups.items():
+            rates = rate_cache[(pricing_model, day_key)]
+            split = _split_from_lanes(
+                rates,
+                is_long=is_long,
+                is_fast=is_fast,
+                uncached_input=lanes[0],
+                output=lanes[1],
+                tool=lanes[2],
+                cache_create_1h=lanes[3],
+                cache_create_5m=lanes[4],
+                cache_read_separate=lanes[5],
+                cached_within_input=lanes[6],
+                cache_create_tokens=lanes[7],
+                unsplit_tokens=lanes[8],
+            )
+            if split.tokens > 0 or split.cost > 0.0:
+                yield bucket_key, split.tokens, split.cost
+
+
 def _iter_claude_attributed_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
@@ -197,10 +416,10 @@ def _iter_claude_attributed_records(
     store = _lp._ClaudeLogStore(cache_path, primary, extra_roots=extra_roots)
     store.load()
 
-    window_start, window_end_excl = _claude_window_bounds(start_date, end_date)
+    window_start, window_end_excl = _window_bounds(start_date, end_date)
 
     def _read_only_states() -> Iterator[tuple[dict[str, Any], str, str, str]]:
-        for key, state in _iter_claude_store_states(store, [(window_start, window_end_excl)]):
+        for key, state in _iter_store_states(store, [(window_start, window_end_excl)]):
             project_name, project_path, session_id = _lp._claude_path_attribution(Path(key), all_roots)
             yield state, project_name, project_path, session_id
 
@@ -227,102 +446,30 @@ def _iter_claude_cached_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
     *,
-    store: _lp._ClaudeLogStore | None = None,
+    store: _lp._ShardedLogStore | None = None,
     gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
 ) -> list[tuple[str, int, int, float, str]]:
     """Read-only scan of Claude's parse cache store with per-bucket integer lane aggregation."""
-    effective_gaps = list(gaps) if gaps is not None else [(start_date, end_date)]
-    if not effective_gaps:
+    gap_windows, gap_iso_ranges, fold_window_start, fold_window_end_excl = _prepare_gap_filters(
+        start_date, end_date, gaps
+    )
+    if not gap_windows:
         return []
 
     if store is None:
         store = _load_claude_store()
 
-    gap_windows = [_claude_window_bounds(g_start, g_end) for g_start, g_end in effective_gaps]
-    gap_iso_ranges = [
-        (
-            g_start.isoformat() if g_start is not None else None,
-            g_end.isoformat() if g_end is not None else None,
-        )
-        for g_start, g_end in effective_gaps
-    ]
-    fold_window_start: int | None = (
-        None
-        if any(ws is None for ws, _ in gap_windows)
-        else min(ws for ws, _ in gap_windows if ws is not None)
-    )
-    fold_window_end_excl: int | None = (
-        None
-        if any(we is None for _, we in gap_windows)
-        else max(we for _, we in gap_windows if we is not None)
-    )
-
     records, _estimated = _lp._fold_claude_states(
-        (state for _key, state in _iter_claude_store_states(store, gap_windows)),
+        (state for _key, state in _iter_store_states(store, gap_windows)),
         window_start=fold_window_start,
         window_end_excl=fold_window_end_excl,
     )
 
     local_slots: dict[int, tuple[str, int]] = {}
-    rate_cache: dict[tuple[Any, str], _ResolvedRates] = {}
-    groups: dict[tuple[str, int, Any, bool, bool], list[int]] = {}
-    out_rows: list[tuple[str, int, int, float, str]] = []
+    acc: _LaneAccumulator[tuple[str, int, str]] = _LaneAccumulator()
 
     single_gap = len(gap_iso_ranges) == 1
     single_start_iso, single_end_iso = gap_iso_ranges[0]
-
-    def _accum_part(part_usage: Any, part_model: Any, day_key: str, hour: int) -> None:
-        if not isinstance(part_usage, dict):
-            split = usage_split(part_usage, part_model, day_key)
-            if split.tokens > 0 or split.cost > 0.0:
-                out_rows.append((day_key, hour, split.tokens, split.cost, str(part_model)))
-            return
-        n = _usage_counts(part_usage)
-        typed_total = (
-            n.uncached_input + n.tool + n.output
-            + n.cache_read_separate + n.cached_within_input
-            + n.cache_create_tokens
-        )
-        if n.explicit_total is not None:
-            unsplit = n.explicit_total - typed_total
-            if unsplit < 0:
-                split = usage_split(part_usage, part_model, day_key)
-                if split.tokens > 0 or split.cost > 0.0:
-                    out_rows.append((day_key, hour, split.tokens, split.cost, str(part_model)))
-                return
-        else:
-            unsplit = 0
-        rate_key = (part_model, day_key)
-        rates = rate_cache.get(rate_key)
-        if rates is None:
-            rates = rate_cache[rate_key] = _resolve_rates(part_model, day_key)
-        prompt = n.input + n.tool + n.cache_create + n.cache_read_separate
-        is_long = bool(rates.threshold and prompt > rates.threshold)
-        is_fast = n.fast and rates.is_claude
-        group_key = (day_key, hour, part_model, is_long, is_fast)
-        lanes = groups.get(group_key)
-        if lanes is None:
-            groups[group_key] = [
-                n.uncached_input,
-                n.output,
-                n.tool,
-                n.cache_create_1h,
-                n.cache_create - n.cache_create_1h,
-                n.cache_read_separate,
-                n.cached_within_input,
-                n.cache_create_tokens,
-                unsplit,
-            ]
-        else:
-            lanes[0] += n.uncached_input
-            lanes[1] += n.output
-            lanes[2] += n.tool
-            lanes[3] += n.cache_create_1h
-            lanes[4] += n.cache_create - n.cache_create_1h
-            lanes[5] += n.cache_read_separate
-            lanes[6] += n.cached_within_input
-            lanes[7] += n.cache_create_tokens
-            lanes[8] += unsplit
 
     for rec in records:
         usage, model, t, _out = rec[:4]
@@ -342,167 +489,335 @@ def _iter_claude_cached_records(
             for s, e in gap_iso_ranges
         ):
             continue
-        _accum_part(usage, model, day_key, hour)
+        acc.add((day_key, hour, str(model)), usage, model, day_key)
         if type(usage) is dict and "advisor" in usage:
             for part_usage, part_model in _lp._advisor_parts(usage, model):
-                _accum_part(part_usage, part_model, day_key, hour)
+                acc.add((day_key, hour, str(part_model)), part_usage, part_model, day_key)
 
-    for (day_key, hour, part_model, is_long, is_fast), lanes in groups.items():
-        rates = rate_cache[(part_model, day_key)]
-        split = _split_from_lanes(
-            rates,
-            is_long=is_long,
-            is_fast=is_fast,
-            uncached_input=lanes[0],
-            output=lanes[1],
-            tool=lanes[2],
-            cache_create_1h=lanes[3],
-            cache_create_5m=lanes[4],
-            cache_read_separate=lanes[5],
-            cached_within_input=lanes[6],
-            cache_create_tokens=lanes[7],
-            unsplit_tokens=lanes[8],
-        )
-        if split.tokens > 0 or split.cost > 0.0:
-            out_rows.append((day_key, hour, split.tokens, split.cost, str(part_model)))
-    return out_rows
-
-
-def _iter_parse_cache_records_with_keys(
-    cache_name: str,
-    version: int,
-    start_date: dt.date | None,
-    end_date: dt.date | None,
-    *,
-    dedupe: bool = False,
-) -> Iterator[tuple[str, dict[str, Any], dt.datetime, str]]:
-    """Yield ``(file_key, record, timestamp, day_key)`` from a provider parse cache within date bounds."""
-    files = _lp._load_parse_cache(_lp._PARSE_CACHE_DIR / cache_name, version)
-    start_iso = start_date.isoformat() if start_date is not None else None
-    end_iso = end_date.isoformat() if end_date is not None else None
-    seen: set[str] = set()
-    for file_key, entry in files.items():
-        if not isinstance(entry, dict):
-            continue
-        for record in entry.get("records") or entry.get("r") or []:
-            if not isinstance(record, dict):
-                continue
-            ts = parse_timestamp(record.get("t") or "")
-            if ts is None:
-                continue
-            if dedupe:
-                dedupe_key = str(record.get("r") or "")
-                if dedupe_key:
-                    if dedupe_key in seen:
-                        continue
-                    seen.add(dedupe_key)
-            day_key = ts.date().isoformat()
-            if start_iso is not None and day_key < start_iso:
-                continue
-            if end_iso is not None and day_key > end_iso:
-                continue
-            yield str(file_key), record, ts, day_key
-
-
-def _iter_parse_cache_records(
-    cache_name: str,
-    version: int,
-    start_date: dt.date | None,
-    end_date: dt.date | None,
-    *,
-    dedupe: bool = False,
-) -> Iterator[tuple[dict[str, Any], dt.datetime, str]]:
-    """Yield ``(record, timestamp, day_key)`` from a provider parse cache within date bounds."""
-    for _file_key, record, ts, day_key in _iter_parse_cache_records_with_keys(
-        cache_name, version, start_date, end_date, dedupe=dedupe
-    ):
-        yield record, ts, day_key
+    return [
+        (day_key, hour, tokens, cost, model)
+        for (day_key, hour, model), tokens, cost in acc.iter_priced()
+    ]
 
 
 def _iter_codex_attributed_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
 ) -> list[tuple[str, int, int, float, str, str, str, str]]:
-    out_rows: list[tuple[str, int, int, float, str, str, str, str]] = []
-    for file_key, record, ts, day_key in _iter_parse_cache_records_with_keys(
-        "codex_logs.json", _lp._CODEX_PARSE_VERSION, start_date, end_date
-    ):
-        model = record.get("m") or DEFAULT_MODEL_FOR_PROVIDER["codex"]
-        split = usage_split(record.get("u"), model, day_key)
-        if split.tokens > 0 or split.cost > 0.0:
-            project_path = str(record.get("p") or "")
-            project_name = _lp._project_display_name(project_path)
-            session_id = str(record.get("s") or Path(file_key).stem)
-            out_rows.append((
-                day_key, ts.hour, split.tokens, split.cost, str(model),
-                project_name, project_path, session_id,
-            ))
-    return out_rows
+    """Read-only scan of Codex's sharded parse cache store with per-bucket lane aggregation."""
+    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(start_date, end_date)
+    if store is None:
+        store = _load_codex_store()
+
+    default_model = DEFAULT_MODEL_FOR_PROVIDER["codex"]
+    start_iso, end_iso = gap_iso_ranges[0]
+    epoch_lo = min_start - 3600 if min_start is not None else None
+    epoch_hi = max_end_excl + 3600 if max_end_excl is not None else None
+
+    local_slots: dict[int, tuple[str, int]] = {}
+    project_name_cache: dict[str, str] = {}
+    acc: _LaneAccumulator[tuple[str, int, str, str, str, str]] = _LaneAccumulator()
+
+    for file_key, state in _iter_store_states(store, gap_windows):
+        fallback_sid: str | None = None
+        for row in state["r"]:
+            t, raw_model, usage = row[0], row[1], row[2]
+            if epoch_lo is not None and t < epoch_lo:
+                continue
+            if epoch_hi is not None and t >= epoch_hi:
+                continue
+            minute = t // 60
+            slot = local_slots.get(minute)
+            if slot is None:
+                local = dt.datetime.fromtimestamp(minute * 60)
+                slot = local_slots[minute] = (local.date().isoformat(), local.hour)
+            day_key, hour = slot
+            if start_iso is not None and day_key < start_iso:
+                continue
+            if end_iso is not None and day_key > end_iso:
+                continue
+            model = raw_model or default_model
+            project_path = str(row[3] or "") if len(row) > 3 else ""
+            project_name = project_name_cache.get(project_path)
+            if project_name is None:
+                project_name = project_name_cache[project_path] = _lp._project_display_name(project_path)
+            raw_sid = str(row[4] or "") if len(row) > 4 else ""
+            if raw_sid:
+                session_id = raw_sid
+            else:
+                if fallback_sid is None:
+                    fallback_sid = Path(file_key).stem
+                session_id = fallback_sid
+            acc.add((day_key, hour, str(model), project_name, project_path, session_id), usage, model, day_key)
+
+    return [
+        (day_key, hour, tokens, cost, model, project_name, project_path, session_id)
+        for (day_key, hour, model, project_name, project_path, session_id), tokens, cost in acc.iter_priced()
+    ]
 
 
 def _iter_codex_cached_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+    gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
 ) -> list[tuple[str, int, int, float, str]]:
+    """Read-only unattributed scan of Codex's sharded parse cache store with lane aggregation."""
+    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(
+        start_date, end_date, gaps
+    )
+    if not gap_windows:
+        return []
+    if store is None:
+        store = _load_codex_store()
+
+    default_model = DEFAULT_MODEL_FOR_PROVIDER["codex"]
+    single_gap = len(gap_iso_ranges) == 1
+    single_start_iso, single_end_iso = gap_iso_ranges[0]
+    epoch_lo = min_start - 3600 if min_start is not None else None
+    epoch_hi = max_end_excl + 3600 if max_end_excl is not None else None
+
+    local_slots: dict[int, tuple[str, int]] = {}
+    acc: _LaneAccumulator[tuple[str, int, str]] = _LaneAccumulator()
+
+    for _file_key, state in _iter_store_states(store, gap_windows):
+        for row in state["r"]:
+            t, raw_model, usage = row[0], row[1], row[2]
+            if epoch_lo is not None and t < epoch_lo:
+                continue
+            if epoch_hi is not None and t >= epoch_hi:
+                continue
+            minute = t // 60
+            slot = local_slots.get(minute)
+            if slot is None:
+                local = dt.datetime.fromtimestamp(minute * 60)
+                slot = local_slots[minute] = (local.date().isoformat(), local.hour)
+            day_key, hour = slot
+            if single_gap:
+                if single_start_iso is not None and day_key < single_start_iso:
+                    continue
+                if single_end_iso is not None and day_key > single_end_iso:
+                    continue
+            elif not any(
+                (s is None or day_key >= s) and (e is None or day_key <= e)
+                for s, e in gap_iso_ranges
+            ):
+                continue
+            model = raw_model or default_model
+            acc.add((day_key, hour, str(model)), usage, model, day_key)
+
     return [
-        (d, h, tok, c, m)
-        for d, h, tok, c, m, _proj, _ppath, _sid in _iter_codex_attributed_records(start_date, end_date)
+        (day_key, hour, tokens, cost, model)
+        for (day_key, hour, model), tokens, cost in acc.iter_priced()
     ]
 
 
 def _iter_gemini_attributed_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
 ) -> list[tuple[str, int, int, float, str, str, str, str]]:
+    """Read-only scan of Gemini's sharded parse cache store with per-file attribution and lane aggregation."""
+    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(start_date, end_date)
+    if store is None:
+        store = _load_gemini_store()
+
     gemini_root = Path.home() / ".gemini"
-    out_rows: list[tuple[str, int, int, float, str, str, str, str]] = []
-    for file_key, record, ts, day_key in _iter_parse_cache_records_with_keys(
-        "gemini_logs.json", _lp._GEMINI_PARSE_VERSION, start_date, end_date, dedupe=True
-    ):
-        tokens_data = record.get("u")
-        if not isinstance(tokens_data, dict):
-            continue
-        model = record.get("m") or DEFAULT_MODEL_FOR_PROVIDER["gemini"]
-        split = usage_split(tokens_data, model, day_key)
-        if split.tokens > 0 or split.cost > 0.0:
-            project_name, project_path, session_id = _lp._gemini_path_attribution(Path(file_key), gemini_root)
-            out_rows.append((
-                day_key, ts.hour, split.tokens, split.cost, str(model),
-                project_name, project_path, session_id,
-            ))
-    return out_rows
+    default_model = DEFAULT_MODEL_FOR_PROVIDER["gemini"]
+    start_iso, end_iso = gap_iso_ranges[0]
+    epoch_lo = min_start - 3600 if min_start is not None else None
+    epoch_hi = max_end_excl + 3600 if max_end_excl is not None else None
+
+    seen_ids: set[str] = set()
+    local_slots: dict[int, tuple[str, int]] = {}
+    acc: _LaneAccumulator[tuple[str, int, str, str, str, str]] = _LaneAccumulator()
+
+    for file_key, state in _iter_store_states(store, gap_windows):
+        attribution: tuple[str, str, str] | None = None
+        for row in state["r"]:
+            t, raw_model, tokens_data, msg_id = row[0], row[1], row[2], row[3]
+            if t is None:
+                continue
+            if msg_id:
+                if msg_id in seen_ids:
+                    continue
+                seen_ids.add(msg_id)
+            if epoch_lo is not None and t < epoch_lo:
+                continue
+            if epoch_hi is not None and t >= epoch_hi:
+                continue
+            minute = t // 60
+            slot = local_slots.get(minute)
+            if slot is None:
+                local = dt.datetime.fromtimestamp(minute * 60)
+                slot = local_slots[minute] = (local.date().isoformat(), local.hour)
+            day_key, hour = slot
+            if start_iso is not None and day_key < start_iso:
+                continue
+            if end_iso is not None and day_key > end_iso:
+                continue
+            if not isinstance(tokens_data, dict):
+                continue
+            if attribution is None:
+                attribution = _lp._gemini_path_attribution(Path(file_key), gemini_root)
+            project_name, project_path, session_id = attribution
+            model = raw_model or default_model
+            acc.add((day_key, hour, str(model), project_name, project_path, session_id), tokens_data, model, day_key)
+
+    return [
+        (day_key, hour, tokens, cost, model, project_name, project_path, session_id)
+        for (day_key, hour, model, project_name, project_path, session_id), tokens, cost in acc.iter_priced()
+    ]
+
+
+def _iter_gemini_cached_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+    gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
+) -> list[tuple[str, int, int, float, str]]:
+    """Read-only unattributed scan of Gemini's sharded parse cache store with lane aggregation."""
+    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(
+        start_date, end_date, gaps
+    )
+    if not gap_windows:
+        return []
+    if store is None:
+        store = _load_gemini_store()
+
+    default_model = DEFAULT_MODEL_FOR_PROVIDER["gemini"]
+    single_gap = len(gap_iso_ranges) == 1
+    single_start_iso, single_end_iso = gap_iso_ranges[0]
+    epoch_lo = min_start - 3600 if min_start is not None else None
+    epoch_hi = max_end_excl + 3600 if max_end_excl is not None else None
+
+    seen_ids: set[str] = set()
+    local_slots: dict[int, tuple[str, int]] = {}
+    acc: _LaneAccumulator[tuple[str, int, str]] = _LaneAccumulator()
+
+    for _file_key, state in _iter_store_states(store, gap_windows):
+        for row in state["r"]:
+            t, raw_model, tokens_data, msg_id = row[0], row[1], row[2], row[3]
+            if t is None:
+                continue
+            if msg_id:
+                if msg_id in seen_ids:
+                    continue
+                seen_ids.add(msg_id)
+            if epoch_lo is not None and t < epoch_lo:
+                continue
+            if epoch_hi is not None and t >= epoch_hi:
+                continue
+            minute = t // 60
+            slot = local_slots.get(minute)
+            if slot is None:
+                local = dt.datetime.fromtimestamp(minute * 60)
+                slot = local_slots[minute] = (local.date().isoformat(), local.hour)
+            day_key, hour = slot
+            if single_gap:
+                if single_start_iso is not None and day_key < single_start_iso:
+                    continue
+                if single_end_iso is not None and day_key > single_end_iso:
+                    continue
+            elif not any(
+                (s is None or day_key >= s) and (e is None or day_key <= e)
+                for s, e in gap_iso_ranges
+            ):
+                continue
+            if not isinstance(tokens_data, dict):
+                continue
+            model = raw_model or default_model
+            acc.add((day_key, hour, str(model)), tokens_data, model, day_key)
+
+    return [
+        (day_key, hour, tokens, cost, model)
+        for (day_key, hour, model), tokens, cost in acc.iter_priced()
+    ]
 
 
 def _iter_grok_attributed_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
 ) -> list[tuple[str, int | None, int, float, str, str, str, str]]:
-    session_models, session_projects = _lp._load_grok_session_meta()
-    start_iso = start_date.isoformat() if start_date is not None else None
-    end_iso = end_date.isoformat() if end_date is not None else None
+    """Read-only scan of Grok's sharded parse cache store with lazy session metadata and lane aggregation."""
+    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(start_date, end_date)
+    if store is None:
+        store = _load_grok_store()
+
+    start_iso, end_iso = gap_iso_ranges[0]
+    epoch_lo = min_start - 3600 if min_start is not None else None
+    epoch_hi = max_end_excl + 3600 if max_end_excl is not None else None
+
+    seen: set[str] = set()
+    session_models: dict[str, str] | None = None
+    session_projects: dict[str, str] | None = None
+    project_name_cache: dict[str, str] = {}
+    grok_model_cache: dict[Any, tuple[str, str]] = {}
+    local_slots: dict[int, tuple[str, int]] = {}
+    acc: _LaneAccumulator[tuple[str, int, str, str, str, str]] = _LaneAccumulator()
+
+    for _file_key, state in _iter_store_states(store, gap_windows):
+        for row in state["r"]:
+            t, raw_model, usage, request_key = row[0], row[1], row[2], row[3]
+            if request_key:
+                if request_key in seen:
+                    continue
+                seen.add(request_key)
+            if epoch_lo is not None and t < epoch_lo:
+                continue
+            if epoch_hi is not None and t >= epoch_hi:
+                continue
+            minute = t // 60
+            slot = local_slots.get(minute)
+            if slot is None:
+                local = dt.datetime.fromtimestamp(minute * 60)
+                slot = local_slots[minute] = (local.date().isoformat(), local.hour)
+            day_key, hour = slot
+            if start_iso is not None and day_key < start_iso:
+                continue
+            if end_iso is not None and day_key > end_iso:
+                continue
+            sid = request_key.split(":", 1)[0] if request_key else ""
+            if not raw_model and sid:
+                if session_models is None:
+                    session_models = _lp._load_grok_session_models()
+                raw_model = session_models.get(sid)
+            if sid:
+                if session_projects is None:
+                    session_projects = _lp._load_grok_session_projects()
+                project_path = session_projects.get(sid, "")
+            else:
+                project_path = ""
+            project_name = project_name_cache.get(project_path)
+            if project_name is None:
+                project_name = project_name_cache[project_path] = _lp._project_display_name(project_path)
+            resolved_model = grok_model_cache.get(raw_model)
+            if resolved_model is None:
+                dm = _lp._display_grok_model(raw_model)
+                pm = _lp._grok_cli_pricing_model(raw_model or dm)
+                resolved_model = grok_model_cache[raw_model] = (str(dm), pm)
+            display_model, pricing_model = resolved_model
+            acc.add(
+                (day_key, hour, display_model, project_name, project_path, sid),
+                usage,
+                pricing_model,
+                day_key,
+            )
+
     live_by_day: dict[str, list[tuple[int, int, float, str, str, str, str]]] = {}
     live_day_tokens: dict[str, int] = {}
-
-    for record, ts, day_key in _iter_parse_cache_records(
-        "grok_logs.json", _lp._GROK_PARSE_VERSION, start_date, end_date, dedupe=True
-    ):
-        request_key = str(record.get("r") or "")
-        sid = request_key.split(":", 1)[0] if request_key else ""
-        raw_model = record.get("m")
-        if not raw_model and sid:
-            raw_model = session_models.get(sid)
-        project_path = session_projects.get(sid, "") if sid else ""
-        project_name = _lp._project_display_name(project_path)
-        display_model = _lp._display_grok_model(raw_model)
-        pricing_model = _lp._grok_cli_pricing_model(raw_model or display_model)
-        split = usage_split(record.get("u"), pricing_model, day_key)
-        if split.tokens <= 0 and split.cost <= 0.0:
-            continue
+    for (day_key, hour, display_model, project_name, project_path, sid), tokens, cost in acc.iter_priced():
         live_by_day.setdefault(day_key, []).append((
-            ts.hour, split.tokens, split.cost, str(display_model),
-            project_name, project_path, sid,
+            hour, tokens, cost, display_model, project_name, project_path, sid,
         ))
-        live_day_tokens[day_key] = live_day_tokens.get(day_key, 0) + split.tokens
+        live_day_tokens[day_key] = live_day_tokens.get(day_key, 0) + tokens
 
     archive = _lp._load_grok_archive()
     arch_days = archive.get("days") if isinstance(archive, dict) else {}
@@ -546,6 +861,146 @@ def _iter_grok_attributed_records(
         for hour, tokens, cost, model, project_name, project_path, sid in day_rows:
             out_rows.append((day_key, hour, tokens, cost, model, project_name, project_path, sid))
     return out_rows
+
+
+def _iter_grok_cached_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+    gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
+) -> list[tuple[str, int | None, int, float, str]]:
+    """Read-only unattributed scan of Grok's sharded parse cache store with lane aggregation."""
+    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(
+        start_date, end_date, gaps
+    )
+    if not gap_windows:
+        return []
+    if store is None:
+        store = _load_grok_store()
+
+    single_gap = len(gap_iso_ranges) == 1
+    single_start_iso, single_end_iso = gap_iso_ranges[0]
+    epoch_lo = min_start - 3600 if min_start is not None else None
+    epoch_hi = max_end_excl + 3600 if max_end_excl is not None else None
+
+    seen: set[str] = set()
+    session_models: dict[str, str] | None = None
+    grok_model_cache: dict[Any, tuple[str, str]] = {}
+    local_slots: dict[int, tuple[str, int]] = {}
+    acc: _LaneAccumulator[tuple[str, int, str]] = _LaneAccumulator()
+
+    for _file_key, state in _iter_store_states(store, gap_windows):
+        for row in state["r"]:
+            t, raw_model, usage, request_key = row[0], row[1], row[2], row[3]
+            if request_key:
+                if request_key in seen:
+                    continue
+                seen.add(request_key)
+            if epoch_lo is not None and t < epoch_lo:
+                continue
+            if epoch_hi is not None and t >= epoch_hi:
+                continue
+            minute = t // 60
+            slot = local_slots.get(minute)
+            if slot is None:
+                local = dt.datetime.fromtimestamp(minute * 60)
+                slot = local_slots[minute] = (local.date().isoformat(), local.hour)
+            day_key, hour = slot
+            if single_gap:
+                if single_start_iso is not None and day_key < single_start_iso:
+                    continue
+                if single_end_iso is not None and day_key > single_end_iso:
+                    continue
+            elif not any(
+                (s is None or day_key >= s) and (e is None or day_key <= e)
+                for s, e in gap_iso_ranges
+            ):
+                continue
+            if not raw_model and request_key:
+                sid = request_key.split(":", 1)[0]
+                if sid:
+                    if session_models is None:
+                        session_models = _lp._load_grok_session_models()
+                    raw_model = session_models.get(sid)
+            resolved_model = grok_model_cache.get(raw_model)
+            if resolved_model is None:
+                dm = _lp._display_grok_model(raw_model)
+                pm = _lp._grok_cli_pricing_model(raw_model or dm)
+                resolved_model = grok_model_cache[raw_model] = (str(dm), pm)
+            display_model, pricing_model = resolved_model
+            acc.add((day_key, hour, display_model), usage, pricing_model, day_key)
+
+    live_by_day: dict[str, list[tuple[int, int, float, str]]] = {}
+    live_day_tokens: dict[str, int] = {}
+    for (day_key, hour, display_model), tokens, cost in acc.iter_priced():
+        live_by_day.setdefault(day_key, []).append((hour, tokens, cost, display_model))
+        live_day_tokens[day_key] = live_day_tokens.get(day_key, 0) + tokens
+
+    archive = _lp._load_grok_archive()
+    arch_days = archive.get("days") if isinstance(archive, dict) else {}
+    out_rows: list[tuple[str, int | None, int, float, str]] = []
+    archive_wins: set[str] = set()
+
+    if isinstance(arch_days, dict):
+        for day_key, rec in arch_days.items():
+            if not isinstance(day_key, str) or not isinstance(rec, dict):
+                continue
+            if single_gap:
+                if single_start_iso is not None and day_key < single_start_iso:
+                    continue
+                if single_end_iso is not None and day_key > single_end_iso:
+                    continue
+            elif not any(
+                (s is None or day_key >= s) and (e is None or day_key <= e)
+                for s, e in gap_iso_ranges
+            ):
+                continue
+            d_tokens = int(rec.get("tokens") or 0)
+            d_cost = float(rec.get("cost") or 0.0)
+            if d_tokens <= 0 and d_cost <= 0.0:
+                continue
+            if d_tokens > live_day_tokens.get(day_key, 0):
+                archive_wins.add(day_key)
+                models = as_dict(rec.get("models"))
+                if models:
+                    for mname, mrec in models.items():
+                        if isinstance(mrec, dict):
+                            out_rows.append((
+                                day_key,
+                                None,
+                                int(mrec.get("tokens") or 0),
+                                float(mrec.get("cost") or 0.0),
+                                str(mname),
+                            ))
+                else:
+                    out_rows.append((day_key, None, d_tokens, d_cost, "Grok Build"))
+
+    for day_key, day_rows in live_by_day.items():
+        if day_key in archive_wins:
+            continue
+        for hour, tokens, cost, model in day_rows:
+            out_rows.append((day_key, hour, tokens, cost, model))
+    return out_rows
+
+
+def _iter_sharded_provider_cached_records(
+    provider: str,
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+    gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
+) -> Sequence[tuple[str, int | None, int, float, str]]:
+    if provider == "claude":
+        return _iter_claude_cached_records(start_date, end_date, store=store, gaps=gaps)
+    if provider == "codex":
+        return _iter_codex_cached_records(start_date, end_date, store=store, gaps=gaps)
+    if provider == "gemini":
+        return _iter_gemini_cached_records(start_date, end_date, store=store, gaps=gaps)
+    if provider == "grok":
+        return _iter_grok_cached_records(start_date, end_date, store=store, gaps=gaps)
+    return []
 
 
 def _iter_antigravity_cached_records(
@@ -607,15 +1062,9 @@ def _iter_provider_cached_records(
     if provider == "codex":
         return _iter_codex_cached_records(start_date, end_date)
     if provider == "gemini":
-        return [
-            (d, h, tok, c, m)
-            for d, h, tok, c, m, _proj, _ppath, _sid in _iter_gemini_attributed_records(start_date, end_date)
-        ]
+        return _iter_gemini_cached_records(start_date, end_date)
     if provider == "grok":
-        return [
-            (d, h, tok, c, m)
-            for d, h, tok, c, m, _proj, _ppath, _sid in _iter_grok_attributed_records(start_date, end_date)
-        ]
+        return _iter_grok_cached_records(start_date, end_date)
     if provider == "antigravity":
         return _iter_antigravity_cached_records(start_date, end_date)
     return []
@@ -705,7 +1154,7 @@ def query_cost_history(
     default_model = DEFAULT_MODEL_FOR_PROVIDER.get(provider, provider.title())
 
     skip_live_scan = False
-    claude_store: _lp._ClaudeLogStore | None = None
+    sharded_store: _lp._ShardedLogStore | None = None
     if mode == "month" and monthly is not None:
         month_key = target_date.strftime("%Y-%m")
         is_past_month = month_key < current_month_key
@@ -719,11 +1168,16 @@ def query_cost_history(
                 has_v2_days = isinstance(arc_days, dict) and bool(arc_days) and (arc_tokens > 0 or arc_cost > 0.0)
                 is_sealed = bool(month_rec.get("sealed")) and not bool(month_rec.get("partial"))
                 zero_live_overlap = False
-                if has_v2_days and not is_sealed and provider == "claude":
-                    claude_store = _load_claude_store()
-                    zero_live_overlap = _claude_has_zero_live_overlap(
-                        period_start, period_end, store=claude_store
-                    )
+                if has_v2_days and not is_sealed and provider in _SHARDED_PROVIDERS:
+                    sharded_store = _load_sharded_store(provider)
+                    if sharded_store is not None:
+                        zero_live_overlap = _store_has_zero_live_overlap(
+                            sharded_store, period_start, period_end
+                        )
+                        if zero_live_overlap and provider == "grok" and _grok_archive_has_overlap(
+                            period_start, period_end
+                        ):
+                            zero_live_overlap = False
                 if has_v2_days and (is_sealed or zero_live_overlap):
                     skip_live_scan = True
                     from_archive = True
@@ -734,12 +1188,11 @@ def query_cost_history(
 
     if not skip_live_scan:
         if (
-            provider == "claude"
-            and claude_store is not None
+            sharded_store is not None
             and _iter_provider_cached_records is _DEFAULT_ITER_PROVIDER_CACHED_RECORDS
         ):
-            rows: Sequence[tuple[str, int | None, int, float, str]] = _iter_claude_cached_records(
-                period_start, period_end, store=claude_store
+            rows: Sequence[tuple[str, int | None, int, float, str]] = _iter_sharded_provider_cached_records(
+                provider, period_start, period_end, store=sharded_store
             )
         else:
             rows = _iter_provider_cached_records(provider, period_start, period_end)
@@ -1189,18 +1642,20 @@ def collect_cost_history_rows(
         if not gaps:
             continue
         if (
-            prov == "claude"
+            prov in _SHARDED_PROVIDERS
             and len(gaps) > 1
             and _iter_provider_cached_records is _DEFAULT_ITER_PROVIDER_CACHED_RECORDS
         ):
-            for day_key, _hour, tokens, cost, _model in _iter_claude_cached_records(None, None, gaps=gaps):
+            for day_key, _hour, tokens, cost, _model in _iter_sharded_provider_cached_records(
+                prov, None, None, gaps=gaps
+            ):
                 _add_bucket_total(daily_totals, (day_key, prov), tokens, cost)
-        elif len(gaps) == 1 or prov == "claude":
+        elif len(gaps) == 1 or prov in _SHARDED_PROVIDERS:
             for gap_start, gap_end in gaps:
                 for day_key, _hour, tokens, cost, _model in _iter_provider_cached_records(prov, gap_start, gap_end):
                     _add_bucket_total(daily_totals, (day_key, prov), tokens, cost)
         else:
-            # Non-Claude providers read a single flat cache file; scan the bounding span once
+            # Flat ledger providers (Antigravity) read a single file; scan the bounding span once
             # and skip days already covered by authoritative live summaries or sealed archives.
             covered_iso = [(s.isoformat(), e.isoformat()) for s, e in covered]
             for day_key, _hour, tokens, cost, _model in _iter_provider_cached_records(prov, gaps[0][0], gaps[-1][1]):
