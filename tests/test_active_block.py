@@ -517,7 +517,7 @@ def test_cli_blocks_cached_expired_snapshot_and_disk_immutability(monkeypatch, c
     snap_path = backend.SNAPSHOT_PATH
     before_bytes = snap_path.read_bytes()
 
-    monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--cached", "--no-color"])
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--cached", "--format", "table", "--no-color"])
     assert backend.main() == 0
     assert "No active 5-hour billing blocks." in capsys.readouterr().out
 

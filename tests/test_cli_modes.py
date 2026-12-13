@@ -1,5 +1,6 @@
 """Tests for cli_format.py, backend.py CLI modes/--watch, tools/tallybar, and Makefile CLI targets."""
 
+import datetime as dt
 import json
 import os
 import re
@@ -1274,9 +1275,10 @@ def test_tools_tallybar_blocks_cached_renders_table_by_default(tmp_path):
     tallybar_dir = home / ".tallybar"
     tallybar_dir.mkdir(parents=True)
     snap = _load_mock_snapshot()
+    now = dt.datetime.now(dt.UTC).replace(microsecond=0)
     snap["providers"]["claude"]["costSummary"]["activeBlock"] = {
-        "startTime": "2026-05-10T12:00:00Z",
-        "endTime": "2026-05-10T17:00:00Z",
+        "startTime": (now - dt.timedelta(hours=2, minutes=45)).isoformat(),
+        "endTime": (now + dt.timedelta(hours=2, minutes=15)).isoformat(),
         "elapsedMinutes": 165,
         "remainingMinutes": 135,
         "tokens": 6_200_000,
