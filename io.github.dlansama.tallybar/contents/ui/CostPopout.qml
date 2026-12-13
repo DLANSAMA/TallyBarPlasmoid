@@ -33,30 +33,10 @@ PlasmaCore.PopupPlasmaWindow {
     // False until a key is used in this window: ActivateArea hides its focus ring until then,
     // so the tab focused on open doesn't show a focus ring to a mouse user.
     property bool keyNavigating: false
-    property var _tooltips: []
+    readonly property alias tooltipCoordinator: tooltipRegistry
 
-    function registerTooltip(tip) {
-        if (tip && costPopout._tooltips.indexOf(tip) < 0)
-            costPopout._tooltips.push(tip);
-    }
-
-    function unregisterTooltip(tip) {
-        const idx = costPopout._tooltips.indexOf(tip);
-        if (idx >= 0)
-            costPopout._tooltips.splice(idx, 1);
-    }
-
-    function dismissActiveTooltips() {
-        let dismissedAny = false;
-        const list = costPopout._tooltips.slice();
-        for (let i = 0; i < list.length; ++i) {
-            const tip = list[i];
-            if (tip && (tip.visible || tip.shouldShow)) {
-                tip.dismiss();
-                dismissedAny = true;
-            }
-        }
-        return dismissedAny;
+    TooltipCoordinator {
+        id: tooltipRegistry
     }
 
     // Close when the popout loses focus (click on the body/elsewhere) so it
@@ -315,7 +295,7 @@ PlasmaCore.PopupPlasmaWindow {
         focus: true
 
         Keys.onEscapePressed: (event) => {
-            const dismissedRegistered = costPopout.dismissActiveTooltips();
+            const dismissedRegistered = costPopout.tooltipCoordinator.dismissActiveTooltips();
             if (dismissedRegistered || chartArea.tipShown || chartTipTimer.running || chartArea.expandedKey.length > 0 || hourStepperRow.anyTipActive) {
                 chartTipTimer.stop();
                 chartTipHideTimer.stop();
@@ -347,22 +327,10 @@ PlasmaCore.PopupPlasmaWindow {
         }
 
         // Copy a bucket's full breakdown (date + total + per-model rows) to the
-        // clipboard on right-click. QML has no clipboard API, so route the text through an
-        // off-screen TextEdit and use its selectAll()/copy().
-        TextEdit {
-            id: clipboardHelper
-            visible: false
-            width: 0
-            height: 0
-        }
+        // clipboard via FullRepresentation's shared clipboardHelper.
         function copyBucketText(text) {
-            const s = String(text || "");
-            if (s.length === 0)
+            if (!root || !root.copyToClipboard(text))
                 return;
-            clipboardHelper.text = s;
-            clipboardHelper.selectAll();
-            clipboardHelper.copy();
-            clipboardHelper.deselect();
             copiedVisible = true;
             copiedTimer.restart();
         }
@@ -1598,7 +1566,7 @@ PlasmaCore.PopupPlasmaWindow {
                             parent: prevHourButton
                             delay: 450
                             text: i18n("Previous hour")
-                            coordinator: costPopout
+                            coordinator: costPopout.tooltipCoordinator
                             triggerHovered: prevHourButton.hovered
                             triggerFocused: costPopout.keyNavigating && prevHourButton.controlFocused
                             enabledCondition: hourStepperRow.hasHours
@@ -1639,7 +1607,7 @@ PlasmaCore.PopupPlasmaWindow {
                             parent: inspectHourButton
                             delay: 450
                             text: i18n("Inspect %1 breakdown", hourStepperRow.activeHourLabel)
-                            coordinator: costPopout
+                            coordinator: costPopout.tooltipCoordinator
                             triggerHovered: inspectHourButton.hovered
                             triggerFocused: costPopout.keyNavigating && inspectHourButton.controlFocused
                             enabledCondition: hourStepperRow.hasHours
@@ -1676,7 +1644,7 @@ PlasmaCore.PopupPlasmaWindow {
                             parent: nextHourButton
                             delay: 450
                             text: i18n("Next hour")
-                            coordinator: costPopout
+                            coordinator: costPopout.tooltipCoordinator
                             triggerHovered: nextHourButton.hovered
                             triggerFocused: costPopout.keyNavigating && nextHourButton.controlFocused
                             enabledCondition: hourStepperRow.hasHours
@@ -1712,7 +1680,7 @@ PlasmaCore.PopupPlasmaWindow {
                             parent: copyHourButton
                             delay: 450
                             text: i18n("Copy hourly breakdown")
-                            coordinator: costPopout
+                            coordinator: costPopout.tooltipCoordinator
                             triggerHovered: copyHourButton.hovered
                             triggerFocused: costPopout.keyNavigating && copyHourButton.controlFocused
                             enabledCondition: hourStepperRow.hasHours
@@ -2268,7 +2236,7 @@ PlasmaCore.PopupPlasmaWindow {
                             parent: modelRow
                             delay: 300
                             text: modelRow.tipText
-                            coordinator: costPopout
+                            coordinator: costPopout.tooltipCoordinator
                             enabledCondition: modelRow.tipText.length > 0
                             triggerHovered: breakdownRowHover.hovered
                             triggerFocused: false
@@ -2312,32 +2280,12 @@ PlasmaCore.PopupPlasmaWindow {
         }
         }
 
-        Rectangle {
-            // A sibling of the Flickable, not a child: children land in its contentItem and
-            // would scroll away with the content.
-            anchors.right: costScroller.right
-            anchors.rightMargin: 1
-            y: costScroller.y + Math.max(0, Math.min(costScroller.height - height, costScroller.visibleArea.yPosition * costScroller.height))
-            width: 3
-            height: Math.max(28, costScroller.visibleArea.heightRatio * costScroller.height)
-            radius: width / 2
-            visible: costScroller.interactive
-            color: Qt.rgba(1, 1, 1, (costScroller.moving || costHover.hovered) ? 0.32 : 0.24)
-            opacity: (costScroller.moving || costHover.hovered) ? 0.85 : 0
-
-            Behavior on opacity {
-                NumberAnimation {
-                    duration: costScroller.moving ? 120 : 450
-                    easing.type: Easing.OutCubic
-                }
-            }
-
-            Behavior on color {
-                ColorAnimation {
-                    duration: 160
-                    easing.type: Easing.OutCubic
-                }
-            }
+        // A sibling of the Flickable, not a child: children land in its contentItem and
+        // would scroll away with the content.
+        OverlayScrollBar {
+            flickable: costScroller
+            hovered: costHover.hovered
+            restingOpacity: 0
         }
 
         // Transient confirmation badge for right-click bucket copy. Lives outside

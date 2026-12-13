@@ -329,7 +329,8 @@ Window {
             console.log("focus " + shot.focusLabel(win.activeFocusItem));
         } else if (name === "ReportCost") {
             const chart = shot.findItem(shot.popoutItem, (it) => typeof it.expandedKey === "string" && it.tipShown !== undefined);
-            const clip = shot.findItem(shot.popoutItem, (it) => typeof it.selectAll === "function" && typeof it.copy === "function");
+            const clip = shot.findItem(shot.popoutItem, (it) => typeof it.selectAll === "function" && typeof it.copy === "function")
+                || shot.findItem(shot.keyHost, (it) => typeof it.selectAll === "function" && typeof it.copy === "function");
             console.log("focus " + shot.focusLabel(win.activeFocusItem));
             console.log("costState " + shot.keyHost.costGraphMode + "|" + (chart ? chart.expandedKey : "")
                         + "|" + (chart ? chart.tipShown : false) + "|" + win.keyNavigating);

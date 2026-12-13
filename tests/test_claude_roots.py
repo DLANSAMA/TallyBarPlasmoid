@@ -12,7 +12,7 @@ import pytest
 import accounting
 from accounting import log_parsers as lp
 
-_NOW = dt.datetime.now(dt.timezone.utc).astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+_NOW = dt.datetime.now(dt.UTC).astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
 
 
 @pytest.fixture(autouse=True)

@@ -62,7 +62,7 @@ def test_copilot_token_discovery_across_candidate_paths(tmp_path):
 
 
 def test_parse_copilot_usage_quota_snapshots():
-    reset_iso = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=12, hours=4)).isoformat()
+    reset_iso = (dt.datetime.now(dt.UTC) + dt.timedelta(days=12, hours=4)).isoformat()
     payload = {
         "copilot_plan": "individual",
         "quota_reset_date_utc": reset_iso,
@@ -81,7 +81,7 @@ def test_parse_copilot_usage_quota_snapshots():
 
 
 def test_parse_copilot_usage_free_tier_monthly_quotas():
-    reset_date = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=10)).date().isoformat()
+    reset_date = (dt.datetime.now(dt.UTC) + dt.timedelta(days=10)).date().isoformat()
     payload = {
         "copilot_plan": "free",
         "limited_user_reset_date": reset_date,
@@ -289,7 +289,7 @@ def test_cursor_token_discovery_no_such_table_and_corrupt_db_do_not_copy(tmp_pat
 
 
 def test_parse_cursor_period_usage_maps_plan_and_on_demand():
-    now_ms = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
+    now_ms = int(dt.datetime.now(dt.UTC).timestamp() * 1000)
     start_ms = now_ms - 10 * 86400 * 1000
     end_ms = now_ms + 20 * 86400 * 1000
     payload = {

@@ -224,6 +224,78 @@ function accentTextColor(hexColor, minContrast, surfaceHex) {
     return result;
 }
 
+function _compositeRgb(fgR, fgG, fgB, bgRgb, alpha) {
+    const inv = 1.0 - alpha;
+    return [
+        fgR * alpha + bgRgb[0] * inv,
+        fgG * alpha + bgRgb[1] * inv,
+        fgB * alpha + bgRgb[2] * inv
+    ];
+}
+
+// Adjust a fill hex color toward #ffffff (dark surfaces) or #000000 (light surfaces,
+// luminance > 0.5) until alpha-composited over surfaceHex at alpha it reaches minContrast
+// (default 3.0 for WCAG 2.2 SC 1.4.11 non-text contrast).
+// → tests/test_enforced_rules.py::test_accent_fill_color_meets_wcag_nontext_contrast
+function accentFillColor(hexColor, surfaceHex, minContrast, alpha) {
+    if (typeof hexColor !== "string") return hexColor;
+    const rawSurface = (typeof surfaceHex === "string"
+        ? surfaceHex.trim().toLowerCase()
+        : (surfaceHex !== undefined && surfaceHex !== null ? String(surfaceHex).trim().toLowerCase() : ""));
+    const parsedSurface = _parseHexRgb(rawSurface);
+    const surfaceRgb = parsedSurface || [0x23, 0x26, 0x29];
+    const surfaceKey = parsedSurface ? rawSurface : "#232629";
+    const bgLum = _relativeLuminance(surfaceRgb[0], surfaceRgb[1], surfaceRgb[2]);
+    const rawTarget = Number(minContrast);
+    const target = (minContrast !== undefined && minContrast !== null && minContrast !== "" && isFinite(rawTarget) && rawTarget > 0)
+        ? rawTarget : 3.0;
+    const rawAlpha = Number(alpha);
+    const effectiveAlpha = (alpha === undefined || alpha === null || alpha === "" || !isFinite(rawAlpha) || rawAlpha <= 0)
+        ? 1.0 : Math.min(1.0, rawAlpha);
+    const cacheKey = "fill|" + hexColor.trim().toLowerCase() + "|" + target + "|" + surfaceKey + "|" + effectiveAlpha;
+    if (Object.prototype.hasOwnProperty.call(_accentTextColorCache, cacheKey))
+        return _accentTextColorCache[cacheKey];
+
+    const rgb = _parseHexRgb(hexColor);
+    if (!rgb) return hexColor;
+    let result;
+    const initComp = _compositeRgb(rgb[0], rgb[1], rgb[2], surfaceRgb, effectiveAlpha);
+    if (_contrastRatio(_relativeLuminance(initComp[0], initComp[1], initComp[2]), bgLum) >= target) {
+        result = _rgbToHex(rgb[0], rgb[1], rgb[2]);
+    } else {
+        const goal = bgLum > 0.5 ? 0 : 255;
+        let lo = 0.0;
+        let hi = 1.0;
+        for (let i = 0; i < 24; ++i) {
+            const mid = (lo + hi) / 2.0;
+            const r = Math.round(rgb[0] + (goal - rgb[0]) * mid);
+            const g = Math.round(rgb[1] + (goal - rgb[1]) * mid);
+            const b = Math.round(rgb[2] + (goal - rgb[2]) * mid);
+            const comp = _compositeRgb(r, g, b, surfaceRgb, effectiveAlpha);
+            if (_contrastRatio(_relativeLuminance(comp[0], comp[1], comp[2]), bgLum) >= target)
+                hi = mid;
+            else
+                lo = mid;
+        }
+        result = _rgbToHex(
+            Math.round(rgb[0] + (goal - rgb[0]) * hi),
+            Math.round(rgb[1] + (goal - rgb[1]) * hi),
+            Math.round(rgb[2] + (goal - rgb[2]) * hi)
+        );
+    }
+
+    if (_accentTextColorCacheSize >= 256) {
+        for (const k in _accentTextColorCache) {
+            if (Object.prototype.hasOwnProperty.call(_accentTextColorCache, k))
+                delete _accentTextColorCache[k];
+        }
+        _accentTextColorCacheSize = 0;
+    }
+    _accentTextColorCache[cacheKey] = result;
+    _accentTextColorCacheSize += 1;
+    return result;
+}
+
 // Pick #ffffff or #000000 for higher WCAG contrast against fillHex alpha-composited
 // over surfaceHex (default #1c1c1e). → tests/test_enforced_rules.py::test_contrast_text_color_meets_wcag_contrast
 function contrastTextColor(fillHex, fillAlpha, surfaceHex) {
@@ -269,6 +341,7 @@ if (typeof module !== 'undefined') {
     module.exports = { compactCount: compactCount, trimDecimals: trimDecimals,
                        providerAccent: providerAccent, pickFont: pickFont,
                        accentTextColor: accentTextColor,
+                       accentFillColor: accentFillColor,
                        contrastTextColor: contrastTextColor,
                        textScale: textScale, scaledPx: scaledPx };
 }

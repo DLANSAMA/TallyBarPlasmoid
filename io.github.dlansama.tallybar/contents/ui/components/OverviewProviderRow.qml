@@ -225,7 +225,7 @@ Item {
         parent: row
         delay: 350
         text: row.statusTipText
-        coordinator: root
+        coordinator: root.tooltipCoordinator
         enabledCondition: row.statusBad && row.statusTipText.length > 0
         triggerHovered: rowMouse.containsMouse
         triggerFocused: rowMouse.activeFocus
