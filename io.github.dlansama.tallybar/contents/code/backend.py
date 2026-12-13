@@ -1706,9 +1706,13 @@ def blocks_export(
     snapshot: dict[str, Any],
     *,
     provider: str | None = None,
+    now: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """Project a snapshot down to active 5-hour billing-block summaries for ``--blocks --format json``."""
     out: dict[str, Any] = {"generatedAt": snapshot.get("timestamp"), "providers": {}}
+    ref_now = now if now is not None else dt.datetime.now(dt.UTC)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=dt.UTC)
     total_cost = 0.0
     total_tokens = 0
     total_burn = 0.0
@@ -1723,11 +1727,27 @@ def blocks_export(
             continue
         if int(block.get("tokens") or 0) <= 0 and float(block.get("cost") or 0.0) <= 0.0:
             continue
-        out["providers"][name] = block
-        total_cost += float(block.get("cost") or 0.0)
-        total_tokens += int(block.get("tokens") or 0)
-        total_burn += float(block.get("burnRatePerHour") or 0.0)
-        proj = block.get("projectedCost")
+        end_dt = _parse_iso_utc(block.get("endTime"))
+        if end_dt is not None:
+            remaining_seconds = (end_dt - ref_now).total_seconds()
+            if remaining_seconds <= 0:
+                continue
+            live_block = {**block, "remainingMinutes": max(0, int(remaining_seconds // 60))}
+        else:
+            raw_rem = block.get("remainingMinutes")
+            if not (
+                isinstance(raw_rem, (int, float))
+                and not isinstance(raw_rem, bool)
+                and raw_rem > 0
+                and raw_rem != float("inf")
+            ):
+                continue
+            live_block = dict(block)
+        out["providers"][name] = live_block
+        total_cost += float(live_block.get("cost") or 0.0)
+        total_tokens += int(live_block.get("tokens") or 0)
+        total_burn += float(live_block.get("burnRatePerHour") or 0.0)
+        proj = live_block.get("projectedCost")
         if isinstance(proj, (int, float)) and not isinstance(proj, bool):
             total_projected += float(proj)
             any_projected = True

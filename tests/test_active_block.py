@@ -399,20 +399,27 @@ def test_cost_export_includes_active_block():
 
 def test_format_table_and_statusline_surface_active_block():
     snap = _sample_snapshot_with_blocks()
+    now = dt.datetime(2026, 5, 10, 14, 45, 0, tzinfo=dt.UTC)
 
-    table_plain = cli_format.format_table(snap, color=False)
-    table_color = cli_format.format_table(snap, color=True)
+    table_plain = cli_format.format_table(snap, color=False, now=now)
+    table_color = cli_format.format_table(snap, color=True, now=now)
     assert "5h Block" in table_plain
     assert "$18.40 ($6.70/hr)" in table_plain
     assert ANSI_RE.sub("", table_color) == table_plain
 
-    status = cli_format.format_statusline(snap, color=False)
+    status = cli_format.format_statusline(snap, color=False, now=now)
     assert "\n" not in status
     assert "5h $18.40 ($6.70/hr)" in status
 
 
 def test_cli_blocks_cached_formats(monkeypatch, capsys):
     snap = _sample_snapshot_with_blocks()
+    now = dt.datetime.now(dt.UTC).replace(microsecond=0)
+    snap["timestamp"] = now.isoformat()
+    blk = snap["providers"]["claude"]["costSummary"]["activeBlock"]
+    blk["startTime"] = (now - dt.timedelta(hours=2, minutes=45)).isoformat()
+    blk["endTime"] = (now + dt.timedelta(hours=2, minutes=15)).isoformat()
+    blk["remainingMinutes"] = 135
     backend.save_snapshot(snap)
 
     # Default backend.py --blocks -> JSON (wrapper tools/tallybar injects --format table)
@@ -448,6 +455,111 @@ def test_cli_blocks_cached_formats(monkeypatch, capsys):
     line = capsys.readouterr().out.strip()
     assert "\n" not in line
     assert "Claude 5h $18.40" in line
+
+
+def test_expired_blocks_hidden_across_cli_formatters_and_blocks_export():
+    snap = _sample_snapshot_with_blocks()
+    for ref_now in (
+        dt.datetime(2026, 5, 10, 17, 0, 0, tzinfo=dt.UTC),  # exact endTime boundary
+        dt.datetime(2026, 5, 10, 19, 30, 0, tzinfo=dt.UTC),  # well past endTime
+    ):
+        table = cli_format.format_table(snap, color=False, now=ref_now)
+        assert "5h Block" not in table
+        assert "$18.40" not in table
+
+        status = cli_format.format_statusline(snap, color=False, now=ref_now)
+        assert "5h " not in status
+
+        blocks_table = cli_format.format_blocks(snap, color=False, now=ref_now)
+        assert "No active 5-hour billing blocks." in blocks_table
+
+        blocks_status = cli_format.format_blocks_statusline(snap, color=False, now=ref_now)
+        assert blocks_status == "tallybar: no active 5h blocks"
+
+        exported = backend.blocks_export(snap, now=ref_now)
+        assert exported["providers"] == {}
+        assert exported["totals"] == {
+            "cost": 0.0,
+            "tokens": 0,
+            "burnRatePerHour": 0.0,
+            "projectedCost": None,
+        }
+
+
+def test_cached_blocks_recompute_remaining_minutes_without_mutating_snapshot():
+    snap = _sample_snapshot_with_blocks()
+    # Snapshot has endTime=17:00:00Z and frozen remainingMinutes=135 (from 14:45).
+    # Evaluate 20 minutes later at 15:05 -> 115 minutes (1h 55m) remaining.
+    later = dt.datetime(2026, 5, 10, 15, 5, 0, tzinfo=dt.UTC)
+
+    exported = backend.blocks_export(snap, now=later)
+    assert exported["providers"]["claude"]["remainingMinutes"] == 115
+    assert snap["providers"]["claude"]["costSummary"]["activeBlock"]["remainingMinutes"] == 135
+
+    blocks_table = cli_format.format_blocks(snap, color=False, now=later)
+    assert "1h 55m" in blocks_table
+    assert "2h 15m" not in blocks_table
+
+    blocks_status = cli_format.format_blocks_statusline(snap, color=False, now=later)
+    assert "1h 55m left" in blocks_status
+    assert snap["providers"]["claude"]["costSummary"]["activeBlock"]["remainingMinutes"] == 135
+
+
+def test_cli_blocks_cached_expired_snapshot_and_disk_immutability(monkeypatch, capsys):
+    snap = _sample_snapshot_with_blocks()
+    now = dt.datetime.now(dt.UTC).replace(microsecond=0)
+    snap["timestamp"] = (now - dt.timedelta(hours=3)).isoformat()
+    blk = snap["providers"]["claude"]["costSummary"]["activeBlock"]
+    blk["startTime"] = (now - dt.timedelta(hours=6)).isoformat()
+    blk["endTime"] = (now - dt.timedelta(hours=1)).isoformat()
+    blk["remainingMinutes"] = 120  # stale snapshot value
+    backend.save_snapshot(snap)
+    snap_path = backend.SNAPSHOT_PATH
+    before_bytes = snap_path.read_bytes()
+
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--cached", "--no-color"])
+    assert backend.main() == 0
+    assert "No active 5-hour billing blocks." in capsys.readouterr().out
+
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--cached", "--format", "statusline", "--no-color"])
+    assert backend.main() == 0
+    assert capsys.readouterr().out.strip() == "tallybar: no active 5h blocks"
+
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--cached", "--format", "json"])
+    assert backend.main() == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["providers"] == {}
+    assert data["totals"] == {
+        "cost": 0.0,
+        "tokens": 0,
+        "burnRatePerHour": 0.0,
+        "projectedCost": None,
+    }
+
+    assert snap_path.read_bytes() == before_bytes
+
+
+def test_malformed_or_missing_end_time_falls_back_to_remaining_minutes():
+    now = dt.datetime(2026, 5, 10, 19, 0, 0, tzinfo=dt.UTC)
+    for bad_end in (None, "", "not-a-timestamp"):
+        snap_pos = _sample_snapshot_with_blocks()
+        blk_pos = snap_pos["providers"]["claude"]["costSummary"]["activeBlock"]
+        blk_pos["endTime"] = bad_end
+        blk_pos["remainingMinutes"] = 45
+
+        assert cli_format._provider_active_block(snap_pos["providers"]["claude"], now=now) is not None
+        exported_pos = backend.blocks_export(snap_pos, now=now)
+        assert "claude" in exported_pos["providers"]
+        assert exported_pos["providers"]["claude"]["remainingMinutes"] == 45
+
+        snap_zero = _sample_snapshot_with_blocks()
+        blk_zero = snap_zero["providers"]["claude"]["costSummary"]["activeBlock"]
+        blk_zero["endTime"] = bad_end
+        blk_zero["remainingMinutes"] = 0
+
+        assert cli_format._provider_active_block(snap_zero["providers"]["claude"], now=now) is None
+        exported_zero = backend.blocks_export(snap_zero, now=now)
+        assert exported_zero["providers"] == {}
 
 
 def test_cli_blocks_no_network_uses_inferred_window(monkeypatch, tmp_path, capsys):
@@ -515,11 +627,42 @@ def test_ui_helpers_active_block_countdown_and_progress():
     assert _node_js("activeBlockRemainingParts", block, near_end_ms) == {"kind": "lt1m", "hours": 0, "minutes": 0}
 
 
+def test_ui_helpers_is_active_block_current():
+    block = {
+        "startTime": "2026-05-10T12:00:00Z",
+        "endTime": "2026-05-10T17:00:00Z",
+        "remainingMinutes": 135,
+        "tokens": 24_800_000,
+        "cost": 18.40,
+    }
+    active_ms = int(dt.datetime(2026, 5, 10, 14, 45, 0, tzinfo=dt.UTC).timestamp() * 1000)
+    near_end_ms = int(dt.datetime(2026, 5, 10, 16, 59, 30, tzinfo=dt.UTC).timestamp() * 1000)
+    exact_end_ms = int(dt.datetime(2026, 5, 10, 17, 0, 0, tzinfo=dt.UTC).timestamp() * 1000)
+    expired_ms = int(dt.datetime(2026, 5, 10, 17, 0, 30, tzinfo=dt.UTC).timestamp() * 1000)
+
+    assert _node_js("isActiveBlockCurrent", block, active_ms) is True
+    assert _node_js("isActiveBlockCurrent", block, near_end_ms) is True
+    assert _node_js("isActiveBlockCurrent", block, exact_end_ms) is False
+    assert _node_js("isActiveBlockCurrent", block, expired_ms) is False
+
+    # Zero usage is never active even before endTime
+    empty_usage = {**block, "tokens": 0, "cost": 0}
+    assert _node_js("isActiveBlockCurrent", empty_usage, active_ms) is False
+    assert _node_js("isActiveBlockCurrent", None, active_ms) is False
+
+    # Missing or malformed endTime falls back safely to positive remainingMinutes
+    bad_end_pos = {**block, "endTime": "not-an-iso", "remainingMinutes": 10}
+    bad_end_zero = {**block, "endTime": "", "remainingMinutes": 0}
+    assert _node_js("isActiveBlockCurrent", bad_end_pos, expired_ms) is True
+    assert _node_js("isActiveBlockCurrent", bad_end_zero, active_ms) is False
+
+
 def test_qml_active_block_height_is_single_sourced_and_mirrored():
     full = (UI_DIR / "FullRepresentation.qml").read_text(encoding="utf-8")
     popout = (UI_DIR / "CostPopout.qml").read_text(encoding="utf-8")
     assert "readonly property int costActiveBlockRowHeight:" in full
     assert "root.hasActiveBlock(cost)" in full
     assert "h += root.costActiveBlockRowHeight + root.costFooterSpacing;" in full
+    assert "UIHelpers.isActiveBlockCurrent(block, Date.now())" in full
     assert "Layout.preferredHeight: root.costActiveBlockRowHeight" in popout
     assert 'i18n("Active 5h block")' in popout

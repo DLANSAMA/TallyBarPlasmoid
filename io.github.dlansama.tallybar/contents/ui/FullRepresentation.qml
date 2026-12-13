@@ -1740,10 +1740,9 @@ Item {
     }
 
     function hasActiveBlock(cost) {
+        const _ = root.nowTick;
         const block = cost && cost.activeBlock;
-        if (!block || typeof block !== "object")
-            return false;
-        return Number(block.tokens || 0) > 0 || Number(block.cost || 0) > 0;
+        return UIHelpers.isActiveBlockCurrent(block, Date.now());
     }
 
     function activeBlockRemainingText(block) {
