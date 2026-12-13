@@ -788,7 +788,7 @@ def test_every_cost_popout_control_is_keyboard_reachable():
     assert src.count("ChartBucketMouse {") == 3
     assert src.count("CostControlButton {") == 8
     assert src.count("UsageChartBar {") == 2
-    assert src.count("activeFocusOnTab:") == 3
+    assert src.count("activeFocusOnTab:") == 5
 
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "property int gridColumns: 0" in area
@@ -2651,6 +2651,51 @@ def test_metrics_scroller_focus_reveal_keyboard_scroll_and_overview_focus_ring()
     assert row_mouse, "OverviewProviderRow ActivateArea rowMouse not found"
     assert "anchors.fill: parent" in row_mouse.group(1)
     assert "anchors.fill: rowSurface" not in row_mouse.group(1)
+
+
+def test_cost_scroller_keyboard_scroll_and_focusable_breakdown_tooltips():
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    # costScroller accessibility, Tab focusability, contentY clamping, keyboard scroll keys, and focus ring.
+    scroller = re.search(
+        r"Flickable\s*\{\s*id:\s*costScroller\b(.*?)\n        \}\n\n        // A sibling of the Flickable",
+        cost,
+        re.S,
+    )
+    assert scroller, "costScroller block not found"
+    body = scroller.group(1)
+    assert "activeFocusOnTab: costScroller.interactive" in body
+    assert "flickableDirection: Flickable.VerticalFlick" in body
+    assert "Accessible.role: Accessible.Pane" in body
+    assert 'Accessible.name: i18n("Token usage details")' in body
+    assert "onContentHeightChanged:" in body
+    assert "onHeightChanged:" in body
+    for key in ("Qt.Key_Up", "Qt.Key_Down", "Qt.Key_PageUp", "Qt.Key_PageDown", "Qt.Key_Home", "Qt.Key_End"):
+        assert key in body, f"costScroller missing {key} handler"
+    assert "Math.max(0, costScroller.contentHeight - costScroller.height)" in body
+    assert "border.width: 2" in body
+    assert "border.color: root.accentColor()" in body
+    assert "visible: costScroller.activeFocus" in body
+
+    # modelRow wraps its RowLayout inside a delegate Item with a sibling ActivateArea and focusable PlainToolTip.
+    model_row = _qml_block(cost, r"delegate:\s*Item\s*\{\s*id:\s*modelRow\b")
+    assert "RowLayout {" in model_row
+    assert "anchors.fill: parent" in model_row
+    row_area = _qml_block(model_row, r"ActivateArea\s*\{\s*id:\s*breakdownRowArea\b")
+    assert "enabled: modelRow.tipText.length > 0" in row_area
+    assert "activeFocusOnTab: modelRow.tipText.length > 0" in row_area
+    assert "idleCursorShape: Qt.ArrowCursor" in row_area
+    assert "stepRow: false" in row_area
+    assert "focusOnPress: false" in row_area
+    assert "Accessible.name:" in row_area
+    assert "Accessible.description:" in row_area
+
+    row_tip = _qml_block(model_row, r"PlainToolTip\s*\{\s*id:\s*breakdownRowTip\b")
+    assert "triggerHovered: breakdownRowArea.containsMouse" in row_tip
+    assert "triggerFocused: breakdownRowArea.keyboardFocused" in row_tip
+    assert "triggerFocused: false" not in row_tip
+    assert "coordinator: costPopout.tooltipCoordinator" in row_tip
+    assert "enabledCondition: modelRow.tipText.length > 0" in row_tip
 
 
 def test_usage_progress_bar_uses_qqc2_progress_bar_and_is_reused():
