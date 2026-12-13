@@ -1277,8 +1277,8 @@ def test_tools_tallybar_blocks_cached_renders_table_by_default(tmp_path):
     snap = _load_mock_snapshot()
     now = dt.datetime.now(dt.UTC).replace(microsecond=0)
     snap["providers"]["claude"]["costSummary"]["activeBlock"] = {
-        "startTime": (now - dt.timedelta(minutes=165)).isoformat().replace("+00:00", "Z"),
-        "endTime": (now + dt.timedelta(minutes=135)).isoformat().replace("+00:00", "Z"),
+        "startTime": (now - dt.timedelta(hours=2, minutes=45)).isoformat(),
+        "endTime": (now + dt.timedelta(hours=2, minutes=15)).isoformat(),
         "elapsedMinutes": 165,
         "remainingMinutes": 135,
         "tokens": 6_200_000,

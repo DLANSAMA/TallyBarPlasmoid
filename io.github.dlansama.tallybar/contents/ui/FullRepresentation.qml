@@ -23,6 +23,8 @@ Item {
     })
     property var chartHistory: ({
     })
+    property bool chartHistoryLoading: false
+    property string chartHistoryError: ""
     property string selectedProvider: "claude"
     property bool verticalPanel: false
     property bool loading: false
@@ -256,6 +258,7 @@ Item {
     signal unlockWalletRequested()
     signal costHistoryRequested(string provider, string mode, string dateIso)
     signal costHistoryCleared()
+    signal chartHistoryRetryRequested()
 
     function retryLastConfigWrite() {
         if (root.configSaving)
@@ -1207,27 +1210,27 @@ Item {
         return root.emptyStateShowsSignIn();
     }
 
-    // Actionable hint for a missing-cookies state: name the pinned browser profile when set,
-    // or the most recently active Chromium/Gecko profile in Auto mode.
+    // Actionable hint for a missing-cookies state: resolve the effective source in strict order:
+    // manual cookie -> per-provider pin -> global default browserProfile -> most recently active Auto store.
     function cookieHint() {
-        const pinned = root.browserProfileValue();
-        const target = UIHelpers.resolveCookieHintTarget(root.telemetry, root.selectedProvider);
+        const effective = UIHelpers.resolveEffectiveCookieHintSource(root.telemetry, root.selectedProvider);
         if (root.refreshingProvider.length > 0 && root.refreshingProvider === root.selectedProvider) {
-            const label = pinned.length > 0 ? root.browserProfileDisplayLabel(pinned) : (target ? target.label : "");
-            return label.length > 0
-                ? i18n("Refreshing %1 from %2…", root.tabLabel(root.selectedProvider), label)
+            if (effective.mode === "manual")
+                return i18n("Refreshing %1 from manual cookie…", root.tabLabel(root.selectedProvider));
+            return effective.label.length > 0
+                ? i18n("Refreshing %1 from %2…", root.tabLabel(root.selectedProvider), effective.label)
                 : i18n("Refreshing %1…", root.tabLabel(root.selectedProvider));
         }
         const site = root.providerLoginSite(root.selectedProvider);
         let hint = "";
-        if (pinned.length > 0) {
-            const label = root.browserProfileDisplayLabel(pinned);
-            hint = i18n("Sign in to %1 in %2, or switch browser profiles in Settings.", site, label);
+        if (effective.mode === "manual") {
+            hint = i18n("Update the manual Cookie header for %1 in Settings, or switch to a browser profile.", site);
+        } else if (effective.mode === "provider-pin" || effective.mode === "global-default") {
+            hint = i18n("Sign in to %1 in %2, or switch browser profiles in Settings.", site, effective.label);
+        } else if (effective.mode === "auto") {
+            hint = i18n("Sign in to %1 in %2, then refresh.", site, effective.label);
         } else {
-            if (!target)
-                hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser (native, Flatpak, or Snap).", site);
-            else
-                hint = i18n("Sign in to %1 in %2, then refresh.", site, target.label);
+            hint = i18n("No supported browser profiles found — sign in to %1 in Chrome, Firefox, or a Chromium browser (native, Flatpak, or Snap).", site);
         }
         if (root.selectedProvider === "codex")
             return hint + " " + i18n("Or install the Codex CLI and run codex login.");
@@ -1554,28 +1557,7 @@ Item {
     }
 
     function statusLabel(status) {
-        switch (UIHelpers.statusLabelKey(status)) {
-        case "sign-in":
-            return i18n("Sign-in needed");
-        case "cookie-error":
-            return i18n("Cookie decryption failed");
-        case "not-installed":
-            return i18n("Not installed");
-        case "missing-dependency":
-            return i18n("PyGObject missing");
-        case "wallet-locked":
-            return i18n("KWallet locked");
-        case "not-running":
-            return i18n("Not running");
-        case "timed-out":
-            return i18n("Timed out");
-        case "partial":
-            return i18n("Partial data");
-        case "unavailable":
-            return i18n("Unavailable");
-        default:
-            return "";
-        }
+        return UIHelpers.statusLabel(status, i18n);
     }
 
     function providerIncident(providerKey) {
@@ -1885,6 +1867,12 @@ Item {
         root.costHistoryRequested(root.selectedProvider, root.costGraphMode, root.costHistoryDate);
     }
 
+    function retryChartHistory() {
+        if (root.isViewingHistory())
+            return;
+        root.chartHistoryRetryRequested();
+    }
+
     function resetCostPeriod() {
         if (root.costHistoryDate.length > 0)
             root.costHistoryDate = "";
@@ -1911,6 +1899,8 @@ Item {
             }
             return true;
         }
+        if (root.chartHistoryLoading || root.chartHistoryError.length > 0)
+            return false;
         const buckets = mode === "day"
             ? root.costHourHistory()
             : (mode === "month" ? root.costMonthHistory() : root.costWeekHistory());
@@ -2188,6 +2178,11 @@ Item {
                 return i18n("%1 – %2 · %3 · %4 tok · archived", startLabel, endLabel, costText, total);
             return i18n("%1 – %2 · %3 · %4 tok", startLabel, endLabel, costText, total);
         }
+
+        if (root.chartHistoryLoading)
+            return i18n("Loading…");
+        if (root.chartHistoryError.length > 0)
+            return i18n("Chart unavailable");
 
         const total = Fmt.compactCount(root.costGraphTotal());
         if (root.costGraphMode === "day")
@@ -2630,8 +2625,8 @@ Item {
     function browserProfileCaption() {
         const pinned = root.browserProfileValue();
         if (pinned.length > 0)
-            return i18n("Reads Gemini, Claude, and Codex cookies only from %1.", root.browserProfileDisplayLabel(pinned));
-        return i18n("Automatically selects the most recently used browser profile.");
+            return i18n("Providers on Default use %1. Per-provider overrides never switch silently.", root.browserProfileDisplayLabel(pinned));
+        return i18n("Providers on Auto use the most recently active browser profile. Per-provider overrides never switch silently.");
     }
     function providerSourcesValue() {
         const s = root.configValue("providerSources", ({}));

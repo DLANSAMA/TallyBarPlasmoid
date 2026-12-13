@@ -628,10 +628,11 @@ PlasmaCore.PopupPlasmaWindow {
                     readonly property real weekMaxTokens: weekHistory.length > 0 ? root.maxCostTokens(weekHistory, false) : 1
                     readonly property real hourMaxTokens: hourHistory.length > 0 ? root.maxCostTokens(hourHistory, false) : 1
                     readonly property real monthMaxTokens: monthHistory.length > 0 ? root.maxCostTokens(monthHistory, true) : 1
-                    readonly property bool showHistoryLoading: root.isViewingHistory() && root.costHistoryLoading
-                    readonly property bool showHistoryError: root.isViewingHistory() && !showHistoryLoading && root.costHistoryError.length > 0
-                    readonly property bool showArchivedAggregate: !showHistoryLoading && !showHistoryError && root.isHistoryAggregateOnly()
-                    readonly property bool hasInlineState: showHistoryLoading || showHistoryError || showArchivedAggregate
+                    readonly property bool showChartLoading: root.isViewingHistory() ? root.costHistoryLoading : root.chartHistoryLoading
+                    readonly property bool showChartError: !showChartLoading && (root.isViewingHistory() ? root.costHistoryError.length > 0 : root.chartHistoryError.length > 0)
+                    readonly property string activeChartError: root.isViewingHistory() ? root.costHistoryError : root.chartHistoryError
+                    readonly property bool showArchivedAggregate: !showChartLoading && !showChartError && root.isHistoryAggregateOnly()
+                    readonly property bool hasInlineState: showChartLoading || showChartError || showArchivedAggregate
                     readonly property bool isEmptyChart: !hasInlineState && (
                         (root.costGraphMode === "day" && hourHistory.length === 0)
                         || (root.costGraphMode === "week" && weekHistory.length === 0)
@@ -1255,12 +1256,12 @@ PlasmaCore.PopupPlasmaWindow {
                                 : i18n("No usage recorded this month"))
                     }
 
-                    // Mutually exclusive inline overlays for historical loading, query errors,
+                    // Mutually exclusive inline overlays for chart loading, errors,
                     // and archived aggregate-only periods (no per-bucket breakdown).
                     Rectangle {
                         id: historyLoadingOverlay
 
-                        visible: chartArea.showHistoryLoading
+                        visible: chartArea.showChartLoading
                         anchors.fill: parent
                         radius: 8
                         color: Qt.rgba(1, 1, 1, 0.03)
@@ -1297,7 +1298,8 @@ PlasmaCore.PopupPlasmaWindow {
                                 font.weight: Font.Medium
                                 horizontalAlignment: Text.AlignHCenter
                                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                                text: i18n("Loading historical usage…")
+                                textFormat: Text.PlainText
+                                text: root.isViewingHistory() ? i18n("Loading historical usage…") : i18n("Loading chart data…")
                             }
                         }
                     }
@@ -1305,7 +1307,7 @@ PlasmaCore.PopupPlasmaWindow {
                     Rectangle {
                         id: historyErrorOverlay
 
-                        visible: chartArea.showHistoryError
+                        visible: chartArea.showChartError
                         anchors.fill: parent
                         radius: 8
                         color: Qt.rgba(1, 1, 1, 0.03)
@@ -1331,7 +1333,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 elide: Text.ElideRight
                                 maximumLineCount: 4
                                 textFormat: Text.PlainText
-                                text: root.costHistoryError
+                                text: chartArea.activeChartError
                             }
 
                             Rectangle {
@@ -1366,8 +1368,8 @@ PlasmaCore.PopupPlasmaWindow {
                                     cursorShape: Qt.PointingHandCursor
                                     Accessible.role: Accessible.Button
                                     Accessible.name: i18n("Retry")
-                                    Accessible.description: i18n("Retry loading historical token usage")
-                                    onActivated: root.retryCostHistory()
+                                    Accessible.description: root.isViewingHistory() ? i18n("Retry loading historical token usage") : i18n("Retry loading live chart data")
+                                    onActivated: root.isViewingHistory() ? root.retryCostHistory() : root.retryChartHistory()
                                 }
                             }
                         }
