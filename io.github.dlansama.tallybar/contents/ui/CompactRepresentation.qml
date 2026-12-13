@@ -162,9 +162,16 @@ Item {
     function isNeverWorked() {
         return UIHelpers.isProviderNeverWorked(root.telemetry, root.selectedProvider);
     }
-    readonly property bool statusBad: root.selectedProvider === "all"
-        ? UIHelpers.anyStatusBad(root.telemetry && root.telemetry.providers, root.enabledProviders(), root.mutedProviders(), root.neverWorkedProviders())
-        : (root.statusIsBad(root.providerStatus()) && !root.isMuted() && !root.isNeverWorked())
+    readonly property var attentionState: UIHelpers.panelAttentionState(
+        root.telemetry && root.telemetry.providers,
+        root.selectedProvider,
+        root.enabledProviders(),
+        root.mutedProviders(),
+        root.neverWorkedProviders()
+    )
+    readonly property bool statusUnreachable: Boolean(root.attentionState && root.attentionState.unreachable)
+    readonly property bool hasActiveIncident: Boolean(root.attentionState && root.attentionState.hasIncident)
+    readonly property bool statusBad: Boolean(root.attentionState && root.attentionState.needsAttention)
     // The shown reading is a carried-forward / logged one, not a fresh fetch: a hollow amber
     // ring in the badge's corner, so an old number never reads as live.
     readonly property bool readingStale: root.providerData().stale === true && !root.statusBad
@@ -196,18 +203,26 @@ Item {
         );
     }
 
+    function attentionTextFor(provider) {
+        return UIHelpers.formatAttentionMessage(
+            provider,
+            { lowercase: true, secretServiceKeyring: root.isSecretServiceKeyring() },
+            i18n
+        );
+    }
+
     function statusText() {
         if (root.selectedProvider === "all") {
-            const badKeys = root.badStatusKeys();
+            const badKeys = root.attentionState ? root.attentionState.attentionKeys : root.badStatusKeys();
             if (badKeys.length === 1) {
                 const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
                 const p = providers[badKeys[0]] || ({});
-                return root.statusTextFor(p.status);
+                return root.attentionTextFor(p);
             }
             if (badKeys.length > 1)
                 return i18np("%1 provider needs attention", "%1 providers need attention", badKeys.length);
         }
-        return root.statusTextFor(root.providerStatus());
+        return root.attentionTextFor(root.providerData());
     }
 
     readonly property string currentAccentColor: root.currentProviderData.accentColor || Fmt.providerAccent(root.effectiveProviderKey)
@@ -403,8 +418,8 @@ Item {
         textFormat: Text.PlainText
         text: root.panelText()
         color: root.textMode ? root.accentTextColor() : "#ffffff"
-        // Dim (not recolour) on a bad status; bounded to [0.82, 1.0] for WCAG AA contrast.
-        opacity: root.statusBad ? 0.82 : (root.warning ? (0.82 + (root.warningPulse - 0.62) / 0.38 * 0.18) : 1.0)
+        // Dim (not recolour) only when unreachable; bounded to [0.82, 1.0] for WCAG AA contrast.
+        opacity: root.statusUnreachable ? 0.82 : (root.warning ? (0.82 + (root.warningPulse - 0.62) / 0.38 * 0.18) : 1.0)
         font.pixelSize: root.scaledPx(root.vertical ? 11 : 12)
         font.weight: Font.DemiBold
         font.family: root.uiFont
@@ -422,7 +437,7 @@ Item {
         anchors.centerIn: parent
         width: root.indicatorWidth
         height: root.barHeight * 2 + root.barGap
-        opacity: root.statusBad ? 0.4 : 1.0
+        opacity: root.statusUnreachable ? 0.4 : 1.0
 
         Rectangle {
             id: primaryTrack
@@ -557,24 +572,33 @@ Item {
             : i18n("%1 usage monitor", root.providerData().label)
         Accessible.description: {
             const modeLabel = root.panelModeLabel();
+            const metric = root.textMode ? root.panelText() : root.usageSummary();
             if (root.statusBad) {
                 if (root.selectedProvider === "all") {
-                    const badKeys = root.badStatusKeys();
+                    const badKeys = root.attentionState ? root.attentionState.attentionKeys : root.badStatusKeys();
                     if (badKeys.length === 1) {
                         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
                         const key = badKeys[0];
                         const p = providers[key] || ({});
                         const label = String(p.label || UIHelpers.tabLabel(key) || key);
-                        return i18n("%1 — %2, display mode: %3", label, root.statusTextFor(p.status), modeLabel);
+                        const detail = root.attentionTextFor(p);
+                        if (!root.statusUnreachable) {
+                            if (key === root.effectiveProviderKey)
+                                return i18n("%1 %2: %3, display mode: %4", label, metric, detail, modeLabel);
+                            return i18n("%1 %2 — %3: %4, display mode: %5",
+                                root.providerData().label, metric, label, detail, modeLabel);
+                        }
+                        return i18n("%1 — %2, display mode: %3", label, detail, modeLabel);
                     }
                     if (badKeys.length > 1)
                         return i18n("All providers — %1, display mode: %2",
                             i18np("%1 provider needs attention", "%1 providers need attention", badKeys.length),
                             modeLabel);
                 }
+                if (!root.statusUnreachable)
+                    return i18n("%1 %2: %3, display mode: %4", root.providerData().label, metric, root.statusText(), modeLabel);
                 return i18n("%1 — %2, display mode: %3", root.providerData().label, root.statusText(), modeLabel);
             }
-            const metric = root.textMode ? root.panelText() : root.usageSummary();
             return root.readingStale
                 ? i18n("%1 %2 (cached), display mode: %3", root.providerData().label, metric, modeLabel)
                 : i18n("%1 %2, display mode: %3", root.providerData().label, metric, modeLabel);

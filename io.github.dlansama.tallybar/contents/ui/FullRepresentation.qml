@@ -1574,10 +1574,7 @@ Item {
         const key = providerKey !== undefined ? providerKey : root.selectedProvider;
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         const p = providers[key];
-        if (!p || !p.incident || typeof p.incident !== "object")
-            return null;
-        const title = String(p.incident.title || "").trim();
-        return title.length > 0 ? p.incident : null;
+        return UIHelpers.activeIncidentTitle(p).length > 0 ? p.incident : null;
     }
 
     function incidentBannerText() {
@@ -1601,16 +1598,13 @@ Item {
         const map = {};
         for (let i = 0; i < enabled.length; ++i) {
             const key = enabled[i];
-            const p = providers[key];
-            if (!p || muted.indexOf(key) >= 0 || neverWorked.indexOf(key) >= 0) {
-                map[key] = false;
-            } else if (root.providerIncident(key) !== null) {
-                map[key] = true;
-            } else {
-                map[key] = root.statusIsBad(String(p.status || ""));
-            }
+            map[key] = UIHelpers.providerAttentionState(
+                providers[key],
+                muted.indexOf(key) >= 0,
+                neverWorked.indexOf(key) >= 0
+            ).needsAttention;
         }
-        map["all"] = UIHelpers.anyStatusBad(providers, enabled, muted, neverWorked);
+        map["all"] = UIHelpers.panelAttentionState(providers, "all", enabled, muted, neverWorked).needsAttention;
         return map;
     }
 
@@ -1618,18 +1612,21 @@ Item {
         if (root.cachedTabStatusBad && Object.prototype.hasOwnProperty.call(root.cachedTabStatusBad, providerKey))
             return root.cachedTabStatusBad[providerKey];
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
-        if (providerKey === "all")
-            return UIHelpers.anyStatusBad(providers, root.overviewProviders(), root.mutedProvidersValue(),
-                                          root.overviewProviders().filter(root.providerNeverWorked));
-        const p = providers[providerKey];
-        if (!p)
-            return false;
-        // A muted or never-worked provider never shows the amber warning glyph / bad-status badge.
-        if (root.providerMuted(providerKey) || root.providerNeverWorked(providerKey))
-            return false;
-        if (root.providerIncident(providerKey) !== null)
-            return true;
-        return root.statusIsBad(String(p.status || ""));
+        if (providerKey === "all") {
+            const enabled = root.overviewProviders();
+            return UIHelpers.panelAttentionState(
+                providers,
+                "all",
+                enabled,
+                root.mutedProvidersValue(),
+                enabled.filter(root.providerNeverWorked)
+            ).needsAttention;
+        }
+        return UIHelpers.providerAttentionState(
+            providers[providerKey],
+            root.providerMuted(providerKey),
+            root.providerNeverWorked(providerKey)
+        ).needsAttention;
     }
 
     function tabStatusMessage(providerKey) {
@@ -1651,22 +1648,15 @@ Item {
         const p = providers[providerKey];
         if (!p)
             return "";
-        const inc = root.providerIncident(providerKey);
-        const incTitle = inc ? String(inc.title || "").trim() : "";
-        const statusBad = root.statusIsBad(String(p.status || ""));
-        const keyMsg = statusBad && root.localizedMessageKey ? root.localizedMessageKey(providerKey, p) : "";
-        const statusFallback = statusBad
-            ? (keyMsg || String(p.message || "").trim() || UIHelpers.localizedStatusLabel(
-                String(p.status || ""),
-                { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
-                i18n
-            ))
-            : "";
-        if (incTitle.length > 0 && statusFallback.length > 0)
-            return incTitle + " · " + statusFallback;
-        if (incTitle.length > 0)
-            return incTitle;
-        return statusFallback;
+        const keyMsg = root.localizedMessageKey ? root.localizedMessageKey(providerKey, p) : "";
+        return UIHelpers.formatAttentionMessage(
+            p,
+            {
+                statusDetail: keyMsg || String(p.message || "").trim(),
+                secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring())
+            },
+            i18n
+        );
     }
 
     // The cost block's title, marked "as of" when the backend kept previous totals because

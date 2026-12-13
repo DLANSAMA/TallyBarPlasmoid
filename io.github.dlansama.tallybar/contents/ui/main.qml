@@ -654,19 +654,21 @@ PlasmoidItem {
                 const key = tabs[i];
                 const p = root.providerData(key);
                 const primary = UIHelpers.providerPrimaryLimit(p);
-                const incTitle = UIHelpers.hasActiveIncident(p) ? String(p.incident.title || "").trim() : "";
+                const attention = UIHelpers.providerAttentionState(p, false, false);
                 if (!primary) {
                     const keyMsg = root.localizedStatusKey ? root.localizedStatusKey(key, p.messageKey, p.label) : "";
                     const msg = keyMsg || String(p.message || "").trim();
-                    const statusText = UIHelpers.localizedStatusLabel(
-                        String(p.status || ""),
-                        { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
+                    const attentionMsg = UIHelpers.formatAttentionMessage(
+                        p,
+                        {
+                            statusDetail: msg,
+                            secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring())
+                        },
                         i18n
                     );
-                    const extra = msg.length > 0 ? msg : statusText;
-                    const fallback = incTitle.length > 0
-                        ? (extra.length > 0 ? i18n("%1 · %2", incTitle, extra) : incTitle)
-                        : (extra.length > 0 ? extra : i18n("No usage data"));
+                    const fallback = attentionMsg.length > 0
+                        ? attentionMsg
+                        : (msg.length > 0 ? msg : i18n("No usage data"));
                     lines.push((p.label || key) + ": " + fallback);
                     continue;
                 }
@@ -681,8 +683,8 @@ PlasmoidItem {
                     line = i18n("%1 · %2", line, reset);
                 if (p.stale === true)
                     line = i18n("%1 (cached)", line);
-                if (incTitle.length > 0)
-                    line = i18n("%1 · %2", line, incTitle);
+                if (attention.hasIncident)
+                    line = i18n("%1 · %2", line, attention.incidentTitle);
                 lines.push(line);
             }
             if (root.loading) {
@@ -695,22 +697,24 @@ PlasmoidItem {
         const provider = root.providerData(target);
         const limits = provider.limits || [];
         const isRefreshing = root.loading && (root.refreshingProvider === "" || root.refreshingProvider === target);
-        const incTitle = UIHelpers.hasActiveIncident(provider) ? String(provider.incident.title || "").trim() : "";
+        const attention = UIHelpers.providerAttentionState(provider, false, false);
 
         if (limits.length === 0) {
             if (isRefreshing)
                 return i18n("Refreshing %1 usage", provider.label);
             const keyMsg = root.localizedStatusKey ? root.localizedStatusKey(target, provider.messageKey, provider.label) : "";
             const msg = keyMsg || String(provider.message || "").trim();
-            const statusText = UIHelpers.localizedStatusLabel(
-                String(provider.status || ""),
-                { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
+            const attentionMsg = UIHelpers.formatAttentionMessage(
+                provider,
+                {
+                    statusDetail: msg,
+                    secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring())
+                },
                 i18n
             );
-            const extra = msg.length > 0 ? msg : statusText;
-            const detail = incTitle.length > 0
-                ? (extra.length > 0 ? i18n("%1 · %2", incTitle, extra) : incTitle)
-                : (extra.length > 0 ? extra : i18n("No usage data"));
+            const detail = attentionMsg.length > 0
+                ? attentionMsg
+                : (msg.length > 0 ? msg : i18n("No usage data"));
             return provider.label + ": " + detail;
         }
 
@@ -733,8 +737,8 @@ PlasmoidItem {
                 line += " · " + reset;
             lines.push(line);
         }
-        if (incTitle.length > 0)
-            lines.push(incTitle);
+        if (attention.hasIncident)
+            lines.push(attention.incidentTitle);
         // A carried-forward / logged reading says how old it really is.
         if (provider.stale === true) {
             const age = UIHelpers.readingAgeSeconds(provider, root.telemetry ? root.telemetry.timestamp : "", Date.now());
