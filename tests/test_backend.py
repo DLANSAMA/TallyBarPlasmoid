@@ -3479,6 +3479,102 @@ async def test_build_snapshot_forwards_pinned_browser_profile_to_cookies_and_pro
     }
 
 
+def test_pinned_cookie_stores_unions_global_default_and_per_provider_pins():
+    cfg = {
+        "providers": ["claude", "gemini"],
+        "browserProfile": "Chrome:Work",
+        "cookieSources": {
+            "claude": {"browser": "Firefox", "profile": "Personal"},
+            "gemini": "auto",
+        },
+    }
+    assert backend._pinned_cookie_stores_for_snapshot(cfg, {"claude", "gemini"}) == {
+        ("Chrome", "Work"),
+        ("Firefox", "Personal"),
+    }
+
+    # Global Auto + one pinned + one Auto still scans all stores (None).
+    cfg_auto = {**cfg, "browserProfile": ""}
+    assert backend._pinned_cookie_stores_for_snapshot(cfg_auto, {"claude", "gemini"}) is None
+
+    # All targeted providers on manual skips browser scan even when global browserProfile is set.
+    cfg_manual = {
+        "providers": ["claude"],
+        "browserProfile": "Chrome:Work",
+        "cookieSources": {"claude": "manual"},
+    }
+    assert backend._pinned_cookie_stores_for_snapshot(cfg_manual, {"claude"}) == set()
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_collects_unioned_stores_for_mixed_global_and_provider_pins():
+    import time
+    from cookies import BrowserCookie, select_session_cookies
+
+    seen_only_stores: list[object] = []
+    received: dict[str, list[str]] = {}
+    now_ts = time.time()
+
+    work_gemini = BrowserCookie(
+        browser="Chrome", profile="Work", host=".google.com", name="SID",
+        path="/", value="chrome-work-sid", secure=True,
+        expires_unix=now_ts + 3600, last_used_unix=now_ts - 10,
+    )
+    ff_claude = BrowserCookie(
+        browser="Firefox", profile="Personal", host=".claude.ai", name="sessionKey",
+        path="/", value="ff-personal-key", secure=True,
+        expires_unix=now_ts + 3600, last_used_unix=now_ts - 20,
+    )
+
+    async def fake_collect(timeout, background=False, only_stores=None, preferred_profile=None):
+        seen_only_stores.append((only_stores, preferred_profile))
+        all_cookies = [work_gemini, ff_claude]
+        if only_stores is not None:
+            filtered = [c for c in all_cookies if (c.browser, c.profile) in only_stores]
+        else:
+            filtered = all_cookies
+        return filtered, {"status": "ok", "stores": [], "availableStores": []}
+
+    async def fake_claude(cookies, timeout, prev=None, pinned_store=None, preferred_profile=None):
+        picked = select_session_cookies(
+            cookies, ("claude.ai",), pinned_store=pinned_store, preferred_profile=preferred_profile
+        )
+        received["claude"] = [c.value for c in picked]
+        return {"label": "Claude", "status": "ok", "source": "browser-api", "limits": []}
+
+    def fake_gemini(cookies, timeout, preferred_or_pin=None):
+        kw = {"pinned_store": preferred_or_pin} if isinstance(preferred_or_pin, tuple) else {"preferred_profile": preferred_or_pin}
+        picked = select_session_cookies(cookies, ("google.com",), **kw)
+        received["gemini"] = [c.value for c in picked]
+        return {"label": "Gemini", "status": "ok", "source": "gemini-web", "limits": []}
+
+    args = argparse.Namespace(no_network=False, timeout=2.0, background=True, provider=None, cost=False)
+    cfg = {
+        "providers": ["claude", "gemini"],
+        "providerCatalog": list(backend.PROVIDER_ORDER),
+        "browserProfile": "Chrome:Work",
+        "cookieSources": {
+            "claude": {"browser": "Firefox", "profile": "Personal"},
+            "gemini": "auto",
+        },
+    }
+    with patch("backend.load_config", return_value=cfg), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", side_effect=fake_collect), \
+         patch("backend.run_claude_api", side_effect=fake_claude), \
+         patch("backend.run_gemini_web", side_effect=fake_gemini), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}):
+        snap = await backend.build_snapshot(args)
+
+    assert seen_only_stores == [({("Chrome", "Work"), ("Firefox", "Personal")}, None)]
+    assert received == {
+        "claude": ["ff-personal-key"],
+        "gemini": ["chrome-work-sid"],
+    }
+    assert snap["providers"]["claude"]["status"] == "ok"
+    assert snap["providers"]["gemini"]["status"] == "ok"
+
+
 # --- Slim periodic IPC (--omit-charts, --chart-history, _dump_json) ---------------
 
 def _sample_snapshot_with_charts():
