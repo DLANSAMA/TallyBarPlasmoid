@@ -3128,4 +3128,65 @@ def test_claude_bytes_fast_path_avoids_full_line_json_loads(tmp_path, monkeypatc
     assert big_marker not in loaded_payloads[0]
 
 
+def test_claude_escaped_unicode_and_bom_parity(tmp_path):
+    ts1 = (_NOW - dt.timedelta(minutes=3)).isoformat().replace("+00:00", "Z")
+    ts2 = (_NOW - dt.timedelta(minutes=2)).isoformat().replace("+00:00", "Z")
+    ts3 = (_NOW - dt.timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
+
+    lines = [
+        # Escaped "assistant" (\u0061) with UTF-8 BOM prefix
+        b"\xef\xbb\xbf" + (
+            '{"type":"\\u0061ssistant","timestamp":"' + ts1 + '",'
+            '"message":{"id":"msg_esc_a","model":"claude-sonnet-4",'
+            '"usage":{"input_tokens":11,"output_tokens":4}}}'
+        ).encode("utf-8"),
+        # Literal "assistant" + escaped "usage" (\u0075) with UTF-8 BOM prefix
+        b"\xef\xbb\xbf" + (
+            '{"type":"assistant","timestamp":"' + ts2 + '",'
+            '"message":{"id":"msg_esc_u","model":"claude-opus-4",'
+            '"\\u0075sage":{"input_tokens":22,"output_tokens":9}}}'
+        ).encode("utf-8"),
+        # Fast-path line with UTF-8 BOM prefix (exercises u_pos -= 3)
+        b"\xef\xbb\xbf" + json.dumps({
+            "type": "assistant",
+            "timestamp": ts3,
+            "message": {
+                "id": "msg_bom_fast",
+                "model": "claude-haiku-4-5",
+                "content": [{"type": "text", "text": "hello bom"}],
+                "usage": {"input_tokens": 33, "output_tokens": 12},
+            },
+        }, separators=(",", ":")).encode("utf-8"),
+    ]
+
+    main_file = tmp_path / "proj" / "bom_esc.jsonl"
+    main_file.parent.mkdir(parents=True)
+    raw = b"\n".join(lines) + b"\n"
+    main_file.write_bytes(raw)
+
+    sub_file = tmp_path / "proj" / "bom_esc" / "subagents" / "agent-bom.jsonl"
+    sub_file.parent.mkdir(parents=True)
+    sub_file.write_bytes(raw)
+
+    line0_end = len(lines[0]) + 1
+    line1_end = line0_end + len(lines[1]) + 1
+
+    for path in (main_file, sub_file):
+        records = _lp._parse_claude_file(path)
+        assert records is not None
+        assert [r["r"] for r in records] == ["msg_esc_a", "msg_esc_u", "msg_bom_fast"]
+        assert _lp._parse_claude_file_to_state(path) == _lp._claude_state(records)
+
+        # Byte-range slicing parity across BOM and escaped-Unicode lines
+        mid_records = _lp._parse_claude_file(path, start=line0_end, end=line1_end)
+        assert mid_records is not None
+        assert [r["r"] for r in mid_records] == ["msg_esc_u"]
+        assert _lp._parse_claude_file_to_state(path, start=line0_end, end=line1_end) == _lp._claude_state(mid_records)
+
+    missing = tmp_path / "proj" / "does_not_exist.jsonl"
+    assert _lp._parse_claude_file(missing) is None
+    assert _lp._parse_claude_file_to_state(missing) is None
+
+
+
 

@@ -11,7 +11,7 @@ import urllib.parse
 import zlib
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from io_helpers import atomic_write_text, load_json_with_backup, save_json_with_backup
 from parsers import as_dict
@@ -1673,6 +1673,47 @@ def _parse_claude_line_full(
     return (ts, model, slim, req_key, 0, 0, "")
 
 
+def _iter_claude_entries(
+    handle: BinaryIO,
+    subagent: bool,
+    start: int,
+    end: int | None,
+) -> Iterator[tuple[Any, Any, dict[str, Any], str, int, int, str]]:
+    """Yield parsed 7-tuples from bytes ``[start, end)`` of an open Claude JSONL handle."""
+    loads = json.loads
+    extract = _extract_claude_main_bytes
+    skip = _CLAUDE_SKIP
+    if start > 0:
+        handle.seek(start)
+    remaining = None if end is None else end - start
+    for line in handle:
+        if remaining is not None:
+            remaining -= len(line)
+            if remaining < 0:
+                break
+        u_pos = line.rfind(b'"usage"') if b'"assistant"' in line else -1
+        if u_pos == -1:
+            if b"\\u00" not in line or (b"\\u006" not in line and b"\\u007" not in line):
+                continue
+            if line.startswith(b"\xef\xbb\xbf"):
+                line = line[3:]
+        else:
+            if line.startswith(b"\xef\xbb\xbf"):
+                line = line[3:]
+                u_pos -= 3
+            if not subagent:
+                extracted = extract(line, u_pos, loads)
+                if extracted is skip:
+                    continue
+                if isinstance(extracted, tuple):
+                    ts, model, slim, req_key = extracted
+                    yield (ts, model, slim, req_key, 0, 0, "")
+                    continue
+        parsed = _parse_claude_line_full(line, subagent)
+        if parsed is not None:
+            yield parsed
+
+
 def _parse_claude_file(path: Path, start: int = 0,
                        end: int | None = None) -> list[dict[str, Any]] | None:
     """Parse a Claude session JSONL — the BYTE range ``[start, end)`` of it when given
@@ -1715,69 +1756,11 @@ def _parse_claude_file(path: Path, start: int = 0,
         return None
     subagent = "subagents" in path.parts
     out: list[dict[str, Any]] = []
-    loads = json.loads
-    extract = _extract_claude_main_bytes
-    skip = _CLAUDE_SKIP
     with handle:
-        if start > 0:
-            handle.seek(start)
-        remaining = None if end is None else end - start
-        for line in handle:
-            if remaining is not None:
-                remaining -= len(line)
-                if remaining < 0:
-                    break
-            if b'"assistant"' not in line:
-                if b"\\u00" not in line or (b"\\u006" not in line and b"\\u007" not in line):
-                    continue
-                if line.startswith(b"\xef\xbb\xbf"):
-                    line = line[3:]
-                parsed = _parse_claude_line_full(line, subagent)
-                if parsed is None:
-                    continue
-                ts, model, slim, req_key, final, visible, line_uuid = parsed
-                rec: dict[str, Any] = {"t": ts, "m": model, "u": slim, "r": req_key}
-                if final:
-                    rec["f"] = 1
-                elif visible > 0:
-                    rec["v"] = visible
-                    rec["i"] = line_uuid
-                out.append(rec)
-                continue
-            u_pos = line.rfind(b'"usage"')
-            if u_pos == -1:
-                if b"\\u00" not in line or (b"\\u006" not in line and b"\\u007" not in line):
-                    continue
-                if line.startswith(b"\xef\xbb\xbf"):
-                    line = line[3:]
-                parsed = _parse_claude_line_full(line, subagent)
-                if parsed is None:
-                    continue
-                ts, model, slim, req_key, final, visible, line_uuid = parsed
-                rec = {"t": ts, "m": model, "u": slim, "r": req_key}
-                if final:
-                    rec["f"] = 1
-                elif visible > 0:
-                    rec["v"] = visible
-                    rec["i"] = line_uuid
-                out.append(rec)
-                continue
-            if line.startswith(b"\xef\xbb\xbf"):
-                line = line[3:]
-                u_pos -= 3
-            if not subagent:
-                extracted = extract(line, u_pos, loads)
-                if extracted is skip:
-                    continue
-                if isinstance(extracted, tuple):
-                    ts, model, slim, req_key = extracted
-                    out.append({"t": ts, "m": model, "u": slim, "r": req_key})
-                    continue
-            parsed = _parse_claude_line_full(line, subagent)
-            if parsed is None:
-                continue
-            ts, model, slim, req_key, final, visible, line_uuid = parsed
-            rec = {"t": ts, "m": model, "u": slim, "r": req_key}
+        for ts, model, slim, req_key, final, visible, line_uuid in _iter_claude_entries(
+            handle, subagent, start, end
+        ):
+            rec: dict[str, Any] = {"t": ts, "m": model, "u": slim, "r": req_key}
             if final:
                 rec["f"] = 1
             elif visible > 0:
@@ -1805,62 +1788,12 @@ def _parse_claude_file_to_state(
     keyless: list[list[Any]] = []
     lo: int | None = None
     hi: int | None = None
-    loads = json.loads
-    extract = _extract_claude_main_bytes
-    skip = _CLAUDE_SKIP
     epoch = _epoch_seconds
     out_tokens = _out_tokens
     with handle:
-        if start > 0:
-            handle.seek(start)
-        remaining = None if end is None else end - start
-        for line in handle:
-            if remaining is not None:
-                remaining -= len(line)
-                if remaining < 0:
-                    break
-            if b'"assistant"' not in line:
-                if b"\\u00" not in line or (b"\\u006" not in line and b"\\u007" not in line):
-                    continue
-                if line.startswith(b"\xef\xbb\xbf"):
-                    line = line[3:]
-                parsed = _parse_claude_line_full(line, subagent)
-                if parsed is None:
-                    continue
-                ts, model, slim, req_key, final, visible, line_uuid = parsed
-            else:
-                u_pos = line.rfind(b'"usage"')
-                if u_pos == -1:
-                    if b"\\u00" not in line or (b"\\u006" not in line and b"\\u007" not in line):
-                        continue
-                    if line.startswith(b"\xef\xbb\xbf"):
-                        line = line[3:]
-                    parsed = _parse_claude_line_full(line, subagent)
-                    if parsed is None:
-                        continue
-                    ts, model, slim, req_key, final, visible, line_uuid = parsed
-                else:
-                    if line.startswith(b"\xef\xbb\xbf"):
-                        line = line[3:]
-                        u_pos -= 3
-                    if not subagent:
-                        extracted = extract(line, u_pos, loads)
-                        if extracted is skip:
-                            continue
-                        if isinstance(extracted, tuple):
-                            ts, model, slim, req_key = extracted
-                            final, visible, line_uuid = 0, 0, ""
-                        else:
-                            parsed = _parse_claude_line_full(line, subagent)
-                            if parsed is None:
-                                continue
-                            ts, model, slim, req_key, final, visible, line_uuid = parsed
-                    else:
-                        parsed = _parse_claude_line_full(line, subagent)
-                        if parsed is None:
-                            continue
-                        ts, model, slim, req_key, final, visible, line_uuid = parsed
-
+        for ts, model, slim, req_key, final, visible, line_uuid in _iter_claude_entries(
+            handle, subagent, start, end
+        ):
             t = epoch(ts)
             if t is None:
                 continue
