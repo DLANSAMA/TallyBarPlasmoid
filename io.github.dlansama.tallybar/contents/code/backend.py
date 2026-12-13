@@ -1245,16 +1245,29 @@ def _provider_cookie_pin(sources: dict[str, str | dict[str, str]], provider: str
     return _cookie_source_pin(entry)
 
 
+def _browser_profile_store(value: Any) -> tuple[str, str] | None:
+    """Parse a normalized ``<browser>:<profile>`` config value into ``(browser, profile)``."""
+    normalized = _normalize_browser_profile(value)
+    if not normalized:
+        return None
+    browser, sep, profile = normalized.partition(":")
+    if not sep or not browser or not profile:
+        return None
+    return (browser, profile)
+
+
 def _pinned_cookie_stores_for_snapshot(
     config: dict[str, Any],
     target_providers: set[str] | None = None,
 ) -> set[tuple[str, str]] | None:
     """Return the exact set of (browser, profile) stores to scan when every targeted
-    browser-backed provider has an explicit pin or uses manual cookies, or None when any
-    targeted browser-backed provider is in Auto mode."""
+    browser-backed provider has an explicit pin, inherits a global browserProfile default,
+    or uses manual cookies; or None when any targeted browser-backed provider is in Auto
+    mode with no global browserProfile fallback."""
     enabled = set(_enabled_providers(config)) if target_providers is None else target_providers
     sources = _normalize_cookie_sources(config.get("cookieSources"))
     provider_sources = _provider_sources(config)
+    global_fallback = _browser_profile_store(config.get("browserProfile"))
     needed: list[str] = []
     if "claude" in enabled and provider_sources["claude"] in ("auto", "browser"):
         needed.append("claude")
@@ -1271,8 +1284,11 @@ def _pinned_cookie_stores_for_snapshot(
             continue
         pin = _cookie_source_pin(source)
         if pin is None:
-            return None
-        pins.add(pin)
+            if global_fallback is None:
+                return None
+            pins.add(global_fallback)
+        else:
+            pins.add(pin)
     return pins
 
 
@@ -1691,13 +1707,23 @@ def save_snapshot(snapshot: dict[str, Any]) -> None:
         pass
 
 
-def load_snapshot() -> dict[str, Any]:
+def load_snapshot_with_status() -> tuple[dict[str, Any], str]:
+    """Load the cached snapshot along with its state: 'ok', 'missing', or 'corrupt'."""
     try:
         with SNAPSHOT_PATH.open("r", encoding="utf-8") as handle:
             data = json.load(handle)
-        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}, "missing"
     except Exception:
-        return {}
+        return {}, "corrupt"
+    if not isinstance(data, dict):
+        return {}, "corrupt"
+    return data, "ok"
+
+
+def load_snapshot() -> dict[str, Any]:
+    data, _ = load_snapshot_with_status()
+    return data
 
 
 # Statuses that mean a provider actually produced usable data this run. build_snapshot
@@ -2602,6 +2628,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 orchestrator_errors.append(f"{exc.__class__.__name__}: {str(exc)}")
 
         preferred_profile: str | None = _normalize_browser_profile(config.get("browserProfile")) or None
+        preferred_store: tuple[str, str] | None = _browser_profile_store(preferred_profile)
 
         async def _collect_cookies(budget: float) -> None:
             nonlocal cookies, cookies_collected
@@ -2609,7 +2636,9 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             needs_browser_scan = only_stores is None or bool(only_stores)
             if needs_browser_scan:
                 try:
-                    if only_stores is not None:
+                    if only_stores is not None and (
+                        preferred_store is None or only_stores != {preferred_store}
+                    ):
                         collect_coro = collect_browser_sessions(
                             args.timeout, args.background, only_stores=only_stores
                         )
@@ -3420,8 +3449,16 @@ def _omit_chart_arrays(snapshot: dict[str, Any]) -> dict[str, Any]:
     return {**snapshot, "providers": slim_providers}
 
 
-def _extract_chart_history(snapshot: dict[str, Any]) -> dict[str, Any]:
+def _extract_chart_history(snapshot: dict[str, Any], snapshot_state: str = "ok") -> dict[str, Any]:
     """Extract only per-provider chart arrays from a cached snapshot."""
+    if snapshot_state == "corrupt":
+        return {
+            "ok": False,
+            "timestamp": "",
+            "charts": {},
+            "snapshotState": "corrupt",
+            "error": "Could not read cached chart snapshot. Retry to reload live chart data.",
+        }
     charts: dict[str, dict[str, Any]] = {}
     providers = snapshot.get("providers") if isinstance(snapshot, dict) else None
     if isinstance(providers, dict):
@@ -3439,10 +3476,12 @@ def _extract_chart_history(snapshot: dict[str, Any]) -> dict[str, Any]:
             if entry:
                 charts[str(name)] = entry
     ts = snapshot.get("timestamp", "") if isinstance(snapshot, dict) else ""
+    state = snapshot_state if snapshot_state in ("ok", "missing", "corrupt") else "ok"
     return {
         "ok": True,
         "timestamp": ts if isinstance(ts, str) else "",
         "charts": charts,
+        "snapshotState": state,
     }
 
 
@@ -3710,7 +3749,8 @@ def main() -> int:
         print(version_line())
         return 0
     if argv == ["--chart-history"]:
-        print(_dump_json(_extract_chart_history(load_snapshot()), False))
+        snap, state = load_snapshot_with_status()
+        print(_dump_json(_extract_chart_history(snap, state), False))
         return 0
     if argv in (["--last-snapshot"], ["--cached"]):
         return _run_last_snapshot()
@@ -3832,7 +3872,8 @@ def main() -> int:
         return 0
 
     if args.chart_history:
-        print(_dump_json(_extract_chart_history(load_snapshot()), args.pretty))
+        snap, state = load_snapshot_with_status()
+        print(_dump_json(_extract_chart_history(snap, state), args.pretty))
         return 0
 
     if args.manual_cookie_handoff_receiver:
