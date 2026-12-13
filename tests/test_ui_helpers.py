@@ -314,6 +314,23 @@ def test_recovery_actions_specific_mappings():
     assert _run_js_fn("recoveryActionsFor", "unauthorized", "grok", "terminal", "grok-billing-api") == ["retry", "settings"]
 
 
+def test_recovery_actions_cookie_mode_manual_and_backward_compat():
+    # Manual cookie mode switches missing-cookies and unauthorized to Open Settings + Retry.
+    assert _run_js_fn("recoveryActionsFor", "missing-cookies", "claude", "", "", "manual") == ["settings", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "unauthorized", "claude", "", "", "manual") == ["settings", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "missing-cookies", "codex", "", "", "manual") == ["settings", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "unauthorized", "gemini", "", "", "manual") == ["settings", "retry"]
+    # Omitting cookieMode or passing non-manual modes preserves browser Sign in + Retry.
+    assert _run_js_fn("recoveryActionsFor", "missing-cookies", "claude", "", "") == ["signin", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "unauthorized", "claude", "", "") == ["signin", "retry"]
+    for mode in ("", "auto", "provider-pin", "global-default", "none"):
+        assert _run_js_fn("recoveryActionsFor", "missing-cookies", "claude", "", "", mode) == ["signin", "retry"]
+        assert _run_js_fn("recoveryActionsFor", "unauthorized", "claude", "", "", mode) == ["signin", "retry"]
+    # Other statuses are unaffected by manual cookie mode.
+    assert _run_js_fn("recoveryActionsFor", "timeout", "claude", "", "", "manual") == ["retry", "status-page"]
+    assert _run_js_fn("recoveryActionsFor", "wallet-locked", "claude", "", "", "manual") == ["unlock", "retry"]
+
+
 def test_install_command_for():
     dep_cmd = _run_js_fn("installCommandFor", "missing-dependency", "claude")
     assert "python-gobject" in dep_cmd and "python3-gi" in dep_cmd and "python3-gobject" in dep_cmd
