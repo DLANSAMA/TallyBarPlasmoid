@@ -483,6 +483,218 @@ def test_legacy_notify_state_seeds_ever_ok_from_snapshot_and_alerts(tmp_path, mo
     assert state["everOk"] == ["claude", "gemini"] and "status|gemini" not in state["fired"]
 
 
+def _multi_status_providers(statuses: dict[str, str], labels: dict[str, str] | None = None):
+    label_map = labels or {
+        "claude": "Claude",
+        "codex": "Codex",
+        "gemini": "Gemini",
+        "antigravity": "Antigravity",
+        "grok": "Grok",
+    }
+    out = {}
+    for key, status in statuses.items():
+        out[key] = {
+            "label": label_map.get(key, key.title()),
+            "status": status,
+            "limits": [{"label": "Session", "percent": 10}] if status == "ok" else [],
+        }
+    return out
+
+
+def test_status_notification_coalesces_multi_provider_wallet_locked_and_rearms(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    _seed_ever_ok(tmp_path / "n.json", "claude", "codex", "gemini")
+    cfg = {"notificationsEnabled": True}
+
+    locked = _multi_status_providers({
+        "claude": "wallet-locked",
+        "codex": "wallet-locked",
+        "gemini": "wallet-locked",
+    })
+    out = backend.compute_notifications(locked, cfg)
+    assert len(out) == 1
+    n = out[0]
+    assert n["kind"] == "status"
+    assert n["status"] == "wallet-locked"
+    assert n["providerLabels"] == ["Claude", "Codex", "Gemini"]
+    assert n["providers"] == ["claude", "codex", "gemini"]
+    assert n["title"] and "Claude, Codex, Gemini" in n["body"]
+
+    # All three per-provider status keys are armed in notify_state.json.
+    state = json.loads((tmp_path / "n.json").read_text())
+    assert {"status|claude", "status|codex", "status|gemini"}.issubset(set(state["fired"]))
+
+    # Stay locked -> no refire.
+    assert backend.compute_notifications(locked, cfg) == []
+
+    # Recover all three to ok -> re-arms all three, then lock again -> one grouped alert.
+    recovered = _multi_status_providers({"claude": "ok", "codex": "ok", "gemini": "ok"})
+    assert backend.compute_notifications(recovered, cfg) == []
+    state = json.loads((tmp_path / "n.json").read_text())
+    assert not ({"status|claude", "status|codex", "status|gemini"} & set(state["fired"]))
+
+    again = backend.compute_notifications(locked, cfg)
+    assert len(again) == 1
+    assert again[0]["kind"] == "status"
+    assert again[0]["status"] == "wallet-locked"
+    assert again[0]["providerLabels"] == ["Claude", "Codex", "Gemini"]
+
+
+def test_status_notification_partial_recovery_and_relock(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    _seed_ever_ok(tmp_path / "n.json", "claude", "codex", "gemini")
+    cfg = {"notificationsEnabled": True}
+
+    all_locked = _multi_status_providers({
+        "claude": "wallet-locked",
+        "codex": "wallet-locked",
+        "gemini": "wallet-locked",
+    })
+    assert len(backend.compute_notifications(all_locked, cfg)) == 1
+
+    # Only claude recovers; codex and gemini remain locked.
+    partial_ok = _multi_status_providers({
+        "claude": "ok",
+        "codex": "wallet-locked",
+        "gemini": "wallet-locked",
+    })
+    assert backend.compute_notifications(partial_ok, cfg) == []
+
+    # claude locks again alone while codex and gemini are still armed -> single-provider alert.
+    relocked = backend.compute_notifications(all_locked, cfg)
+    assert len(relocked) == 1
+    assert relocked[0]["provider"] == "claude"
+    assert relocked[0]["providerLabel"] == "Claude"
+    assert relocked[0]["status"] == "wallet-locked"
+    assert "providerLabels" not in relocked[0]
+
+    # Two providers recover and lock together while gemini stays armed -> grouped alert of those two.
+    two_ok = _multi_status_providers({
+        "claude": "ok",
+        "codex": "ok",
+        "gemini": "wallet-locked",
+    })
+    assert backend.compute_notifications(two_ok, cfg) == []
+    two_relocked = backend.compute_notifications(all_locked, cfg)
+    assert len(two_relocked) == 1
+    assert two_relocked[0]["providerLabels"] == ["Claude", "Codex"]
+
+
+def test_status_notification_coalesces_wallet_state_unknown_separately(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    _seed_ever_ok(tmp_path / "n.json", "claude", "codex")
+    cfg = {"notificationsEnabled": True}
+
+    out = backend.compute_notifications(
+        _multi_status_providers({"claude": "wallet-state-unknown", "codex": "wallet-state-unknown"}),
+        cfg,
+    )
+    assert len(out) == 1
+    assert out[0]["kind"] == "status"
+    assert out[0]["status"] == "wallet-state-unknown"
+    assert out[0]["providerLabels"] == ["Claude", "Codex"]
+    assert "Claude, Codex" in out[0]["body"]
+
+
+def test_status_notification_coalesces_multi_provider_outages(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    _seed_ever_ok(tmp_path / "n.json", "claude", "codex", "gemini")
+    cfg = {"notificationsEnabled": True}
+
+    # Mixed timeout + api-error + error -> one grouped outage alert.
+    mixed = _multi_status_providers({
+        "claude": "timeout",
+        "codex": "api-error",
+        "gemini": "error",
+    })
+    out = backend.compute_notifications(mixed, cfg)
+    assert len(out) == 1
+    assert out[0]["kind"] == "status"
+    assert out[0]["status"] == "api-error"
+    assert out[0]["providerLabels"] == ["Claude", "Codex", "Gemini"]
+    assert "Claude, Codex, Gemini" in out[0]["body"]
+
+    # Recover all three, then all timeout -> one grouped timeout outage alert.
+    assert backend.compute_notifications(
+        _multi_status_providers({"claude": "ok", "codex": "ok", "gemini": "ok"}), cfg
+    ) == []
+    all_timeout = _multi_status_providers({
+        "claude": "timeout",
+        "codex": "timeout",
+        "gemini": "timeout",
+    })
+    out_timeout = backend.compute_notifications(all_timeout, cfg)
+    assert len(out_timeout) == 1
+    assert out_timeout[0]["kind"] == "status"
+    assert out_timeout[0]["status"] == "timeout"
+    assert out_timeout[0]["providerLabels"] == ["Claude", "Codex", "Gemini"]
+    assert "Claude, Codex, Gemini" in out_timeout[0]["body"]
+
+
+def test_status_notification_keeps_missing_cookies_and_unauthorized_individual(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    _seed_ever_ok(tmp_path / "n.json", "claude", "codex", "gemini", "grok")
+    cfg = {"notificationsEnabled": True}
+
+    out = backend.compute_notifications(
+        _multi_status_providers({
+            "claude": "missing-cookies",
+            "codex": "missing-cookies",
+            "gemini": "unauthorized",
+            "grok": "unauthorized",
+        }),
+        cfg,
+    )
+    assert [(n["provider"], n["status"]) for n in out] == [
+        ("claude", "missing-cookies"),
+        ("codex", "missing-cookies"),
+        ("gemini", "unauthorized"),
+        ("grok", "unauthorized"),
+    ]
+    assert all("providerLabels" not in n for n in out)
+
+
+def test_status_notification_single_provider_keeps_existing_payload_shape(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    _seed_ever_ok(tmp_path / "n.json", "claude", "codex")
+    cfg = {"notificationsEnabled": True}
+
+    wallet_out = backend.compute_notifications(
+        _multi_status_providers({"claude": "wallet-locked", "codex": "ok"}), cfg
+    )
+    assert len(wallet_out) == 1
+    assert wallet_out[0] == backend._status_notification(
+        "claude", "Claude", "wallet-locked", {"label": "Claude", "status": "wallet-locked", "limits": []}
+    )
+
+    timeout_out = backend.compute_notifications(
+        _multi_status_providers({"claude": "wallet-locked", "codex": "timeout"}), cfg
+    )
+    assert len(timeout_out) == 1
+    assert timeout_out[0] == backend._status_notification(
+        "codex", "Codex", "timeout", {"label": "Codex", "status": "timeout", "limits": []}
+    )
+
+
+def test_status_notification_coalescing_preserves_muted_and_never_worked_filters(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", tmp_path / "n.json")
+    _seed_ever_ok(tmp_path / "n.json", "claude", "codex")  # gemini never worked
+    cfg = {"notificationsEnabled": True, "mutedProviders": ["codex"]}
+
+    out = backend.compute_notifications(
+        _multi_status_providers({
+            "claude": "wallet-locked",
+            "codex": "wallet-locked",   # muted
+            "gemini": "wallet-locked",  # never worked
+        }),
+        cfg,
+    )
+    # Only claude is eligible -> single-provider alert, not grouped.
+    assert len(out) == 1
+    assert out[0]["provider"] == "claude"
+    assert "providerLabels" not in out[0]
+
+
 # --- Monthly cost-budget alerts ---------------------------------------------
 
 def _cost_providers(*mtd_costs_per_provider):

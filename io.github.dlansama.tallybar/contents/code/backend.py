@@ -436,6 +436,18 @@ _ACTIONABLE_BAD_STATUSES = frozenset((
     "timeout", "api-error", "error",
 ))
 
+# Statuses that represent a shared failure across providers and coalesce into one desktop
+# notification when two or more providers enter the same group in a single refresh.
+# missing-cookies and unauthorized are intentionally excluded so each account keeps its own
+# sign-in alert.
+_COALESCED_STATUS_GROUPS: dict[str, str] = {
+    "wallet-locked": "wallet-locked",
+    "wallet-state-unknown": "wallet-state-unknown",
+    "timeout": "outage",
+    "api-error": "outage",
+    "error": "outage",
+}
+
 
 def refresh_worst_case_seconds(timeout: float) -> float:
     """Upper bound on build_snapshot's wall time for a given per-provider ``timeout``.
@@ -1436,6 +1448,69 @@ def _status_notification(pkey: str, plabel: str, status: str, provider: dict[str
     return notif
 
 
+def _grouped_status_notification(group: str, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Desktop-notification payload coalescing two or more providers that entered a shared
+    failure group in the same refresh."""
+    provider_keys = [str(item.get("provider") or "") for item in items]
+    provider_labels = [str(item.get("providerLabel") or item.get("provider") or "") for item in items]
+    joined = ", ".join(provider_labels)
+    if group == "wallet-locked":
+        status = "wallet-locked"
+        title = "KWallet locked"
+        body = f"Unlock KWallet so TallyBar can read session usage for {joined}."
+    elif group == "wallet-state-unknown":
+        status = "wallet-state-unknown"
+        title = "KWallet unavailable"
+        body = f"TallyBar couldn't check KWallet, so session usage is unavailable for {joined}."
+    elif all(str(item.get("status") or "") == "timeout" for item in items):
+        status = "timeout"
+        title = "Providers not responding"
+        body = f"Usage requests timed out for {joined}."
+    else:
+        status = "api-error"
+        title = "Multiple providers unavailable"
+        body = f"Couldn't load usage for {joined}."
+    urgency = "critical" if any(item.get("urgency") == "critical" for item in items) else "normal"
+    return {
+        "kind": "status",
+        "provider": "all",
+        "providers": provider_keys,
+        "providerLabel": joined,
+        "providerLabels": provider_labels,
+        "label": "Status",
+        "status": status,
+        "message": "",
+        "urgency": urgency,
+        "title": title,
+        "body": body,
+    }
+
+
+def _coalesce_status_notifications(notifications: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse newly emitted status alerts that share a common failure group in the same
+    refresh into a single notification, preserving single-provider payloads and order."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for notif in notifications:
+        if notif.get("kind") != "status":
+            continue
+        group = _COALESCED_STATUS_GROUPS.get(str(notif.get("status") or ""))
+        if group:
+            grouped.setdefault(group, []).append(notif)
+
+    emitted_groups: set[str] = set()
+    coalesced: list[dict[str, Any]] = []
+    for notif in notifications:
+        if notif.get("kind") == "status":
+            group = _COALESCED_STATUS_GROUPS.get(str(notif.get("status") or ""))
+            if group and len(grouped.get(group, ())) >= 2:
+                if group not in emitted_groups:
+                    emitted_groups.add(group)
+                    coalesced.append(_grouped_status_notification(group, grouped[group]))
+                continue
+        coalesced.append(notif)
+    return coalesced
+
+
 def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                           cost_available: bool = True,
                           now: time.struct_time | None = None,
@@ -1689,7 +1764,7 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                 _save_notify_state(now_fired, ever_ok)
         finally:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
-    return notifications
+    return _coalesce_status_notifications(notifications)
 
 
 def save_config(config: dict[str, Any]) -> dict[str, Any]:

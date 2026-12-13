@@ -1266,6 +1266,46 @@ PlasmoidItem {
 
         if (kind === "status") {
             const status = String(n.status || "");
+            const providerLabels = [];
+            if (n.providerLabels && n.providerLabels.length > 1) {
+                for (let i = 0; i < n.providerLabels.length; ++i) {
+                    const name = String(n.providerLabels[i] || "").trim();
+                    if (name.length > 0)
+                        providerLabels.push(name);
+                }
+            }
+            if (providerLabels.length > 1) {
+                const joined = providerLabels.join(", ");
+                if (status === "wallet-locked")
+                    return root.isSecretServiceKeyring()
+                        ? {
+                            "title": i18n("Keyring locked"),
+                            "body": i18n("Unlock your desktop keyring so TallyBar can read session usage for %1.", joined)
+                        }
+                        : {
+                            "title": i18n("KWallet locked"),
+                            "body": i18n("Unlock KWallet so TallyBar can read session usage for %1.", joined)
+                        };
+                if (status === "wallet-state-unknown")
+                    return root.isSecretServiceKeyring()
+                        ? {
+                            "title": i18n("Keyring unavailable"),
+                            "body": i18n("TallyBar couldn't check your desktop keyring, so session usage is unavailable for %1.", joined)
+                        }
+                        : {
+                            "title": i18n("KWallet unavailable"),
+                            "body": i18n("TallyBar couldn't check KWallet, so session usage is unavailable for %1.", joined)
+                        };
+                if (status === "timeout")
+                    return {
+                        "title": i18n("Providers not responding"),
+                        "body": i18n("Usage requests timed out for %1.", joined)
+                    };
+                return {
+                    "title": i18n("Multiple providers unavailable"),
+                    "body": i18n("Couldn't load usage for %1.", joined)
+                };
+            }
             const keyMsg = root.localizedStatusKey(String(n.provider || ""), n.messageKey, plabel);
             if (status === "wallet-locked")
                 return root.isSecretServiceKeyring()
