@@ -21,7 +21,7 @@ from accounting import log_parsers as lp  # noqa: E402
 import backend  # noqa: E402
 from providers import cost as costmod  # noqa: E402
 
-_NOW = dt.datetime(2026, 6, 15, 14, 0, tzinfo=dt.timezone.utc).astimezone()
+_NOW = dt.datetime(2026, 6, 15, 14, 0, tzinfo=dt.UTC).astimezone()
 _PRICES = {
     "input": 3.0,
     "output": 15.0,
@@ -33,7 +33,7 @@ _PRICES = {
 
 def _iso(days_ago: int = 0, hour: int = 10) -> str:
     d = _NOW.date() - dt.timedelta(days=days_ago)
-    return dt.datetime(d.year, d.month, d.day, hour, 0, tzinfo=_NOW.tzinfo).astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    return dt.datetime(d.year, d.month, d.day, hour, 0, tzinfo=_NOW.tzinfo).astimezone(dt.UTC).isoformat().replace("+00:00", "Z")
 
 
 def test_claude_project_and_session_attribution(tmp_path):
@@ -320,6 +320,110 @@ def test_cli_cost_group_by_project_and_session_json_and_csv(monkeypatch, tmp_pat
     assert payload["rows"][0]["tokens"] == 36_000
     assert payload["totals"]["tokens"] == 36_000
     assert [r["project"] for r in payload["providers"]["codex"]["projectBreakdown"]] == ["beta-repo"]
+
+
+def test_project_filtered_monthly_rollup_skips_archive_and_live_summaries(monkeypatch, tmp_path, capsys):
+    from providers import cost_history as chmod
+
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    arc_path = tmp_path / "cost_archive.json"
+    monkeypatch.setattr(lp, "_PARSE_CACHE_DIR", cache_dir)
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", arc_path)
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", tmp_path / "last_snapshot.json")
+
+    codex_cache = {
+        "schema": lp._CACHE_SCHEMA_VERSION,
+        "version": lp._CODEX_PARSE_VERSION,
+        "files": {
+            "/fake/rollout-alpha-may.jsonl": {
+                "mtime": 1,
+                "size": 100,
+                "records": [
+                    {"t": "2026-05-03T12:00:00Z", "m": "gpt-5-codex", "u": {"input_tokens": 10_000, "output_tokens": 2_000},
+                     "p": "/work/alpha-repo", "s": "codex-a1"},
+                    {"t": "2026-05-18T12:00:00Z", "m": "gpt-5-codex", "u": {"input_tokens": 5_000, "output_tokens": 1_000},
+                     "p": "/work/alpha-repo", "s": "codex-a2"},
+                ],
+            },
+            "/fake/rollout-alpha-jun.jsonl": {
+                "mtime": 1,
+                "size": 100,
+                "records": [
+                    {"t": "2026-06-10T12:00:00Z", "m": "gpt-5-codex", "u": {"input_tokens": 20_000, "output_tokens": 4_000},
+                     "p": "/work/alpha-repo", "s": "codex-a3"},
+                ],
+            },
+            "/fake/rollout-beta-may.jsonl": {
+                "mtime": 1,
+                "size": 100,
+                "records": [
+                    {"t": "2026-05-05T12:00:00Z", "m": "gpt-5-codex", "u": {"input_tokens": 50_000, "output_tokens": 10_000},
+                     "p": "/work/beta-repo", "s": "codex-b1"},
+                ],
+            },
+        },
+    }
+    (cache_dir / "codex_logs.json").write_text(json.dumps(codex_cache), encoding="utf-8")
+
+    # Archive and live summaries have larger totals and extra months without project attribution.
+    arc_path.write_text(json.dumps({
+        "version": 2,
+        "months": {
+            "2026-04": {"sealed": True, "codex": {"tokens": 99_000, "cost": 9.9, "days": {"2026-04-10": {"tokens": 99_000, "cost": 9.9}}}},
+            "2026-05": {"sealed": True, "codex": {"tokens": 88_000, "cost": 8.8, "days": {"2026-05-03": {"tokens": 88_000, "cost": 8.8}}}},
+        },
+    }), encoding="utf-8")
+    live_summaries = {
+        "codex": {
+            "monthlyTokenUsage": [
+                {"date": "2026-06-10", "inMonth": True, "tokens": 77_000, "cost": 7.7},
+                {"date": "2026-06-12", "inMonth": True, "tokens": 66_000, "cost": 6.6},
+            ],
+        },
+    }
+
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        all_rows = chmod.collect_cost_history_rows(
+            ["codex"],
+            granularity="month",
+            project="alpha",
+            live_summaries=live_summaries,
+            live_summaries_authoritative=True,
+        )
+        bounded_rows = chmod.collect_cost_history_rows(
+            ["codex"],
+            date_from=dt.date(2026, 6, 1),
+            date_to=dt.date(2026, 6, 30),
+            granularity="month",
+            project="alpha",
+            live_summaries=live_summaries,
+            live_summaries_authoritative=True,
+        )
+
+    assert [(r["date"], r["provider"], r["tokens"]) for r in all_rows] == [
+        ("2026-05", "codex", 18_000),
+        ("2026-06", "codex", 24_000),
+    ]
+    assert [(r["date"], r["provider"], r["tokens"]) for r in bounded_rows] == [
+        ("2026-06", "codex", 24_000),
+    ]
+
+    # Exercise via CLI --project with --granularity month in CSV mode.
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["backend.py", "--cost", "--format", "csv", "--granularity", "month", "--project", "alpha"],
+    )
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        rc = backend.main()
+    assert rc == 0
+    parsed = list(csv.reader(io.StringIO(capsys.readouterr().out)))
+    assert parsed[0] == ["date", "provider", "tokens", "cost_usd"]
+    assert [(r[0], r[1], r[2]) for r in parsed[1:]] == [
+        ("2026-05", "codex", "18000"),
+        ("2026-06", "codex", "24000"),
+    ]
 
 
 def test_cost_popout_has_tabbed_breakdown_switcher_and_preserves_height():

@@ -283,33 +283,13 @@ PlasmaCore.PopupPlasmaWindow {
     // False until a key is used in this window: ActivateArea hides its focus ring until then,
     // so the control focused on open doesn't look like a selected chip to a mouse user.
     property bool keyNavigating: false
-    property var _tooltips: []
+    readonly property alias tooltipCoordinator: tooltipRegistry
     property string pendingReorderFocusKey: ""
     property int pendingReorderFocusDelta: 0
     property bool pendingScrollToBrowserProfiles: false
 
-    function registerTooltip(tip) {
-        if (tip && settingsPopout._tooltips.indexOf(tip) < 0)
-            settingsPopout._tooltips.push(tip);
-    }
-
-    function unregisterTooltip(tip) {
-        const idx = settingsPopout._tooltips.indexOf(tip);
-        if (idx >= 0)
-            settingsPopout._tooltips.splice(idx, 1);
-    }
-
-    function dismissActiveTooltips() {
-        let dismissedAny = false;
-        const list = settingsPopout._tooltips.slice();
-        for (let i = 0; i < list.length; ++i) {
-            const tip = list[i];
-            if (tip && (tip.visible || tip.shouldShow)) {
-                tip.dismiss();
-                dismissedAny = true;
-            }
-        }
-        return dismissedAny;
+    TooltipCoordinator {
+        id: tooltipRegistry
     }
 
     Connections {
@@ -510,13 +490,8 @@ PlasmaCore.PopupPlasmaWindow {
     }
 
     function copyStatusLineJson() {
-        const snippet = settingsPopout.statusLineSnippet();
-        if (snippet.length === 0)
+        if (!root || !root.copyToClipboard(settingsPopout.statusLineSnippet()))
             return;
-        clipboardHelper.text = snippet;
-        clipboardHelper.selectAll();
-        clipboardHelper.copy();
-        clipboardHelper.deselect();
         settingsPopout.statusLineCopied = true;
         statusLineCopiedTimer.restart();
     }
@@ -839,7 +814,7 @@ PlasmaCore.PopupPlasmaWindow {
         focus: true
 
         Keys.onEscapePressed: (event) => {
-            if (settingsPopout.dismissActiveTooltips()) {
+            if (settingsPopout.tooltipCoordinator.dismissActiveTooltips()) {
                 event.accepted = true;
                 return;
             }
@@ -857,14 +832,6 @@ PlasmaCore.PopupPlasmaWindow {
             interval: 1400
             repeat: false
             onTriggered: settingsPopout.statusLineCopied = false
-        }
-
-        // Hidden TextEdit clipboard helper (same pattern as CostPopout.qml).
-        TextEdit {
-            id: clipboardHelper
-            visible: false
-            width: 0
-            height: 0
         }
 
         Flickable {
@@ -971,7 +938,7 @@ PlasmaCore.PopupPlasmaWindow {
                     parent: configErrorCard
                     delay: 300
                     text: root.configError
-                    coordinator: settingsPopout
+                    coordinator: settingsPopout.tooltipCoordinator
                     enabledCondition: configErrorCard.visible && root.configError.length > 0
                     triggerHovered: configErrorHover.hovered
                     triggerFocused: false
@@ -1869,7 +1836,7 @@ PlasmaCore.PopupPlasmaWindow {
                         spacing: 6
 
                         Keys.onEscapePressed: (event) => {
-                            if (settingsPopout.dismissActiveTooltips()) {
+                            if (settingsPopout.tooltipCoordinator.dismissActiveTooltips()) {
                                 event.accepted = true;
                                 return;
                             }
@@ -1916,7 +1883,7 @@ PlasmaCore.PopupPlasmaWindow {
                             onTextEdited: settingsPopout.budgetError = ""
                             onAccepted: budgetField.commit()
                             Keys.onEscapePressed: (event) => {
-                                if (settingsPopout.dismissActiveTooltips()) {
+                                if (settingsPopout.tooltipCoordinator.dismissActiveTooltips()) {
                                     event.accepted = true;
                                     return;
                                 }
@@ -2072,7 +2039,7 @@ PlasmaCore.PopupPlasmaWindow {
                         border.color: Qt.rgba(1, 1, 1, 0.09)
 
                         Keys.onEscapePressed: (event) => {
-                            if (settingsPopout.dismissActiveTooltips()) {
+                            if (settingsPopout.tooltipCoordinator.dismissActiveTooltips()) {
                                 event.accepted = true;
                                 return;
                             }
@@ -2434,7 +2401,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 parent: bpChip
                                 delay: 350
                                 text: modelData.label
-                                coordinator: settingsPopout
+                                coordinator: settingsPopout.tooltipCoordinator
                                 enabledCondition: !modelData.auto && !modelData.manual
                                 triggerHovered: bpChipMouse.containsMouse
                                 triggerFocused: bpChipMouse.activeFocus
@@ -2934,34 +2901,14 @@ PlasmaCore.PopupPlasmaWindow {
         }
         }
 
-        Rectangle {
-            // A sibling of the Flickable, not a child: children land in its contentItem and
-            // would scroll away with the content.
-            anchors.right: settingsScroller.right
-            anchors.rightMargin: 1
-            y: settingsScroller.y + Math.max(0, Math.min(settingsScroller.height - height, settingsScroller.visibleArea.yPosition * settingsScroller.height))
-            width: 3
-            height: Math.max(28, settingsScroller.visibleArea.heightRatio * settingsScroller.height)
-            radius: width / 2
-            visible: settingsScroller.interactive
-            color: Qt.rgba(1, 1, 1, (settingsScroller.moving || settingsHover.hovered) ? 0.32 : 0.24)
-            // Subtle overlay scrollbar: visible at rest whenever overflow makes the view
-            // interactive (e.g. high DPI scaling), brightening on scroll or hover.
-            opacity: (settingsScroller.moving || settingsHover.hovered) ? 0.85 : 0.35
-
-            Behavior on opacity {
-                NumberAnimation {
-                    duration: settingsScroller.moving ? 120 : 450
-                    easing.type: Easing.OutCubic
-                }
-            }
-
-            Behavior on color {
-                ColorAnimation {
-                    duration: 160
-                    easing.type: Easing.OutCubic
-                }
-            }
+        // A sibling of the Flickable, not a child: children land in its contentItem and
+        // would scroll away with the content. Subtle overlay scrollbar: visible at rest
+        // whenever overflow makes the view interactive (e.g. high DPI scaling), brightening
+        // on scroll or hover.
+        OverlayScrollBar {
+            flickable: settingsScroller
+            hovered: settingsHover.hovered
+            restingOpacity: 0.35
         }
     }
 }

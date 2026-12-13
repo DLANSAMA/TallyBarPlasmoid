@@ -11,7 +11,7 @@ import accounting  # noqa: E402
 from providers import antigravity as agmod  # noqa: E402
 from providers import cost as costmod  # noqa: E402
 
-_NOW = dt.datetime.now(dt.timezone.utc).astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+_NOW = dt.datetime.now(dt.UTC).astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
 
 
 def test_codex_names_an_unpriced_model(tmp_path):

@@ -850,6 +850,36 @@ def test_localized_status_label_options():
     assert _run_js_fn("localizedStatusLabel", "cookie-decrypt-failed", {"detailedCookieError": True}) == "Cookie decrypt failed"
 
 
+@pytest.mark.parametrize("status, expected", [
+    ("missing-cookies", "Sign-in needed"),
+    ("unauthorized", "Sign-in needed"),
+    ("missing-oauth", "Sign-in needed"),
+    ("oauth-expired", "Sign-in needed"),
+    ("cookie-decrypt-failed", "Cookie decryption failed"),
+    ("missing-cli", "Not installed"),
+    ("missing-dependency", "PyGObject missing"),
+    ("wallet-locked", "KWallet locked"),
+    ("wallet-state-unknown", "KWallet locked"),
+    ("not-running", "Not running"),
+    ("no-port", "Not running"),
+    ("timeout", "Timed out"),
+    ("partial", "Partial data"),
+    ("api-error", "Unavailable"),
+    ("api-empty", "Unavailable"),
+    ("error", "Unavailable"),
+    ("oauth-unavailable", "Unavailable"),
+    ("ok", ""),
+    ("idle", ""),
+    ("loading", ""),
+    ("cookies-ready", ""),
+    ("unknown-status", ""),
+    ("", ""),
+    (None, ""),
+])
+def test_status_label_all_statuses(status, expected):
+    assert _run_js_fn("statusLabel", status) == expected
+
+
 def test_qml_localization_wrappers_delegate_to_ui_helpers():
     import re
 
@@ -857,11 +887,11 @@ def test_qml_localization_wrappers_delegate_to_ui_helpers():
     checks = [
         ("main.qml", "localizedLimitLabel", "UIHelpers.localizedLimitLabel("),
         ("main.qml", "localizedStatusKey", "UIHelpers.localizedMessageKey("),
-        ("main.qml", "providerStatusText", "UIHelpers.localizedStatusLabel("),
+        ("main.qml", "statusLabel", "UIHelpers.statusLabel("),
         ("FullRepresentation.qml", "localizedLimitLabel", "UIHelpers.localizedLimitLabel("),
         ("FullRepresentation.qml", "localizedMessageKey", "UIHelpers.localizedMessageKey("),
         ("FullRepresentation.qml", "overviewStatusCue", "UIHelpers.localizedStatusLabel("),
-        ("FullRepresentation.qml", "providerStatusSummary", "UIHelpers.localizedStatusLabel("),
+        ("FullRepresentation.qml", "statusLabel", "UIHelpers.statusLabel("),
         ("CompactRepresentation.qml", "statusTextFor", "UIHelpers.localizedStatusLabel("),
     ]
     for filename, fn_name, expected_call in checks:

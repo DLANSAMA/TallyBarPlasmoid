@@ -474,7 +474,7 @@ async def test_claude_api_throttles_credit_calls_when_prev_fresh():
             return (200, summary)
         return (404, {})
 
-    fresh = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    fresh = dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     prev = {
         "creditBalance": {"amount": 12.5, "fetchedAt": fresh},
         "limits": [{"label": "Monthly", "percent": 33, "usedText": "$3.30 / $10"}],
@@ -508,7 +508,7 @@ async def test_claude_api_refetches_credit_calls_when_prev_stale():
             return (200, summary)
         return (404, {})
 
-    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=1000)).replace(
+    old = (dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1000)).replace(
         microsecond=0).isoformat().replace("+00:00", "Z")
     prev = {"creditBalance": {"amount": 12.5, "fetchedAt": old}, "limits": []}
 
@@ -587,7 +587,7 @@ async def test_claude_api_throttles_when_credit_balance_unparseable():
     assert "overage_spend_limit" not in seen2
 
     # A prev whose sentinel is older than the window: the two GETs fire again.
-    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=1000)).replace(
+    old = (dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1000)).replace(
         microsecond=0).isoformat().replace("+00:00", "Z")
     stale_prev = {"creditBalance": {"fetchedAt": old}, "limits": []}
     seen3: set[str] = set()
@@ -930,7 +930,6 @@ def test_batchexecute_signed_out_action_url_parity():
 def test_batchexecute_timeout_and_http_error_mapping(
     runner, cookie_domain, load_attr, post_attr, service_name, page_http_msg, rpc_http_msg, parse_msg
 ):
-    import socket
     import urllib.error
 
     cookies = [_cookie(cookie_domain)]
@@ -950,11 +949,11 @@ def test_batchexecute_timeout_and_http_error_mapping(
     assert res["status"] == "api-error"
     assert res["message"] == page_http_msg
 
-    # RPC POST wrapped socket.timeout -> timeout
+    # RPC POST wrapped TimeoutError -> timeout
     with patch(f"providers.gemini.{load_attr}", return_value=None), \
          patch("providers.gemini.http_text", return_value=(200, "<html></html>")), \
          patch("providers.gemini.extract_embedded_config_value", side_effect=tokens), \
-         patch(f"providers.gemini.{post_attr}", side_effect=urllib.error.URLError(socket.timeout())):
+         patch(f"providers.gemini.{post_attr}", side_effect=urllib.error.URLError(TimeoutError())):
         res = runner(cookies, timeout=1.0)
     assert res["status"] == "timeout"
     assert res["message"] == f"{service_name} request timed out"
@@ -1260,7 +1259,7 @@ def test_antigravity_daily_summary_without_gemini_never_reads_prod(tmp_path):
 
 @pytest.mark.parametrize("hours_left, sublabel", [(2.9, "5-hour"), (30.0, None)])
 def test_antigravity_daily_gemini_fill_is_labelled_by_its_reset(tmp_path, hours_left, sublabel):
-    reset = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=hours_left)).isoformat()
+    reset = (dt.datetime.now(dt.UTC) + dt.timedelta(hours=hours_left)).isoformat()
     claude_group = {"displayName": "Claude and GPT models", "buckets": [
         {"window": "5h", "resetTime": "2099-06-24T01:03:34Z", "remainingFraction": 1}]}
     models = {"models": {"gemini-3-flash": {
@@ -1527,9 +1526,9 @@ def test_antigravity_token_expiry_seconds_variants():
     assert abs(providers.antigravity.antigravity_token_expiry_seconds({"expiry": now}) - now) < 1
     ms = now * 1000
     assert abs(providers.antigravity.antigravity_token_expiry_seconds({"expiry_date": ms}) - now) < 1
-    iso = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    iso = dt.datetime.fromtimestamp(now, tz=dt.UTC).isoformat().replace("+00:00", "Z")
     assert abs(providers.antigravity.antigravity_token_expiry_seconds({"expiryDate": iso}) - now) < 2
-    iso_ns = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "123Z"
+    iso_ns = dt.datetime.fromtimestamp(now, tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f") + "123Z"
     assert abs(providers.antigravity.antigravity_token_expiry_seconds({"expiryDate": iso_ns}) - now) < 2
     assert providers.antigravity.antigravity_token_expiry_seconds({}) is None
     assert providers.antigravity.antigravity_token_expiry_seconds({"expiry": "not-a-date"}) is None
@@ -1757,7 +1756,7 @@ def test_run_grok_local_skips_midperiod_null_percent(tmp_path):
     log_path = logs / "unified.jsonl"
     log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, log_path=log_path,
-                                  now=dt.datetime(2026, 7, 15, 17, 0, tzinfo=dt.timezone.utc))
+                                  now=dt.datetime(2026, 7, 15, 17, 0, tzinfo=dt.UTC))
     assert res["status"] == "ok"
     assert res["limits"][0]["percent"] == 46.0
     assert res["period"]["start"] == start
@@ -1784,7 +1783,7 @@ def test_run_grok_local_new_period_without_percent_is_zero(tmp_path):
     log_path = logs / "unified.jsonl"
     log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, log_path=log_path,
-                                  now=dt.datetime(2026, 7, 18, 15, 0, tzinfo=dt.timezone.utc))
+                                  now=dt.datetime(2026, 7, 18, 15, 0, tzinfo=dt.UTC))
     assert res["status"] == "ok"
     assert res["limits"][0]["percent"] == 0.0
     assert res["period"]["start"] == new_start
@@ -1807,7 +1806,7 @@ def test_grok_billing_period_follows_new_period_without_percent(tmp_path):
         ]) + "\n",
         encoding="utf-8",
     )
-    result = grok_billing_period(log_path=log, now=dt.datetime(2026, 7, 18, 15, 0, tzinfo=dt.timezone.utc))
+    result = grok_billing_period(log_path=log, now=dt.datetime(2026, 7, 18, 15, 0, tzinfo=dt.UTC))
     assert result is not None
     start, end = result
     assert start == dt.datetime.fromisoformat(new_start)
@@ -1845,7 +1844,7 @@ def test_grok_billing_period_returns_aware_datetimes(tmp_path):
     log = tmp_path / "unified.jsonl"
     log.write_text(_billing_event_line(start_iso, end_iso) + "\n", encoding="utf-8")
 
-    result = grok_billing_period(log_path=log, now=dt.datetime(2026, 7, 10, 20, 0, tzinfo=dt.timezone.utc))
+    result = grok_billing_period(log_path=log, now=dt.datetime(2026, 7, 10, 20, 0, tzinfo=dt.UTC))
     assert result is not None
     start, end = result
     assert start.tzinfo is not None
@@ -1894,8 +1893,8 @@ def test_compute_local_cost_summaries_passes_billing_week_to_grok(tmp_path):
     local_grok_token_summary as keyword args, and propagates the return value."""
     import providers.cost as cost_mod
 
-    week_start = dt.datetime(2026, 7, 4, 13, 20, 44, tzinfo=dt.timezone.utc)
-    week_end   = dt.datetime(2026, 7, 11, 13, 20, 44, tzinfo=dt.timezone.utc)
+    week_start = dt.datetime(2026, 7, 4, 13, 20, 44, tzinfo=dt.UTC)
+    week_end   = dt.datetime(2026, 7, 11, 13, 20, 44, tzinfo=dt.UTC)
     sentinel = {"source": "local-grok-logs", "billingWeekTokens": 42}
 
     captured_kwargs: dict = {}
@@ -1963,7 +1962,7 @@ def test_grok_fetched_at_is_the_capture_time_not_the_read_time(tmp_path):
     import datetime as dt
     from providers import grok as grok_mod
 
-    ts = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=5)).isoformat()
+    ts = (dt.datetime.now(dt.UTC) - dt.timedelta(minutes=5)).isoformat()
     home, log = _grok_billing_log(tmp_path, ts)
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, log_path=log)
 
@@ -1978,7 +1977,7 @@ def test_grok_marks_itself_stale_when_the_vendor_number_is_old(tmp_path):
     import datetime as dt
     from providers import grok as grok_mod
 
-    ts = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=15)).isoformat()
+    ts = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=15)).isoformat()
     home, log = _grok_billing_log(tmp_path, ts)
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, log_path=log)
 
@@ -2010,7 +2009,7 @@ def test_run_grok_local_zeroes_bar_after_period_ends(tmp_path):
     log_path = logs / "unified.jsonl"
     log_path.write_text(_billing_line(ts="2026-07-17T12:00:00Z", percent=85.0, start=start, end=end) + "\n",
                         encoding="utf-8")
-    now = dt.datetime(2026, 7, 29, 9, 0, tzinfo=dt.timezone.utc)  # 1.8 periods after it ended
+    now = dt.datetime(2026, 7, 29, 9, 0, tzinfo=dt.UTC)  # 1.8 periods after it ended
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, log_path=log_path, now=now)
     limit = res["limits"][0]
     assert limit["percent"] == 0.0
@@ -2030,7 +2029,7 @@ def test_run_grok_local_keeps_percent_within_the_period(tmp_path):
                                       start="2026-07-11T13:20:44+00:00", end="2026-07-18T13:20:44+00:00") + "\n",
                         encoding="utf-8")
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, log_path=log_path,
-                                  now=dt.datetime(2026, 7, 17, 13, 0, tzinfo=dt.timezone.utc))
+                                  now=dt.datetime(2026, 7, 17, 13, 0, tzinfo=dt.UTC))
     assert res["limits"][0]["percent"] == 85.0
     assert "projected" not in res["period"]
 
@@ -2042,9 +2041,9 @@ def test_grok_billing_period_rolls_forward_after_period_ends(tmp_path):
     log.write_text(_billing_line(ts="2026-07-17T12:00:00Z", percent=85.0,
                                  start="2026-07-11T13:20:44+00:00", end="2026-07-18T13:20:44+00:00") + "\n",
                    encoding="utf-8")
-    start, end = grok_billing_period(log_path=log, now=dt.datetime(2026, 7, 20, tzinfo=dt.timezone.utc))
-    assert start == dt.datetime(2026, 7, 18, 13, 20, 44, tzinfo=dt.timezone.utc)
-    assert end == dt.datetime(2026, 7, 25, 13, 20, 44, tzinfo=dt.timezone.utc)
+    start, end = grok_billing_period(log_path=log, now=dt.datetime(2026, 7, 20, tzinfo=dt.UTC))
+    assert start == dt.datetime(2026, 7, 18, 13, 20, 44, tzinfo=dt.UTC)
+    assert end == dt.datetime(2026, 7, 25, 13, 20, 44, tzinfo=dt.UTC)
 
 
 _LIVE_START = "2030-07-04T00:00:00+00:00"
@@ -2115,8 +2114,8 @@ def test_grok_ended_period_drops_the_product_split(tmp_path):
     event = json.loads(log.read_text().splitlines()[0])
     event["ctx"]["config"]["productUsage"] = [{"product": "GrokBot", "usagePercent": 42.5}]
     log.write_text(json.dumps(event) + "\n")
-    during = dt.datetime(2030, 7, 8, tzinfo=dt.timezone.utc)
-    after = dt.datetime(2030, 7, 12, tzinfo=dt.timezone.utc)     # the reading's week has ended
+    during = dt.datetime(2030, 7, 8, tzinfo=dt.UTC)
+    after = dt.datetime(2030, 7, 12, tzinfo=dt.UTC)     # the reading's week has ended
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, now=during)
     assert res["limits"][0]["percent"] == 42.5 and res["limits"][0]["sublabel"] == "Grok Bot 43%"
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, now=after)
@@ -2146,7 +2145,7 @@ def test_grok_live_reading_skips_an_expired_token(tmp_path):
 
 def test_grok_live_reading_skips_a_token_about_to_expire(tmp_path):
     from providers import grok as grok_mod
-    expires_at = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=30)).isoformat()
+    expires_at = (dt.datetime.now(dt.UTC) + dt.timedelta(seconds=30)).isoformat()
     home = _grok_live_home(tmp_path, expires_at=expires_at)
     http, calls = _fake_http((200, _LIVE_BODY))
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, network=True, http=http)
@@ -2313,11 +2312,11 @@ def test_grok_live_reading_falls_back_when_its_period_is_over_or_unreadable(tmp_
 
 def test_roll_period_forward_non_weekly_ended_is_unknown():
     from providers.grok import roll_period_forward
-    s0 = dt.datetime(2026, 6, 1, tzinfo=dt.timezone.utc)
-    e0 = dt.datetime(2026, 7, 1, tzinfo=dt.timezone.utc)
-    assert roll_period_forward(s0, e0, "USAGE_PERIOD_TYPE_MONTHLY", dt.datetime(2026, 7, 5, tzinfo=dt.timezone.utc)) \
+    s0 = dt.datetime(2026, 6, 1, tzinfo=dt.UTC)
+    e0 = dt.datetime(2026, 7, 1, tzinfo=dt.UTC)
+    assert roll_period_forward(s0, e0, "USAGE_PERIOD_TYPE_MONTHLY", dt.datetime(2026, 7, 5, tzinfo=dt.UTC)) \
         == (None, None, True)
-    assert roll_period_forward(s0, e0, "USAGE_PERIOD_TYPE_MONTHLY", dt.datetime(2026, 6, 5, tzinfo=dt.timezone.utc)) \
+    assert roll_period_forward(s0, e0, "USAGE_PERIOD_TYPE_MONTHLY", dt.datetime(2026, 6, 5, tzinfo=dt.UTC)) \
         == (s0, e0, False)
 
 
@@ -2357,7 +2356,7 @@ async def test_usage_summary_404_is_remembered_and_skipped():
 
 @pytest.mark.asyncio
 async def test_usage_summary_reprobed_after_retry_window():
-    old = (dt.datetime.now(dt.timezone.utc)
+    old = (dt.datetime.now(dt.UTC)
            - dt.timedelta(seconds=providers.claude.USAGE_SUMMARY_RETRY_SECONDS + 60)).isoformat()
     seen: list[str] = []
     ok_summary = {"five_hour": {"utilization": 12, "resets_at": "2099-01-01T00:00:00Z"}}
@@ -2390,7 +2389,7 @@ async def test_claude_429_backs_off_until_retry_after():
         first = await providers.claude.run_claude_api([_cookie("claude.ai")], timeout=1.0)
     assert first["status"] == "api-error" and "rate-limiting" in first["message"]
     until = dt.datetime.fromisoformat(first["rateLimitedUntil"])
-    left = (until - dt.datetime.now(dt.timezone.utc)).total_seconds()
+    left = (until - dt.datetime.now(dt.UTC)).total_seconds()
     assert 590 <= left <= 601
 
     seen.clear()
@@ -2409,13 +2408,13 @@ async def test_claude_429_back_off_is_clamped_and_defaulted():
         with patch("providers.claude.http_json_async", return_value=(429, body)):
             res = await providers.claude.run_claude_api([_cookie("claude.ai")], timeout=1.0)
         left = (dt.datetime.fromisoformat(res["rateLimitedUntil"])
-                - dt.datetime.now(dt.timezone.utc)).total_seconds()
+                - dt.datetime.now(dt.UTC)).total_seconds()
         assert want - 2 <= left <= want + 1
 
 
 @pytest.mark.asyncio
 async def test_claude_expired_back_off_probes_again():
-    past = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=5)).isoformat()
+    past = (dt.datetime.now(dt.UTC) - dt.timedelta(seconds=5)).isoformat()
     seen: list[str] = []
     with patch("providers.claude.http_json_async", side_effect=_claude_side_effect(seen)):
         res = await providers.claude.run_claude_api([_cookie("claude.ai")], timeout=1.0,

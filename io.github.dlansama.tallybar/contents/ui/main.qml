@@ -617,23 +617,6 @@ PlasmoidItem {
         );
     }
 
-    function providerStatusText(providerKey, p) {
-        if (!p)
-            return i18n("No usage data");
-        const keyMsg = root.localizedStatusKey(providerKey, p.messageKey, p.label);
-        if (keyMsg.length > 0)
-            return keyMsg;
-        const s = String(p.status || "");
-        const label = UIHelpers.localizedStatusLabel(
-            s,
-            { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
-            i18n
-        );
-        if (label.length > 0)
-            return label;
-        return String(p.message || "") || s || i18n("No usage data");
-    }
-
     function formatResetText(limit) {
         const _ = root.tooltipTick;
         return UIHelpers.formatResetText(limit, Date.now(), i18n);
@@ -644,28 +627,7 @@ PlasmoidItem {
     }
 
     function statusLabel(status) {
-        switch (UIHelpers.statusLabelKey(status)) {
-        case "sign-in":
-            return i18n("Sign-in needed");
-        case "cookie-error":
-            return i18n("Cookie decryption failed");
-        case "not-installed":
-            return i18n("Not installed");
-        case "missing-dependency":
-            return i18n("PyGObject missing");
-        case "wallet-locked":
-            return i18n("KWallet locked");
-        case "not-running":
-            return i18n("Not running");
-        case "timed-out":
-            return i18n("Timed out");
-        case "partial":
-            return i18n("Partial data");
-        case "unavailable":
-            return i18n("Unavailable");
-        default:
-            return "";
-        }
+        return UIHelpers.statusLabel(status, i18n);
     }
 
     function tooltipText() {

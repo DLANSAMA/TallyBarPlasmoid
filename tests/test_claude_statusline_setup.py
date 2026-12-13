@@ -30,7 +30,7 @@ def test_claude_statusline_reuses_io_helpers_atomic_write():
 
 
 def test_packaged_script_captures_all_three_windows(tmp_path):
-    resets = int(dt.datetime.now(dt.timezone.utc).timestamp()) + 3600
+    resets = int(dt.datetime.now(dt.UTC).timestamp()) + 3600
     payload = {
         "rate_limits": {
             "five_hour": {"used_percentage": 22.5, "resets_at": resets},
@@ -78,7 +78,7 @@ def test_packaged_script_exits_zero_on_malformed_input(tmp_path):
 
 
 def test_packaged_script_chains_existing_command_without_losing_stdin(tmp_path):
-    resets = int(dt.datetime.now(dt.timezone.utc).timestamp()) + 3600
+    resets = int(dt.datetime.now(dt.UTC).timestamp()) + 3600
     payload = {
         "session_id": "abc-123",
         "rate_limits": {
@@ -111,7 +111,7 @@ def test_packaged_script_chains_existing_command_without_losing_stdin(tmp_path):
 
 
 def test_chained_command_failure_still_exits_zero_and_captures(tmp_path):
-    resets = int(dt.datetime.now(dt.timezone.utc).timestamp()) + 3600
+    resets = int(dt.datetime.now(dt.UTC).timestamp()) + 3600
     payload = {"rate_limits": {"five_hour": {"used_percentage": 19.0, "resets_at": resets}}}
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
     proc = subprocess.run(
@@ -129,7 +129,7 @@ def test_chained_command_failure_still_exits_zero_and_captures(tmp_path):
 
 
 def test_wrapper_script_delegates_chain_flag(tmp_path):
-    resets = int(dt.datetime.now(dt.timezone.utc).timestamp()) + 3600
+    resets = int(dt.datetime.now(dt.UTC).timestamp()) + 3600
     payload = {"rate_limits": {"five_hour": {"used_percentage": 55.0, "resets_at": resets}}}
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
     proc = subprocess.run(
@@ -291,10 +291,10 @@ async def test_build_snapshot_exposes_claude_statusline_and_never_writes_setting
     settings = tmp_path / ".claude" / "settings.json"
     monkeypatch.setattr(claude_statusline, "CLAUDE_SETTINGS_PATH", settings)
 
-    captured_at = dt.datetime.now(dt.timezone.utc).isoformat()
+    captured_at = dt.datetime.now(dt.UTC).isoformat()
     claude_mod.CLAUDE_STATUSLINE_PATH.write_text(json.dumps({
         "capturedAt": captured_at,
-        "rateLimits": {"five_hour": {"usedPercent": 10.0, "resetsAt": dt.datetime.now(dt.timezone.utc).timestamp() + 3600}},
+        "rateLimits": {"five_hour": {"usedPercent": 10.0, "resetsAt": dt.datetime.now(dt.UTC).timestamp() + 3600}},
     }), encoding="utf-8")
 
     args = MagicMock()

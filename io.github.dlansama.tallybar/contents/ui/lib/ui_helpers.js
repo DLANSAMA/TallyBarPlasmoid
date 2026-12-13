@@ -669,6 +669,19 @@ function relativeReset(resetAt, nowMs, fallback) {
     return "Resets in " + minutes + "m";
 }
 
+function isActiveBlockCurrent(block, nowMs) {
+    if (!block || typeof block !== "object")
+        return false;
+    const hasUsage = Number(block.tokens || 0) > 0 || Number(block.cost || 0) > 0;
+    if (!hasUsage)
+        return false;
+    const endMs = parseIsoMs(block.endTime);
+    if (!isNaN(endMs) && typeof nowMs === "number" && isFinite(nowMs))
+        return endMs > nowMs;
+    const fallback = Number(block.remainingMinutes);
+    return isFinite(fallback) && fallback > 0;
+}
+
 function activeBlockRemainingMinutes(block, nowMs) {
     if (!block || typeof block !== "object")
         return 0;
@@ -891,6 +904,34 @@ function localizedStatusLabel(status, options, i18n) {
         return lowercase ? i18n("no usage data") : i18n("No usage data");
     default:
         return lowercase ? i18n("unavailable") : "";
+    }
+}
+
+// Localized tooltip/tab status label mapped from statusLabelKey(status).
+// Parameter is named `i18n` so `make pot` (xgettext) extracts all status strings here.
+function statusLabel(status, i18n) {
+    i18n = resolveI18n(i18n);
+    switch (statusLabelKey(status)) {
+    case "sign-in":
+        return i18n("Sign-in needed");
+    case "cookie-error":
+        return i18n("Cookie decryption failed");
+    case "not-installed":
+        return i18n("Not installed");
+    case "missing-dependency":
+        return i18n("PyGObject missing");
+    case "wallet-locked":
+        return i18n("KWallet locked");
+    case "not-running":
+        return i18n("Not running");
+    case "timed-out":
+        return i18n("Timed out");
+    case "partial":
+        return i18n("Partial data");
+    case "unavailable":
+        return i18n("Unavailable");
+    default:
+        return "";
     }
 }
 
@@ -1610,6 +1651,7 @@ if (typeof module !== 'undefined') {
         formatQuotaPercent: formatQuotaPercent,
         parseIsoMs: parseIsoMs,
         relativeReset: relativeReset,
+        isActiveBlockCurrent: isActiveBlockCurrent,
         activeBlockRemainingMinutes: activeBlockRemainingMinutes,
         activeBlockProgress: activeBlockProgress,
         activeBlockRemainingParts: activeBlockRemainingParts,
@@ -1618,6 +1660,7 @@ if (typeof module !== 'undefined') {
         localizedLimitLabel: localizedLimitLabel,
         localizedMessageKey: localizedMessageKey,
         localizedStatusLabel: localizedStatusLabel,
+        statusLabel: statusLabel,
         durationParts: durationParts,
         resetText: resetText,
         staleAsOfMs: staleAsOfMs,

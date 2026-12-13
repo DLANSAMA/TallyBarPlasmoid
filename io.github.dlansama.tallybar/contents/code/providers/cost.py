@@ -1422,105 +1422,62 @@ def _aggregate_antigravity_entries(
             continue
 
         threshold, need_hour, base_target, long_target = slot
-        try:
-            if skip_zero_tokens and not (u or c_tok or o):
-                continue
-            # A ':' / '@' / '#' entry is one API call so it picks its own prompt-length tier.
-            # Multi-record steps rows (n != 1) and cumulative 'cli:' session totals bill at base.
-            if (
-                threshold > 0.0
-                and (u + c_tok) > threshold
-                and (e["n"] if "n" in e else 1) == 1
-                and not key.startswith("cli:")
-            ):
-                target = long_target
-            else:
-                target = base_target
-
-            if need_hour:
-                try:
-                    h = e["h"]
-                    h_idx = h if (h.__class__ is int and 0 <= h <= 23) else 24
-                except KeyError:
-                    h_idx = 24
-                lanes = target[h_idx]
-                if lanes is None:
-                    target[h_idx] = [u, c_tok, o]
-                else:
-                    lanes[0] += u
-                    lanes[1] += c_tok
-                    lanes[2] += o
-            else:
-                target[0] += u
-                target[1] += c_tok
-                target[2] += o
-                target[3] = 1
-        except TypeError:
+        if u.__class__ is not int or c_tok.__class__ is not int or o.__class__ is not int:
             u = int(u or 0)
             c_tok = int(c_tok or 0)
             o = int(o or 0)
-            if skip_zero_tokens and (u + c_tok + o) <= 0:
-                continue
-            if (
-                threshold > 0.0
-                and (u + c_tok) > threshold
-                and (e["n"] if "n" in e else 1) == 1
-                and not key.startswith("cli:")
-            ):
-                target = long_target
+        if skip_zero_tokens and (u + c_tok + o) <= 0:
+            continue
+        # A ':' / '@' / '#' entry is one API call so it picks its own prompt-length tier.
+        # Multi-record steps rows (n != 1) and cumulative 'cli:' session totals bill at base.
+        if (
+            threshold > 0.0
+            and (u + c_tok) > threshold
+            and (e["n"] if "n" in e else 1) == 1
+            and not key.startswith("cli:")
+        ):
+            target = long_target
+        else:
+            target = base_target
+
+        if need_hour:
+            h = e["h"] if "h" in e else None
+            h_idx = h if (h.__class__ is int and 0 <= h <= 23) else 24
+            lanes = target[h_idx]
+            if lanes is None:
+                target[h_idx] = [u, c_tok, o]
             else:
-                target = base_target
-            if need_hour:
-                h = e.get("h")
-                h_idx = h if (h.__class__ is int and 0 <= h <= 23) else 24
-                lanes = target[h_idx]
-                if lanes is None:
-                    target[h_idx] = [u, c_tok, o]
-                else:
-                    lanes[0] += u
-                    lanes[1] += c_tok
-                    lanes[2] += o
-            else:
-                target[0] += u
-                target[1] += c_tok
-                target[2] += o
-                target[3] = 1
+                lanes[0] += u
+                lanes[1] += c_tok
+                lanes[2] += o
+        else:
+            target[0] += u
+            target[1] += c_tok
+            target[2] += o
+            target[3] = 1
 
     out: list[_AntigravityAggregatedGroup] = []
     for (d, norm_key, family), (rates, need_hour, base_target, long_target) in bucket_targets.items():
-        tiers = ((False, base_target, rates.base),) if long_target is None else (
-            (False, base_target, rates.base),
-            (True, long_target, rates.long if rates.long is not None else rates.base),
+        tiers = (
+            ((base_target, rates.base),)
+            if long_target is None
+            else (
+                (base_target, rates.base),
+                (long_target, rates.long if rates.long is not None else rates.base),
+            )
         )
-        for _is_long, target, (in_rate, cache_rate, out_rate) in tiers:
+        for target, (in_rate, cache_rate, out_rate) in tiers:
             if need_hour:
-                for h_idx, lanes in enumerate(target):
-                    if lanes is None:
-                        continue
-                    u_sum, c_sum, o_sum = lanes
-                    if skip_zero_tokens and (u_sum + c_sum + o_sum) <= 0:
-                        continue
-                    u_scaled = u_sum * in_rate
-                    c_scaled = c_sum * cache_rate
-                    o_scaled = o_sum * out_rate
-                    out.append(
-                        _AntigravityAggregatedGroup(
-                            d,
-                            h_idx if h_idx < 24 else None,
-                            norm_key,
-                            family,
-                            int(u_sum),
-                            int(c_sum),
-                            int(o_sum),
-                            (u_scaled + c_scaled + o_scaled) / 1_000_000.0,
-                            u_scaled / 1_000_000.0,
-                            o_scaled / 1_000_000.0,
-                            c_scaled / 1_000_000.0,
-                            rates.is_estimated,
-                        )
-                    )
+                hour_lanes = [
+                    (h_idx if h_idx < 24 else None, lanes[0], lanes[1], lanes[2])
+                    for h_idx, lanes in enumerate(target)
+                    if lanes is not None
+                ]
             elif target[3]:
-                u_sum, c_sum, o_sum, _seen = target
+                hour_lanes = [(None, target[0], target[1], target[2])]
+            else:
+                continue
+            for hour, u_sum, c_sum, o_sum in hour_lanes:
                 if skip_zero_tokens and (u_sum + c_sum + o_sum) <= 0:
                     continue
                 u_scaled = u_sum * in_rate
@@ -1529,7 +1486,7 @@ def _aggregate_antigravity_entries(
                 out.append(
                     _AntigravityAggregatedGroup(
                         d,
-                        None,
+                        hour,
                         norm_key,
                         family,
                         int(u_sum),
