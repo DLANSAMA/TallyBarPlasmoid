@@ -675,39 +675,44 @@ def _query_sqlite_ro(
         return _query_sqlite_with_wal_retry(tmp, query_fn)
 
 
-def _build_chromium_query(columns: set[str], like_pred: str) -> str:
+def _build_chromium_aggregate_query(columns: set[str]) -> str:
+    access_expr = "last_access_utc" if "last_access_utc" in columns else "0"
+    return f"SELECT COUNT(*) AS _tallybar_cnt, MAX({access_expr}) AS _tallybar_max_access FROM cookies"
+
+
+def _build_chromium_query(columns: set[str], like_pred: str, *, use_rowid_subquery: bool = True) -> str:
     value_col = "value" if "value" in columns else "'' as value"
     secure_col = "is_secure" if "is_secure" in columns else "0 as is_secure"
     expiry_col = "expires_utc" if "expires_utc" in columns else "0 as expires_utc"
     access_expr = "last_access_utc" if "last_access_utc" in columns else "0"
-    if like_pred:
-        return (
-            f"SELECT COUNT(*) AS _tallybar_cnt, MAX({access_expr}) AS _tallybar_max_access, "
-            f"host_key, name, path, {value_col}, encrypted_value, {secure_col}, {expiry_col}, "
-            f"{access_expr} AS last_access_utc "
-            f"FROM cookies "
-            f"GROUP BY CASE WHEN ({like_pred}) THEN rowid ELSE -1 END"
-        )
-    return (
+    base = (
         f"SELECT host_key, name, path, {value_col}, encrypted_value, {secure_col}, {expiry_col}, "
         f"{access_expr} AS last_access_utc "
         f"FROM cookies"
     )
+    if not like_pred:
+        return base
+    if use_rowid_subquery:
+        return f"{base} WHERE rowid IN (SELECT rowid FROM cookies WHERE {like_pred})"
+    return f"{base} WHERE {like_pred}"
 
 
-def _build_firefox_query(columns: set[str], like_pred: str) -> str:
+def _build_firefox_aggregate_query(columns: set[str]) -> str:
     access_expr = "lastAccessed" if "lastAccessed" in columns else "0"
-    if like_pred:
-        return (
-            f"SELECT COUNT(*) AS _tallybar_cnt, MAX({access_expr}) AS _tallybar_max_access, "
-            f"host, name, path, value, isSecure, expiry, {access_expr} AS lastAccessed "
-            f"FROM moz_cookies "
-            f"GROUP BY CASE WHEN ({like_pred}) THEN rowid ELSE -1 END"
-        )
-    return (
+    return f"SELECT COUNT(*) AS _tallybar_cnt, MAX({access_expr}) AS _tallybar_max_access FROM moz_cookies"
+
+
+def _build_firefox_query(columns: set[str], like_pred: str, *, use_rowid_subquery: bool = True) -> str:
+    access_expr = "lastAccessed" if "lastAccessed" in columns else "0"
+    base = (
         f"SELECT host, name, path, value, isSecure, expiry, {access_expr} AS lastAccessed "
         f"FROM moz_cookies"
     )
+    if not like_pred:
+        return base
+    if use_rowid_subquery:
+        return f"{base} WHERE rowid IN (SELECT rowid FROM moz_cookies WHERE {like_pred})"
+    return f"{base} WHERE {like_pred}"
 
 
 def read_chromium_cookies(
@@ -740,90 +745,112 @@ def read_chromium_cookies(
         found: list[BrowserCookie] = []
         undecrypted_hosts.clear()
         columns = {row["name"] for row in con.execute("pragma table_info(cookies)")}
-        grouped = bool(like_pred)
-        if grouped:
-            try:
-                rows = con.execute(_build_chromium_query(columns, like_pred), like_params)
-            except sqlite3.OperationalError as exc:
-                if not _is_missing_rowid_error(exc):
-                    raise
-                grouped = False
-                rows = con.execute(_build_chromium_query(columns, ""))
-        else:
-            rows = con.execute(_build_chromium_query(columns, ""))
-        derived_keys: list[_DerivedChromiumKeys] | None = None
-        evp_session: Any = None
-        host_digests: dict[str, bytes] = {}
-        preferred_by_prefix: dict[bytes, tuple[int, str]] = {}
-        with contextlib.ExitStack() as stack:
-            for row in rows:
-                if grouped:
-                    counts["rows"] += int(row["_tallybar_cnt"] or 0)
-                    max_access = _chromium_time_unix(row["_tallybar_max_access"])
+        filtered = bool(like_pred)
+        tx_active = False
+        try:
+            if filtered:
+                con.execute("BEGIN")
+                tx_active = True
+                agg_row = con.execute(_build_chromium_aggregate_query(columns)).fetchone()
+                if agg_row is not None:
+                    counts["rows"] = int(agg_row["_tallybar_cnt"] or 0)
+                    max_access = _chromium_time_unix(agg_row["_tallybar_max_access"])
                     if max_access is not None and max_access > counts["lastUsedUnix"]:
                         counts["lastUsedUnix"] = max_access
-                    last_used = _chromium_time_unix(row["last_access_utc"])
-                else:
-                    last_used = _chromium_time_unix(row["last_access_utc"])
-                    counts["rows"] += 1
-                    if last_used is not None and last_used > counts["lastUsedUnix"]:
-                        counts["lastUsedUnix"] = last_used
-                host = str(row["host_key"] or "")
-                if normalized_domains and not _host_matches_normalized(host, normalized_domains):
-                    continue
-                counts["matched"] += 1
-                value = str(row["value"] or "")
-                encrypted = bytes(row["encrypted_value"] or b"")
-                if not value and encrypted:
-                    if not (encrypted.startswith(b"v10") or encrypted.startswith(b"v11")):
-                        host_digest = host_digests.get(host)
-                        if host_digest is None:
-                            host_digest = hashlib.sha256(host.encode("utf-8")).digest()
-                            host_digests[host] = host_digest
-                        decrypted = _decode_plaintext_with_digest(encrypted, host_digest)
-                    elif use_session:
-                        host_digest = host_digests.get(host)
-                        if host_digest is None:
-                            host_digest = hashlib.sha256(host.encode("utf-8")).digest()
-                            host_digests[host] = host_digest
-                        if derived_keys is None:
-                            derived_keys = _derive_chromium_keys(store.family, passwords)
-                        if evp_session is None:
-                            evp_session = stack.enter_context(crypto.session())
-                        prefix = encrypted[:3]
-                        decrypted, winning_hint = _decrypt_chromium_value_with_keys(
-                            evp_session,
-                            host_digest,
-                            encrypted,
-                            derived_keys,
-                            preferred=preferred_by_prefix.get(prefix),
-                        )
-                        if winning_hint is not None:
-                            preferred_by_prefix[prefix] = winning_hint
-                    else:
-                        decrypted = decrypt_chromium_value(crypto, host, encrypted, store.family, passwords)
-                    if decrypted is None:
-                        counts["errors"] += 1
-                        undecrypted_hosts.add(host)
-                        continue
-                    value = decrypted
-                    counts["decrypted"] += 1
-                if not value:
-                    continue
-                found.append(
-                    BrowserCookie(
-                        browser=store.browser,
-                        profile=store.profile,
-                        host=host,
-                        name=str(row["name"] or ""),
-                        path=str(row["path"] or "/"),
-                        value=value,
-                        secure=bool(row["is_secure"]),
-                        expires_utc=int(row["expires_utc"] or 0),
-                        expires_unix=_chromium_time_unix(row["expires_utc"]),
-                        last_used_unix=last_used,
+                if counts["rows"] == 0:
+                    con.execute("COMMIT")
+                    tx_active = False
+                    return found, counts
+                try:
+                    rows = con.execute(
+                        _build_chromium_query(columns, like_pred, use_rowid_subquery=True),
+                        like_params,
                     )
-                )
+                except sqlite3.OperationalError as exc:
+                    if not _is_missing_rowid_error(exc):
+                        raise
+                    rows = con.execute(
+                        _build_chromium_query(columns, like_pred, use_rowid_subquery=False),
+                        like_params,
+                    )
+            else:
+                rows = con.execute(_build_chromium_query(columns, ""))
+            derived_keys: list[_DerivedChromiumKeys] | None = None
+            evp_session: Any = None
+            host_digests: dict[str, bytes] = {}
+            preferred_by_prefix: dict[bytes, tuple[int, str]] = {}
+            with contextlib.ExitStack() as stack:
+                for row in rows:
+                    last_used = _chromium_time_unix(row["last_access_utc"])
+                    if not filtered:
+                        counts["rows"] += 1
+                        if last_used is not None and last_used > counts["lastUsedUnix"]:
+                            counts["lastUsedUnix"] = last_used
+                    host = str(row["host_key"] or "")
+                    if normalized_domains and not _host_matches_normalized(host, normalized_domains):
+                        continue
+                    counts["matched"] += 1
+                    value = str(row["value"] or "")
+                    encrypted = bytes(row["encrypted_value"] or b"")
+                    if not value and encrypted:
+                        if not (encrypted.startswith(b"v10") or encrypted.startswith(b"v11")):
+                            host_digest = host_digests.get(host)
+                            if host_digest is None:
+                                host_digest = hashlib.sha256(host.encode("utf-8")).digest()
+                                host_digests[host] = host_digest
+                            decrypted = _decode_plaintext_with_digest(encrypted, host_digest)
+                        elif use_session:
+                            host_digest = host_digests.get(host)
+                            if host_digest is None:
+                                host_digest = hashlib.sha256(host.encode("utf-8")).digest()
+                                host_digests[host] = host_digest
+                            if derived_keys is None:
+                                derived_keys = _derive_chromium_keys(store.family, passwords)
+                            if evp_session is None:
+                                evp_session = stack.enter_context(crypto.session())
+                            prefix = encrypted[:3]
+                            decrypted, winning_hint = _decrypt_chromium_value_with_keys(
+                                evp_session,
+                                host_digest,
+                                encrypted,
+                                derived_keys,
+                                preferred=preferred_by_prefix.get(prefix),
+                            )
+                            if winning_hint is not None:
+                                preferred_by_prefix[prefix] = winning_hint
+                        else:
+                            decrypted = decrypt_chromium_value(crypto, host, encrypted, store.family, passwords)
+                        if decrypted is None:
+                            counts["errors"] += 1
+                            undecrypted_hosts.add(host)
+                            continue
+                        value = decrypted
+                        counts["decrypted"] += 1
+                    if not value:
+                        continue
+                    found.append(
+                        BrowserCookie(
+                            browser=store.browser,
+                            profile=store.profile,
+                            host=host,
+                            name=str(row["name"] or ""),
+                            path=str(row["path"] or "/"),
+                            value=value,
+                            secure=bool(row["is_secure"]),
+                            expires_utc=int(row["expires_utc"] or 0),
+                            expires_unix=_chromium_time_unix(row["expires_utc"]),
+                            last_used_unix=last_used,
+                        )
+                    )
+            if tx_active:
+                con.execute("COMMIT")
+                tx_active = False
+        finally:
+            if tx_active:
+                try:
+                    con.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
         return found, counts
 
     try:
@@ -876,49 +903,71 @@ def read_firefox_cookies(
         counts: dict[str, Any] = {"rows": 0, "matched": 0, "errors": 0, "lastUsedUnix": 0.0}
         found: list[BrowserCookie] = []
         columns = {r["name"] for r in con.execute("pragma table_info(moz_cookies)")}
-        grouped = bool(like_pred)
-        if grouped:
-            try:
-                rows = con.execute(_build_firefox_query(columns, like_pred), like_params)
-            except sqlite3.OperationalError as exc:
-                if not _is_missing_rowid_error(exc):
-                    raise
-                grouped = False
-                rows = con.execute(_build_firefox_query(columns, ""))
-        else:
-            rows = con.execute(_build_firefox_query(columns, ""))
-        for row in rows:
-            if grouped:
-                counts["rows"] += int(row["_tallybar_cnt"] or 0)
-                max_access = _unix_time_any_unit(row["_tallybar_max_access"])
-                if max_access is not None and max_access > counts["lastUsedUnix"]:
-                    counts["lastUsedUnix"] = max_access
-                last_used = _unix_time_any_unit(row["lastAccessed"])
-            else:
-                last_used = _unix_time_any_unit(row["lastAccessed"])
-                counts["rows"] += 1
-                if last_used is not None and last_used > counts["lastUsedUnix"]:
-                    counts["lastUsedUnix"] = last_used
-            host = str(row["host"] or "")
-            if normalized_domains and not _host_matches_normalized(host, normalized_domains):
-                continue
-            counts["matched"] += 1
-            value = str(row["value"] or "")
-            if value:
-                found.append(
-                    BrowserCookie(
-                        browser=browser,
-                        profile=profile,
-                        host=host,
-                        name=str(row["name"] or ""),
-                        path=str(row["path"] or "/"),
-                        value=value,
-                        secure=bool(row["isSecure"]),
-                        expires_utc=int(row["expiry"] or 0),
-                        expires_unix=_unix_time_any_unit(row["expiry"]),
-                        last_used_unix=last_used,
+        filtered = bool(like_pred)
+        tx_active = False
+        try:
+            if filtered:
+                con.execute("BEGIN")
+                tx_active = True
+                agg_row = con.execute(_build_firefox_aggregate_query(columns)).fetchone()
+                if agg_row is not None:
+                    counts["rows"] = int(agg_row["_tallybar_cnt"] or 0)
+                    max_access = _unix_time_any_unit(agg_row["_tallybar_max_access"])
+                    if max_access is not None and max_access > counts["lastUsedUnix"]:
+                        counts["lastUsedUnix"] = max_access
+                if counts["rows"] == 0:
+                    con.execute("COMMIT")
+                    tx_active = False
+                    return found, counts
+                try:
+                    rows = con.execute(
+                        _build_firefox_query(columns, like_pred, use_rowid_subquery=True),
+                        like_params,
                     )
-                )
+                except sqlite3.OperationalError as exc:
+                    if not _is_missing_rowid_error(exc):
+                        raise
+                    rows = con.execute(
+                        _build_firefox_query(columns, like_pred, use_rowid_subquery=False),
+                        like_params,
+                    )
+            else:
+                rows = con.execute(_build_firefox_query(columns, ""))
+            for row in rows:
+                last_used = _unix_time_any_unit(row["lastAccessed"])
+                if not filtered:
+                    counts["rows"] += 1
+                    if last_used is not None and last_used > counts["lastUsedUnix"]:
+                        counts["lastUsedUnix"] = last_used
+                host = str(row["host"] or "")
+                if normalized_domains and not _host_matches_normalized(host, normalized_domains):
+                    continue
+                counts["matched"] += 1
+                value = str(row["value"] or "")
+                if value:
+                    found.append(
+                        BrowserCookie(
+                            browser=browser,
+                            profile=profile,
+                            host=host,
+                            name=str(row["name"] or ""),
+                            path=str(row["path"] or "/"),
+                            value=value,
+                            secure=bool(row["isSecure"]),
+                            expires_utc=int(row["expiry"] or 0),
+                            expires_unix=_unix_time_any_unit(row["expiry"]),
+                            last_used_unix=last_used,
+                        )
+                    )
+            if tx_active:
+                con.execute("COMMIT")
+                tx_active = False
+        finally:
+            if tx_active:
+                try:
+                    con.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
         return found, counts
 
     try:
