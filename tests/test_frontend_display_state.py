@@ -118,7 +118,7 @@ def test_qml_rounds_percent_through_the_helper():
 
 # ---- reset countdown: parity with parsers.relative_reset -------------------------------
 
-NOW = dt.datetime(2026, 3, 15, 12, 0, 0, tzinfo=dt.timezone.utc)
+NOW = dt.datetime(2026, 3, 15, 12, 0, 0, tzinfo=dt.UTC)
 NOW_MS = int(NOW.timestamp() * 1000)
 
 
@@ -418,7 +418,7 @@ QML6 = shutil.which("qml6")
 
 def _snapshot(**providers):
     snap = json.loads(MOCK.read_text())
-    snap["timestamp"] = dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec="seconds")
+    snap["timestamp"] = dt.datetime.now(dt.UTC).astimezone().isoformat(timespec="seconds")
     for key, patch in providers.items():
         snap["providers"][key].update(copy.deepcopy(patch))
     return snap
@@ -447,7 +447,7 @@ def _probe(tmp_path, snap, exprs, provider="claude", component="FullRepresentati
 
 
 def _iso(delta):
-    return (dt.datetime.now(dt.timezone.utc) + delta).astimezone().isoformat(timespec="seconds")
+    return (dt.datetime.now(dt.UTC) + delta).astimezone().isoformat(timespec="seconds")
 
 
 @pytest.mark.real_clock("the QML child process reads the real clock")

@@ -10,7 +10,8 @@ import json
 import math
 import os
 import sys
-from typing import Any, Sequence, TextIO
+from collections.abc import Sequence
+from typing import Any, TextIO
 
 from accounting.formatting import compact_token_count, compact_usd, numeric_value, parse_timestamp
 from parsers import _TERMINAL_ESCAPE_RE, sanitize_terminal_text

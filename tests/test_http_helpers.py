@@ -393,7 +393,7 @@ def test_retry_after_reads_seconds_and_http_dates():
     import datetime as dt
     import email.utils
     assert http_helpers.retry_after_seconds("120") == 120.0
-    soon = email.utils.format_datetime(dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=300),
+    soon = email.utils.format_datetime(dt.datetime.now(dt.UTC) + dt.timedelta(seconds=300),
                                        usegmt=True)
     assert 290 <= http_helpers.retry_after_seconds(soon) <= 300
     for bad in (None, "", "soon", "-5"):

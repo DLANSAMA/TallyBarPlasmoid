@@ -20,7 +20,7 @@ import accounting  # noqa: E402
 from providers import antigravity as agmod  # noqa: E402
 from providers import cost as costmod  # noqa: E402
 
-_NOW = dt.datetime(2026, 5, 28, 12, 0, 0, tzinfo=dt.timezone.utc)
+_NOW = dt.datetime(2026, 5, 28, 12, 0, 0, tzinfo=dt.UTC)
 # Distinct rates per lane, so a token billed in the wrong lane changes the dollars.
 _PRICES = {"input": 3.0, "output": 15.0, "cache_write": 3.75, "cache_write_1h": 6.0,
            "cache_read": 0.3}

@@ -142,7 +142,7 @@ def _turn(ts, loop, prompt):
 
 def test_a_partly_rotated_day_takes_the_larger_archived_figure(tmp_path, monkeypatch):
     import datetime as dt
-    now = dt.datetime.now(dt.timezone.utc).astimezone().replace(hour=15, minute=0, second=0, microsecond=0)
+    now = dt.datetime.now(dt.UTC).astimezone().replace(hour=15, minute=0, second=0, microsecond=0)
     today = now.date().isoformat()
     _live_home(tmp_path, monkeypatch, [_turn(now - dt.timedelta(hours=1), 0, 1000)])
     accounting.merge_grok_archive({today: _day(5_000_000, 50.0, {"Grok Build": {"cost": 50.0, "tokens": 5_000_000}})},
@@ -157,7 +157,7 @@ def test_a_partly_rotated_day_takes_the_larger_archived_figure(tmp_path, monkeyp
 
 def test_a_larger_live_day_still_wins_over_the_archive(tmp_path, monkeypatch):
     import datetime as dt
-    now = dt.datetime.now(dt.timezone.utc).astimezone().replace(hour=15, minute=0, second=0, microsecond=0)
+    now = dt.datetime.now(dt.UTC).astimezone().replace(hour=15, minute=0, second=0, microsecond=0)
     today = now.date().isoformat()
     _live_home(tmp_path, monkeypatch, [_turn(now - dt.timedelta(hours=1), 0, 200_000)])
     accounting.merge_grok_archive({today: _day(1000, 1.0)}, today)
@@ -166,7 +166,7 @@ def test_a_larger_live_day_still_wins_over_the_archive(tmp_path, monkeypatch):
 
 def test_the_billing_week_line_adds_archived_days(tmp_path, monkeypatch):
     import datetime as dt
-    now = dt.datetime.now(dt.timezone.utc).astimezone().replace(hour=15, minute=0, second=0, microsecond=0)
+    now = dt.datetime.now(dt.UTC).astimezone().replace(hour=15, minute=0, second=0, microsecond=0)
     today = now.date()
     week_start = (now - dt.timedelta(days=5)).replace(hour=0)
     week_end = week_start + dt.timedelta(days=7)

@@ -39,7 +39,6 @@ GEMINI_PRIMARY_DOMAINS = ("gemini.google.com",)
 GEMINI_USAGE_URL = "https://gemini.google.com/usage"
 GEMINI_BATCH_URL = "https://gemini.google.com/_/BardChatUi/data/batchexecute"
 GEMINI_USAGE_INFO_RPC = "jSf9Qc"  # BardFrontendService.GetUsageInfo
-GEMINI_QUOTA_RPC = "qpEbW"  # BardFrontendService.CheckGeminiQuota
 GOOGLE_ONE_DOMAINS = ("one.google.com", "google.com", "accounts.google.com")
 GOOGLE_ONE_PRIMARY_DOMAINS = ("one.google.com",)
 GOOGLE_ONE_ACTIVITY_URL = "https://one.google.com/ai/activity"

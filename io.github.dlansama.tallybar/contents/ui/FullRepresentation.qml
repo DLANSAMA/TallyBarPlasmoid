@@ -1638,23 +1638,6 @@ Item {
         return root.statusIsBad(String(p.status || ""));
     }
 
-    function providerStatusSummary(providerKey, p) {
-        if (!p)
-            return "";
-        const keyMsg = root.localizedMessageKey(providerKey, p);
-        if (keyMsg.length > 0)
-            return keyMsg;
-        const s = String(p.status || "");
-        const label = UIHelpers.localizedStatusLabel(
-            s,
-            { secretServiceKeyring: root.isSecretServiceKeyring() },
-            i18n
-        );
-        if (label.length > 0)
-            return label;
-        return String(p.message || "") || s;
-    }
-
     function tabStatusMessage(providerKey) {
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         if (providerKey === "all") {
@@ -2740,16 +2723,6 @@ Item {
             const k = root.allProviderKeys[i];
             if (out.indexOf(k) < 0)
                 out.push(k);
-        }
-        return out;
-    }
-    function providerReorderButtons() {
-        const enabled = root.providersValue();
-        const out = [];
-        for (let i = 0; i < enabled.length; ++i) {
-            const k = enabled[i];
-            out.push({ "key": k, "delta": -1, "enabled": i > 0 });
-            out.push({ "key": k, "delta": 1, "enabled": i < enabled.length - 1 });
         }
         return out;
     }

@@ -1208,7 +1208,7 @@ def test_empty_state_section_uses_activate_area_for_link_and_buttons():
     src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
     assert not re.search(r"\b(?:HoverHandler|TapHandler)\s*\{", src)
     for area_id in ("emptyStateLinkArea", "actionMouse", "compactHideTabMouse", "fullHideTabMouse"):
-        assert re.search(r"ActivateArea\s*\{\s*id:\s*%s\b" % area_id, src), area_id
+        assert re.search(rf"ActivateArea\s*\{{\s*id:\s*{area_id}\b", src), area_id
     assert "enabled: emptyStateText.isLink" in src
     assert "visible: emptyStateText.isLink" in src
     assert "activeFocusOnTab: emptyStateText.isLink" in src
@@ -1225,7 +1225,7 @@ def test_action_footer_uses_activate_area_for_all_controls():
     assert not re.search(r"\bMouseArea\s*\{", src)
     assert src.count("ActivateArea {") == 4
     for area_id in ("allAiMouse", "entryMouse", "quickActionMouse", "actionMouse"):
-        assert re.search(r"ActivateArea\s*\{\s*id:\s*%s\b" % area_id, src), area_id
+        assert re.search(rf"ActivateArea\s*\{{\s*id:\s*{area_id}\b", src), area_id
     assert src.count("stepWithArrows: false") == 3
     assert src.count("focusOnPress: false") == 4
     assert src.count("keyboardOnlyRing: true") == 4
@@ -1783,7 +1783,6 @@ def test_activate_area_soft_busy_and_settings_save_focus_continuity():
 def test_settings_provider_repeaters_use_stable_count_models_and_reorder_focus():
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert "model: root.orderedProviderKeys()" not in settings
-    assert "model: root.providerReorderButtons()" not in settings
     assert 'model: ["all"].concat(root.orderedProviderKeys())' not in settings
 
     assert "model: settingsCard.orderedKeys.length" in settings

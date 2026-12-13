@@ -21,7 +21,7 @@ from accounting import log_parsers as lp  # noqa: E402
 import backend  # noqa: E402
 from providers import cost as costmod  # noqa: E402
 
-_NOW = dt.datetime(2026, 6, 15, 14, 0, tzinfo=dt.timezone.utc).astimezone()
+_NOW = dt.datetime(2026, 6, 15, 14, 0, tzinfo=dt.UTC).astimezone()
 _PRICES = {
     "input": 3.0,
     "output": 15.0,
@@ -33,7 +33,7 @@ _PRICES = {
 
 def _iso(days_ago: int = 0, hour: int = 10) -> str:
     d = _NOW.date() - dt.timedelta(days=days_ago)
-    return dt.datetime(d.year, d.month, d.day, hour, 0, tzinfo=_NOW.tzinfo).astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    return dt.datetime(d.year, d.month, d.day, hour, 0, tzinfo=_NOW.tzinfo).astimezone(dt.UTC).isoformat().replace("+00:00", "Z")
 
 
 def test_claude_project_and_session_attribution(tmp_path):

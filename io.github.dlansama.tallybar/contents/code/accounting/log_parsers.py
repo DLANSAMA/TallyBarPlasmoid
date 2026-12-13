@@ -9,9 +9,9 @@ import stat
 import time
 import urllib.parse
 import zlib
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from io_helpers import atomic_write_text, load_json_with_backup, save_json_with_backup
 from parsers import as_dict
@@ -572,15 +572,6 @@ def _valid_grok_ps(ps: Any) -> bool:
 
 def _copy_grok_ps(ps: dict[str, Any]) -> dict[str, Any]:
     return {"ms": dict(ps["ms"]), "lg": ps["lg"]}
-
-
-def _valid_claude_entry(entry: Any) -> bool:
-    if not isinstance(entry, dict):
-        return False
-    return (isinstance(entry.get("mtime"), int) and isinstance(entry.get("size"), int)
-            and isinstance(entry.get("off"), int)
-            and (entry.get("fp") is None or isinstance(entry.get("fp"), int))
-            and _valid_claude_state(entry.get("s")))
 
 
 def _bucket_for_hi(hi: int | None) -> str:
@@ -2611,19 +2602,6 @@ def _iter_claude_attributed_priced_parts(
             parts += _advisor_parts(usage, model)
         for part_usage, part_model in parts:
             yield t, day_key, hour, part_model, usage_split(part_usage, part_model, day_key), project_name, project_path, session_id
-
-
-def _iter_claude_priced_parts(
-    records: Iterable[list[Any]],
-    *,
-    start_iso: str | None = None,
-    end_iso: str | None = None,
-) -> Iterator[tuple[int, str, int, str, UsageSplit]]:
-    """Yield ``(epoch_sec, day_key, hour, model, split)`` for folded Claude records and advisor parts."""
-    for t, day_key, hour, part_model, split, _proj, _ppath, _sid in _iter_claude_attributed_priced_parts(
-        records, start_iso=start_iso, end_iso=end_iso
-    ):
-        yield t, day_key, hour, part_model, split
 
 
 def _accumulate_claude_records(

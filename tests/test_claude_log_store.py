@@ -18,7 +18,7 @@ from accounting import log_parsers as lp
 from accounting.formatting import parse_timestamp
 from accounting.pricing import DEFAULT_MODEL_FOR_PROVIDER
 
-_NOW = dt.datetime(2026, 5, 28, 12, 0, 0, tzinfo=dt.timezone.utc)
+_NOW = dt.datetime(2026, 5, 28, 12, 0, 0, tzinfo=dt.UTC)
 _PRICES = {"input": 3.0, "output": 15.0, "cache_write": 3.75, "cache_write_1h": 6.0,
            "cache_read": 0.3, "long_context_threshold": 150_000, "long_input": 6.0,
            "long_output": 22.5, "long_cache_read": 0.6, "long_cache_write": 7.5,
@@ -236,7 +236,7 @@ def test_a_full_hot_file_folds_into_only_the_touched_shard(tmp_path, monkeypatch
     root = _project(tmp_path)
     # Add an older-month session so we verify untouched monthly shards are not rewritten.
     rng = random.Random(99)
-    old_ts = dt.datetime(2026, 1, 15, 12, 0, 0, tzinfo=dt.timezone.utc)
+    old_ts = dt.datetime(2026, 1, 15, 12, 0, 0, tzinfo=dt.UTC)
     (root / "proj" / "old_jan.jsonl").write_text(
         _line(rng, old_ts, key="jan-1") + "\n", encoding="utf-8")
     cache = tmp_path / "cache"
@@ -451,7 +451,7 @@ def test_warm_refresh_skips_older_monthly_shards_and_writes_nothing(tmp_path, mo
     root = tmp_path / "projects"
     rng = random.Random(11)
     for month in (1, 2, 3):
-        ts = dt.datetime(2026, month, 10, 12, 0, 0, tzinfo=dt.timezone.utc)
+        ts = dt.datetime(2026, month, 10, 12, 0, 0, tzinfo=dt.UTC)
         for i in range(4):
             p = root / f"old_{month}" / f"s{i}.jsonl"
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -500,7 +500,7 @@ def test_appending_old_session_into_current_month_moves_shard_without_duplicatio
     rng = random.Random(12)
     old_file = root / "proj" / "old_sess.jsonl"
     old_file.parent.mkdir(parents=True, exist_ok=True)
-    old_ts = dt.datetime(2026, 1, 10, 12, 0, 0, tzinfo=dt.timezone.utc)
+    old_ts = dt.datetime(2026, 1, 10, 12, 0, 0, tzinfo=dt.UTC)
     old_file.write_text(_line(rng, old_ts, key="old-k1") + "\n", encoding="utf-8")
     cache = tmp_path / "cache"
     with patch("accounting.pricing.model_pricing", return_value=_PRICES):
@@ -525,7 +525,7 @@ def test_crash_before_idx_write_recovers_and_heals_index(tmp_path, monkeypatch):
     old_file = root / "proj" / "mover.jsonl"
     same_file = root / "proj" / "stayer.jsonl"
     old_file.parent.mkdir(parents=True, exist_ok=True)
-    old_file.write_text(_line(rng, dt.datetime(2026, 1, 5, 12, 0, 0, tzinfo=dt.timezone.utc),
+    old_file.write_text(_line(rng, dt.datetime(2026, 1, 5, 12, 0, 0, tzinfo=dt.UTC),
                               key="m1") + "\n", encoding="utf-8")
     same_file.write_text(_line(rng, _NOW - dt.timedelta(days=1), key="s1") + "\n", encoding="utf-8")
     cache = tmp_path / "cache"
@@ -647,7 +647,7 @@ def test_cached_claude_states_without_window_start_returns_all_entries(tmp_path,
     old_p = root / "p" / "old.jsonl"
     new_p = root / "p" / "new.jsonl"
     old_p.parent.mkdir(parents=True, exist_ok=True)
-    old_p.write_text(_line(rng, dt.datetime(2025, 6, 1, 12, 0, 0, tzinfo=dt.timezone.utc),
+    old_p.write_text(_line(rng, dt.datetime(2025, 6, 1, 12, 0, 0, tzinfo=dt.UTC),
                            key="k-old") + "\n", encoding="utf-8")
     new_p.write_text(_line(rng, _NOW, key="k-new") + "\n", encoding="utf-8")
     cache = tmp_path / "cache" / "claude_logs.json"
@@ -752,8 +752,8 @@ def test_index_reads_4_and_5_element_rows_and_writes_lo_on_compaction_and_rebuil
     rng = random.Random(77)
     p = root / "proj" / "sess.jsonl"
     p.parent.mkdir(parents=True, exist_ok=True)
-    ts_lo = dt.datetime(2026, 1, 10, 10, 0, 0, tzinfo=dt.timezone.utc)
-    ts_hi = dt.datetime(2026, 5, 10, 12, 0, 0, tzinfo=dt.timezone.utc)
+    ts_lo = dt.datetime(2026, 1, 10, 10, 0, 0, tzinfo=dt.UTC)
+    ts_hi = dt.datetime(2026, 5, 10, 12, 0, 0, tzinfo=dt.UTC)
     p.write_text(_line(rng, ts_lo, key="k-lo") + "\n" + _line(rng, ts_hi, key="k-hi") + "\n", encoding="utf-8")
 
     cache = tmp_path / "cache"
