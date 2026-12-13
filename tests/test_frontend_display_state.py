@@ -2479,9 +2479,9 @@ def test_provider_sources_change_queues_refresh_when_loading():
     main_qml = (UI / "main.qml").read_text(encoding="utf-8")
     assert "property bool pendingRefreshAfterLoad: false" in main_qml
 
-    # configExecutable sets pendingRefreshAfterLoad when providerSources changes while loading.
-    cfg_m = re.search(r"if \(prevSources !== nextSources\)\s*\{.*?\n\s*\} else if \(hadCookieSources\)", main_qml, re.S)
-    assert cfg_m, "prevSources !== nextSources block not found"
+    # configExecutable sets pendingRefreshAfterLoad when providerSources changes or shouldRefresh is set while loading.
+    cfg_m = re.search(r"if \(prevSources !== nextSources \|\| shouldRefresh\)\s*\{.*?\n\s*\} else if \(hadCookieSources\)", main_qml, re.S)
+    assert cfg_m, "prevSources !== nextSources || shouldRefresh block not found"
     assert "root.pendingRefreshAfterLoad = true;" in cfg_m.group(0)
 
     # drainPendingRefresh clears pendingRefreshAfterLoad and triggers root.refresh(),

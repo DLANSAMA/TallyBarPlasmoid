@@ -6,6 +6,7 @@
 // beside the Cost row, never over the body. Auto-closes on focus-out.
 import QtQuick
 import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
 import org.kde.plasma.core as PlasmaCore
 import "components"
 import "lib/format.js" as Fmt
@@ -1236,15 +1237,29 @@ PlasmaCore.PopupPlasmaWindow {
                             spacing: 8
 
                             Rectangle {
+                                id: historyLoadingDot
+
+                                readonly property bool pulseActive: costPopout.visible
+                                    && historyLoadingOverlay.visible
+                                    && Kirigami.Units.longDuration > 0
+                                    && (!root || !root.warningPulseEnabledValue || root.warningPulseEnabledValue())
+
                                 Layout.alignment: Qt.AlignHCenter
                                 width: 8
                                 height: 8
                                 radius: 4
+                                opacity: 1.0
                                 color: root.accentColor()
 
                                 SequentialAnimation on opacity {
-                                    running: historyLoadingOverlay.visible
+                                    running: historyLoadingDot.pulseActive
                                     loops: Animation.Infinite
+
+                                    onRunningChanged: {
+                                        if (!running)
+                                            historyLoadingDot.opacity = 1.0;
+                                    }
+
                                     NumberAnimation { from: 0.35; to: 1.0; duration: 550; easing.type: Easing.InOutSine }
                                     NumberAnimation { from: 1.0; to: 0.35; duration: 550; easing.type: Easing.InOutSine }
                                 }
