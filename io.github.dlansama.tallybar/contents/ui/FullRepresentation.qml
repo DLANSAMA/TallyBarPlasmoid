@@ -43,6 +43,8 @@ Item {
     })
     property var chartHistory: ({
     })
+    property bool chartHistoryLoading: false
+    property string chartHistoryError: ""
     property string selectedProvider: "claude"
     property bool verticalPanel: false
     property bool loading: false
@@ -275,6 +277,7 @@ Item {
     signal unlockWalletRequested()
     signal costHistoryRequested(string provider, string mode, string dateIso)
     signal costHistoryCleared()
+    signal chartHistoryRetryRequested()
 
     function retryLastConfigWrite() {
         if (root.configSaving)
@@ -1922,6 +1925,12 @@ Item {
         root.costHistoryRequested(root.selectedProvider, root.costGraphMode, root.costHistoryDate);
     }
 
+    function retryChartHistory() {
+        if (root.isViewingHistory())
+            return;
+        root.chartHistoryRetryRequested();
+    }
+
     function resetCostPeriod() {
         if (root.costHistoryDate.length > 0)
             root.costHistoryDate = "";
@@ -1948,6 +1957,8 @@ Item {
             }
             return true;
         }
+        if (root.chartHistoryLoading || root.chartHistoryError.length > 0)
+            return false;
         const buckets = mode === "day"
             ? root.costHourHistory()
             : (mode === "month" ? root.costMonthHistory() : root.costWeekHistory());
@@ -2225,6 +2236,11 @@ Item {
                 return i18n("%1 – %2 · %3 · %4 tok · archived", startLabel, endLabel, costText, total);
             return i18n("%1 – %2 · %3 · %4 tok", startLabel, endLabel, costText, total);
         }
+
+        if (root.chartHistoryLoading)
+            return i18n("Loading…");
+        if (root.chartHistoryError.length > 0)
+            return i18n("Chart unavailable");
 
         const total = Fmt.compactCount(root.costGraphTotal());
         if (root.costGraphMode === "day")

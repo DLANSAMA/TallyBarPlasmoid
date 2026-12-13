@@ -2327,3 +2327,32 @@ def test_probe_pinned_source_remediation_messages_and_actions(tmp_path):
         assert got_msg == msg
         assert shows_signin is False
         assert got_actions == ["retry", "settings"]
+
+
+def test_live_chart_loading_and_error_subtitle_csv_and_overlay_state():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    cost_qml = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    # costGraphSubtitle returns "Loading…" and "Chart unavailable" in live mode before "0 this week".
+    subtitle_fn = re.search(r"function\s+costGraphSubtitle\s*\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert subtitle_fn is not None
+    sub_body = subtitle_fn.group(1)
+    live_part = sub_body[sub_body.index("if (root.chartHistoryLoading)"):]
+    assert 'i18n("Loading…")' in live_part
+    assert 'i18n("Chart unavailable")' in live_part
+    assert live_part.index('i18n("Loading…")') < live_part.index("root.costGraphTotal()")
+    assert live_part.index('i18n("Chart unavailable")') < live_part.index("root.costGraphTotal()")
+
+    # canCopyCostCsv disables CSV copy in live mode while chartHistoryLoading or chartHistoryError is set.
+    csv_fn = re.search(r"function\s+canCopyCostCsv\s*\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert csv_fn is not None
+    assert "if (root.chartHistoryLoading || root.chartHistoryError.length > 0)" in csv_fn.group(1)
+
+    # CostPopout keeps fixed chartHeight, keeps liveFooterSection visible in live mode, and routes Retry.
+    assert "readonly property int chartHeight: root.scaledPx(150)" in cost_qml
+    assert "readonly property bool showChartLoading: root.isViewingHistory() ? root.costHistoryLoading : root.chartHistoryLoading" in cost_qml
+    assert "readonly property bool showChartError: !showChartLoading && (root.isViewingHistory() ? root.costHistoryError.length > 0 : root.chartHistoryError.length > 0)" in cost_qml
+    assert "onActivated: root.isViewingHistory() ? root.retryCostHistory() : root.retryChartHistory()" in cost_qml
+    live_footer = cost_qml[cost_qml.index("id: liveFooterSection"):cost_qml.index("id: activeBlockSection")]
+    assert "visible: !root.isViewingHistory()" in live_footer
+

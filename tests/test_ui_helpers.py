@@ -922,3 +922,24 @@ def test_manual_cookie_ui_helpers_source_status_and_validation():
     assert _run_js_fn("validateManualCookieHeader", "a=1\r\nX-Test: 1")["error"] == "control-chars"
     assert _run_js_fn("validateManualCookieHeader", "a=" + ("x" * 33000))["error"] == "too-large"
 
+
+def test_sanitize_stderr_collapses_python_traceback_to_single_line():
+    traceback_stderr = (
+        "Traceback (most recent call last):\n"
+        '  File "/home/user/.local/share/plasma/plasmoids/io.github.dlansama.tallybar/contents/code/backend.py", line 3520, in main\n'
+        "    res = query_cost_history(provider, mode, date)\n"
+        '  File "/home/user/.local/share/plasma/plasmoids/io.github.dlansama.tallybar/contents/code/cost_history.py", line 114, in query_cost_history\n'
+        "    raise RuntimeError('corrupt archive index')\n"
+        "RuntimeError: corrupt archive index\n"
+    )
+    cleaned = _run_js_fn("sanitizeStderr", traceback_stderr)
+    assert cleaned == "RuntimeError: corrupt archive index"
+    assert "Traceback" not in cleaned
+    assert "/home/user/" not in cleaned
+    assert "\n" not in cleaned
+
+    assert _run_js_fn("sanitizeStderr", "  single   line   error  \n") == "single line error"
+    assert _run_js_fn("sanitizeStderr", "\n   \n") == ""
+    assert _run_js_fn("sanitizeStderr", None) == ""
+
+
