@@ -750,7 +750,266 @@ def test_update_antigravity_ledger_avoids_quadratic_entry_scans(monkeypatch, tmp
                         lambda *a, **k: agmod.RpcHarvest(rpc_usage, live_marks))
 
     costmod.update_antigravity_token_ledger(now=_FIXED_NOW)
-    # Single-pass indexing uses a small constant number of scans (~8); any nested loop over
-    # 40 RPC cascades, 40 non-CLI DBs, or 15 CLI flips would push this well past 25.
+    # Single-pass indexing uses a small constant number of scans (3 with lazy disk indexes
+    # + fused post-scan); any nested loop over 40 RPC cascades, 40 non-CLI DBs, or 15 CLI
+    # flips would push this well past 25.
     assert counting.full_scans <= 15
+
+
+def test_warm_zero_change_refresh_skips_disk_indexes_and_runs_single_pass(monkeypatch, tmp_path):
+    """A warm zero-change refresh scans entries once, skips building disk-scan stem indexes,
+    avoids regex matching on non-RPC '@' keys, and does not rewrite the ledger."""
+    class _CountingEntries(dict):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.full_scans = 0
+
+        def __iter__(self):
+            self.full_scans += 1
+            return super().__iter__()
+
+        def keys(self):
+            self.full_scans += 1
+            return super().keys()
+
+        def items(self):
+            self.full_scans += 1
+            return super().items()
+
+        def values(self):
+            self.full_scans += 1
+            return super().values()
+
+    class _CountingRegex:
+        def __init__(self, real_re):
+            self._real = real_re
+            self.calls = 0
+
+        def fullmatch(self, text):
+            self.calls += 1
+            return self._real.fullmatch(text)
+
+    conv = tmp_path / "antigravity" / "conversations"
+    cli_conv = tmp_path / "antigravity-cli" / "conversations"
+    conv.mkdir(parents=True)
+    cli_conv.mkdir(parents=True)
+
+    desk_db = conv / "desk1.db"
+    _make_db(desk_db)
+    cli_db = cli_conv / "cli1.db"
+    _make_db(cli_db)
+
+    desk_sig = costmod._db_signature(desk_db)
+    cli_sig = costmod._db_signature(cli_db)
+    assert desk_sig and cli_sig
+
+    raw_entries = {
+        "rpc1#0": {"d": "2026-06-08", "h": 10, "u": 100, "c": 10, "o": 40, "model": "Gemini 3.1 Pro (High)"},
+        "desk1:0": {"d": "2026-06-08", "u": 50, "c": 5, "o": 20, "me": 1026},
+        "desk1@0.0": {"d": "2026-06-08", "u": 60, "c": 6, "o": 25, "me": 1026},
+        "cli1:0": {"d": "2026-06-08", "u": 70, "c": 7, "o": 30, "me": 1132},
+    }
+    counting = _CountingEntries(raw_entries)
+    ledger_obj = {
+        "trackingStarted": "2026-05-01",
+        "diskDatingVersion": costmod.ANTIGRAVITY_DISK_DATING_VERSION,
+        "atMarkersChecked": True,
+        "dbScanned": {"desk1": desk_sig, "cli1": cli_sig},
+        "rpcWatermarks": {"rpc1": "2026-06-08T10:00:00Z"},
+        "entries": counting,
+    }
+    before_bytes = json.dumps(ledger_obj, sort_keys=True).encode("utf-8")
+    counting.full_scans = 0
+
+    index_builds = 0
+    real_build = costmod._build_disk_scan_indexes
+
+    def _spy_build(entries):
+        nonlocal index_builds
+        index_builds += 1
+        return real_build(entries)
+
+    regex_spy = _CountingRegex(costmod._AT_DOTTED_SUFFIX_RE)
+    saves = 0
+
+    def _spy_save(_ledger):
+        nonlocal saves
+        saves += 1
+
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_CONVERSATION_DIRS", (conv, cli_conv))
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_LEDGER_PATH", tmp_path / "ledger.json")
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_CLI_USAGE_PATH", tmp_path / "cli.json")
+    monkeypatch.setattr(costmod, "_load_antigravity_ledger", lambda: ledger_obj)
+    monkeypatch.setattr(costmod, "_save_antigravity_ledger", _spy_save)
+    monkeypatch.setattr(costmod, "_build_disk_scan_indexes", _spy_build)
+    monkeypatch.setattr(costmod, "_AT_DOTTED_SUFFIX_RE", regex_spy)
+    monkeypatch.setattr(agmod, "collect_antigravity_rpc_usage", lambda *a, **k: agmod.RpcHarvest())
+
+    res = costmod.update_antigravity_token_ledger(now=_FIXED_NOW)
+    assert counting.full_scans == 1
+    assert index_builds == 0
+    assert regex_spy.calls == 0
+    assert saves == 0
+    assert json.dumps(res, sort_keys=True).encode("utf-8") == before_bytes
+
+    # Even with an active RPC update for another cascade, non-RPC '@' keys must not invoke
+    # _AT_DOTTED_SUFFIX_RE.fullmatch and memoized DBs must still skip building disk indexes.
+    rpc_usage = {
+        "rpc1": [{
+            "stepKey": "1",
+            "date": "2026-06-09",
+            "hour": 11,
+            "u": 12,
+            "c": 2,
+            "o": 6,
+            "model_placeholder": "MODEL_PLACEHOLDER_M26",
+            "api_provider": "ANTHROPIC_VERTEX",
+            "model_display": "Claude Opus 4.6 (Thinking)",
+        }]
+    }
+    monkeypatch.setattr(
+        agmod,
+        "collect_antigravity_rpc_usage",
+        lambda *a, **k: agmod.RpcHarvest(rpc_usage, {"rpc1": "2026-06-09T11:00:00Z"}),
+    )
+    costmod.update_antigravity_token_ledger(now=_FIXED_NOW)
+    assert index_builds == 0
+    assert regex_spy.calls == 0
+    assert saves == 1
+
+
+def test_fused_ledger_update_matches_multipass_output_across_rpc_cli_and_prune(monkeypatch, tmp_path):
+    """Fused pre-scan, lazy disk-index build, and fused post-scan cleanup produce byte-identical
+    ledger output across RPC merges, legacy normalization, watermark clamping, CLI ownership
+    flips, unmemoized DB scans, and retention pruning."""
+    conv = tmp_path / "antigravity" / "conversations"
+    cli_conv = tmp_path / "antigravity-cli" / "conversations"
+    conv.mkdir(parents=True)
+    cli_conv.mkdir(parents=True)
+
+    # Finished CLI session (will flip from '#' back to ':')
+    cli_db = cli_conv / "cli_done.db"
+    _make_db(cli_db, steps=[(0, _usage_blob(24, model=1132, u=120, o=40, c=15))])
+    _set_mtime(cli_db, "2026-06-07")
+
+    # Unmemoized desktop DB (will trigger disk scan for steps + gen_metadata)
+    desk_db = conv / "desk_new.db"
+    _make_db(
+        desk_db,
+        steps=[(0, _usage_blob(24, model=1026, u=50, o=20, c=5))],
+        gen=[(0, _usage_blob(26, model=1026, u=90, o=30, c=10))],
+    )
+    _set_mtime(desk_db, "2026-06-06")
+
+    cli_sig = costmod._db_signature(cli_db)
+    desk_sig = costmod._db_signature(desk_db)
+    assert cli_sig and desk_sig
+
+    initial_ledger = {
+        "trackingStarted": "2026-04-01",
+        "diskDatingVersion": costmod.ANTIGRAVITY_DISK_DATING_VERSION,
+        "atMarkersChecked": True,
+        "dbScanned": {"cli_done": cli_sig},  # stale disk-era memo; CLI flip must force_scan
+        "rpcWatermarks": {
+            "rpc_live": "2026-06-08T09:00:00Z",
+            "rpc_clamp": "2026-06-04T12:00:00Z",
+            "cli_done": "2026-06-07T10:00:00Z",
+            "gone_old": "2026-04-01T10:00:00Z",
+        },
+        "stepsPruned": {"gone_stem": 5},
+        "entries": {
+            # Legacy model string to normalize in place
+            "rpc_live#0": {"d": "2026-06-08", "h": 9, "u": 10, "c": 0, "o": 5, "model": "gemini-3-pro"},
+            # DB keys for rpc_live that RPC takeover must supersede
+            "rpc_live:0": {"d": "2026-06-08", "u": 10, "c": 0, "o": 5, "me": 1026},
+            "rpc_live@0.0": {"d": "2026-06-08", "u": 10, "c": 0, "o": 5, "me": 1026},
+            # Hourless '#' entry whose date postdates its watermark (final dlm so no DB lookup)
+            "rpc_clamp#1": {"d": "2026-06-08", "u": 20, "c": 0, "o": 10, "model": "Gemini 3.1 Pro (High)", "dlm": 3},
+            # CLI session '#' entry that must be purged on CLI flip
+            "cli_done#0": {"d": "2026-06-07", "h": 10, "u": 120, "c": 15, "o": 40, "model": "Gemini 3.1 Pro (High)"},
+            # Expired entries past the 35-day cutoff (2026-05-05)
+            "gone_old#4": {"d": "2026-04-01", "h": 8, "u": 30, "c": 0, "o": 10, "model": "Gemini 3.1 Pro (High)"},
+            "desk_new:9": {"d": "2026-04-01", "u": 30, "c": 0, "o": 10, "me": 1026},
+            "desk_new@9.0": {"d": "2026-04-01", "u": 30, "c": 0, "o": 10, "me": 1026},
+        },
+    }
+    ledger_path = tmp_path / "ledger.json"
+    ledger_path.write_text(json.dumps(initial_ledger), encoding="utf-8")
+
+    rpc_usage = {
+        "rpc_live": [{
+            "stepKey": "1",
+            "date": "2026-06-09",
+            "hour": 11,
+            "u": 100,
+            "c": 10,
+            "o": 40,
+            "model_placeholder": "MODEL_PLACEHOLDER_M26",
+            "api_provider": "ANTHROPIC_VERTEX",
+            "model_display": "Claude Opus 4.6 (Thinking)",
+        }]
+    }
+    harvest = agmod.RpcHarvest(
+        usage=rpc_usage,
+        marks={"rpc_live": "2026-06-09T11:00:00Z"},
+        listed={"rpc_live"},
+        listing_complete=True,
+    )
+
+    index_builds = 0
+    real_build = costmod._build_disk_scan_indexes
+
+    def _spy_build(entries):
+        nonlocal index_builds
+        index_builds += 1
+        return real_build(entries)
+
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_CONVERSATION_DIRS", (conv, cli_conv))
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_LEDGER_PATH", ledger_path)
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_CLI_USAGE_PATH", tmp_path / "cli.json")
+    monkeypatch.setattr(costmod, "_build_disk_scan_indexes", _spy_build)
+    monkeypatch.setattr(agmod, "collect_antigravity_rpc_usage", lambda *a, **k: harvest)
+
+    actual = costmod.update_antigravity_token_ledger(now=_FIXED_NOW)
+    assert index_builds == 1  # built once lazily across CLI flip + desktop DB scan
+
+    expected_clamp_date = agmod._rpc_local_date("2026-06-04T12:00:00Z")
+    expected = {
+        "trackingStarted": "2026-04-01",
+        "diskDatingVersion": costmod.ANTIGRAVITY_DISK_DATING_VERSION,
+        "atMarkersChecked": True,
+        "dbScanned": {"desk_new": desk_sig, "cli_done": cli_sig},
+        "rpcWatermarks": {
+            "rpc_live": "2026-06-09T11:00:00Z",
+            "rpc_clamp": "2026-06-04T12:00:00Z",
+        },
+        "stepsPruned": {"desk_new": 9},
+        "entries": {
+            "rpc_live#0": {"d": "2026-06-08", "h": 9, "u": 10, "c": 0, "o": 5, "model": "Gemini 3.1 Pro (High)"},
+            "rpc_live#1": {
+                "d": "2026-06-09",
+                "u": 100,
+                "c": 10,
+                "o": 40,
+                "model": "Claude Opus 4.6 (Thinking)",
+                "me": 1026,
+                "h": 11,
+            },
+            "rpc_clamp#1": {
+                "d": expected_clamp_date,
+                "u": 20,
+                "c": 0,
+                "o": 10,
+                "model": "Gemini 3.1 Pro (High)",
+                "dlm": 3,
+            },
+            "cli_done:0": {"d": "2026-06-07", "u": 120, "c": 15, "o": 40, "t": 0, "x": 0, "me": 1132},
+            "desk_new:0": {"d": "2026-06-09", "u": 50, "c": 5, "o": 20, "t": 0, "x": 0, "me": 1026},
+            "desk_new@0.0": {"d": "2026-06-09", "u": 90, "c": 10, "o": 30, "me": 1026},
+        },
+    }
+    assert json.dumps(actual, sort_keys=True).encode("utf-8") == json.dumps(expected, sort_keys=True).encode("utf-8")
+    on_disk = json.loads(ledger_path.read_text(encoding="utf-8"))
+    assert json.dumps(on_disk, sort_keys=True).encode("utf-8") == json.dumps(expected, sort_keys=True).encode("utf-8")
+
 
