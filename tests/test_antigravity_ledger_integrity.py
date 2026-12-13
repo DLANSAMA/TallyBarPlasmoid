@@ -24,7 +24,7 @@ from providers import antigravity as agmod  # noqa: E402
 from providers import cost as costmod  # noqa: E402
 from providers import grok as grokmod  # noqa: E402
 
-_FIXED_NOW = dt.datetime(2026, 6, 9, 12, 0, 0, tzinfo=dt.timezone.utc)
+_FIXED_NOW = dt.datetime(2026, 6, 9, 12, 0, 0, tzinfo=dt.UTC)
 _REAL_COLLECT = agmod.collect_antigravity_rpc_usage
 
 
@@ -269,7 +269,7 @@ def test_hourless_entry_heals_from_its_db_without_an_rpc_call(monkeypatch, tmp_p
 # ---------------------------------------------------------------------------
 
 def _iso(when: dt.datetime) -> str:
-    return when.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000000Z")
+    return when.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.000000000Z")
 
 
 def test_timeless_generation_takes_its_step_time_from_the_db(monkeypatch, tmp_path):

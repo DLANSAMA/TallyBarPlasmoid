@@ -142,7 +142,7 @@ def test_flock_with_timeout_false_when_held_true_when_free(tmp_path):
 
 import datetime as _dt  # noqa: E402
 
-_FIXED_NOW = _dt.datetime(2026, 6, 2, 12, 0, tzinfo=_dt.timezone.utc)
+_FIXED_NOW = _dt.datetime(2026, 6, 2, 12, 0, tzinfo=_dt.UTC)
 
 
 def test_rpc_stems_reconstruct_with_rsplit(monkeypatch, tmp_path):
