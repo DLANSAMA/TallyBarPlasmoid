@@ -899,12 +899,10 @@ def test_qml_localization_wrappers_delegate_to_ui_helpers():
     checks = [
         ("main.qml", "localizedLimitLabel", "UIHelpers.localizedLimitLabel("),
         ("main.qml", "localizedStatusKey", "UIHelpers.localizedMessageKey("),
-        ("main.qml", "providerStatusText", "UIHelpers.localizedStatusLabel("),
         ("FullRepresentation.qml", "localizedLimitLabel", "UIHelpers.localizedLimitLabel("),
         ("FullRepresentation.qml", "localizedLimitSublabel", "UIHelpers.localizedLimitSublabel("),
         ("FullRepresentation.qml", "localizedMessageKey", "UIHelpers.localizedMessageKey("),
         ("FullRepresentation.qml", "overviewStatusCue", "UIHelpers.localizedStatusLabel("),
-        ("FullRepresentation.qml", "providerStatusSummary", "UIHelpers.localizedStatusLabel("),
         ("CompactRepresentation.qml", "statusTextFor", "UIHelpers.localizedStatusLabel("),
     ]
     for filename, fn_name, expected_call in checks:

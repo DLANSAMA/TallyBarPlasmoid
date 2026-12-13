@@ -5,12 +5,14 @@ inside the ``.plasmoid`` package alongside ``backend.py``.
 """
 from __future__ import annotations
 
+import datetime as dt
 import html
 import json
 import math
 import os
 import sys
-from typing import Any, Sequence, TextIO
+from collections.abc import Sequence
+from typing import Any, TextIO
 
 from accounting.formatting import compact_token_count, compact_usd, numeric_value, parse_timestamp
 from parsers import _TERMINAL_ESCAPE_RE, sanitize_terminal_text
@@ -233,7 +235,16 @@ def _provider_today_cost(pdata: dict[str, Any]) -> tuple[float | None, int | Non
     return None, tokens_today, "-"
 
 
-def _provider_active_block(pdata: dict[str, Any]) -> dict[str, Any] | None:
+def _resolve_now(now: dt.datetime | None) -> dt.datetime:
+    ref = now if now is not None else dt.datetime.now(dt.UTC)
+    return ref if ref.tzinfo is not None else ref.replace(tzinfo=dt.UTC)
+
+
+def _provider_active_block(
+    pdata: dict[str, Any],
+    *,
+    now: dt.datetime | None = None,
+) -> dict[str, Any] | None:
     cost = pdata.get("costSummary")
     if not isinstance(cost, dict):
         return None
@@ -244,7 +255,17 @@ def _provider_active_block(pdata: dict[str, Any]) -> dict[str, Any] | None:
     spend = _finite_float(block.get("cost")) or 0.0
     if tokens <= 0 and spend <= 0.0:
         return None
-    return block
+    end_dt = parse_timestamp(block.get("endTime"))
+    if end_dt is not None:
+        ref_now = _resolve_now(now)
+        remaining_seconds = (end_dt - ref_now).total_seconds()
+        if remaining_seconds <= 0:
+            return None
+        return {**block, "remainingMinutes": max(0, int(remaining_seconds // 60))}
+    fallback = _finite_float(block.get("remainingMinutes"))
+    if fallback is None or fallback <= 0:
+        return None
+    return dict(block)
 
 
 def _format_remaining_short(minutes: int) -> str:
@@ -329,6 +350,7 @@ def format_table(
     *,
     provider: str | None = None,
     color: bool = False,
+    now: dt.datetime | None = None,
 ) -> str:
     """Format a telemetry snapshot as an aligned terminal table."""
     if not isinstance(snapshot, dict) or not snapshot:
@@ -340,7 +362,9 @@ def format_table(
             return f"Provider '{_sanitize_terminal_text(provider)}' not found in snapshot."
         return "No providers available in snapshot."
 
-    any_block = any(_provider_active_block(pdata) is not None for _, pdata in selected)
+    ref_now = _resolve_now(now)
+    blocks_by_key = {key: _provider_active_block(pdata, now=ref_now) for key, pdata in selected}
+    any_block = any(block is not None for block in blocks_by_key.values())
     headers: tuple[str, ...] = (
         ("Provider", "Plan", "Session", "Weekly", "Reset", "Today", "5h Block", "Status")
         if any_block
@@ -360,7 +384,7 @@ def format_table(
             any_cost = True
         status_cell = _format_status_cell(pdata, color=color)
         if any_block:
-            block_cell = _format_block_cell(_provider_active_block(pdata), color=color)
+            block_cell = _format_block_cell(blocks_by_key[key], color=color)
             rows.append((label, tier, session_cell, weekly_cell, reset_cell, today_cell, block_cell, status_cell))
         else:
             rows.append((label, tier, session_cell, weekly_cell, reset_cell, today_cell, status_cell))
@@ -408,6 +432,7 @@ def format_statusline(
     *,
     provider: str | None = None,
     color: bool = False,
+    now: dt.datetime | None = None,
 ) -> str:
     """Format a telemetry snapshot as a single compact statusline."""
     if not isinstance(snapshot, dict) or not snapshot:
@@ -418,6 +443,7 @@ def format_statusline(
         safe_provider = _sanitize_terminal_text(provider) if provider else ""
         return f"tallybar: no data ({safe_provider})" if safe_provider else "tallybar: no data"
 
+    ref_now = _resolve_now(now)
     segments: list[str] = []
     total_today = 0.0
     any_cost = False
@@ -433,7 +459,7 @@ def format_statusline(
         if cost_today is not None:
             total_today += max(0.0, cost_today)
             any_cost = True
-        block = _provider_active_block(pdata)
+        block = _provider_active_block(pdata, now=ref_now)
         if block is not None:
             any_block = True
             total_block_cost += max(0.0, _finite_float(block.get("cost")) or 0.0)
@@ -484,6 +510,7 @@ def format_blocks(
     *,
     provider: str | None = None,
     color: bool = False,
+    now: dt.datetime | None = None,
 ) -> str:
     """Format active 5-hour billing blocks as an aligned terminal table."""
     if not isinstance(snapshot, dict) or not snapshot:
@@ -495,6 +522,7 @@ def format_blocks(
             return f"Provider '{_sanitize_terminal_text(provider)}' not found in snapshot."
         return "No providers available in snapshot."
 
+    ref_now = _resolve_now(now)
     headers = ("Provider", "Window", "Left", "Spend", "Tokens", "Burn/hr", "Projected", "Source")
     rows: list[tuple[str, str, str, str, str, str, str, str]] = []
     total_cost = 0.0
@@ -504,7 +532,7 @@ def format_blocks(
     any_proj = False
 
     for key, pdata in selected:
-        block = _provider_active_block(pdata)
+        block = _provider_active_block(pdata, now=ref_now)
         if block is None:
             continue
         label = _sanitize_terminal_text(str(pdata.get("label") or "")) or _sanitize_terminal_text(key.title()) or "-"
@@ -568,6 +596,7 @@ def format_blocks_statusline(
     *,
     provider: str | None = None,
     color: bool = False,
+    now: dt.datetime | None = None,
 ) -> str:
     """Format active 5-hour billing blocks as a single compact statusline."""
     if not isinstance(snapshot, dict) or not snapshot:
@@ -576,9 +605,10 @@ def format_blocks_statusline(
     if not selected:
         safe_provider = _sanitize_terminal_text(provider) if provider else ""
         return f"tallybar: no active 5h blocks ({safe_provider})" if safe_provider else "tallybar: no active 5h blocks"
+    ref_now = _resolve_now(now)
     segments: list[str] = []
     for key, pdata in selected:
-        block = _provider_active_block(pdata)
+        block = _provider_active_block(pdata, now=ref_now)
         if block is None:
             continue
         label = _sanitize_terminal_text(str(pdata.get("label") or "")) or _sanitize_terminal_text(key.title()) or "-"
@@ -601,6 +631,7 @@ def format_waybar(
     snapshot: dict[str, Any],
     *,
     provider: str | None = None,
+    now: dt.datetime | None = None,
 ) -> str:
     """Format a telemetry snapshot as strict single-line Waybar custom-module JSON."""
     if not isinstance(snapshot, dict) or not snapshot:
@@ -626,8 +657,9 @@ def format_waybar(
         }
         return json.dumps(payload, separators=(",", ":"), allow_nan=False)
 
-    text = html.escape(format_statusline(snapshot, provider=provider, color=False), quote=False)
-    tooltip = f"<tt>{html.escape(format_table(snapshot, provider=provider, color=False), quote=False)}</tt>"
+    ref_now = _resolve_now(now)
+    text = html.escape(format_statusline(snapshot, provider=provider, color=False, now=ref_now), quote=False)
+    tooltip = f"<tt>{html.escape(format_table(snapshot, provider=provider, color=False, now=ref_now), quote=False)}</tt>"
 
     max_pct: float | None = None
     has_error = False
@@ -682,8 +714,10 @@ def _format_timestamp_value(ts_raw: Any) -> str | None:
     parsed = parse_timestamp(ts_raw)
     if parsed is not None:
         return parsed.strftime("%Y-%m-%d %H:%M:%S")
-    if isinstance(ts_raw, str) and ts_raw.strip():
-        return ts_raw.strip()
+    if isinstance(ts_raw, str):
+        clean = _sanitize_terminal_text(ts_raw)
+        if clean:
+            return clean
     return None
 
 
@@ -762,15 +796,19 @@ def format_cost_table(
     ordered_providers = _ordered_provider_entries(export.get("providers"))
     has_history = isinstance(export.get("history"), list)
     has_rows = isinstance(export.get("rows"), list)
+    raw_project_filter = export.get("projectFilter")
+    has_project_filter = isinstance(raw_project_filter, str) and bool(raw_project_filter.strip())
+    clean_project_filter = _sanitize_terminal_text(raw_project_filter) if isinstance(raw_project_filter, str) else ""
+    show_provider_summary = bool(ordered_providers) and not (has_project_filter and has_rows)
 
-    if ordered_providers:
+    if show_provider_summary:
         headers = ("Provider", "Today", "7d", "30d", "Burn/Day", "Est. Month")
         rows: list[tuple[str, ...]] = []
         sum_today = sum_7d = sum_30d = sum_burn = sum_proj = 0.0
         any_today = any_7d = any_30d = any_burn = any_proj = False
 
         for key, entry in ordered_providers:
-            label = key.title()
+            label = (_sanitize_terminal_text(key) or "unknown").title()
             if entry.get("stale"):
                 label = f"{label} (stale)"
             c_today = _finite_float(entry.get("costToday"))
@@ -840,7 +878,7 @@ def format_cost_table(
 
     if has_history:
         history = [r for r in export["history"] if isinstance(r, dict)]
-        if ordered_providers:
+        if show_provider_summary:
             lines.append("")
             lines.append(_style("History", _ANSI_BOLD, color=color))
         if not history:
@@ -857,8 +895,8 @@ def format_cost_table(
                 if cost is not None and cost > 0:
                     tot_cost += cost
                 hist_rows.append((
-                    str(item.get("date") or "-"),
-                    str(item.get("provider") or "-").title(),
+                    _sanitize_terminal_text(str(item.get("date") or "")) or "-",
+                    (_sanitize_terminal_text(str(item.get("provider") or "")) or "-").title(),
                     _format_token_cell(tok if tok is not None else 0),
                     _format_usd_cell(cost if cost is not None else 0.0),
                 ))
@@ -874,13 +912,12 @@ def format_cost_table(
 
     if has_rows:
         grouped_rows = [r for r in export["rows"] if isinstance(r, dict)]
-        group_by = str(export.get("groupBy") or "provider")
-        proj_filter = export.get("projectFilter")
-        if ordered_providers:
+        group_by = _sanitize_terminal_text(str(export.get("groupBy") or "")) or "provider"
+        if show_provider_summary:
             lines.append("")
         subtitle = f"Breakdown by {group_by}"
-        if isinstance(proj_filter, str) and proj_filter.strip():
-            subtitle += f" (filter: {proj_filter.strip()})"
+        if clean_project_filter:
+            subtitle += f" (filter: {clean_project_filter})"
         lines.append(_style(subtitle, _ANSI_BOLD, color=color))
         if not grouped_rows:
             lines.append("No matching cost rows.")
@@ -897,25 +934,30 @@ def format_cost_table(
                     tot_cost += cost
                 tok_cell = _format_token_cell(tok if tok is not None else 0)
                 cost_cell = _format_usd_cell(cost if cost is not None else 0.0)
-                prov_cell = str(item.get("provider") or "-").title()
+                prov_cell = (_sanitize_terminal_text(str(item.get("provider") or "")) or "-").title()
                 if group_by == "project":
+                    proj_cell = (
+                        _sanitize_terminal_text(str(item.get("project") or ""))
+                        or _sanitize_terminal_text(str(item.get("path") or ""))
+                        or "-"
+                    )
                     rendered_rows.append((
                         prov_cell,
-                        str(item.get("project") or item.get("path") or "-"),
+                        proj_cell,
                         tok_cell,
                         cost_cell,
                     ))
                 elif group_by == "session":
                     rendered_rows.append((
                         prov_cell,
-                        str(item.get("project") or "-"),
-                        str(item.get("session") or "-"),
+                        _sanitize_terminal_text(str(item.get("project") or "")) or "-",
+                        _sanitize_terminal_text(str(item.get("session") or "")) or "-",
                         tok_cell,
                         cost_cell,
                     ))
                 else:
                     rendered_rows.append((
-                        str(item.get("date") or "-"),
+                        _sanitize_terminal_text(str(item.get("date") or "")) or "-",
                         prov_cell,
                         tok_cell,
                         cost_cell,
@@ -945,7 +987,7 @@ def format_cost_table(
             )
 
     if degraded:
-        reason = str(export.get("degradedReason") or "scan incomplete").replace("_", " ")
+        reason = _sanitize_terminal_text(str(export.get("degradedReason") or "").replace("_", " ")) or "scan incomplete"
         warning = f"Warning: Cost scan degraded ({reason}) — totals may be incomplete or stale."
         lines.append(_style(warning, _ANSI_RED, color=color))
 
@@ -962,14 +1004,14 @@ def format_cost_history_table(
         return "No cost history available."
 
     if result.get("ok") is False:
-        err = str(result.get("error") or "unknown error").strip()
+        err = _sanitize_terminal_text(str(result.get("error") or "")) or "unknown error"
         return _style(f"Error: {err}", _ANSI_RED, color=color)
 
-    prov = str(result.get("provider") or "unknown").strip().title()
-    mode = str(result.get("mode") or "week").strip().lower()
-    p_start = str(result.get("periodStart") or "").strip()
-    p_end = str(result.get("periodEnd") or "").strip()
-    anchor = str(result.get("date") or "").strip()
+    prov = (_sanitize_terminal_text(str(result.get("provider") or "")) or "unknown").title()
+    mode = (_sanitize_terminal_text(str(result.get("mode") or "")) or "week").lower()
+    p_start = _sanitize_terminal_text(str(result.get("periodStart") or ""))
+    p_end = _sanitize_terminal_text(str(result.get("periodEnd") or ""))
+    anchor = _sanitize_terminal_text(str(result.get("date") or ""))
     if p_start and p_end:
         period_desc = p_start if p_start == p_end else f"{p_start} to {p_end}"
     else:
@@ -1014,7 +1056,7 @@ def format_cost_history_table(
                 b_headers: tuple[str, ...] = ("Hour", "Tokens", "Cost")
                 b_rows: list[tuple[str, ...]] = [
                     (
-                        str(b.get("label") or f"{int(b.get('hour', 0)):02d}:00"),
+                        _sanitize_terminal_text(str(b.get("label") or "")) or f"{int(b.get('hour', 0)):02d}:00",
                         compact_token_count(_bucket_tokens(b)),
                         compact_usd(_bucket_cost(b)),
                     )
@@ -1026,8 +1068,8 @@ def format_cost_history_table(
                 b_headers = ("Date", "Day", "Tokens", "Cost")
                 b_rows = [
                     (
-                        str(b.get("date") or "-"),
-                        str(b.get("day") or "-"),
+                        _sanitize_terminal_text(str(b.get("date") or "")) or "-",
+                        _sanitize_terminal_text(str(b.get("day") or "")) or "-",
                         compact_token_count(_bucket_tokens(b)),
                         compact_usd(_bucket_cost(b)),
                     )
@@ -1039,7 +1081,7 @@ def format_cost_history_table(
                 b_headers = ("Date", "Tokens", "Cost")
                 b_rows = [
                     (
-                        str(b.get("date") or "-"),
+                        _sanitize_terminal_text(str(b.get("date") or "")) or "-",
                         compact_token_count(_bucket_tokens(b)),
                         compact_usd(_bucket_cost(b)),
                     )
@@ -1068,7 +1110,7 @@ def format_cost_history_table(
         lines.append(_style("Top models", _ANSI_BOLD, color=color))
         model_rows: list[tuple[str, ...]] = []
         for m in models:
-            m_name = str(m.get("model") or "unknown")
+            m_name = _sanitize_terminal_text(str(m.get("model") or "")) or "unknown"
             m_tok = _finite_float(m.get("tokens"))
             m_cost = _finite_float(m.get("cost"))
             model_rows.append((
@@ -1094,12 +1136,13 @@ def format_snapshot(
     *,
     provider: str | None = None,
     color: bool = False,
+    now: dt.datetime | None = None,
 ) -> str:
     """Dispatch a telemetry snapshot to the requested CLI formatter."""
     if fmt == "table":
-        return format_table(snapshot, provider=provider, color=color)
+        return format_table(snapshot, provider=provider, color=color, now=now)
     if fmt == "statusline":
-        return format_statusline(snapshot, provider=provider, color=color)
+        return format_statusline(snapshot, provider=provider, color=color, now=now)
     if fmt == "waybar":
-        return format_waybar(snapshot, provider=provider)
+        return format_waybar(snapshot, provider=provider, now=now)
     raise ValueError(f"unsupported CLI format: {fmt!r}")

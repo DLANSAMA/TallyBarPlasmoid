@@ -223,7 +223,12 @@ Item {
     function compactFillColor() {
         // Provider colour at every percentage; width and the warning pulse convey fullness.
         // → tests/test_enforced_rules.py::test_usage_bars_never_recolour_by_percentage
-        return root.accentColor();
+        // → tests/test_enforced_rules.py::test_accent_fill_color_meets_wcag_nontext_contrast
+        return Fmt.accentFillColor(root.accentColor(), String(Kirigami.Theme.backgroundColor), 3.0, 0.62);
+    }
+
+    function statusIndicatorColor() {
+        return Fmt.accentFillColor("#e0a23c", String(Kirigami.Theme.backgroundColor), 3.0, 1.0);
     }
 
     readonly property var availableFonts: Qt.fontFamilies()
@@ -506,11 +511,13 @@ Item {
     // healthy 0%-used one. Amber is a status colour (like FullRepresentation's tab warning
     // glyph), not a usage recolour, so the accent-colour-at-every-percent rule still holds.
     Rectangle {
+        id: statusBadBadge
+
         visible: root.statusBad
         width: 5
         height: 5
         radius: 2.5
-        color: "#e0a23c"
+        color: root.statusIndicatorColor()
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.topMargin: 1
@@ -518,13 +525,15 @@ Item {
     }
 
     Rectangle {
+        id: readingStaleBadge
+
         visible: root.readingStale
         width: 6
         height: 6
         radius: 3
         color: "transparent"
         border.width: 1
-        border.color: "#e0a23c"
+        border.color: root.statusIndicatorColor()
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.topMargin: 1

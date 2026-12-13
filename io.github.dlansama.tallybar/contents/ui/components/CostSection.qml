@@ -186,7 +186,7 @@ Item {
         y: costSection.tipY
         delay: 450
         text: costSection.tipText
-        coordinator: root
+        coordinator: root.tooltipCoordinator
         triggerHovered: costMouse.containsMouse
         triggerFocused: costMouse.keyboardFocused
         onHoverLatchedChanged: {
