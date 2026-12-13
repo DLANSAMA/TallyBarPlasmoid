@@ -1035,7 +1035,10 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
             f"{chevron_id} must be a StepTargetButton inside dockLayout"
         )
         ch_block = _object_block_for_id(dock_layout, chevron_id)
-        assert re.search(r"\bLayout\.preferredWidth\s*:\s*root\.minPointerTargetSize\b", ch_block)
+        assert re.search(
+            r"\bLayout\.preferredWidth\s*:\s*Math\.max\(\s*root\.minPointerTargetSize\s*,\s*root\.scaledPx\(\s*24\s*\)\s*\)",
+            ch_block,
+        )
         assert _layout_int(ch_block, "preferredHeight") >= min_target
         assert re.search(r"\bvisible\s*:\s*providerDock\.overflows\b", ch_block)
         assert re.search(rf"\bcontrolEnabled\s*:\s*providerDock\.{can_scroll_prop}\b", ch_block)
@@ -2705,6 +2708,10 @@ def test_tab_strips_expose_page_tab_list_and_provider_tab_session_usage():
     assert "Accessible.role: Accessible.PageTabList" in period_row
     assert re.search(r"Accessible\.name:\s*i18n\(", period_row)
 
+    breakdown_row = _object_block_for_id(cost, "breakdownHeaderRow")
+    assert "Accessible.role: Accessible.PageTabList" in breakdown_row
+    assert re.search(r"Accessible\.name:\s*i18n\(", breakdown_row)
+
 
 def test_accessible_heading_component_and_all_headings():
     heading = (UI / "components" / "AccessibleHeading.qml").read_text(encoding="utf-8")
@@ -2771,7 +2778,7 @@ def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
         ("rightChevron", "rightChevronTip", "Scroll provider tabs right"),
     ]:
         block = _object_block_for_id(tab_bar, chevron_id)
-        assert "Layout.preferredWidth: root.minPointerTargetSize" in block
+        assert "Layout.preferredWidth: Math.max(root.minPointerTargetSize, root.scaledPx(24))" in block
         assert "PlainToolTip {" in block
         assert f"id: {tip_id}" in block
         assert f'i18n("{label}")' in block
@@ -3456,4 +3463,78 @@ Window {{
     assert "DISMISS focus=true fallbacks=1" in err, err
     assert "DISABLE focus=true ring=true" in err, err
     assert "PROGRAMMATIC input=true prev=false" in err, err
+
+
+def test_popup_chrome_controls_scale_and_cost_popout_targets_and_tooltips():
+    """Verify scaled chrome controls, single-sourced strip height mirror, 24px breakdown tabs,
+    burn-rate line clearance, and budget pace hover tooltip."""
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    header = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
+    tab_bar = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    # ProviderHeader.qml: refresh button and icon scale with root.scaledPx().
+    refresh_btn = _object_block_for_id(header, "refreshProviderButton")
+    assert "width: root.scaledPx(26)" in refresh_btn
+    assert "height: root.scaledPx(26)" in refresh_btn
+    assert "width: root.scaledPx(14)" in refresh_btn
+    assert "height: root.scaledPx(14)" in refresh_btn
+
+    # ProviderTabBar.qml + FullRepresentation.qml: add button, chevrons, and scrollBy step scale.
+    assert "readonly property int switcherAddButtonWidth: root.scaledPx(34)" in full
+    add_surface = _object_block_for_id(tab_bar, "addSurface")
+    assert "width: root.scaledPx(34)" in add_surface
+    assert "height: root.scaledPx(34)" in add_surface
+    assert "width: root.scaledPx(16)" in add_surface
+    assert "height: root.scaledPx(16)" in add_surface
+
+    left_ch = _object_block_for_id(tab_bar, "leftChevron")
+    right_ch = _object_block_for_id(tab_bar, "rightChevron")
+    for ch, sign in ((left_ch, "-"), (right_ch, "")):
+        assert "Layout.preferredWidth: Math.max(root.minPointerTargetSize, root.scaledPx(24))" in ch
+        assert "Layout.preferredHeight: root.scaledPx(36)" in ch
+        assert f"providerDock.scrollBy({sign}root.scaledPx(64))" in ch
+
+    # ActionFooter.qml + FullRepresentation.qml: quickActionStripHeight single-sourced and scaled.
+    assert "readonly property int quickActionStripHeight: root.scaledPx(44)" in full
+    footer_fn = _qml_block(full, r"function\s+actionFooterHeight\s*\(\)")
+    assert "root.quickActionStripHeight" in footer_fn
+
+    strip = _object_block_for_id(footer, "quickActionStrip")
+    assert "Layout.preferredHeight: root.quickActionStripHeight" in strip
+    assert "height: root.scaledPx(34)" in strip
+    assert "width: root.scaledPx(38)" in strip
+    assert "width: root.scaledPx(16)" in strip
+    assert "height: root.scaledPx(16)" in strip
+
+    action_row = _object_block_for_id(footer, "actionRow")
+    assert "Layout.preferredWidth: visible ? root.scaledPx(18) : 0" in action_row
+    assert "Layout.preferredHeight: root.scaledPx(18)" in action_row
+
+    # CostPopout.qml + FullRepresentation.qml: breakdown tabs >= 24px inside PageTabList.
+    assert "readonly property int costModelHeaderHeight: Math.max(root.minPointerTargetSize, root.scaledPx(24))" in full
+    breakdown_row = _object_block_for_id(cost, "breakdownHeaderRow")
+    assert "Accessible.role: Accessible.PageTabList" in breakdown_row
+    assert re.search(r"Accessible\.name:\s*i18n\(", breakdown_row)
+    for tab_id in ("breakdownModelsTab", "breakdownProjectsTab", "breakdownSessionsTab"):
+        tab_block = _object_block_for_id(cost, tab_id)
+        assert "Layout.preferredHeight: root.costModelHeaderHeight" in tab_block
+        assert "root.minPointerTargetSize" in tab_block
+
+    # Active block burn-rate line-box clearance mirrored in costActiveBlockRowHeight.
+    assert "readonly property int costActiveBlockRowHeight: root.scaledPx(47)" in full
+    active_block = _object_block_for_id(cost, "activeBlockSection")
+    assert "Layout.preferredHeight: root.scaledPx(16)" in active_block
+    assert "Layout.preferredHeight: root.scaledPx(13)" not in active_block
+
+    # Budget pace row exposes full budgetPaceText() via PlainToolTip on hover.
+    pace_row = _object_block_for_id(cost, "budgetPaceRow")
+    assert "PlainToolTip {" in pace_row
+    assert "id: budgetPaceTip" in pace_row
+    assert "parent: budgetPaceRow" in pace_row
+    assert "coordinator: costPopout" in pace_row
+    assert "triggerHovered: budgetPaceHover.hovered" in pace_row
+    assert "root.budgetPaceText()" in pace_row
+
 

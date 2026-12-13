@@ -170,7 +170,7 @@ Item {
     readonly property int costFooterSpacing: root.scaledPx(5)
     readonly property int costSummaryRowHeight: root.scaledPx(18)
     readonly property int costHistoryNoteHeight: root.scaledPx(14)
-    readonly property int costActiveBlockRowHeight: root.scaledPx(44)
+    readonly property int costActiveBlockRowHeight: root.scaledPx(47)
     readonly property int costBurnRowHeight: root.scaledPx(18)
     readonly property int costBudgetPaceRowHeight: root.scaledPx(18)
     readonly property int costModelRowHeight: root.scaledPx(16)
@@ -190,7 +190,7 @@ Item {
     readonly property int costTypeHeaderHeight: root.scaledPx(19)
     // "TOP MODELS": separator plus the header.
     readonly property int costModelSeparatorHeight: root.scaledPx(6)
-    readonly property int costModelHeaderHeight: root.scaledPx(18)
+    readonly property int costModelHeaderHeight: Math.max(root.minPointerTargetSize, root.scaledPx(24))
     // Extra-usage section height — single source shared by the section's own
     // Layout.preferredHeight AND metricsBodyHeight()'s mirror, so the two can't drift
     // (the documented foot-gun; the metric rows + cost section are already single-sourced
@@ -202,6 +202,7 @@ Item {
     // Single-sourced chrome heights shared by ProviderTabBar/ProviderHeader and popupChromeFixedHeight.
     readonly property int providerTabBarHeight: root.scaledPx(58)
     readonly property int providerHeaderHeight: root.scaledPx(50)
+    readonly property int quickActionStripHeight: root.scaledPx(44)
 
     property int lastCostModelCount: 0
     readonly property int currentCostModelCount: root.costModelBreakdown().length
@@ -574,7 +575,7 @@ Item {
         return root.cachedSwitcherTabs;
     }
 
-    readonly property int switcherAddButtonWidth: 34
+    readonly property int switcherAddButtonWidth: root.scaledPx(34)
 
     function switcherShowsAddButton() {
         return (root.tabs || []).length < root.allProviderKeys.length;
@@ -2903,9 +2904,9 @@ Item {
         }
         // All-AI cross-provider section (header + optional budget track + optional expanded
         // per-provider breakdown), shown only when some in-scope provider has cost data;
-        // then 1px rule + quick-action strip (44) + 1px rule + system action rows (Quit).
+        // then 1px rule + quick-action strip (quickActionStripHeight) + 1px rule + system action rows (Quit).
         const allAi = root.allAiSectionHeight();
-        return allAi + 1 + 44 + 1 + height;
+        return allAi + 1 + root.quickActionStripHeight + 1 + height;
     }
 
     function triggerAction(action, fromKeyboard) {
@@ -3473,11 +3474,13 @@ Item {
             parts.unshift(root.emptyStateCompactHeight());
 
         if (parts.length === 0) {
-            // Empty state. Recovery actions need ~44px more than the bare message, and the
-            // secondary Hide Tab action in full mode adds another row — keep this mirror in
-            // lockstep with the empty-state ColumnLayout.
+            // Empty state. Recovery actions need ~44px more than the bare message, and each
+            // secondary row (Change profile / Hide Tab, and Claude's statusLine setup button)
+            // in full mode adds another row — keep this mirror in lockstep with the empty-state
+            // ColumnLayout.
             return (root.emptyStateShowsAction() ? root.scaledPx(174) : root.scaledPx(130))
-                + ((root.emptyStateShowsHideTab() || root.emptyStateShowsChangeProfile()) ? root.scaledPx(44) : 0);
+                + ((root.emptyStateShowsHideTab() || root.emptyStateShowsChangeProfile()) ? root.scaledPx(44) : 0)
+                + (root.emptyStateShowsStatusLineSetup() ? root.scaledPx(44) : 0);
         }
 
         let total = 0;
