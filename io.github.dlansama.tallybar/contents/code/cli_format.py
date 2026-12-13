@@ -776,10 +776,87 @@ def _ordered_provider_entries(providers: Any) -> list[tuple[str, dict[str, Any]]
     return [(k, entry) for k in ordered_keys if isinstance((entry := providers.get(k)), dict)]
 
 
+def _extract_type_tokens(tb: Any) -> tuple[int, int, int, int] | None:
+    """Extract ``(input, output, cacheRead, cacheWrite)`` token counts from a single-window typeBreakdown."""
+    if not isinstance(tb, dict) or not tb:
+        return None
+    found = False
+    vals: list[int] = []
+    for key in ("input", "output", "cacheRead", "cacheWrite"):
+        slot = tb.get(key)
+        if isinstance(slot, dict):
+            raw = _finite_float(slot.get("tokens"))
+            if raw is not None:
+                found = True
+                vals.append(max(0, int(raw)))
+                continue
+        vals.append(0)
+    if not found:
+        return None
+    return (vals[0], vals[1], vals[2], vals[3])
+
+
+def _provider_model_breakdown_rows(
+    entry: dict[str, Any],
+) -> list[tuple[str, float | None, float | None, float | None]]:
+    """Merge per-model costs from 30d/7d/1d modelBreakdown arrays for a provider summary entry."""
+    by_model: dict[str, list[float | None]] = {}
+    order_keys: list[str] = []
+
+    def _ingest(raw: Any, idx: int) -> None:
+        if not isinstance(raw, list):
+            return
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            name = _sanitize_terminal_text(str(item.get("model") or ""))
+            if not name:
+                continue
+            cost = _finite_float(item.get("cost"))
+            tok = _finite_float(item.get("tokens"))
+            if (cost is None or cost <= 0.0) and (tok is None or tok <= 0.0):
+                continue
+            slot = by_model.get(name)
+            if slot is None:
+                slot = [None, None, None]
+                by_model[name] = slot
+                order_keys.append(name)
+            if cost is not None:
+                slot[idx] = max(0.0, cost)
+
+    _ingest(entry.get("modelBreakdown"), 2)
+    _ingest(entry.get("modelBreakdown7d"), 1)
+    _ingest(entry.get("modelBreakdown1d"), 0)
+    return [(name, by_model[name][0], by_model[name][1], by_model[name][2]) for name in order_keys]
+
+
+def _row_model_breakdown_items(row: dict[str, Any]) -> list[tuple[str, int, float]]:
+    """Extract sanitized ``(model, tokens, cost)`` items from a row or bucket's ``models`` list."""
+    raw = row.get("models")
+    if not isinstance(raw, list):
+        return []
+    out: list[tuple[str, int, float]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = _sanitize_terminal_text(str(item.get("model") or ""))
+        if not name:
+            continue
+        tok_raw = _finite_float(item.get("tokens"))
+        cost_raw = _finite_float(item.get("cost"))
+        tok = max(0, int(tok_raw)) if tok_raw is not None else 0
+        cost = max(0.0, cost_raw) if cost_raw is not None else 0.0
+        if tok > 0 or cost > 0.0:
+            out.append((name, tok, cost))
+    return out
+
+
 def format_cost_table(
     export: dict[str, Any],
     *,
     color: bool = False,
+    breakdown: bool = False,
+    order: str | None = None,
 ) -> str:
     """Format a ``cost_export`` payload as aligned terminal table(s)."""
     if not isinstance(export, dict) or not export:
@@ -794,6 +871,17 @@ def format_cost_table(
     lines: list[str] = [_style(title, _ANSI_BOLD, color=color)]
 
     ordered_providers = _ordered_provider_entries(export.get("providers"))
+    if order == "asc":
+        ordered_providers = sorted(
+            ordered_providers,
+            key=lambda kv: (_finite_float(kv[1].get("cost30d")) or 0.0, kv[0]),
+        )
+    elif order == "desc":
+        ordered_providers = sorted(
+            ordered_providers,
+            key=lambda kv: (-(_finite_float(kv[1].get("cost30d")) or 0.0), kv[0]),
+        )
+
     has_history = isinstance(export.get("history"), list)
     has_rows = isinstance(export.get("rows"), list)
     raw_project_filter = export.get("projectFilter")
@@ -802,10 +890,26 @@ def format_cost_table(
     show_provider_summary = bool(ordered_providers) and not (has_project_filter and has_rows)
 
     if show_provider_summary:
-        headers = ("Provider", "Today", "7d", "30d", "Burn/Day", "Est. Month")
+        prov_type_splits: dict[str, tuple[int, int, int, int] | None] = {}
+        show_type_cols = False
+        if breakdown:
+            for key, entry in ordered_providers:
+                tb_raw = entry.get("typeBreakdown")
+                tb_30d = tb_raw.get("30d") if isinstance(tb_raw, dict) else None
+                parsed_tb = _extract_type_tokens(tb_30d)
+                prov_type_splits[key] = parsed_tb
+                if parsed_tb is not None:
+                    show_type_cols = True
+
+        headers: tuple[str, ...] = (
+            ("Provider", "Today", "7d", "30d", "Burn/Day", "Est. Month", "Input", "Output", "Cache Read", "Cache Write")
+            if show_type_cols
+            else ("Provider", "Today", "7d", "30d", "Burn/Day", "Est. Month")
+        )
         rows: list[tuple[str, ...]] = []
         sum_today = sum_7d = sum_30d = sum_burn = sum_proj = 0.0
         any_today = any_7d = any_30d = any_burn = any_proj = False
+        sum_in = sum_out = sum_cr = sum_cw = 0
 
         for key, entry in ordered_providers:
             label = (_sanitize_terminal_text(key) or "unknown").title()
@@ -835,14 +939,45 @@ def format_cost_table(
                 sum_proj += max(0.0, c_proj)
                 any_proj = True
 
-            rows.append((
+            base_cells: tuple[str, ...] = (
                 label,
                 _format_usd_cell(c_today),
                 _format_usd_cell(c_7d),
                 _format_usd_cell(c_30d),
                 _format_usd_cell(c_burn),
                 _format_usd_cell(c_proj),
-            ))
+            )
+            if show_type_cols:
+                tb_vals = prov_type_splits.get(key)
+                if tb_vals is not None:
+                    sum_in += tb_vals[0]
+                    sum_out += tb_vals[1]
+                    sum_cr += tb_vals[2]
+                    sum_cw += tb_vals[3]
+                    type_cells = (
+                        _format_token_cell(tb_vals[0]),
+                        _format_token_cell(tb_vals[1]),
+                        _format_token_cell(tb_vals[2]),
+                        _format_token_cell(tb_vals[3]),
+                    )
+                else:
+                    type_cells = ("-", "-", "-", "-")
+                rows.append((*base_cells, *type_cells))
+            else:
+                rows.append(base_cells)
+
+            if breakdown:
+                for m_name, m_1d, m_7d, m_30d in _provider_model_breakdown_rows(entry):
+                    m_label = _style(f"  - {m_name}", _ANSI_DIM, color=color)
+                    m_base = (
+                        m_label,
+                        _format_usd_cell(m_1d),
+                        _format_usd_cell(m_7d),
+                        _format_usd_cell(m_30d),
+                        "-",
+                        "-",
+                    )
+                    rows.append((*m_base, "", "", "", "") if show_type_cols else m_base)
 
         totals_raw = export.get("totals")
         totals = totals_raw if isinstance(totals_raw, dict) else {}
@@ -856,7 +991,7 @@ def format_cost_table(
         if t_proj is None:
             t_proj = (t_burn * 30.0) if t_burn is not None else (sum_proj if any_proj else None)
 
-        footer = (
+        footer_base: tuple[str, ...] = (
             "Total",
             _format_usd_cell(sum_today if any_today else None),
             _format_usd_cell(sum_7d if any_7d else None),
@@ -864,11 +999,23 @@ def format_cost_table(
             _format_usd_cell(t_burn),
             _format_usd_cell(t_proj),
         )
+        footer = (
+            (
+                *footer_base,
+                _format_token_cell(sum_in),
+                _format_token_cell(sum_out),
+                _format_token_cell(sum_cr),
+                _format_token_cell(sum_cw),
+            )
+            if show_type_cols
+            else footer_base
+        )
+        right_cols = frozenset(range(1, len(headers)))
         lines.extend(
             _render_aligned_table(
                 headers,
                 rows,
-                right_align=frozenset({1, 2, 3, 4, 5}),
+                right_align=right_cols,
                 footer_row=footer,
                 color=color,
             )
@@ -878,15 +1025,24 @@ def format_cost_table(
 
     if has_history:
         history = [r for r in export["history"] if isinstance(r, dict)]
+        if order == "asc":
+            history.sort(key=lambda r: (str(r.get("date") or ""), str(r.get("provider") or "")))
+        elif order == "desc":
+            history.sort(key=lambda r: str(r.get("provider") or ""))
+            history.sort(key=lambda r: str(r.get("date") or ""), reverse=True)
         if show_provider_summary:
             lines.append("")
             lines.append(_style("History", _ANSI_BOLD, color=color))
         if not history:
             lines.append("No cost history for the selected date range.")
         else:
+            hist_show_types = breakdown and any(
+                _extract_type_tokens(item.get("typeBreakdown")) is not None for item in history
+            )
             hist_rows: list[tuple[str, ...]] = []
             tot_tokens = 0
             tot_cost = 0.0
+            h_in = h_out = h_cr = h_cw = 0
             for item in history:
                 tok = _finite_float(item.get("tokens"))
                 cost = _finite_float(item.get("cost_usd"))
@@ -894,18 +1050,61 @@ def format_cost_table(
                     tot_tokens += int(tok)
                 if cost is not None and cost > 0:
                     tot_cost += cost
-                hist_rows.append((
-                    _sanitize_terminal_text(str(item.get("date") or "")) or "-",
-                    (_sanitize_terminal_text(str(item.get("provider") or "")) or "-").title(),
-                    _format_token_cell(tok if tok is not None else 0),
-                    _format_usd_cell(cost if cost is not None else 0.0),
-                ))
+                date_cell = _sanitize_terminal_text(str(item.get("date") or "")) or "-"
+                prov_cell = (_sanitize_terminal_text(str(item.get("provider") or "")) or "-").title()
+                tok_cell = _format_token_cell(tok if tok is not None else 0)
+                cost_cell = _format_usd_cell(cost if cost is not None else 0.0)
+                if hist_show_types:
+                    tb_vals = _extract_type_tokens(item.get("typeBreakdown"))
+                    if tb_vals is not None:
+                        h_in += tb_vals[0]
+                        h_out += tb_vals[1]
+                        h_cr += tb_vals[2]
+                        h_cw += tb_vals[3]
+                        t_cells = (
+                            _format_token_cell(tb_vals[0]),
+                            _format_token_cell(tb_vals[1]),
+                            _format_token_cell(tb_vals[2]),
+                            _format_token_cell(tb_vals[3]),
+                        )
+                    else:
+                        t_cells = ("-", "-", "-", "-")
+                    hist_rows.append((date_cell, prov_cell, *t_cells, tok_cell, cost_cell))
+                else:
+                    hist_rows.append((date_cell, prov_cell, tok_cell, cost_cell))
+                if breakdown:
+                    for m_name, m_tok, m_cost in _row_model_breakdown_items(item):
+                        m_label = _style(f"  - {m_name}", _ANSI_DIM, color=color)
+                        if hist_show_types:
+                            hist_rows.append(
+                                ("", m_label, "", "", "", "", _format_token_cell(m_tok), _format_usd_cell(m_cost))
+                            )
+                        else:
+                            hist_rows.append(("", m_label, _format_token_cell(m_tok), _format_usd_cell(m_cost)))
+
+            if hist_show_types:
+                h_headers: tuple[str, ...] = ("Date", "Provider", "Input", "Output", "Cache Read", "Cache Write", "Tokens", "Cost")
+                h_right = frozenset({2, 3, 4, 5, 6, 7})
+                h_footer: tuple[str, ...] = (
+                    "Total",
+                    "",
+                    _format_token_cell(h_in),
+                    _format_token_cell(h_out),
+                    _format_token_cell(h_cr),
+                    _format_token_cell(h_cw),
+                    compact_token_count(tot_tokens),
+                    compact_usd(tot_cost),
+                )
+            else:
+                h_headers = ("Date", "Provider", "Tokens", "Cost")
+                h_right = frozenset({2, 3})
+                h_footer = ("Total", "", compact_token_count(tot_tokens), compact_usd(tot_cost))
             lines.extend(
                 _render_aligned_table(
-                    ("Date", "Provider", "Tokens", "Cost"),
+                    h_headers,
                     hist_rows,
-                    right_align=frozenset({2, 3}),
-                    footer_row=("Total", "", compact_token_count(tot_tokens), compact_usd(tot_cost)),
+                    right_align=h_right,
+                    footer_row=h_footer,
                     color=color,
                 )
             )
@@ -913,6 +1112,34 @@ def format_cost_table(
     if has_rows:
         grouped_rows = [r for r in export["rows"] if isinstance(r, dict)]
         group_by = _sanitize_terminal_text(str(export.get("groupBy") or "")) or "provider"
+        if order in ("asc", "desc"):
+            if group_by in ("project", "session"):
+                if order == "asc":
+                    grouped_rows.sort(
+                        key=lambda r: (
+                            _finite_float(r.get("cost_usd")) or 0.0,
+                            _finite_float(r.get("tokens")) or 0.0,
+                            str(r.get("provider") or ""),
+                            str(r.get("project") or ""),
+                            str(r.get("session") or r.get("path") or ""),
+                        )
+                    )
+                else:
+                    grouped_rows.sort(
+                        key=lambda r: (
+                            -(_finite_float(r.get("cost_usd")) or 0.0),
+                            -(_finite_float(r.get("tokens")) or 0.0),
+                            str(r.get("provider") or ""),
+                            str(r.get("project") or ""),
+                            str(r.get("session") or r.get("path") or ""),
+                        )
+                    )
+            else:
+                if order == "asc":
+                    grouped_rows.sort(key=lambda r: (str(r.get("date") or ""), str(r.get("provider") or "")))
+                else:
+                    grouped_rows.sort(key=lambda r: str(r.get("provider") or ""))
+                    grouped_rows.sort(key=lambda r: str(r.get("date") or ""), reverse=True)
         if show_provider_summary:
             lines.append("")
         subtitle = f"Breakdown by {group_by}"
@@ -922,8 +1149,12 @@ def format_cost_table(
         if not grouped_rows:
             lines.append("No matching cost rows.")
         else:
+            row_show_types = breakdown and any(
+                _extract_type_tokens(item.get("typeBreakdown")) is not None for item in grouped_rows
+            )
             tot_tokens = 0
             tot_cost = 0.0
+            g_in = g_out = g_cr = g_cw = 0
             rendered_rows: list[tuple[str, ...]] = []
             for item in grouped_rows:
                 tok = _finite_float(item.get("tokens"))
@@ -935,23 +1166,37 @@ def format_cost_table(
                 tok_cell = _format_token_cell(tok if tok is not None else 0)
                 cost_cell = _format_usd_cell(cost if cost is not None else 0.0)
                 prov_cell = (_sanitize_terminal_text(str(item.get("provider") or "")) or "-").title()
+                if row_show_types:
+                    tb_vals = _extract_type_tokens(item.get("typeBreakdown"))
+                    if tb_vals is not None:
+                        g_in += tb_vals[0]
+                        g_out += tb_vals[1]
+                        g_cr += tb_vals[2]
+                        g_cw += tb_vals[3]
+                        rt_cells: tuple[str, ...] = (
+                            _format_token_cell(tb_vals[0]),
+                            _format_token_cell(tb_vals[1]),
+                            _format_token_cell(tb_vals[2]),
+                            _format_token_cell(tb_vals[3]),
+                        )
+                    else:
+                        rt_cells = ("-", "-", "-", "-")
+                else:
+                    rt_cells = ()
+
                 if group_by == "project":
                     proj_cell = (
                         _sanitize_terminal_text(str(item.get("project") or ""))
                         or _sanitize_terminal_text(str(item.get("path") or ""))
                         or "-"
                     )
-                    rendered_rows.append((
-                        prov_cell,
-                        proj_cell,
-                        tok_cell,
-                        cost_cell,
-                    ))
+                    rendered_rows.append((prov_cell, proj_cell, *rt_cells, tok_cell, cost_cell))
                 elif group_by == "session":
                     rendered_rows.append((
                         prov_cell,
                         _sanitize_terminal_text(str(item.get("project") or "")) or "-",
                         _sanitize_terminal_text(str(item.get("session") or "")) or "-",
+                        *rt_cells,
                         tok_cell,
                         cost_cell,
                     ))
@@ -959,22 +1204,38 @@ def format_cost_table(
                     rendered_rows.append((
                         _sanitize_terminal_text(str(item.get("date") or "")) or "-",
                         prov_cell,
+                        *rt_cells,
                         tok_cell,
                         cost_cell,
                     ))
 
+                if breakdown:
+                    empty_t = ("", "", "", "") if row_show_types else ()
+                    for m_name, m_tok, m_cost in _row_model_breakdown_items(item):
+                        m_label = _style(f"  - {m_name}", _ANSI_DIM, color=color)
+                        if group_by == "session":
+                            rendered_rows.append(("", "", m_label, *empty_t, _format_token_cell(m_tok), _format_usd_cell(m_cost)))
+                        else:
+                            rendered_rows.append(("", m_label, *empty_t, _format_token_cell(m_tok), _format_usd_cell(m_cost)))
+
+            type_hdrs = ("Input", "Output", "Cache Read", "Cache Write") if row_show_types else ()
+            type_ftr = (
+                (_format_token_cell(g_in), _format_token_cell(g_out), _format_token_cell(g_cr), _format_token_cell(g_cw))
+                if row_show_types
+                else ()
+            )
             if group_by == "project":
-                g_headers: tuple[str, ...] = ("Provider", "Project", "Tokens", "Cost")
-                g_right = frozenset({2, 3})
-                g_footer: tuple[str, ...] = ("Total", "", compact_token_count(tot_tokens), compact_usd(tot_cost))
+                g_headers: tuple[str, ...] = ("Provider", "Project", *type_hdrs, "Tokens", "Cost")
+                g_right = frozenset(range(2, len(g_headers)))
+                g_footer: tuple[str, ...] = ("Total", "", *type_ftr, compact_token_count(tot_tokens), compact_usd(tot_cost))
             elif group_by == "session":
-                g_headers = ("Provider", "Project", "Session", "Tokens", "Cost")
-                g_right = frozenset({3, 4})
-                g_footer = ("Total", "", "", compact_token_count(tot_tokens), compact_usd(tot_cost))
+                g_headers = ("Provider", "Project", "Session", *type_hdrs, "Tokens", "Cost")
+                g_right = frozenset(range(3, len(g_headers)))
+                g_footer = ("Total", "", "", *type_ftr, compact_token_count(tot_tokens), compact_usd(tot_cost))
             else:
-                g_headers = ("Date", "Provider", "Tokens", "Cost")
-                g_right = frozenset({2, 3})
-                g_footer = ("Total", "", compact_token_count(tot_tokens), compact_usd(tot_cost))
+                g_headers = ("Date", "Provider", *type_hdrs, "Tokens", "Cost")
+                g_right = frozenset(range(2, len(g_headers)))
+                g_footer = ("Total", "", *type_ftr, compact_token_count(tot_tokens), compact_usd(tot_cost))
 
             lines.extend(
                 _render_aligned_table(
@@ -998,6 +1259,8 @@ def format_cost_history_table(
     result: dict[str, Any],
     *,
     color: bool = False,
+    breakdown: bool = False,
+    order: str | None = None,
 ) -> str:
     """Format a ``query_cost_history`` payload as an aligned terminal table."""
     if not isinstance(result, dict) or not result:
@@ -1050,45 +1313,114 @@ def format_cost_history_table(
     if total_tokens == 0 and total_cost == 0.0 and not active_buckets:
         lines.append("No usage recorded for this period.")
     else:
-        display_buckets = buckets if (mode == "week" and buckets) else active_buckets
-        if display_buckets:
+        display_buckets = list(buckets) if (mode == "week" and buckets) else list(active_buckets)
+        if order in ("asc", "desc") and display_buckets:
+            reverse = order == "desc"
             if mode == "day":
-                b_headers: tuple[str, ...] = ("Hour", "Tokens", "Cost")
-                b_rows: list[tuple[str, ...]] = [
-                    (
+                display_buckets.sort(key=lambda b: int(b.get("hour", 0)), reverse=reverse)
+            else:
+                display_buckets.sort(key=lambda b: str(b.get("date") or ""), reverse=reverse)
+        if display_buckets:
+            show_type_cols = breakdown and any(
+                _extract_type_tokens(b.get("typeBreakdown")) is not None for b in display_buckets
+            )
+            b_in = b_out = b_cr = b_cw = 0
+            type_hdrs = ("Input", "Output", "Cache Read", "Cache Write") if show_type_cols else ()
+            empty_t = ("", "", "", "") if show_type_cols else ()
+            b_rows: list[tuple[str, ...]] = []
+
+            for b in display_buckets:
+                if show_type_cols:
+                    tb_vals = _extract_type_tokens(b.get("typeBreakdown"))
+                    if tb_vals is not None:
+                        b_in += tb_vals[0]
+                        b_out += tb_vals[1]
+                        b_cr += tb_vals[2]
+                        b_cw += tb_vals[3]
+                        bt_cells: tuple[str, ...] = (
+                            _format_token_cell(tb_vals[0]),
+                            _format_token_cell(tb_vals[1]),
+                            _format_token_cell(tb_vals[2]),
+                            _format_token_cell(tb_vals[3]),
+                        )
+                    else:
+                        bt_cells = ("-", "-", "-", "-")
+                else:
+                    bt_cells = ()
+
+                if mode == "day":
+                    b_rows.append((
                         _sanitize_terminal_text(str(b.get("label") or "")) or f"{int(b.get('hour', 0)):02d}:00",
+                        *bt_cells,
                         compact_token_count(_bucket_tokens(b)),
                         compact_usd(_bucket_cost(b)),
-                    )
-                    for b in display_buckets
-                ]
-                b_right = frozenset({1, 2})
-                b_footer: tuple[str, ...] = ("Total", compact_token_count(total_tokens), compact_usd(total_cost))
-            elif mode == "week":
-                b_headers = ("Date", "Day", "Tokens", "Cost")
-                b_rows = [
-                    (
+                    ))
+                elif mode == "week":
+                    b_rows.append((
                         _sanitize_terminal_text(str(b.get("date") or "")) or "-",
                         _sanitize_terminal_text(str(b.get("day") or "")) or "-",
+                        *bt_cells,
                         compact_token_count(_bucket_tokens(b)),
                         compact_usd(_bucket_cost(b)),
-                    )
-                    for b in display_buckets
-                ]
-                b_right = frozenset({2, 3})
-                b_footer = ("Total", "", compact_token_count(total_tokens), compact_usd(total_cost))
-            else:
-                b_headers = ("Date", "Tokens", "Cost")
-                b_rows = [
-                    (
+                    ))
+                else:
+                    b_rows.append((
                         _sanitize_terminal_text(str(b.get("date") or "")) or "-",
+                        *bt_cells,
                         compact_token_count(_bucket_tokens(b)),
                         compact_usd(_bucket_cost(b)),
+                    ))
+
+                if breakdown:
+                    for bm_name, bm_tok, bm_cost in _row_model_breakdown_items(b):
+                        bm_label = _style(f"  - {bm_name}", _ANSI_DIM, color=color)
+                        if mode == "week":
+                            b_rows.append((
+                                bm_label,
+                                "",
+                                *empty_t,
+                                compact_token_count(bm_tok),
+                                compact_usd(bm_cost),
+                            ))
+                        else:
+                            b_rows.append((
+                                bm_label,
+                                *empty_t,
+                                compact_token_count(bm_tok),
+                                compact_usd(bm_cost),
+                            ))
+
+            if show_type_cols:
+                top_tb = _extract_type_tokens(result.get("typeBreakdown"))
+                if top_tb is not None:
+                    ftr_t: tuple[str, ...] = (
+                        _format_token_cell(top_tb[0]),
+                        _format_token_cell(top_tb[1]),
+                        _format_token_cell(top_tb[2]),
+                        _format_token_cell(top_tb[3]),
                     )
-                    for b in display_buckets
-                ]
-                b_right = frozenset({1, 2})
-                b_footer = ("Total", compact_token_count(total_tokens), compact_usd(total_cost))
+                else:
+                    ftr_t = (
+                        _format_token_cell(b_in),
+                        _format_token_cell(b_out),
+                        _format_token_cell(b_cr),
+                        _format_token_cell(b_cw),
+                    )
+            else:
+                ftr_t = ()
+
+            if mode == "day":
+                b_headers: tuple[str, ...] = ("Hour", *type_hdrs, "Tokens", "Cost")
+                b_right = frozenset(range(1, len(b_headers)))
+                b_footer: tuple[str, ...] = ("Total", *ftr_t, compact_token_count(total_tokens), compact_usd(total_cost))
+            elif mode == "week":
+                b_headers = ("Date", "Day", *type_hdrs, "Tokens", "Cost")
+                b_right = frozenset(range(2, len(b_headers)))
+                b_footer = ("Total", "", *ftr_t, compact_token_count(total_tokens), compact_usd(total_cost))
+            else:
+                b_headers = ("Date", *type_hdrs, "Tokens", "Cost")
+                b_right = frozenset(range(1, len(b_headers)))
+                b_footer = ("Total", *ftr_t, compact_token_count(total_tokens), compact_usd(total_cost))
 
             lines.extend(
                 _render_aligned_table(

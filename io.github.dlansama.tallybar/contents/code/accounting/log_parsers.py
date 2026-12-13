@@ -2507,6 +2507,7 @@ def _iter_claude_attributed_priced_parts(
     *,
     start_iso: str | None = None,
     end_iso: str | None = None,
+    tz: dt.tzinfo | None = None,
 ) -> Iterator[tuple[int, str, int, str, UsageSplit, str, str, str]]:
     """Yield ``(epoch_sec, day_key, hour, model, split, project, project_path, session)`` for folded Claude records."""
     # Local day and hour per epoch MINUTE: every zone's offset is a whole number of
@@ -2520,7 +2521,7 @@ def _iter_claude_attributed_priced_parts(
             project_name = project_path = session_id = ""
         slot = local_slots.get(t // 60)
         if slot is None:
-            local = dt.datetime.fromtimestamp(t // 60 * 60)
+            local = dt.datetime.fromtimestamp(t // 60 * 60, tz=tz)
             slot = local_slots[t // 60] = (local.date().isoformat(), local.hour)
         day_key, hour = slot
         if start_iso is not None and day_key < start_iso:

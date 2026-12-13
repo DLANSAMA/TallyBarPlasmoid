@@ -1444,4 +1444,177 @@ def test_qml_live_chart_loader_watchdog_error_sanitization_and_retry():
     assert snap_fn is not None and "--omit-charts" in snap_fn.group(1)
 
 
+def test_query_cost_history_timezone_order_and_breakdown(monkeypatch, tmp_path):
+    import zoneinfo
+
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache_dir)
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
+
+    # 2026-02-10T01:30:00Z -> 2026-02-10 01:30 UTC, 2026-02-09 17:30 America/Los_Angeles.
+    t_utc = int(dt.datetime(2026, 2, 10, 1, 30, tzinfo=dt.UTC).timestamp())
+    claude_hot = {
+        "schema": lpmod._CACHE_SCHEMA_VERSION,
+        "version": lpmod._CLAUDE_PARSE_VERSION,
+        "state": lpmod._CLAUDE_STATE_VERSION,
+        "files": {
+            "/fake/proj/a.jsonl": {
+                "mtime": 1,
+                "size": 100,
+                "off": 100,
+                "fp": 1,
+                "s": {
+                    "lo": t_utc,
+                    "hi": t_utc,
+                    "g": {
+                        "req-1": [
+                            t_utc,
+                            "claude-sonnet-4-6",
+                            {
+                                "input_tokens": 1000,
+                                "output_tokens": 500,
+                                "cache_read_input_tokens": 2000,
+                                "cache_creation_input_tokens": 300,
+                            },
+                            t_utc,
+                            t_utc,
+                            False,
+                            {},
+                        ],
+                    },
+                    "k": [],
+                },
+            }
+        },
+    }
+    (cache_dir / "claude_logs.hot.json").write_text(json.dumps(claude_hot))
+
+    tz_utc = zoneinfo.ZoneInfo("UTC")
+    tz_la = zoneinfo.ZoneInfo("America/Los_Angeles")
+
+    res_utc = chmod.query_cost_history(
+        "claude", "day", dt.date(2026, 2, 10), tz=tz_utc, include_breakdown=True
+    )
+    assert res_utc["totalTokens"] == 3800
+    assert res_utc["buckets"][1]["hour"] == 1
+    assert res_utc["buckets"][1]["tokens"] == 3800
+    assert res_utc["buckets"][1]["typeBreakdown"]["input"]["tokens"] == 1000
+    assert res_utc["buckets"][1]["typeBreakdown"]["output"]["tokens"] == 500
+    assert res_utc["buckets"][1]["typeBreakdown"]["cacheRead"]["tokens"] == 2000
+    assert res_utc["buckets"][1]["typeBreakdown"]["cacheWrite"]["tokens"] == 300
+    assert res_utc["typeBreakdown"]["input"]["tokens"] == 1000
+
+    # Same timestamp lands on 2026-02-09 hour 17 in America/Los_Angeles.
+    res_la = chmod.query_cost_history(
+        "claude", "day", dt.date(2026, 2, 9), tz=tz_la, order="desc", include_breakdown=False
+    )
+    assert res_la["totalTokens"] == 3800
+    assert res_la["buckets"][0]["hour"] == 23
+    assert res_la["buckets"][-1]["hour"] == 0
+    h17 = next(b for b in res_la["buckets"] if b["hour"] == 17)
+    assert h17["tokens"] == 3800
+    assert "typeBreakdown" not in res_la
+    assert "typeBreakdown" not in h17
+
+    # Archived month without token-type splits falls back cleanly.
+    archive = {
+        "schema": 2,
+        "months": {
+            "2025-11": {
+                "sealed": True,
+                "partial": False,
+                "claude": {
+                    "tokens": 5000,
+                    "cost": 0.15,
+                    "days": {"2025-11-10": {"tokens": 5000, "cost": 0.15}},
+                },
+            }
+        },
+    }
+    (tmp_path / "cost_archive.json").write_text(json.dumps(archive))
+    res_arc = chmod.query_cost_history(
+        "claude", "month", dt.date(2025, 11, 15), include_breakdown=True
+    )
+    assert res_arc["fromArchive"] is True
+    assert res_arc["totalTokens"] == 5000
+    assert "typeBreakdown" not in res_arc
+
+
+def test_collect_cost_history_rows_timezone_order_and_breakdown(monkeypatch, tmp_path):
+    import zoneinfo
+
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache_dir)
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
+
+    codex_payload = {
+        "schema": lpmod._CACHE_SCHEMA_VERSION,
+        "version": lpmod._CODEX_PARSE_VERSION,
+        "files": {
+            "/fake/session1.jsonl": {
+                "mtime": 1,
+                "size": 100,
+                "r": [
+                    {
+                        "t": "2026-02-10T01:30:00+00:00",
+                        "m": "gpt-5",
+                        "p": "/work/alpha",
+                        "s": "sess-1",
+                        "u": {"input_tokens": 1000, "output_tokens": 200},
+                    },
+                    {
+                        "t": "2026-02-11T12:00:00+00:00",
+                        "m": "gpt-5-mini",
+                        "p": "/work/beta",
+                        "s": "sess-2",
+                        "u": {"input_tokens": 5000, "output_tokens": 1000},
+                    },
+                ],
+            }
+        },
+    }
+    (cache_dir / "codex_logs.json").write_text(json.dumps(codex_payload))
+
+    tz_utc = zoneinfo.ZoneInfo("UTC")
+    tz_la = zoneinfo.ZoneInfo("America/Los_Angeles")
+
+    # UTC vs America/Los_Angeles shifts 2026-02-10T01:30Z -> 2026-02-09.
+    rows_utc = chmod.collect_cost_history_rows(
+        ["codex"], tz=tz_utc, order="desc", include_breakdown=True
+    )
+    assert [r["date"] for r in rows_utc] == ["2026-02-11", "2026-02-10"]
+    assert rows_utc[0]["models"][0]["model"] == "gpt-5-mini"
+    assert rows_utc[0]["typeBreakdown"]["input"]["tokens"] == 5000
+    assert rows_utc[1]["models"][0]["model"] == "gpt-5"
+
+    rows_la = chmod.collect_cost_history_rows(["codex"], tz=tz_la, order="asc")
+    assert [r["date"] for r in rows_la] == ["2026-02-09", "2026-02-11"]
+    assert set(rows_la[0].keys()) == {"date", "provider", "tokens", "cost_usd"}
+
+    # Monthly rollup aggregates models and typeBreakdown.
+    monthly_bd = chmod.collect_cost_history_rows(
+        ["codex"], granularity="month", tz=tz_utc, include_breakdown=True
+    )
+    assert len(monthly_bd) == 1
+    assert monthly_bd[0]["date"] == "2026-02"
+    assert monthly_bd[0]["typeBreakdown"]["input"]["tokens"] == 6000
+    assert {m["model"] for m in monthly_bd[0]["models"]} == {"gpt-5", "gpt-5-mini"}
+
+    # Project grouping supports order='asc' and breakdown.
+    proj_asc = chmod.collect_cost_history_rows(
+        ["codex"], group_by="project", tz=tz_utc, order="asc", include_breakdown=True
+    )
+    proj_desc = chmod.collect_cost_history_rows(
+        ["codex"], group_by="project", tz=tz_utc, order="desc"
+    )
+    assert len(proj_asc) == 2
+    assert proj_asc[0]["cost_usd"] <= proj_asc[1]["cost_usd"]
+    assert proj_desc[0]["cost_usd"] >= proj_desc[1]["cost_usd"]
+    assert "models" in proj_asc[0] and "typeBreakdown" in proj_asc[0]
+    assert "models" not in proj_desc[0]
+
+
+
 
