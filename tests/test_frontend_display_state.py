@@ -909,10 +909,10 @@ def test_settings_popout_consolidates_browser_profiles_into_advanced_tab():
     # Advanced tab BROWSER PROFILES renders both default profile picker and per-provider override picker.
     assert 'i18n("BROWSER PROFILES")' in advanced_sec
     assert "id: defaultBrowserProfileGrid" in advanced_sec
-    assert "model: root.browserProfileOptions()" in advanced_sec
+    assert "model: settingsCard.defaultBrowserProfileOptions.length" in advanced_sec
     assert "id: defaultBpChipTip" in advanced_sec
     assert "id: browserProfileGrid" in advanced_sec
-    assert "model: settingsPopout.profileOptions()" in advanced_sec
+    assert "model: settingsCard.advancedProfileOptions.length" in advanced_sec
     assert "text: root.browserProfileCaption()" in advanced_sec
     assert 'i18n("Default (%1)"' in settings_qml
     assert "only from" not in full_qml
@@ -2479,9 +2479,9 @@ def test_provider_sources_change_queues_refresh_when_loading():
     main_qml = (UI / "main.qml").read_text(encoding="utf-8")
     assert "property bool pendingRefreshAfterLoad: false" in main_qml
 
-    # configExecutable sets pendingRefreshAfterLoad when providerSources changes while loading.
-    cfg_m = re.search(r"if \(prevSources !== nextSources\)\s*\{.*?\n\s*\} else if \(hadCookieSources\)", main_qml, re.S)
-    assert cfg_m, "prevSources !== nextSources block not found"
+    # configExecutable sets pendingRefreshAfterLoad when providerSources changes or shouldRefresh is set while loading.
+    cfg_m = re.search(r"if \(prevSources !== nextSources \|\| shouldRefresh\)\s*\{.*?\n\s*\} else if \(hadCookieSources\)", main_qml, re.S)
+    assert cfg_m, "prevSources !== nextSources || shouldRefresh block not found"
     assert "root.pendingRefreshAfterLoad = true;" in cfg_m.group(0)
 
     # drainPendingRefresh clears pendingRefreshAfterLoad and triggers root.refresh(),

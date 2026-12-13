@@ -420,6 +420,18 @@ PlasmoidItem {
             + " --date " + root.shellQuote(dateIso);
     }
 
+    function cancelPendingCostHistory() {
+        historyDebounceTimer.stop();
+        root.costHistoryPendingProvider = "";
+        root.costHistoryPendingMode = "";
+        root.costHistoryPendingDate = "";
+        historyWatchdog.stop();
+        if (root.costHistoryActiveSource.length > 0) {
+            historyExecutable.disconnectSource(root.costHistoryActiveSource);
+            root.costHistoryActiveSource = "";
+        }
+    }
+
     function requestCostHistory(provider, mode, dateIso) {
         if (root.providerOrder.indexOf(provider) < 0)
             return;
@@ -430,15 +442,7 @@ PlasmoidItem {
         const today = UIHelpers.localIsoDate();
         const cached = UIHelpers.costHistoryCacheGet(root.costHistoryCache, provider, mode, dateIso, today);
         if (cached !== null) {
-            historyDebounceTimer.stop();
-            root.costHistoryPendingProvider = "";
-            root.costHistoryPendingMode = "";
-            root.costHistoryPendingDate = "";
-            historyWatchdog.stop();
-            if (root.costHistoryActiveSource.length > 0) {
-                historyExecutable.disconnectSource(root.costHistoryActiveSource);
-                root.costHistoryActiveSource = "";
-            }
+            root.cancelPendingCostHistory();
             ++root.costHistorySeq;
             root.costHistoryData = cached;
             root.costHistoryError = "";
@@ -455,15 +459,7 @@ PlasmoidItem {
 
     function clearCostHistory() {
         ++root.costHistorySeq;
-        historyDebounceTimer.stop();
-        root.costHistoryPendingProvider = "";
-        root.costHistoryPendingMode = "";
-        root.costHistoryPendingDate = "";
-        historyWatchdog.stop();
-        if (root.costHistoryActiveSource.length > 0) {
-            historyExecutable.disconnectSource(root.costHistoryActiveSource);
-            root.costHistoryActiveSource = "";
-        }
+        root.cancelPendingCostHistory();
         root.costHistoryLoading = false;
         root.costHistoryError = "";
         root.costHistoryData = null;
@@ -489,6 +485,23 @@ PlasmoidItem {
                 "parsed": null
             };
         }
+    }
+
+    function extractExitError(stdout, stderr, fallbackMessage) {
+        let errMsg = "";
+        const trimmedOut = String(stdout || "").trim();
+        if (trimmedOut.length > 0) {
+            try {
+                const parsedErr = JSON.parse(trimmedOut);
+                if (parsedErr && parsedErr.error !== undefined && parsedErr.error !== null)
+                    errMsg = String(parsedErr.error).trim();
+            } catch (e) {
+                // Fall back to sanitized stderr or exit-code message below.
+            }
+        }
+        if (errMsg.length === 0)
+            errMsg = UIHelpers.sanitizeStderr(stderr);
+        return errMsg.length > 0 ? errMsg : fallbackMessage;
     }
 
     // backend.py's main() has three fallback paths (BaseException from build_snapshot,
@@ -1173,22 +1186,11 @@ PlasmoidItem {
             chartWatchdog.stop();
             root.chartHistoryActiveSource = "";
             if (exitCode !== 0) {
-                let errMsg = "";
-                const trimmedOut = stdout.trim();
-                if (trimmedOut.length > 0) {
-                    try {
-                        const parsedErr = JSON.parse(trimmedOut);
-                        if (parsedErr && parsedErr.error !== undefined && parsedErr.error !== null)
-                            errMsg = String(parsedErr.error).trim();
-                    } catch (e) {
-                        // Fall back to sanitized stderr or exit-code message below.
-                    }
-                }
-                if (errMsg.length === 0)
-                    errMsg = UIHelpers.sanitizeStderr(stderr);
-                root.chartHistoryError = errMsg.length > 0
-                    ? errMsg
-                    : i18n("Chart loader failed (exit %1)", exitCode);
+                root.chartHistoryError = root.extractExitError(
+                    stdout,
+                    stderr,
+                    i18n("Chart loader failed (exit %1)", exitCode)
+                );
                 root.chartHistoryLoading = false;
                 return;
             }
@@ -1408,22 +1410,11 @@ PlasmoidItem {
                 return;
             }
             if (exitCode !== 0) {
-                let errMsg = "";
-                const trimmedOut = stdout.trim();
-                if (trimmedOut.length > 0) {
-                    try {
-                        const parsedErr = JSON.parse(trimmedOut);
-                        if (parsedErr && parsedErr.error !== undefined && parsedErr.error !== null)
-                            errMsg = String(parsedErr.error).trim();
-                    } catch (e) {
-                        // Fall back to stderr or exit-code message below.
-                    }
-                }
-                if (errMsg.length === 0)
-                    errMsg = UIHelpers.sanitizeStderr(stderr);
-                root.costHistoryError = errMsg.length > 0
-                    ? errMsg
-                    : i18n("History query failed (exit %1)", exitCode);
+                root.costHistoryError = root.extractExitError(
+                    stdout,
+                    stderr,
+                    i18n("History query failed (exit %1)", exitCode)
+                );
                 root.costHistoryLoading = false;
                 return;
             }
@@ -1529,18 +1520,7 @@ PlasmoidItem {
                         // selectedProvider to a visible tab so the body/tab/popout/icon
                         // follow immediately instead of orphaning until the next refresh.
                         root.syncActiveProviders();
-                        if (prevSources !== nextSources) {
-                            if (root.loading) {
-                                root.pendingRefreshAfterLoad = true;
-                            } else {
-                                Qt.callLater(function() {
-                                    if (root.loading)
-                                        root.pendingRefreshAfterLoad = true;
-                                    else
-                                        root.refresh();
-                                });
-                            }
-                        } else if (shouldRefresh) {
+                        if (prevSources !== nextSources || shouldRefresh) {
                             if (root.loading) {
                                 root.pendingRefreshAfterLoad = true;
                             } else {
