@@ -9,9 +9,9 @@ import stat
 import time
 import urllib.parse
 import zlib
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from io_helpers import atomic_write_text, load_json_with_backup, save_json_with_backup
 from parsers import as_dict

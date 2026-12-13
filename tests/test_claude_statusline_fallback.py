@@ -23,7 +23,7 @@ SCRIPT = REPO_ROOT / "integrations" / "claude_code" / "statusline_capture.py"
 # The real clock, not a fixed date: parsers.usage_pace_detail reads dt.datetime.now(), so a
 # fixed NOW turns every capture's resetsAt into the past once the calendar passes it and the
 # pace detail (windowMinutes etc.) silently disappears.
-NOW = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+NOW = dt.datetime.now(dt.UTC).replace(microsecond=0)
 
 
 def _capture(age_s=60.0, five=(30.0, 2 * 3600), seven=(57.0, 3 * 86400)):
@@ -96,7 +96,7 @@ def test_loader_tolerates_missing_and_corrupt_files(tmp_path):
 
 def test_writer_reader_contract(tmp_path):
     """Pin the schema end to end: the real hook script's output feeds the backend reader."""
-    resets = int(dt.datetime.now(dt.timezone.utc).timestamp()) + 3600
+    resets = int(dt.datetime.now(dt.UTC).timestamp()) + 3600
     payload = {"rate_limits": {"five_hour": {"used_percentage": 42.0, "resets_at": resets},
                                "seven_day": {"used_percentage": 64.5, "resets_at": resets + 86400}}}
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
@@ -136,8 +136,8 @@ async def _snapshot_with_claude(claude_result, no_network=False):
 
 
 def _write_live_capture(path, pct=33.0):
-    resets = dt.datetime.now(dt.timezone.utc).timestamp() + 7200
-    path.write_text(json.dumps({"capturedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
+    resets = dt.datetime.now(dt.UTC).timestamp() + 7200
+    path.write_text(json.dumps({"capturedAt": dt.datetime.now(dt.UTC).isoformat(),
                                 "rateLimits": {"five_hour": {"usedPercent": pct, "resetsAt": resets}}}))
 
 

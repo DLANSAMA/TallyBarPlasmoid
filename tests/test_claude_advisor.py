@@ -10,7 +10,7 @@ import pytest
 import accounting
 from accounting import log_parsers as lp
 
-_NOW = dt.datetime(2026, 5, 28, 12, 0, 0, tzinfo=dt.timezone.utc)
+_NOW = dt.datetime(2026, 5, 28, 12, 0, 0, tzinfo=dt.UTC)
 _EXECUTOR = "claude-executor-1"
 _ADVISOR = "claude-advisor-1"
 _PRICES = {
