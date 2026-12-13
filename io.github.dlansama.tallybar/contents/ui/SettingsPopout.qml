@@ -667,6 +667,8 @@ PlasmaCore.PopupPlasmaWindow {
             idleCursorShape: chip.controlCursorShape
             gridColumns: chip.gridColumns
             hoverEnabled: chip.controlEnabled
+            toggleable: chip.accessibleCheckable
+            checked: chip.accessibleChecked
             onActivated: {
                 if (chip.controlEnabled && !settingsPopout.root.configSaving)
                     chip.activated();
@@ -1932,7 +1934,8 @@ PlasmaCore.PopupPlasmaWindow {
                             accessibleDescription: settingsPopout.statusLineConfigured()
                                                    ? i18n("Review and remove TallyBar's statusLine hook from ~/.claude/settings.json")
                                                    : i18n("Review and apply TallyBar's statusLine hook to ~/.claude/settings.json")
-                            accessibleChecked: false
+                            accessibleCheckable: true
+                            accessibleChecked: settingsPopout.statusLineConfirming
                             onActivated: {
                                 if (settingsPopout.statusLineConfirming)
                                     settingsPopout.cancelStatusLineConfirm();
