@@ -1407,13 +1407,23 @@ def save_snapshot(snapshot: dict[str, Any]) -> None:
         pass
 
 
-def load_snapshot() -> dict[str, Any]:
+def load_snapshot_with_status() -> tuple[dict[str, Any], str]:
+    """Load the cached snapshot along with its state: 'ok', 'missing', or 'corrupt'."""
     try:
         with SNAPSHOT_PATH.open("r", encoding="utf-8") as handle:
             data = json.load(handle)
-        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}, "missing"
     except Exception:
-        return {}
+        return {}, "corrupt"
+    if not isinstance(data, dict):
+        return {}, "corrupt"
+    return data, "ok"
+
+
+def load_snapshot() -> dict[str, Any]:
+    data, _ = load_snapshot_with_status()
+    return data
 
 
 # Statuses that mean a provider actually produced usable data this run. build_snapshot
@@ -3139,8 +3149,16 @@ def _omit_chart_arrays(snapshot: dict[str, Any]) -> dict[str, Any]:
     return {**snapshot, "providers": slim_providers}
 
 
-def _extract_chart_history(snapshot: dict[str, Any]) -> dict[str, Any]:
+def _extract_chart_history(snapshot: dict[str, Any], snapshot_state: str = "ok") -> dict[str, Any]:
     """Extract only per-provider chart arrays from a cached snapshot."""
+    if snapshot_state == "corrupt":
+        return {
+            "ok": False,
+            "timestamp": "",
+            "charts": {},
+            "snapshotState": "corrupt",
+            "error": "Could not read cached chart snapshot. Retry to reload live chart data.",
+        }
     charts: dict[str, dict[str, Any]] = {}
     providers = snapshot.get("providers") if isinstance(snapshot, dict) else None
     if isinstance(providers, dict):
@@ -3158,10 +3176,12 @@ def _extract_chart_history(snapshot: dict[str, Any]) -> dict[str, Any]:
             if entry:
                 charts[str(name)] = entry
     ts = snapshot.get("timestamp", "") if isinstance(snapshot, dict) else ""
+    state = snapshot_state if snapshot_state in ("ok", "missing", "corrupt") else "ok"
     return {
         "ok": True,
         "timestamp": ts if isinstance(ts, str) else "",
         "charts": charts,
+        "snapshotState": state,
     }
 
 
@@ -3429,7 +3449,8 @@ def main() -> int:
         print(version_line())
         return 0
     if argv == ["--chart-history"]:
-        print(_dump_json(_extract_chart_history(load_snapshot()), False))
+        snap, state = load_snapshot_with_status()
+        print(_dump_json(_extract_chart_history(snap, state), False))
         return 0
     if argv in (["--last-snapshot"], ["--cached"]):
         return _run_last_snapshot()
@@ -3548,7 +3569,8 @@ def main() -> int:
         return 0
 
     if args.chart_history:
-        print(_dump_json(_extract_chart_history(load_snapshot()), args.pretty))
+        snap, state = load_snapshot_with_status()
+        print(_dump_json(_extract_chart_history(snap, state), args.pretty))
         return 0
 
     if args.set_manual_cookie:

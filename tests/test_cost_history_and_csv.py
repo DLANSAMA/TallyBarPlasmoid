@@ -623,7 +623,7 @@ def test_qml_history_datasource_controls_and_mode_persistence():
     hist_ds = main_qml[main_qml.index("id: historyExecutable"):main_qml.index("id: configExecutable")]
     exit_branch = hist_ds[hist_ds.index("if (exitCode !== 0)"):hist_ds.index("return;", hist_ds.index("if (exitCode !== 0)"))]
     assert "JSON.parse(" in exit_branch
-    assert exit_branch.index("JSON.parse(") < exit_branch.index("stderr.trim()")
+    assert exit_branch.index("JSON.parse(") < exit_branch.index("UIHelpers.sanitizeStderr(stderr)")
 
     # FullRepresentation.qml: toggleCostPopout preserves costGraphMode (does not reset to week).
     toggle_fn = re.search(r"function\s+toggleCostPopout\s*\([^)]*\)\s*\{(.*?)\n    \}", full_qml, re.S)
@@ -656,7 +656,7 @@ def test_qml_history_datasource_controls_and_mode_persistence():
     assert "enabled: controlBtn.active" in cost_qml
     for overlay_id in ("historyLoadingOverlay", "historyErrorOverlay", "historyArchivedOverlay", "retryHistoryButton", "retryHistoryMouse"):
         assert f"id: {overlay_id}" in cost_qml
-    assert "onActivated: root.retryCostHistory()" in cost_qml
+    assert "onActivated: root.isViewingHistory() ? root.retryCostHistory() : root.retryChartHistory()" in cost_qml
     assert 'i18n("Previous period")' in cost_qml
     assert 'i18n("Current period")' in cost_qml
     assert 'i18n("Next period")' in cost_qml
@@ -1380,6 +1380,68 @@ def test_claude_attributed_records_prunes_non_overlapping_shards(monkeypatch, tm
     assert tokens == 2500
     assert project_name == "beta"
     assert session_id == "feb-sess"
+
+
+def test_qml_live_chart_loader_watchdog_error_sanitization_and_retry():
+    main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    cost_qml = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    # 1. main.qml declares live chart loader state, sequence prefix, and watchdog.
+    for prop in (
+        "property bool chartHistoryLoading: false",
+        'property string chartHistoryError: ""',
+        "property int chartHistorySeq: 0",
+        'property string chartHistoryActiveSource: ""',
+        "id: chartWatchdog",
+    ):
+        assert prop in main_qml
+
+    cmd_fn = re.search(r"function\s+chartHistoryCommand\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert cmd_fn is not None
+    assert "TALLYBAR_CSEQ=" in cmd_fn.group(1)
+    assert "--chart-history" in cmd_fn.group(1)
+
+    load_fn = re.search(r"function\s+loadChartHistory\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert load_fn is not None
+    load_body = load_fn.group(1)
+    assert "++root.chartHistorySeq" in load_body
+    assert "root.chartHistoryLoading = true" in load_body
+    assert 'root.chartHistoryError = ""' in load_body
+    assert "chartWatchdog.restart()" in load_body
+
+    # 2. chartLoader ignores stale sources, stops watchdog, sanitizes stderr, and stores errors.
+    chart_ds = main_qml[main_qml.index("id: chartLoader"):main_qml.index("id: notifier")]
+    assert "sourceName !== root.chartHistoryActiveSource" in chart_ds
+    assert "chartWatchdog.stop()" in chart_ds
+    assert "UIHelpers.sanitizeStderr(stderr)" in chart_ds
+    assert "root.chartHistoryLoading = false" in chart_ds
+
+    # 3. main.qml wires chartHistoryLoading, chartHistoryError, and retry signal into FullRepresentation.
+    full_block = main_qml[main_qml.index("fullRepresentation: FullRepresentation"):]
+    assert "chartHistoryLoading: root.chartHistoryLoading" in full_block
+    assert "chartHistoryError: root.chartHistoryError" in full_block
+    assert "onChartHistoryRetryRequested:" in full_block
+    assert "root.loadChartHistory()" in full_block
+
+    # 4. FullRepresentation & CostPopout expose unified loading/error state and preserve live footer.
+    assert "property bool chartHistoryLoading: false" in full_qml
+    assert 'property string chartHistoryError: ""' in full_qml
+    assert "signal chartHistoryRetryRequested()" in full_qml
+    assert "function retryChartHistory()" in full_qml
+    assert "readonly property bool showChartLoading:" in cost_qml
+    assert "readonly property bool showChartError:" in cost_qml
+    assert "readonly property string activeChartError:" in cost_qml
+    assert "visible: chartArea.showChartLoading" in cost_qml
+    assert "visible: chartArea.showChartError" in cost_qml
+    assert "text: chartArea.activeChartError" in cost_qml
+    assert "visible: !root.isViewingHistory()" in cost_qml
+
+    # 5. Periodic IPC still passes --omit-charts on backendCommand and lastSnapshotCommand.
+    backend_fn = re.search(r"function\s+backendCommand\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    snap_fn = re.search(r"function\s+lastSnapshotCommand\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert backend_fn is not None and "--omit-charts" in backend_fn.group(1)
+    assert snap_fn is not None and "--omit-charts" in snap_fn.group(1)
 
 
 

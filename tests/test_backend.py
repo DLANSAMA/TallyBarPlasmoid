@@ -3693,6 +3693,7 @@ def test_chart_history_reads_exact_arrays_from_snapshot_path(tmp_path, monkeypat
     assert backend.main() == 0
     res = json.loads(capsys.readouterr().out)
     assert res["ok"] is True
+    assert res["snapshotState"] == "ok"
     assert res["timestamp"] == snap["timestamp"]
     assert set(res["charts"].keys()) == {"claude"}
     expected_cost = snap["providers"]["claude"]["costSummary"]
@@ -3700,11 +3701,51 @@ def test_chart_history_reads_exact_arrays_from_snapshot_path(tmp_path, monkeypat
     assert res["charts"]["claude"]["monthlyTokenUsage"] == expected_cost["monthlyTokenUsage"]
     assert res["charts"]["claude"]["hourlyTokenUsage"] == expected_cost["hourlyTokenUsage"]
 
-    # Missing snapshot still returns valid empty JSON.
+    # Missing snapshot still returns valid empty JSON with snapshotState="missing".
     snap_path.unlink()
     assert backend.main() == 0
     empty = json.loads(capsys.readouterr().out)
-    assert empty == {"ok": True, "timestamp": "", "charts": {}}
+    assert empty == {"ok": True, "timestamp": "", "charts": {}, "snapshotState": "missing"}
+
+
+def test_load_snapshot_with_status_and_corrupt_chart_history(tmp_path, monkeypatch, capsys):
+    snap_path = tmp_path / "last_snapshot.json"
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", snap_path)
+
+    # Missing snapshot file on cold start.
+    assert backend.load_snapshot_with_status() == ({}, "missing")
+
+    # Valid snapshot dict.
+    snap = _sample_snapshot_with_charts()
+    backend.save_snapshot(snap)
+    loaded, state = backend.load_snapshot_with_status()
+    assert state == "ok"
+    assert loaded["timestamp"] == snap["timestamp"]
+
+    # Corrupt (invalid JSON) snapshot file.
+    snap_path.write_text("{truncated json", encoding="utf-8")
+    assert backend.load_snapshot_with_status() == ({}, "corrupt")
+
+    for argv in (["backend.py", "--chart-history"], ["backend.py", "--chart-history", "--pretty"]):
+        monkeypatch.setattr(sys, "argv", argv)
+        assert backend.main() == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["ok"] is False
+        assert out["snapshotState"] == "corrupt"
+        assert out["charts"] == {}
+        assert out["timestamp"] == ""
+        assert isinstance(out["error"], str) and len(out["error"]) > 0
+        assert str(tmp_path) not in out["error"]
+        assert "Traceback" not in out["error"]
+
+    # Non-dict JSON is also treated as corrupt.
+    snap_path.write_text("[]", encoding="utf-8")
+    assert backend.load_snapshot_with_status() == ({}, "corrupt")
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--chart-history"])
+    assert backend.main() == 0
+    out_list = json.loads(capsys.readouterr().out)
+    assert out_list["ok"] is False
+    assert out_list["snapshotState"] == "corrupt"
 
 
 def test_dump_json_fast_path_and_non_finite_fallback(monkeypatch):
