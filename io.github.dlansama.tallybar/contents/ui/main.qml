@@ -94,6 +94,11 @@ PlasmoidItem {
     property var providerOrder: UIHelpers.ALL_PROVIDER_KEYS
     property var activeProviders: activeProviderTabs()
     property var chartHistory: ({})
+    property bool chartHistoryLoading: false
+    property string chartHistoryError: ""
+    property int chartHistorySeq: 0
+    property string chartHistoryActiveSource: ""
+    readonly property int chartWatchdogMs: 10000
     property var telemetry: ({
         "ok": false,
         "timestamp": "",
@@ -190,13 +195,24 @@ PlasmoidItem {
         return root.pythonExec + " " + root.shellQuote(backend) + " --last-snapshot --omit-charts";
     }
 
-    function chartHistoryCommand() {
+    function chartHistoryCommand(seq) {
         const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
-        return root.pythonExec + " " + root.shellQuote(backend) + " --chart-history";
+        const s = seq !== undefined ? seq : root.chartHistorySeq;
+        return "TALLYBAR_CSEQ=" + s + " " + root.pythonExec + " " + root.shellQuote(backend) + " --chart-history";
     }
 
     function loadChartHistory() {
-        chartLoader.exec(root.chartHistoryCommand());
+        if (root.chartHistoryActiveSource.length > 0) {
+            chartLoader.disconnectSource(root.chartHistoryActiveSource);
+            root.chartHistoryActiveSource = "";
+        }
+        const seq = ++root.chartHistorySeq;
+        const cmd = root.chartHistoryCommand(seq);
+        root.chartHistoryActiveSource = cmd;
+        root.chartHistoryLoading = true;
+        root.chartHistoryError = "";
+        chartWatchdog.restart();
+        chartLoader.exec(cmd);
     }
 
     function telemetryWithConfig(config) {
@@ -558,28 +574,7 @@ PlasmoidItem {
     }
 
     function statusLabel(status) {
-        switch (UIHelpers.statusLabelKey(status)) {
-        case "sign-in":
-            return i18n("Sign-in needed");
-        case "cookie-error":
-            return i18n("Cookie decryption failed");
-        case "not-installed":
-            return i18n("Not installed");
-        case "missing-dependency":
-            return i18n("PyGObject missing");
-        case "wallet-locked":
-            return i18n("KWallet locked");
-        case "not-running":
-            return i18n("Not running");
-        case "timed-out":
-            return i18n("Timed out");
-        case "partial":
-            return i18n("Partial data");
-        case "unavailable":
-            return i18n("Unavailable");
-        default:
-            return "";
-        }
+        return UIHelpers.statusLabel(status, i18n);
     }
 
     function tooltipText() {
@@ -878,6 +873,24 @@ PlasmoidItem {
         }
     }
 
+    Timer {
+        id: chartWatchdog
+        interval: root.chartWatchdogMs
+        repeat: false
+        onTriggered: () => {
+            if (root.chartHistoryLoading) {
+                console.warn("io.github.dlansama.tallybar chart loader watchdog fired; forcing chartHistoryLoading=false");
+                ++root.chartHistorySeq;
+                root.chartHistoryActiveSource = "";
+                const sources = chartLoader.connectedSources.slice();
+                for (let i = 0; i < sources.length; ++i)
+                    chartLoader.disconnectSource(sources[i]);
+                root.chartHistoryLoading = false;
+                root.chartHistoryError = i18n("Chart loader timed out");
+            }
+        }
+    }
+
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
     Plasmoid.icon: "utilities-system-monitor"
     // Providers the user has muted are dropped from the panel's attention/badge
@@ -1058,19 +1071,54 @@ PlasmoidItem {
         engine: "executable"
         connectedSources: []
         onNewData: (sourceName, data) => {
-            const stdout = data["stdout"] || "";
+            const stdout = String(data["stdout"] || "");
+            const stderr = String(data["stderr"] || "");
             const exitCode = Number(data["exit code"] || 0);
             chartLoader.disconnectSource(sourceName);
-            if (exitCode !== 0)
-                return ;
+            // Ignore stale responses when a newer chart load or watchdog superseded this run.
+            if (sourceName !== root.chartHistoryActiveSource)
+                return;
+            chartWatchdog.stop();
+            root.chartHistoryActiveSource = "";
+            if (exitCode !== 0) {
+                let errMsg = "";
+                const trimmedOut = stdout.trim();
+                if (trimmedOut.length > 0) {
+                    try {
+                        const parsedErr = JSON.parse(trimmedOut);
+                        if (parsedErr && parsedErr.error !== undefined && parsedErr.error !== null)
+                            errMsg = String(parsedErr.error).trim();
+                    } catch (e) {
+                        // Fall back to sanitized stderr or exit-code message below.
+                    }
+                }
+                if (errMsg.length === 0)
+                    errMsg = UIHelpers.sanitizeStderr(stderr);
+                root.chartHistoryError = errMsg.length > 0
+                    ? errMsg
+                    : i18n("Chart loader failed (exit %1)", exitCode);
+                root.chartHistoryLoading = false;
+                return;
+            }
 
             try {
                 const parsed = JSON.parse(stdout);
-                if (parsed && parsed.ok && parsed.charts)
+                if (parsed && parsed.ok && parsed.charts && typeof parsed.charts === "object") {
                     root.chartHistory = parsed.charts;
+                    root.chartHistoryError = "";
+                } else {
+                    const backendErr = parsed && parsed.error !== undefined && parsed.error !== null
+                        ? String(parsed.error).trim()
+                        : "";
+                    root.chartHistoryError = backendErr.length > 0
+                        ? backendErr
+                        : i18n("Chart loader returned an invalid response");
+                }
             } catch (e) {
                 console.error("io.github.dlansama.tallybar: failed to parse/process chart history JSON in chartLoader: " + e + "\n" + e.stack);
+                root.chartHistoryError = i18n("Invalid chart JSON: %1", e.message);
             }
+            root.chartHistoryLoading = false;
         }
     }
 
@@ -1280,7 +1328,7 @@ PlasmoidItem {
                     }
                 }
                 if (errMsg.length === 0)
-                    errMsg = stderr.trim();
+                    errMsg = UIHelpers.sanitizeStderr(stderr);
                 root.costHistoryError = errMsg.length > 0
                     ? errMsg
                     : i18n("History query failed (exit %1)", exitCode);
@@ -1443,6 +1491,11 @@ PlasmoidItem {
         telemetry: root.telemetry
         nowTick: root.popupTick
         chartHistory: root.chartHistory
+        chartHistoryLoading: root.chartHistoryLoading
+        chartHistoryError: root.chartHistoryError
+        onChartHistoryRetryRequested: () => {
+            root.loadChartHistory();
+        }
         loading: root.loading
         onCostDrawerOpenChanged: {
             if (fullRepresentationItem.costDrawerOpen)
