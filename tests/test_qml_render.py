@@ -747,6 +747,26 @@ def test_warning_pulses_respect_reduced_motion_and_settings_toggle():
     assert 'label: i18n("Warning pulse animation")' in toggle
     assert '"warningPulseEnabled": !pulseToggle.checked' in toggle
 
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    assert "import org.kde.kirigami as Kirigami" in cost
+    loading_dot = _object_block_for_id(cost, "historyLoadingDot")
+    assert "opacity: 1.0" in loading_dot
+    assert re.search(
+        r"readonly property bool pulseActive:.*costPopout\.visible.*historyLoadingOverlay\.visible.*Kirigami\.Units\.longDuration\s*>\s*0.*warningPulseEnabledValue",
+        loading_dot,
+        re.S,
+    )
+    assert re.search(
+        r"SequentialAnimation\s+on\s+opacity\s*\{.*?running:\s*historyLoadingDot\.pulseActive",
+        loading_dot,
+        re.S,
+    )
+    assert re.search(
+        r"onRunningChanged:\s*\{\s*if\s*\(\s*!running\s*\)\s*historyLoadingDot\.opacity\s*=\s*1\.0\s*;",
+        loading_dot,
+        re.S,
+    )
+
 
 def test_usage_limit_card_gates_pulse_animation_on_host_expanded():
     # Static, so it runs in CI (which has no QtQuick modules).
