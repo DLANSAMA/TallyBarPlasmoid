@@ -94,8 +94,8 @@ Item {
             id: leftChevron
 
             root: providerDock.root
-            Layout.preferredWidth: root.minPointerTargetSize
-            Layout.preferredHeight: 36
+            Layout.preferredWidth: Math.max(root.minPointerTargetSize, root.scaledPx(24))
+            Layout.preferredHeight: root.scaledPx(36)
             Layout.alignment: Qt.AlignVCenter
             visible: providerDock.overflows
             controlEnabled: providerDock.canScrollLeft
@@ -106,8 +106,9 @@ Item {
             contentColor: root.mutedTextColor(0.65)
             contentHoverColor: root.primaryTextColor(0.95)
             iconSource: "arrow-left"
+            iconSize: root.scaledPx(12)
             accessibleName: i18n("Scroll provider tabs left")
-            onActivated: providerDock.scrollBy(-64)
+            onActivated: providerDock.scrollBy(-root.scaledPx(64))
 
             PlainToolTip {
                 id: leftChevronTip
@@ -389,8 +390,8 @@ Item {
                         id: addSurface
 
                         anchors.centerIn: parent
-                        width: 34
-                        height: 34
+                        width: root.scaledPx(34)
+                        height: root.scaledPx(34)
                         radius: 9
                         color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
                         border.width: 1
@@ -405,8 +406,8 @@ Item {
 
                         Kirigami.Icon {
                             anchors.centerIn: parent
-                            width: 16
-                            height: 16
+                            width: root.scaledPx(16)
+                            height: root.scaledPx(16)
                             source: "list-add"
                             isMask: true
                             color: addMouse.containsMouse ? root.primaryTextColor(0.96) : root.mutedTextColor(0.76)
@@ -439,8 +440,8 @@ Item {
             id: rightChevron
 
             root: providerDock.root
-            Layout.preferredWidth: root.minPointerTargetSize
-            Layout.preferredHeight: 36
+            Layout.preferredWidth: Math.max(root.minPointerTargetSize, root.scaledPx(24))
+            Layout.preferredHeight: root.scaledPx(36)
             Layout.alignment: Qt.AlignVCenter
             visible: providerDock.overflows
             controlEnabled: providerDock.canScrollRight
@@ -451,8 +452,9 @@ Item {
             contentColor: root.mutedTextColor(0.65)
             contentHoverColor: root.primaryTextColor(0.95)
             iconSource: "arrow-right"
+            iconSize: root.scaledPx(12)
             accessibleName: i18n("Scroll provider tabs right")
-            onActivated: providerDock.scrollBy(64)
+            onActivated: providerDock.scrollBy(root.scaledPx(64))
 
             PlainToolTip {
                 id: rightChevronTip

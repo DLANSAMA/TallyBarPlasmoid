@@ -117,10 +117,12 @@ Item {
         font.weight: Font.DemiBold
         textFormat: Text.PlainText
         text: row.providerLabel
-        width: Math.min(implicitWidth, Math.max(0, parent.width - providerIcon.width - 7
-            - (statusBadge.visible ? 16 : 0)
-            - (mutedBadge.visible ? 16 : 0)
-            - (resetLabel.text.length > 0 ? resetLabel.implicitWidth + 10 : 0)))
+        width: Math.min(implicitWidth, Math.max(
+            Math.min(implicitWidth, row.sp(72)),
+            parent.width - providerIcon.width - 7
+                - (statusBadge.visible ? 16 : 0)
+                - (mutedBadge.visible ? 16 : 0)
+                - (resetLabel.text.length > 0 ? resetLabel.width + 10 : 0)))
     }
 
     Kirigami.Icon {
@@ -165,6 +167,7 @@ Item {
         horizontalAlignment: Text.AlignRight
         textFormat: Text.PlainText
         text: row.resetText
+        width: Math.min(implicitWidth, Math.max(0, Math.round(parent.width * 0.42)))
     }
 
     UsageProgressBar {

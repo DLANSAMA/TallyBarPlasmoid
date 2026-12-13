@@ -1923,7 +1923,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         Text {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: root.scaledPx(13)
+                            Layout.preferredHeight: root.scaledPx(16)
                             color: costPopout.visible ? root.accentTextColor() : root.primaryTextColor(0.86)
                             elide: Text.ElideRight
                             font.family: root.uiFont
@@ -1976,10 +1976,27 @@ PlasmaCore.PopupPlasmaWindow {
                     // Budget pace: active provider's projected share + scoped All-AI calendar pace vs budget.
                     RowLayout {
                         id: budgetPaceRow
+
                         Layout.fillWidth: true
                         Layout.preferredHeight: root.costBudgetPaceRowHeight  // mirrored in drawerHeightFor()
                         spacing: 10
                         visible: root.monthlyBudgetValue() > 0
+
+                        HoverHandler {
+                            id: budgetPaceHover
+                            enabled: budgetPaceRow.visible && budgetPaceValue.text.length > 0
+                        }
+
+                        PlainToolTip {
+                            id: budgetPaceTip
+                            parent: budgetPaceRow
+                            delay: 300
+                            text: budgetPaceValue.text
+                            coordinator: costPopout
+                            enabledCondition: budgetPaceRow.visible && budgetPaceValue.text.length > 0
+                            triggerHovered: budgetPaceHover.hovered
+                            triggerFocused: false
+                        }
 
                         Text {
                             Layout.minimumWidth: root.scaledPx(64)
@@ -1993,6 +2010,7 @@ PlasmaCore.PopupPlasmaWindow {
                         }
 
                         Text {
+                            id: budgetPaceValue
                             Layout.fillWidth: true
                             Layout.minimumWidth: root.scaledPx(80)
                             color: {
@@ -2147,6 +2165,9 @@ PlasmaCore.PopupPlasmaWindow {
                 RowLayout {
                     id: breakdownHeaderRow
 
+                    Accessible.role: Accessible.PageTabList
+                    Accessible.name: i18n("Cost breakdown")
+
                     Layout.fillWidth: true
                     Layout.preferredHeight: root.costModelHeaderHeight  // mirrored in drawerHeightFor()
                     spacing: 4
@@ -2170,7 +2191,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         visible: !root.isViewingHistory()
                         Layout.preferredHeight: root.costModelHeaderHeight
-                        Layout.preferredWidth: breakdownModelsLabel.implicitWidth + 10
+                        Layout.preferredWidth: Math.max(root.minPointerTargetSize, breakdownModelsLabel.implicitWidth + 10)
                         radius: 4
                         color: selected ? Qt.rgba(1, 1, 1, 0.16) : (breakdownModelsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.09) : "transparent")
 
@@ -2203,7 +2224,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         visible: tokenCard.hasProjectTab
                         Layout.preferredHeight: root.costModelHeaderHeight
-                        Layout.preferredWidth: breakdownProjectsLabel.implicitWidth + 10
+                        Layout.preferredWidth: Math.max(root.minPointerTargetSize, breakdownProjectsLabel.implicitWidth + 10)
                         radius: 4
                         color: selected ? Qt.rgba(1, 1, 1, 0.16) : (breakdownProjectsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.09) : "transparent")
 
@@ -2236,7 +2257,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         visible: tokenCard.hasSessionTab
                         Layout.preferredHeight: root.costModelHeaderHeight
-                        Layout.preferredWidth: breakdownSessionsLabel.implicitWidth + 10
+                        Layout.preferredWidth: Math.max(root.minPointerTargetSize, breakdownSessionsLabel.implicitWidth + 10)
                         radius: 4
                         color: selected ? Qt.rgba(1, 1, 1, 0.16) : (breakdownSessionsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.09) : "transparent")
 

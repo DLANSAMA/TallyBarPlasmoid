@@ -1216,7 +1216,7 @@ def test_action_footer_and_cost_popout_budget_wiring_and_height_mirrors():
 def test_action_footer_disables_only_refresh_while_loading():
     src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
     assert 'readonly property bool isBusy: root.loading && String(quickAction.action.command || "") === "refresh"' in src
-    assert "Layout.preferredHeight: 44" in src
+    assert "Layout.preferredHeight: root.quickActionStripHeight" in src
     assert 'readonly property string tooltipText: quickAction.isBusy' in src
     assert 'text: quickAction.tooltipText' in src
     assert re.search(r"ActivateArea\s*\{\s*id:\s*quickActionMouse\b", src)
@@ -2150,8 +2150,8 @@ def test_provider_dock_add_button_chevrons_and_focus_reveal_contracts():
     assert "if (root.switcherShowsAddButton())" in full
     assert "width += root.switcherAddButtonWidth;" in full
 
-    # 24px chevron gutters + tooltips + focus-reveal helpers.
-    assert tab_bar.count("Layout.preferredWidth: root.minPointerTargetSize") >= 2
+    # 24px+ scaled chevron gutters + tooltips + focus-reveal helpers.
+    assert tab_bar.count("Layout.preferredWidth: Math.max(root.minPointerTargetSize, root.scaledPx(24))") >= 2
     assert 'i18n("Scroll provider tabs left")' in tab_bar
     assert 'i18n("Scroll provider tabs right")' in tab_bar
     assert "function ensureItemVisible(item)" in tab_bar
@@ -2327,3 +2327,70 @@ def test_probe_pinned_source_remediation_messages_and_actions(tmp_path):
         assert got_msg == msg
         assert shows_signin is False
         assert got_actions == ["retry", "settings"]
+
+
+def test_action_footer_spend_elision_overview_row_cap_and_empty_state_statusline_mirror():
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    overview = (UI / "components" / "OverviewProviderRow.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+
+    # ActionFooter.qml: spendText must fill remaining width with minimumWidth: 0 (no greedy spacer).
+    m_hdr = re.search(r"id:\s*allAiHeader\b(.*?)\n        \}", footer, re.S)
+    assert m_hdr, "allAiHeader block not found"
+    hdr_block = m_hdr.group(1)
+    assert "Item { Layout.fillWidth: true }" not in hdr_block
+    m_spend = re.search(r"Text\s*\{[^{}]*text:\s*allAiRow\.spendText[^{}]*\}", hdr_block, re.S)
+    assert m_spend, "spendText Text block not found in allAiHeader"
+    spend_block = m_spend.group(0)
+    assert "Layout.fillWidth: true" in spend_block
+    assert "Layout.minimumWidth: 0" in spend_block
+    assert "elide: Text.ElideRight" in spend_block
+
+    # OverviewProviderRow.qml: resetLabel width is capped and nameLabel subtracts resetLabel.width with a floor.
+    m_reset = re.search(r"Text\s*\{\s*id:\s*resetLabel\b(.*?)\n    \}", overview, re.S)
+    assert m_reset, "resetLabel block not found"
+    assert "parent.width * 0.42" in m_reset.group(1)
+    m_name = re.search(r"Text\s*\{\s*id:\s*nameLabel\b(.*?)\n    \}", overview, re.S)
+    assert m_name, "nameLabel block not found"
+    assert "resetLabel.width + 10" in m_name.group(1)
+    assert "resetLabel.implicitWidth" not in m_name.group(1)
+    assert "row.sp(72)" in m_name.group(1)
+
+    # FullRepresentation.qml: full empty-state branch of metricsBodyHeight() mirrors statusLineSetupButton.
+    m_body = re.search(r"function\s+metricsBodyHeight\s*\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert m_body, "metricsBodyHeight() not found"
+    m_empty = re.search(r"if\s*\(\s*parts\.length\s*===\s*0\s*\)\s*\{(.*?)\n        \}", m_body.group(1), re.S)
+    assert m_empty, "empty-state branch in metricsBodyHeight() not found"
+    assert "root.emptyStateShowsStatusLineSetup()" in m_empty.group(1)
+
+
+def test_probe_full_empty_state_metrics_body_height_includes_statusline_setup(tmp_path):
+    snap_unconfigured = _snapshot()
+    snap_unconfigured["providers"]["claude"] = {
+        "label": "Claude",
+        "status": "api-error",
+        "message": "HTTP 500",
+        "limits": [],
+    }
+    snap_unconfigured.setdefault("diagnostics", {})["claudeStatusLine"] = {"configured": False}
+
+    snap_configured = copy.deepcopy(snap_unconfigured)
+    snap_configured["diagnostics"]["claudeStatusLine"] = {"configured": True}
+
+    shows_false, h_configured = _probe(
+        tmp_path,
+        snap_configured,
+        ["item.emptyStateShowsStatusLineSetup()", "item.metricsBodyHeight()"],
+        provider="claude",
+    )
+    shows_true, h_unconfigured, scroller = _probe(
+        tmp_path,
+        snap_unconfigured,
+        ["item.emptyStateShowsStatusLineSetup()", "item.metricsBodyHeight()", _SCROLLER],
+        provider="claude",
+    )
+    assert shows_false is False
+    assert shows_true is True
+    assert h_unconfigured > h_configured
+    assert scroller["interactive"] is False
+
