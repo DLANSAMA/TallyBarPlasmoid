@@ -1130,6 +1130,88 @@ def format_cost_history_table(
     return "\n".join(lines)
 
 
+def _doctor_status_badge(status: Any, *, color: bool) -> str:
+    clean = _sanitize_terminal_text(str(status or "warn")).lower()
+    if clean == "pass":
+        return _style("[PASS]", _ANSI_GREEN, color=color)
+    if clean == "fail":
+        return _style("[FAIL]", _ANSI_RED, color=color)
+    return _style("[WARN]", _ANSI_YELLOW, color=color)
+
+
+def _doctor_detail_cell(item: dict[str, Any]) -> str:
+    detail = _sanitize_terminal_text(str(item.get("detail") or ""))
+    hint = _sanitize_terminal_text(str(item.get("hint") or ""))
+    if detail and hint:
+        return f"{detail} — {hint}"
+    return detail or hint or "-"
+
+
+def format_doctor_table(
+    report: dict[str, Any],
+    *,
+    color: bool = False,
+) -> str:
+    """Format a ``build_doctor_report`` payload as grouped, aligned terminal tables."""
+    if not isinstance(report, dict) or not report:
+        return "No diagnostic report available."
+
+    ts_str = _format_timestamp_value(report.get("timestamp"))
+    version = _sanitize_terminal_text(str(report.get("version") or ""))
+    header_parts = ["TallyBar Doctor"]
+    if ts_str:
+        header_parts.append(ts_str)
+    title = " — ".join(header_parts)
+    if report.get("ok") is False:
+        title += " (blocking issues found)"
+    lines: list[str] = [_style(title, _ANSI_BOLD, color=color)]
+    if version:
+        lines.append(_style(version, _ANSI_DIM, color=color))
+
+    def _append_section(heading: str, col0: str, raw_items: Any) -> None:
+        items = [it for it in raw_items if isinstance(it, dict)] if isinstance(raw_items, list) else []
+        lines.append("")
+        lines.append(_style(heading, _ANSI_BOLD, color=color))
+        if not items:
+            lines.append("No checks reported.")
+            return
+        rows: list[tuple[str, ...]] = []
+        for item in items:
+            name = (
+                _sanitize_terminal_text(str(item.get("label") or ""))
+                or _sanitize_terminal_text(str(item.get("name") or ""))
+                or "-"
+            )
+            badge = _doctor_status_badge(item.get("status"), color=color)
+            detail = _doctor_detail_cell(item)
+            rows.append((name, badge, detail))
+        lines.extend(_render_aligned_table((col0, "Status", "Details"), rows, color=color))
+
+    _append_section("System Tools", "Tool", report.get("systemTools"))
+    _append_section("Keyring and Browsers", "Check", report.get("keyringAndBrowsers"))
+    _append_section("Providers", "Provider", report.get("providers"))
+    _append_section("Integrations", "Hook", report.get("integrations"))
+    _append_section("Pricing", "Check", report.get("pricing"))
+
+    summary = report.get("summary")
+    if isinstance(summary, dict):
+        n_pass = int(_finite_float(summary.get("pass")) or 0)
+        n_warn = int(_finite_float(summary.get("warn")) or 0)
+        n_fail = int(_finite_float(summary.get("fail")) or 0)
+        lines.append("")
+        summary_text = f"Summary: {n_pass} pass, {n_warn} warn, {n_fail} fail"
+        tone = _ANSI_RED if n_fail > 0 else (_ANSI_YELLOW if n_warn > 0 else _ANSI_GREEN)
+        lines.append(_style(summary_text, tone, color=color))
+
+    fatal = report.get("fatal")
+    if isinstance(fatal, str) and fatal.strip():
+        clean_fatal = _sanitize_terminal_text(fatal)
+        if clean_fatal:
+            lines.append(_style(f"Fatal: {clean_fatal}", _ANSI_RED, color=color))
+
+    return "\n".join(lines)
+
+
 def format_snapshot(
     snapshot: dict[str, Any],
     fmt: str,
