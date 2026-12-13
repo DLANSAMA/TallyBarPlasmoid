@@ -987,3 +987,23 @@ def test_usage_pace_detail_emits_structured_fields_alongside_fallbacks():
     assert reserve["detailLeftText"] == "30% in reserve"
     assert reserve["runoutKind"] == "lasts"
     assert reserve["detailRightText"] == "Lasts to reset"
+
+
+def test_parse_antigravity_quota_summary_emits_sublabel_keys():
+    payload = {
+        "groups": [
+            {
+                "displayName": "Gemini Models",
+                "buckets": [
+                    {"window": "weekly", "remainingFraction": 0.75, "resetTime": "2099-01-08T00:00:00Z"},
+                    {"window": "5h", "remainingFraction": 0.58, "resetTime": "2099-01-01T05:00:00Z"},
+                ],
+            },
+        ],
+    }
+    lanes = parsers.parse_antigravity_quota_summary(payload)
+    assert len(lanes) == 2
+    assert lanes[0]["sublabel"] == "5-hour"
+    assert lanes[0]["sublabelKey"] == "5-hour"
+    assert lanes[1]["sublabel"] == "Weekly"
+    assert lanes[1]["sublabelKey"] == "weekly"

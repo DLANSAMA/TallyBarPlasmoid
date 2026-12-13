@@ -574,31 +574,6 @@ PlasmoidItem {
         return UIHelpers.isRemainingUsageMode(root.telemetry);
     }
 
-    function statusLabel(status) {
-        switch (UIHelpers.statusLabelKey(status)) {
-        case "sign-in":
-            return i18n("Sign-in needed");
-        case "cookie-error":
-            return i18n("Cookie decryption failed");
-        case "not-installed":
-            return i18n("Not installed");
-        case "missing-dependency":
-            return i18n("PyGObject missing");
-        case "wallet-locked":
-            return i18n("KWallet locked");
-        case "not-running":
-            return i18n("Not running");
-        case "timed-out":
-            return i18n("Timed out");
-        case "partial":
-            return i18n("Partial data");
-        case "unavailable":
-            return i18n("Unavailable");
-        default:
-            return "";
-        }
-    }
-
     function tooltipText() {
         const _ = root.tooltipTick;  // re-evaluate on hover and while hovered
         const target = root.panelProvider;
@@ -615,7 +590,11 @@ PlasmoidItem {
                 if (!primary) {
                     const keyMsg = root.localizedStatusKey ? root.localizedStatusKey(key, p.messageKey, p.label) : "";
                     const msg = keyMsg || String(p.message || "").trim();
-                    const statusText = root.statusLabel(String(p.status || ""));
+                    const statusText = UIHelpers.localizedStatusLabel(
+                        String(p.status || ""),
+                        { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
+                        i18n
+                    );
                     const extra = msg.length > 0 ? msg : statusText;
                     const fallback = incTitle.length > 0
                         ? (extra.length > 0 ? i18n("%1 · %2", incTitle, extra) : incTitle)
@@ -655,7 +634,11 @@ PlasmoidItem {
                 return i18n("Refreshing %1 usage", provider.label);
             const keyMsg = root.localizedStatusKey ? root.localizedStatusKey(target, provider.messageKey, provider.label) : "";
             const msg = keyMsg || String(provider.message || "").trim();
-            const statusText = root.statusLabel(String(provider.status || ""));
+            const statusText = UIHelpers.localizedStatusLabel(
+                String(provider.status || ""),
+                { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
+                i18n
+            );
             const extra = msg.length > 0 ? msg : statusText;
             const detail = incTitle.length > 0
                 ? (extra.length > 0 ? i18n("%1 · %2", incTitle, extra) : incTitle)

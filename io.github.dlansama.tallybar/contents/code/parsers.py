@@ -947,6 +947,7 @@ def parse_antigravity_quota_summary(data: Any) -> list[dict[str, Any]]:
                 "reset": relative_reset(str(bucket.get("resetTime") or "")),
                 "unit": "%",
                 "sublabel": "5-hour" if window == "5h" else "Weekly",
+                "sublabelKey": "5-hour" if window == "5h" else "weekly",
                 "window": window,
             }
         for window in ("5h", "weekly"):
