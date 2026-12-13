@@ -904,6 +904,306 @@ def _read_clipboard_text() -> str:
     raise ValueError("Clipboard is empty or unreadable.")
 
 
+MANUAL_COOKIE_HANDOFF_DIRNAME = "tallybar-handoff"
+MANUAL_COOKIE_HANDOFF_TIMEOUT_SECONDS = 10.0
+
+
+def _manual_cookie_handoff_root() -> Path:
+    """Return the validated realpath of $XDG_RUNTIME_DIR owned by the current user."""
+    base = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if not base or "\x00" in base:
+        raise ValueError("XDG_RUNTIME_DIR is not set; cannot use private handoff.")
+    try:
+        st = os.stat(base)
+    except OSError as exc:
+        raise ValueError("XDG_RUNTIME_DIR is not accessible for private handoff.") from exc
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise ValueError("XDG_RUNTIME_DIR is not a user-owned directory.")
+    return Path(os.path.realpath(base))
+
+
+def _manual_cookie_handoff_dir() -> Path:
+    """Return the 0700 private handoff directory under $XDG_RUNTIME_DIR and sweep stale files."""
+    runtime_root = _manual_cookie_handoff_root()
+    handoff_dir = runtime_root / MANUAL_COOKIE_HANDOFF_DIRNAME
+    try:
+        st = os.lstat(handoff_dir)
+    except FileNotFoundError:
+        os.mkdir(handoff_dir, 0o700)
+        os.chmod(handoff_dir, 0o700)
+    else:
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            raise ValueError("Private handoff directory is invalid or not user-owned.")
+        if (stat.S_IMODE(st.st_mode) & 0o077) != 0:
+            os.chmod(handoff_dir, 0o700)
+    # Best-effort sweep of abandoned handoff files older than 5 minutes.
+    cutoff = time.time() - 300.0
+    try:
+        for name in os.listdir(handoff_dir):
+            if not name.startswith("handoff-"):
+                continue
+            candidate = handoff_dir / name
+            try:
+                cst = os.lstat(candidate)
+                if stat.S_ISREG(cst.st_mode) and cst.st_uid == os.getuid() and cst.st_mtime < cutoff:
+                    os.unlink(candidate)
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return handoff_dir
+
+
+def create_manual_cookie_handoff_file() -> Path:
+    """Create an empty 0600 transient handoff file inside $XDG_RUNTIME_DIR with O_NOFOLLOW."""
+    import secrets
+
+    handoff_dir = _manual_cookie_handoff_dir()
+    for _ in range(8):
+        candidate = handoff_dir / f"handoff-{secrets.token_hex(16)}.tmp"
+        try:
+            fd = os.open(
+                str(candidate),
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+            )
+        except FileExistsError:
+            continue
+        try:
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+        return candidate
+    raise OSError("Could not allocate private manual cookie handoff file.")
+
+
+def _validate_handoff_path_in_runtime_dir(path_str: str) -> Path:
+    if not path_str or "\x00" in path_str:
+        raise ValueError("Invalid manual cookie handoff path.")
+    runtime_root = _manual_cookie_handoff_root()
+    path = Path(path_str)
+    if not path.is_absolute():
+        raise ValueError("Manual cookie handoff file must be an absolute path inside XDG_RUNTIME_DIR.")
+    parent_real = Path(os.path.realpath(path.parent))
+    if parent_real != runtime_root and runtime_root not in parent_real.parents:
+        raise ValueError("Manual cookie handoff file must reside inside XDG_RUNTIME_DIR.")
+    return path
+
+
+def read_and_unlink_manual_cookie_handoff(path_str: str) -> str:
+    """Read a 0600 transient handoff file in $XDG_RUNTIME_DIR using O_NOFOLLOW and unlink immediately."""
+    import errno
+
+    path = _validate_handoff_path_in_runtime_dir(path_str)
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError("Refusing symlink for manual cookie handoff file.") from exc
+        raise ValueError("Manual cookie handoff file could not be opened.") from exc
+
+    should_unlink = False
+    fd_owned = True
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("Manual cookie handoff path is not a regular file.")
+        if st.st_uid != os.getuid():
+            raise ValueError("Manual cookie handoff file is not owned by the current user.")
+        should_unlink = True
+        if (stat.S_IMODE(st.st_mode) & 0o077) != 0:
+            raise ValueError("Manual cookie handoff file must have 0600 permissions.")
+        fd_owned = False
+        with os.fdopen(fd, "rb") as fh:
+            raw = fh.read(MANUAL_COOKIE_MAX_BYTES + 64)
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("Manual cookie handoff file is not valid UTF-8.") from exc
+    finally:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if should_unlink:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+def _write_manual_cookie_handoff_file(path_str: str, payload: bytes) -> None:
+    """Write ``payload`` into an existing 0600 $XDG_RUNTIME_DIR handoff file using O_NOFOLLOW."""
+    import errno
+
+    path = _validate_handoff_path_in_runtime_dir(path_str)
+    try:
+        fd = os.open(str(path), os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError("Refusing symlink for manual cookie handoff file.") from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or (stat.S_IMODE(st.st_mode) & 0o077) != 0:
+            raise ValueError("Manual cookie handoff file failed ownership or permission check.")
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("Short write to manual cookie handoff file.")
+            written += n
+    finally:
+        os.close(fd)
+
+
+def prepare_manual_cookie_handoff() -> dict[str, Any]:
+    """Create a 0600 $XDG_RUNTIME_DIR handoff file and spawn a one-shot loopback receiver."""
+    import secrets
+    import select
+
+    _load_lazy_symbol("subprocess")
+    handoff_path = create_manual_cookie_handoff_file()
+    token = secrets.token_hex(32)
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--manual-cookie-handoff-receiver",
+            "--from-file",
+            str(handoff_path),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        start_new_session=True,
+        close_fds=True,
+    )
+    try:
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(token + "\n")
+        proc.stdin.flush()
+        proc.stdin.close()
+        ready, _, _ = select.select([proc.stdout], [], [], 5.0)
+        if not ready:
+            raise TimeoutError("Timed out starting private manual cookie handoff receiver.")
+        line = proc.stdout.readline().strip()
+        proc.stdout.close()
+        info = json.loads(line)
+        port = int(info["port"])
+        if port <= 0 or port > 65535:
+            raise ValueError("Invalid handoff receiver port.")
+        return {
+            "ok": True,
+            "port": port,
+            "token": token,
+            "handoffPath": str(handoff_path),
+        }
+    except Exception:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        try:
+            os.unlink(handoff_path)
+        except OSError:
+            pass
+        raise
+
+
+def _run_manual_cookie_handoff_receiver(handoff_path: str) -> int:
+    """Accept one authenticated loopback POST and write it into the 0600 $XDG_RUNTIME_DIR file."""
+    import hmac
+    import http.server
+
+    expected_token = sys.stdin.readline().strip()
+    if len(expected_token) < 32:
+        try:
+            os.unlink(handoff_path)
+        except OSError:
+            pass
+        return 2
+
+    received = False
+    max_body = MANUAL_COOKIE_MAX_BYTES + 64
+
+    class _HandoffHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:
+            nonlocal received
+            if self.path != "/handoff":
+                self.send_response(404)
+                self.end_headers()
+                return
+            supplied = self.headers.get("X-TallyBar-Handoff-Token", "")
+            if not hmac.compare_digest(supplied, expected_token):
+                self.send_response(403)
+                self.end_headers()
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self.send_response(400)
+                self.end_headers()
+                return
+            if length < 0 or length > max_body:
+                self.send_response(413)
+                self.end_headers()
+                return
+            body = self.rfile.read(length) if length > 0 else b""
+            try:
+                _write_manual_cookie_handoff_file(handoff_path, body)
+            except (ValueError, OSError):
+                self.send_response(500)
+                self.end_headers()
+                return
+            received = True
+            resp = b'{"ok":true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _HandoffHandler)
+    try:
+        port = int(server.server_address[1])
+        sys.stdout.write(json.dumps({"port": port}) + "\n")
+        sys.stdout.flush()
+        # Detach stdio so Plasma's executable DataSource sees EOF from the parent immediately.
+        devnull_fd = os.open(os.devnull, os.O_RDWR)
+        try:
+            os.dup2(devnull_fd, 0)
+            os.dup2(devnull_fd, 1)
+            os.dup2(devnull_fd, 2)
+        finally:
+            if devnull_fd > 2:
+                os.close(devnull_fd)
+        deadline = time.monotonic() + MANUAL_COOKIE_HANDOFF_TIMEOUT_SECONDS
+        while not received:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            server.timeout = min(remaining, 1.0)
+            server.handle_request()
+    finally:
+        server.server_close()
+        if not received:
+            try:
+                path = _validate_handoff_path_in_runtime_dir(handoff_path)
+                st = os.lstat(path)
+                if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid():
+                    os.unlink(path)
+            except (ValueError, OSError):
+                pass
+    return 0
+
+
 def _normalize_cookie_source_entry(value: Any) -> str | dict[str, str]:
     if value == "auto" or value is None:
         return "auto"
@@ -3513,8 +3813,11 @@ def main() -> int:
     parser.add_argument("--group-by", dest="group_by", choices=("provider", "project", "session"), default="provider", help="group --cost output by provider (default), project, or session")
     parser.add_argument("--project", type=str, default=None, help="filter --cost output to a project name or path substring (case-insensitive)")
     parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, resetAlertsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, panelProvider, claudeSignInFallback, browserProfile, providerSources, refreshIntervalMinutes) and exit")
-    parser.add_argument("--set-manual-cookie", action="store_true", help="save a manual Cookie header for --provider (reads from stdin, or --from-clipboard) and exit")
+    parser.add_argument("--set-manual-cookie", action="store_true", help="save a manual Cookie header for --provider (reads from stdin, --from-file, or --from-clipboard) and exit")
     parser.add_argument("--from-clipboard", action="store_true", help="with --set-manual-cookie, read the Cookie header from the desktop clipboard instead of stdin")
+    parser.add_argument("--from-file", type=str, default=None, help="with --set-manual-cookie, read and immediately unlink a 0600 transient handoff file inside $XDG_RUNTIME_DIR")
+    parser.add_argument("--prepare-manual-cookie-handoff", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--manual-cookie-handoff-receiver", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--clear-manual-cookie", action="store_true", help="clear the saved manual Cookie header for --provider and exit")
     parser.add_argument("--install-claude-statusline", action="store_true", help="explicitly configure ~/.claude/settings.json to run TallyBar's packaged Claude Code statusLine script (creates .bak backup) and exit")
     parser.add_argument("--remove-claude-statusline", action="store_true", help="explicitly remove TallyBar's Claude Code statusLine hook from ~/.claude/settings.json (restoring any chained command) and exit")
@@ -3573,18 +3876,38 @@ def main() -> int:
         print(_dump_json(_extract_chart_history(snap, state), args.pretty))
         return 0
 
+    if args.manual_cookie_handoff_receiver:
+        if not args.from_file:
+            return 2
+        return _run_manual_cookie_handoff_receiver(args.from_file)
+
+    if args.prepare_manual_cookie_handoff:
+        try:
+            handoff = prepare_manual_cookie_handoff()
+        except (ValueError, TimeoutError, OSError) as exc:
+            _load_lazy_symbol("scrub_credentials")
+            print(scrub_credentials(str(exc)), file=sys.stderr)
+            return 2
+        print(json.dumps(handoff, indent=2 if args.pretty else None))
+        return 0
+
     if args.set_manual_cookie:
         if args.provider not in COOKIE_SOURCE_PROVIDERS:
             print("--set-manual-cookie requires --provider (claude, gemini, or codex)", file=sys.stderr)
             return 2
+        if args.from_clipboard and args.from_file:
+            print("--from-clipboard and --from-file cannot be combined", file=sys.stderr)
+            return 2
         try:
-            raw_cookie = (
-                _read_clipboard_text()
-                if args.from_clipboard
-                else sys.stdin.read(MANUAL_COOKIE_MAX_BYTES + 64)
-            )
+            if args.from_file is not None:
+                raw_cookie = read_and_unlink_manual_cookie_handoff(args.from_file)
+            elif args.from_clipboard:
+                raw_cookie = _read_clipboard_text()
+            else:
+                raw_cookie = sys.stdin.read(MANUAL_COOKIE_MAX_BYTES + 64)
             config = set_manual_cookie(args.provider, raw_cookie.rstrip("\r\n"))
         except (ValueError, TimeoutError, OSError) as exc:
+            _load_lazy_symbol("scrub_credentials")
             print(scrub_credentials(str(exc)), file=sys.stderr)
             return 2
         cached_providers = load_snapshot().get("providers")
@@ -3601,6 +3924,7 @@ def main() -> int:
         try:
             config = clear_manual_cookie(args.provider)
         except (ValueError, TimeoutError, OSError) as exc:
+            _load_lazy_symbol("scrub_credentials")
             print(scrub_credentials(str(exc)), file=sys.stderr)
             return 2
         cached_providers = load_snapshot().get("providers")

@@ -2531,10 +2531,20 @@ def test_settings_option_chips_quota_display_and_custom_budget_a11y():
 def test_settings_manual_cookie_editor_toggles_validates_and_never_passes_argv_secrets():
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+    text_field = (UI / "components" / "AccessibleTextField.qml").read_text(encoding="utf-8")
+
+    # Save must never stage plaintext secrets through the desktop clipboard.
+    assert "copyPlaintextToClipboard" not in text_field
+    assert "copyPlaintextToClipboard" not in settings
 
     # BROWSER PROFILES includes a Manual cookie chip alongside Auto.
     assert 'i18n("Manual cookie")' in settings
     assert "settingsPopout.startManualCookieEdit()" in settings
+
+    # Auto chip switches to "auto" without deleting saved manual cookies.
+    auto_branch = _qml_block(settings, r"else\s+if\s*\(\s*modelData\.auto\s*\)")
+    assert 'root.setCookieSource(settingsPopout.profileProvider, "auto")' in auto_branch
+    assert "manualCookieClearRequested" not in auto_branch
 
     # Inline editor toggles visibility, displays non-secret saved status, and masks input.
     editor = _qml_block(settings, r"ColumnLayout\s*\{\s*id:\s*manualCookieEditor\b")
@@ -2552,18 +2562,24 @@ def test_settings_manual_cookie_editor_toggles_validates_and_never_passes_argv_s
     assert 'onTextEdited: settingsPopout.manualCookieError = ""' in field
     assert "accessibleName:" in field
     assert "accessibleDescription:" in field
+    assert "settingsPopout.cancelManualCookieEdit(true)" in field
+    assert "event.accepted = false" in field
 
-    # Validation error alert text is wired and uses PlainText.
+    # Validation and backend error alert text is wired inline with PlainText and Retry.
     err_txt = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*manualCookieErrorText\b")
     assert "textFormat: Text.PlainText" in err_txt
     assert "text: settingsPopout.manualCookieError" in err_txt
     assert "UIHelpers.validateManualCookieHeader(manualCookieField.text)" in settings
+    assert "function onManualCookieErrorChanged()" in settings
+    assert "function onManualCookieSuccessSeqChanged()" in settings
 
     # Action buttons use OptionChip (ActivateArea) with accessible metadata.
     for btn_id, expected_label in (
         ("manualCookieImportButton", 'i18n("Import from clipboard")'),
         ("manualCookieSaveButton", 'i18n("Save")'),
+        ("manualCookieCancelButton", 'i18n("Cancel")'),
         ("manualCookieClearButton", 'i18n("Clear")'),
+        ("manualCookieRetryButton", 'i18n("Retry")'),
     ):
         btn = _qml_block(settings, rf"OptionChip\s*\{{\s*id:\s*{btn_id}\b")
         assert expected_label in btn
@@ -2576,12 +2592,16 @@ def test_settings_manual_cookie_editor_toggles_validates_and_never_passes_argv_s
     assert 'settingsPopout.manualCookieError = ""' in vis_block
     assert 'manualCookieField.text = ""' in vis_block
 
-    # main.qml must NEVER pass raw cookie values as command-line arguments.
+    # main.qml uses private handoff for Save, --from-clipboard only for Import, and routes errors inline.
+    assert "--prepare-manual-cookie-handoff" in main_qml
+    assert "--from-file " in main_qml
     assert "--set-manual-cookie --provider " in main_qml
     assert "--from-clipboard" in main_qml
     assert "--clear-manual-cookie --provider " in main_qml
+    assert "onManualCookieSaveRequested" in main_qml
     assert "onManualCookieImportRequested" in main_qml
     assert "onManualCookieClearRequested" in main_qml
+    assert "root.manualCookieError" in main_qml
 
 
 def test_metrics_scroller_focus_reveal_keyboard_scroll_and_overview_focus_ring():

@@ -36,6 +36,9 @@ Item {
     property bool liveLoaded: false
     property bool configSaving: false
     property string configError: ""
+    property string manualCookieError: ""
+    property string manualCookieErrorProvider: ""
+    property int manualCookieSuccessSeq: 0
     property string notifyError: ""
 
     // Clear optimistic interval selection whenever a save finishes (success, failure, or
@@ -247,8 +250,10 @@ Item {
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
     signal configChangeRequested(var changes)
+    signal manualCookieSaveRequested(string provider, string rawHeader)
     signal manualCookieImportRequested(string provider)
     signal manualCookieClearRequested(string provider)
+    signal clearManualCookieErrorRequested()
     signal claudeStatusLineActionRequested(string action)
     signal retryConfigWriteRequested()
     signal clearConfigErrorRequested()
@@ -269,6 +274,10 @@ Item {
 
     function clearConfigError() {
         root.clearConfigErrorRequested();
+    }
+
+    function clearManualCookieError() {
+        root.clearManualCookieErrorRequested();
     }
 
     function clearNotifyError() {
