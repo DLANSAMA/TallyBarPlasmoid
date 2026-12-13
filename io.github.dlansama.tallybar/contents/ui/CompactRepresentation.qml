@@ -17,6 +17,9 @@ Item {
     })
     property string selectedProvider: "gemini"
     property var activeProviders: []
+    property bool liveLoaded: false
+    property string lastError: ""
+    property bool loading: false
     readonly property real primaryPercent: percentAt(0)
     readonly property real secondaryPercent: percentAt(1)
     readonly property real primaryDisplayPercent: displayPercentAt(0)
@@ -162,12 +165,24 @@ Item {
     function isNeverWorked() {
         return UIHelpers.isProviderNeverWorked(root.telemetry, root.selectedProvider);
     }
-    readonly property bool statusBad: root.selectedProvider === "all"
-        ? UIHelpers.anyStatusBad(root.telemetry && root.telemetry.providers, root.enabledProviders(), root.mutedProviders(), root.neverWorkedProviders())
-        : (root.statusIsBad(root.providerStatus()) && !root.isMuted() && !root.isNeverWorked())
-    // The shown reading is a carried-forward / logged one, not a fresh fetch: a hollow amber
-    // ring in the badge's corner, so an old number never reads as live.
-    readonly property bool readingStale: root.providerData().stale === true && !root.statusBad
+    readonly property var healthState: {
+        const _ = root.nowTick;
+        return UIHelpers.panelHealthState({
+            "telemetry": root.telemetry,
+            "selectedProvider": root.selectedProvider,
+            "enabledProviders": root.enabledProviders(),
+            "mutedProviders": root.mutedProviders(),
+            "neverWorkedProviders": root.neverWorkedProviders(),
+            "liveLoaded": root.liveLoaded,
+            "lastError": root.lastError,
+            "loading": root.loading,
+            "nowMs": Date.now()
+        });
+    }
+    readonly property bool statusBad: root.healthState.statusBad
+    // The shown reading is a carried-forward / cached / aged one, not a fresh live fetch:
+    // a hollow amber ring in the badge's corner, so an old number never reads as live.
+    readonly property bool readingStale: root.healthState.readingStale
     // Bumped every 30 s by main.qml so the panel's reset countdown advances.
     property int nowTick: 0
 
@@ -557,7 +572,12 @@ Item {
             : i18n("%1 usage monitor", root.providerData().label)
         Accessible.description: {
             const modeLabel = root.panelModeLabel();
-            if (root.statusBad) {
+            if (root.healthState.state === "refresh-failed") {
+                if (root.selectedProvider === "all")
+                    return i18n("All providers — refresh failed, display mode: %1", modeLabel);
+                return i18n("%1 — refresh failed, display mode: %2", root.providerData().label, modeLabel);
+            }
+            if (root.healthState.state === "status-bad") {
                 if (root.selectedProvider === "all") {
                     const badKeys = root.badStatusKeys();
                     if (badKeys.length === 1) {

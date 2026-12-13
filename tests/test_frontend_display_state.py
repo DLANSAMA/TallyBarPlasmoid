@@ -406,7 +406,10 @@ def test_unpriced_models_reads_the_selected_providers_list():
 def test_tooltip_reads_staleness_age_and_countdown():
     main = (UI / "main.qml").read_text(encoding="utf-8")
     body = re.search(r"function tooltipText\(\).*?\n    \}", main, re.S).group(0)
-    assert "provider.stale === true" in body and "readingAgeSeconds" in body and "root.tooltipTick" in body
+    assert "UIHelpers.panelHealthState(" in body and "root.tooltipTick" in body
+    helpers = UI_HELPERS_JS.read_text(encoding="utf-8")
+    health_fn = re.search(r"function panelHealthState\(.*?\n\}", helpers, re.S).group(0)
+    assert "readingAgeSeconds(" in health_fn and "p.stale === true" in health_fn
     assert "nowTick: root.panelTick" in main
     assert "nowTick: root.popupTick" in main
 
@@ -1958,10 +1961,13 @@ def _eval_main_tooltip(state: dict, translations: dict[str, str] | None = None) 
     }}
     const root = {{
         nowTick: 0,
+        tooltipTick: 0,
         selectedProvider: st.selectedProvider || "claude",
         panelProvider: st.panelProvider || st.selectedProvider || "claude",
         activeProviders: st.activeProviders || ["codex", "claude"],
         loading: Boolean(st.loading),
+        liveLoaded: st.liveLoaded !== undefined ? Boolean(st.liveLoaded) : true,
+        lastError: st.lastError || "",
         refreshingProvider: st.refreshingProvider || "",
         telemetry: st.telemetry || {{ timestamp: "", config: {{}}, providers: {{}} }},
         showRemainingUsage: () => Boolean(st.showRemaining),
@@ -2722,4 +2728,395 @@ def test_live_chart_loading_and_error_subtitle_csv_and_overlay_state():
     assert "onActivated: root.isViewingHistory() ? root.retryCostHistory() : root.retryChartHistory()" in cost_qml
     live_footer = cost_qml[cost_qml.index("id: liveFooterSection"):cost_qml.index("id: activeBlockSection")]
     assert "visible: !root.isViewingHistory()" in live_footer
+
+
+def test_panel_health_state_covers_all_states_and_priorities():
+    fresh_ts = (NOW - dt.timedelta(seconds=60)).isoformat()
+    old_ts = (NOW - dt.timedelta(minutes=12)).isoformat()
+    boundary_ts = (NOW - dt.timedelta(minutes=10)).isoformat()
+    stale_as_of = (NOW - dt.timedelta(minutes=18)).isoformat()
+
+    base_providers = {
+        "claude": {
+            "label": "Claude",
+            "status": "ok",
+            "limits": [{"label": "Session", "percent": 68}],
+            "fetchedAt": fresh_ts,
+        },
+        "codex": {
+            "label": "Codex",
+            "status": "ok",
+            "limits": [{"label": "Session", "percent": 42}],
+            "fetchedAt": fresh_ts,
+        },
+        "gemini": {
+            "label": "Gemini",
+            "status": "ok",
+            "limits": [{"label": "Session", "percent": 19}],
+            "fetchedAt": fresh_ts,
+        },
+    }
+
+    # 1. Healthy live snapshot (both all and pinned).
+    healthy_all = _js("panelHealthState", {
+        "telemetry": {"timestamp": fresh_ts, "config": {"refreshIntervalMinutes": 5}, "providers": base_providers},
+        "selectedProvider": "all",
+        "enabledProviders": ["claude", "codex", "gemini"],
+        "liveLoaded": True,
+        "lastError": "",
+        "loading": False,
+        "nowMs": NOW_MS,
+    })
+    assert healthy_all["state"] == "healthy"
+    assert healthy_all["statusBad"] is False
+    assert healthy_all["readingStale"] is False
+    assert healthy_all["refreshFailed"] is False
+
+    healthy_pinned = _js("panelHealthState", {
+        "telemetry": {"timestamp": fresh_ts, "config": {"refreshIntervalMinutes": 5}, "providers": base_providers},
+        "selectedProvider": "claude",
+        "liveLoaded": True,
+        "lastError": "",
+        "loading": False,
+        "nowMs": NOW_MS,
+    })
+    assert healthy_pinned["state"] == "healthy"
+    assert healthy_pinned["statusBad"] is False
+    assert healthy_pinned["readingStale"] is False
+
+    # 2. Initial cold-start placeholder before cacheLoader populates data is not flagged stale.
+    placeholder = _js("panelHealthState", {
+        "telemetry": {
+            "ok": False,
+            "timestamp": "",
+            "providers": {"claude": {"label": "Claude", "status": "loading", "limits": []}},
+        },
+        "selectedProvider": "claude",
+        "liveLoaded": False,
+        "lastError": "",
+        "loading": True,
+        "nowMs": NOW_MS,
+    })
+    assert placeholder["state"] == "healthy"
+    assert placeholder["coldCache"] is False
+
+    # 3. Cold-start disk cache (liveLoaded === false) marks panel stale even while loading === true.
+    cold = _js("panelHealthState", {
+        "telemetry": {"timestamp": fresh_ts, "config": {"refreshIntervalMinutes": 5}, "providers": base_providers},
+        "selectedProvider": "all",
+        "enabledProviders": ["claude", "codex"],
+        "liveLoaded": False,
+        "lastError": "",
+        "loading": True,
+        "nowMs": NOW_MS,
+    })
+    assert cold["state"] == "stale"
+    assert cold["coldCache"] is True
+    assert cold["readingStale"] is True
+    assert cold["statusBad"] is False
+    assert cold["ageSeconds"] == 60
+
+    # 4. Refresh timeout, backend error, diagnostics.fatal, and diagnostics.post_snapshot_error -> refresh-failed.
+    timeout_st = _js("panelHealthState", {
+        "telemetry": {"timestamp": fresh_ts, "providers": base_providers},
+        "selectedProvider": "all",
+        "enabledProviders": ["claude", "codex"],
+        "liveLoaded": True,
+        "lastError": "Backend did not respond in time",
+        "loading": False,
+        "nowMs": NOW_MS,
+    })
+    assert timeout_st["state"] == "refresh-failed"
+    assert timeout_st["statusBad"] is True
+    assert timeout_st["readingStale"] is False
+    assert timeout_st["isTimeoutError"] is True
+
+    fatal_st = _js("panelHealthState", {
+        "telemetry": {"timestamp": fresh_ts, "diagnostics": {"fatal": "crash"}, "providers": base_providers},
+        "selectedProvider": "claude",
+        "liveLoaded": False,
+        "lastError": "",
+        "loading": False,
+        "nowMs": NOW_MS,
+    })
+    assert fatal_st["state"] == "refresh-failed"
+    assert fatal_st["statusBad"] is True
+    assert fatal_st["readingStale"] is False
+    assert fatal_st["isTimeoutError"] is False
+    assert fatal_st["refreshError"] == "crash"
+
+    post_err = _js("panelHealthState", {
+        "telemetry": {"timestamp": fresh_ts, "diagnostics": {"post_snapshot_error": "save failed"}, "providers": base_providers},
+        "selectedProvider": "all",
+        "enabledProviders": ["claude"],
+        "liveLoaded": False,
+        "lastError": "",
+        "loading": False,
+        "nowMs": NOW_MS,
+    })
+    assert post_err["state"] == "refresh-failed"
+    assert post_err["refreshError"] == "save failed"
+
+    # 5. Non-dominant provider stale in "all" mode flags panel stale; muted/disabled stale providers are ignored.
+    partial_stale_providers = copy.deepcopy(base_providers)
+    partial_stale_providers["codex"]["stale"] = True
+    partial_stale_providers["codex"]["staleAsOf"] = stale_as_of
+    partial_stale = _js("panelHealthState", {
+        "telemetry": {"timestamp": fresh_ts, "config": {"refreshIntervalMinutes": 5}, "providers": partial_stale_providers},
+        "selectedProvider": "all",
+        "enabledProviders": ["claude", "codex", "gemini"],
+        "liveLoaded": True,
+        "lastError": "",
+        "loading": False,
+        "nowMs": NOW_MS,
+    })
+    assert partial_stale["state"] == "stale"
+    assert partial_stale["readingStale"] is True
+    assert partial_stale["staleProviderKeys"] == ["codex"]
+    assert partial_stale["ageSeconds"] == 18 * 60
+
+    muted_stale = _js("panelHealthState", {
+        "telemetry": {
+            "timestamp": fresh_ts,
+            "config": {"refreshIntervalMinutes": 5, "mutedProviders": ["codex"]},
+            "providers": partial_stale_providers,
+        },
+        "selectedProvider": "all",
+        "enabledProviders": ["claude", "codex", "gemini"],
+        "liveLoaded": True,
+        "lastError": "",
+        "loading": False,
+        "nowMs": NOW_MS,
+    })
+    assert muted_stale["state"] == "healthy"
+    assert muted_stale["staleProviderKeys"] == []
+
+    # 6. Snapshot aged past 2x refreshIntervalMinutes transitions to stale when loading is false, not when loading is true.
+    aged_providers = {
+        "claude": {"label": "Claude", "status": "ok", "limits": [{"label": "Session", "percent": 40}]},
+    }
+    aged_stale = _js("panelHealthState", {
+        "telemetry": {"timestamp": old_ts, "config": {"refreshIntervalMinutes": 5}, "providers": aged_providers},
+        "selectedProvider": "claude",
+        "liveLoaded": True,
+        "lastError": "",
+        "loading": False,
+        "nowMs": NOW_MS,
+    })
+    assert aged_stale["state"] == "stale"
+    assert aged_stale["agedStale"] is True
+    assert aged_stale["staleThresholdSeconds"] == 600
+    assert aged_stale["ageSeconds"] == 720
+
+    aged_loading = _js("panelHealthState", {
+        "telemetry": {"timestamp": old_ts, "config": {"refreshIntervalMinutes": 5}, "providers": aged_providers},
+        "selectedProvider": "claude",
+        "liveLoaded": True,
+        "lastError": "",
+        "loading": True,
+        "nowMs": NOW_MS,
+    })
+    assert aged_loading["state"] == "healthy"
+    assert aged_loading["agedStale"] is False
+
+    at_boundary = _js("panelHealthState", {
+        "telemetry": {"timestamp": boundary_ts, "config": {"refreshIntervalMinutes": 5}, "providers": aged_providers},
+        "selectedProvider": "claude",
+        "liveLoaded": True,
+        "lastError": "",
+        "loading": False,
+        "nowMs": NOW_MS,
+    })
+    assert at_boundary["state"] == "healthy"
+
+    # 7. Priority: refresh-failed > status-bad > stale; neverWorked suppresses status-bad.
+    bad_providers = copy.deepcopy(partial_stale_providers)
+    bad_providers["gemini"]["status"] = "unauthorized"
+    status_bad = _js("panelHealthState", {
+        "telemetry": {"timestamp": fresh_ts, "providers": bad_providers},
+        "selectedProvider": "all",
+        "enabledProviders": ["claude", "codex", "gemini"],
+        "liveLoaded": False,
+        "lastError": "",
+        "loading": False,
+        "nowMs": NOW_MS,
+    })
+    assert status_bad["state"] == "status-bad"
+    assert status_bad["statusBad"] is True
+    assert status_bad["readingStale"] is False
+
+    never_worked_bad = _js("panelHealthState", {
+        "telemetry": {"timestamp": fresh_ts, "diagnostics": {"neverWorked": ["gemini"]}, "providers": bad_providers},
+        "selectedProvider": "gemini",
+        "liveLoaded": True,
+        "lastError": "",
+        "loading": False,
+        "nowMs": NOW_MS,
+    })
+    assert never_worked_bad["state"] == "healthy"
+
+
+@pytest.mark.real_clock("the Node child process reads the real clock")
+def test_tooltip_surfaces_refresh_failures_and_cached_age_in_all_and_pinned_modes():
+    fresh_ts = _iso(-dt.timedelta(minutes=1))
+    cached_ts = _iso(-dt.timedelta(minutes=8))
+    aged_ts = _iso(-dt.timedelta(minutes=15))
+
+    providers = {
+        "claude": {
+            "label": "Claude",
+            "status": "ok",
+            "limits": [{"label": "Session", "percent": 68, "reset": "Resets in 1h 12m"}],
+            "fetchedAt": fresh_ts,
+        },
+        "codex": {
+            "label": "Codex",
+            "status": "ok",
+            "limits": [{"label": "Session", "percent": 42, "reset": "Resets in 2h 05m"}],
+            "stale": True,
+            "staleAsOf": cached_ts,
+        },
+    }
+
+    # All-provider mode + refresh timeout after prior readings: keeps percentages, (cached) tag, and appends timeout footer.
+    tip_all_timeout = _eval_main_tooltip({
+        "panelProvider": "all",
+        "activeProviders": ["claude", "codex"],
+        "liveLoaded": True,
+        "lastError": "Backend did not respond in time",
+        "loading": False,
+        "telemetry": {"timestamp": fresh_ts, "config": {"refreshIntervalMinutes": 5}, "providers": providers},
+    })
+    assert "Claude 68%" in tip_all_timeout
+    assert "Codex 42%" in tip_all_timeout and "(cached)" in tip_all_timeout
+    assert "Refresh failed — Backend did not respond in time" in tip_all_timeout
+
+    # All-provider mode + generic refresh failure: appends "Refresh failed — showing last values".
+    tip_all_err = _eval_main_tooltip({
+        "panelProvider": "all",
+        "activeProviders": ["claude", "codex"],
+        "liveLoaded": False,
+        "lastError": "backend exited with 1",
+        "loading": False,
+        "telemetry": {"timestamp": fresh_ts, "config": {"refreshIntervalMinutes": 5}, "providers": providers},
+    })
+    assert "Claude 68%" in tip_all_err
+    assert "Refresh failed — showing last values" in tip_all_err
+
+    # Pinned mode + refresh failure with limits: keeps breakdown and appends refresh-failed notice.
+    tip_pinned_err = _eval_main_tooltip({
+        "panelProvider": "claude",
+        "liveLoaded": True,
+        "lastError": "backend exited with 1",
+        "loading": False,
+        "telemetry": {"timestamp": fresh_ts, "config": {"refreshIntervalMinutes": 5}, "providers": providers},
+    })
+    assert "Session 68%" in tip_pinned_err
+    assert "Refresh failed — showing last values" in tip_pinned_err
+
+    # Initial refresh failure BEFORE any limits exist: shows refresh-failed notice instead of "No usage data".
+    empty_providers = {
+        "claude": {"label": "Claude", "status": "loading", "limits": []},
+        "codex": {"label": "Codex", "status": "loading", "limits": []},
+    }
+    tip_empty_all = _eval_main_tooltip({
+        "panelProvider": "all",
+        "activeProviders": ["claude", "codex"],
+        "liveLoaded": False,
+        "lastError": "Backend did not respond in time",
+        "loading": False,
+        "telemetry": {"timestamp": "", "providers": empty_providers},
+    })
+    assert tip_empty_all == "Refresh failed — Backend did not respond in time"
+    assert "No usage data" not in tip_empty_all
+
+    tip_empty_pinned = _eval_main_tooltip({
+        "panelProvider": "claude",
+        "liveLoaded": False,
+        "lastError": "backend exited with 1",
+        "loading": False,
+        "telemetry": {"timestamp": "", "providers": empty_providers},
+    })
+    assert tip_empty_pinned == "Refresh failed: backend exited with 1"
+    assert "No usage data" not in tip_empty_pinned
+
+    # Cold-start disk cache (liveLoaded === false) shows cached reading age in both all and pinned modes.
+    cold_providers = {
+        "claude": {"label": "Claude", "status": "ok", "limits": [{"label": "Session", "percent": 68}]},
+        "codex": {"label": "Codex", "status": "ok", "limits": [{"label": "Session", "percent": 42}]},
+    }
+    tip_cold_all = _eval_main_tooltip({
+        "panelProvider": "all",
+        "activeProviders": ["claude", "codex"],
+        "liveLoaded": False,
+        "lastError": "",
+        "loading": False,
+        "telemetry": {"timestamp": cached_ts, "config": {"refreshIntervalMinutes": 5}, "providers": cold_providers},
+    })
+    assert "Cached reading · updated 8m ago" in tip_cold_all
+
+    tip_cold_pinned = _eval_main_tooltip({
+        "panelProvider": "claude",
+        "liveLoaded": False,
+        "lastError": "",
+        "loading": False,
+        "telemetry": {"timestamp": cached_ts, "config": {"refreshIntervalMinutes": 5}, "providers": cold_providers},
+    })
+    assert "Cached reading · updated 8m ago" in tip_cold_pinned
+
+    # Aged-out live snapshot (> 2x refresh interval) shows cached reading age.
+    tip_aged = _eval_main_tooltip({
+        "panelProvider": "claude",
+        "liveLoaded": True,
+        "lastError": "",
+        "loading": False,
+        "telemetry": {"timestamp": aged_ts, "config": {"refreshIntervalMinutes": 5}, "providers": cold_providers},
+    })
+    assert "Cached reading · updated 15m ago" in tip_aged
+
+    # Healthy live refresh omits both error and cached notices.
+    tip_healthy_all = _eval_main_tooltip({
+        "panelProvider": "all",
+        "activeProviders": ["claude", "codex"],
+        "liveLoaded": True,
+        "lastError": "",
+        "loading": False,
+        "telemetry": {"timestamp": fresh_ts, "config": {"refreshIntervalMinutes": 5}, "providers": cold_providers},
+    })
+    assert "Refresh failed" not in tip_healthy_all
+    assert "Cached reading" not in tip_healthy_all
+
+
+def test_compact_representation_wires_panel_health_state_and_main_bindings():
+    main = (UI / "main.qml").read_text(encoding="utf-8")
+    compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    pot = (REPO / "po" / "plasma_applet_io.github.dlansama.tallybar.pot").read_text(encoding="utf-8")
+
+    compact_block = re.search(r"compactRepresentation:\s*CompactRepresentation\s*\{(.*?)\n    \}", main, re.S).group(1)
+    assert "liveLoaded: root.liveLoaded" in compact_block
+    assert "lastError: root.lastError" in compact_block
+    assert "loading: root.loading" in compact_block
+
+    # Plasmoid.status must not flap on transient refresh errors or cold-start cache loads.
+    status_expr = re.search(r"Plasmoid\.status:.*?ActiveStatus", main, re.S).group(0)
+    assert "lastError" not in status_expr and "liveLoaded" not in status_expr
+
+    assert "property bool liveLoaded: false" in compact
+    assert 'property string lastError: ""' in compact
+    assert "property bool loading: false" in compact
+    assert "readonly property var healthState:" in compact
+    assert "UIHelpers.panelHealthState(" in compact
+    assert "readonly property bool statusBad: root.healthState.statusBad" in compact
+    assert "readonly property bool readingStale: root.healthState.readingStale" in compact
+    assert 'root.healthState.state === "refresh-failed"' in compact
+    assert "opacity: root.statusBad ? 0.82 :" in compact
+
+    for expected in (
+        'msgid "All providers — refresh failed, display mode: %1"',
+        'msgid "%1 — refresh failed, display mode: %2"',
+        'msgid "Refresh failed: %1"',
+        'msgid "Refresh failed"',
+    ):
+        assert expected in pot, f"Missing .pot entry: {expected}"
+
 
