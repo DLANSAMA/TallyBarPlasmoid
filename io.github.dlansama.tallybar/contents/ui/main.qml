@@ -573,10 +573,6 @@ PlasmoidItem {
         return UIHelpers.isRemainingUsageMode(root.telemetry);
     }
 
-    function statusLabel(status) {
-        return UIHelpers.statusLabel(status, i18n);
-    }
-
     function tooltipText() {
         const _ = root.tooltipTick;  // re-evaluate on hover and while hovered
         const target = root.panelProvider;
@@ -593,7 +589,11 @@ PlasmoidItem {
                 if (!primary) {
                     const keyMsg = root.localizedStatusKey ? root.localizedStatusKey(key, p.messageKey, p.label) : "";
                     const msg = keyMsg || String(p.message || "").trim();
-                    const statusText = root.statusLabel(String(p.status || ""));
+                    const statusText = UIHelpers.localizedStatusLabel(
+                        String(p.status || ""),
+                        { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
+                        i18n
+                    );
                     const extra = msg.length > 0 ? msg : statusText;
                     const fallback = incTitle.length > 0
                         ? (extra.length > 0 ? i18n("%1 · %2", incTitle, extra) : incTitle)
@@ -633,7 +633,11 @@ PlasmoidItem {
                 return i18n("Refreshing %1 usage", provider.label);
             const keyMsg = root.localizedStatusKey ? root.localizedStatusKey(target, provider.messageKey, provider.label) : "";
             const msg = keyMsg || String(provider.message || "").trim();
-            const statusText = root.statusLabel(String(provider.status || ""));
+            const statusText = UIHelpers.localizedStatusLabel(
+                String(provider.status || ""),
+                { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
+                i18n
+            );
             const extra = msg.length > 0 ? msg : statusText;
             const detail = incTitle.length > 0
                 ? (extra.length > 0 ? i18n("%1 · %2", incTitle, extra) : incTitle)

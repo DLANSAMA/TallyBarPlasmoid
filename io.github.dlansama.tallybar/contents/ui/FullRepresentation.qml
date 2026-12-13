@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import "lib/format.js" as Fmt
 import "lib/ui_helpers.js" as UIHelpers
+import "lib/popout_helpers.js" as PopoutHelpers
 import "components"
 
 Item {
@@ -364,6 +365,10 @@ Item {
 
     function localizedLimitLabel(limit) {
         return UIHelpers.localizedLimitLabel(limit, undefined, i18n);
+    }
+
+    function localizedLimitSublabel(limit) {
+        return UIHelpers.localizedLimitSublabel(limit, undefined, i18n);
     }
 
     function localizedMessageKey(providerKey, p) {
@@ -1505,20 +1510,20 @@ Item {
         if (status === "wallet-state-unknown")
             return i18n("%1 state couldn't be checked. Unlock it and refresh to read this provider's session cookies.", root.activeKeyringName());
         if (status === "missing-dependency" && root.selectedProvider === "grok")
-            return i18n("PyGObject and libsecret tools aren't installed, so TallyBar can't decrypt your Grok Bot sign-in. Install python-gobject (Arch), python3-gi (Debian/Ubuntu), python3-gobject (Fedora), or libsecret-tools, then refresh.");
+            return i18n("System keyring tools aren't installed, so TallyBar can't read your Grok Bot sign-in. Copy the install command below, then refresh.");
         if (status === "missing-dependency")
-            return i18n("PyGObject and libsecret tools aren't installed, so TallyBar can't decrypt your browser's cookies. Install python-gobject (Arch), python3-gi (Debian/Ubuntu), python3-gobject (Fedora), or libsecret-tools, then refresh.");
+            return i18n("System keyring tools aren't installed, so TallyBar can't read your browser cookies. Copy the install command below, then refresh.");
         if (status === "cookie-decrypt-failed")
             return i18n("TallyBar found your %1 session cookies, but couldn't decrypt them with %2. Check your keyring or browser profile (native, Flatpak, or Snap), then retry.", root.providerLoginSite(root.selectedProvider), root.activeKeyringName());
         if (status === "missing-cookies")
             return root.cookieHint();
         // "missing-cli" carries its own install advice; "not-running" is the generic per-provider hint.
         if (status === "missing-cli")
-            return String(p.message || "") || root.notRunningHint(root.selectedProvider);
+            return root.localizedMessageKey(root.selectedProvider, p) || String(p.message || "") || root.notRunningHint(root.selectedProvider);
         if (status === "not-running") {
             if ((source === "claude-statusline" || source === "grok-billing-api" || source === "grok-billing-live")
                     && rawMessage.trim().length > 0)
-                return rawMessage;
+                return root.localizedMessageKey(root.selectedProvider, p) || rawMessage;
             return root.notRunningHint(root.selectedProvider);
         }
         const keyMsg = root.localizedMessageKey(root.selectedProvider, p);
@@ -1554,10 +1559,6 @@ Item {
     }
     function statusIsBad(status) {
         return UIHelpers.statusIsBad(status);
-    }
-
-    function statusLabel(status) {
-        return UIHelpers.statusLabel(status, i18n);
     }
 
     function providerIncident(providerKey) {
@@ -1646,7 +1647,11 @@ Item {
         const statusBad = root.statusIsBad(String(p.status || ""));
         const keyMsg = statusBad && root.localizedMessageKey ? root.localizedMessageKey(providerKey, p) : "";
         const statusFallback = statusBad
-            ? (keyMsg || String(p.message || "").trim() || root.statusLabel(String(p.status || "")))
+            ? (keyMsg || String(p.message || "").trim() || UIHelpers.localizedStatusLabel(
+                String(p.status || ""),
+                { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
+                i18n
+            ))
             : "";
         if (incTitle.length > 0 && statusFallback.length > 0)
             return incTitle + " · " + statusFallback;
@@ -2473,6 +2478,20 @@ Item {
         return false;
     }
 
+    function captureOpener(host, fromKeyboard) {
+        const target = host || root;
+        const win = target === root
+            ? root.Window.window
+            : (target && target.Window ? target.Window.window : null);
+        const opener = win ? win.activeFocusItem : null;
+        const openedByKeyboard = fromKeyboard === true
+            || (fromKeyboard === undefined && !!(opener && opener.lastActivatedByKeyboard === true));
+        return {
+            "opener": opener,
+            "openedByKeyboard": openedByKeyboard
+        };
+    }
+
     function toggleCostPopout(fromKeyboard) {
         if (!root.hasCostSection()) {
             root.costDrawerOpen = false;
@@ -2481,10 +2500,9 @@ Item {
         root.settingsDrawerOpen = false;  // the two flyouts are mutually exclusive
         // Preserve the user's last selected costGraphMode across popout reopens.
         if (!root.costDrawerOpen) {
-            const win = root.Window.window;
-            root.costOpener = win ? win.activeFocusItem : null;
-            root.costOpenedByKeyboard = fromKeyboard === true
-                || (fromKeyboard === undefined && !!(root.costOpener && root.costOpener.lastActivatedByKeyboard === true));
+            const captured = root.captureOpener(root, fromKeyboard);
+            root.costOpener = captured.opener;
+            root.costOpenedByKeyboard = captured.openedByKeyboard;
         }
         root.costDrawerOpen = !root.costDrawerOpen;
     }
@@ -2493,10 +2511,9 @@ Item {
         root.costDrawerOpen = false;  // mutually exclusive with the cost flyout
         root.settingsTargetSection = "";
         if (!root.settingsDrawerOpen) {
-            const win = root.Window.window;
-            root.settingsOpener = win ? win.activeFocusItem : null;
-            root.settingsOpenedByKeyboard = fromKeyboard === true
-                || (fromKeyboard === undefined && !!(root.settingsOpener && root.settingsOpener.lastActivatedByKeyboard === true));
+            const captured = root.captureOpener(root, fromKeyboard);
+            root.settingsOpener = captured.opener;
+            root.settingsOpenedByKeyboard = captured.openedByKeyboard;
         }
         root.settingsDrawerOpen = !root.settingsDrawerOpen;
     }
@@ -2721,6 +2738,17 @@ Item {
                 out.push(k);
         }
         return out;
+    }
+    function openOnProviderKeys() {
+        const enabled = root.providersValue();
+        const out = [];
+        for (let i = 0; i < enabled.length; ++i) {
+            const k = enabled[i];
+            if (root.allProviderKeys.indexOf(k) >= 0 && out.indexOf(k) < 0)
+                out.push(k);
+        }
+        const active = out.length > 0 ? out : root.allProviderKeys;
+        return active.length >= 2 ? ["all"].concat(active) : active;
     }
     function providerEnabled(key) {
         return root.providersValue().indexOf(key) >= 0;
@@ -3471,25 +3499,12 @@ Item {
     readonly property bool drawerExpanded: root.costDrawerOpen && root.hasCostSection()
 
     function inMetricsContent(item) {
-        for (let it = item; it; it = it.parent) {
-            if (it === metricsContent)
-                return true;
-        }
-        return false;
+        return PopoutHelpers.isDescendantOf(item, metricsContent);
     }
 
     function revealMetricsItem(item) {
         // Focus can land before layout sizes the viewport; a 0-high view would mis-scroll.
-        if (!item || !metricsScroller || metricsScroller.height <= 0)
-            return;
-        const maxY = Math.max(0, metricsScroller.contentHeight - metricsScroller.height);
-        if (maxY <= 0)
-            return;
-        const top = item.mapToItem(metricsScroller.contentItem, 0, 0).y;
-        if (top < metricsScroller.contentY + 8)
-            metricsScroller.contentY = Math.max(0, Math.min(maxY, top - 8));
-        else if (top + item.height > metricsScroller.contentY + metricsScroller.height - 8)
-            metricsScroller.contentY = Math.max(0, Math.min(maxY, top + item.height - metricsScroller.height + 8));
+        PopoutHelpers.revealItemInFlickable(metricsScroller, item, 8, 8);
     }
 
     Connections {

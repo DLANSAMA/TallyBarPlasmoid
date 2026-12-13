@@ -1469,6 +1469,7 @@ def test_panel_provider_pinning_percent_label_and_vertical_text_wiring():
     assert "property bool verticalPanel: false" in full
     assert "verticalPanel: root.verticalPanel" in full
     assert 'function panelProviderValue()' in full
+    assert 'function openOnProviderKeys()' in full
     assert 'root.configValue("panelProvider", "")' in full
 
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
@@ -1477,6 +1478,7 @@ def test_panel_provider_pinning_percent_label_and_vertical_text_wiring():
     assert 'i18n("Vertical panels always show usage bars.")' in settings
     assert 'i18n("PANEL TRACKS")' in settings
     assert "model: settingsCard.openOnKeys.length" in settings
+    assert "root.openOnProviderKeys()" in settings
     assert "root.panelProviderValue()" in settings
     assert '"panelProvider": panelProviderChip.targetKey' in settings
 
@@ -1934,21 +1936,22 @@ def _extract_qml_function(path: Path, name: str) -> str:
     return src[m.start():i]
 
 
-def _eval_main_tooltip(state: dict) -> str:
+def _eval_main_tooltip(state: dict, translations: dict[str, str] | None = None) -> str:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not available")
-    status_fn = _extract_qml_function(UI / "main.qml", "statusLabel")
     limit_label_fn = _extract_qml_function(UI / "main.qml", "localizedLimitLabel")
     status_key_fn = _extract_qml_function(UI / "main.qml", "localizedStatusKey")
+    keyring_fn = _extract_qml_function(UI / "main.qml", "isSecretServiceKeyring")
     tooltip_fn = _extract_qml_function(UI / "main.qml", "tooltipText")
     ago_fn = _extract_qml_function(UI / "main.qml", "agoText")
     reset_fn = _extract_qml_function(UI / "main.qml", "formatResetText")
     script = f"""
     const UIHelpers = require(process.argv[1]);
     const st = JSON.parse(process.argv[2]);
+    const tr = JSON.parse(process.argv[3]);
     function i18n(s, ...args) {{
-        let out = String(s);
+        let out = Object.prototype.hasOwnProperty.call(tr, s) ? String(tr[s]) : String(s);
         for (let i = 0; i < args.length; ++i)
             out = out.split("%" + (i + 1)).join(String(args[i]));
         return out;
@@ -1967,34 +1970,45 @@ def _eval_main_tooltip(state: dict) -> str:
     }};
     {ago_fn}
     {reset_fn}
-    {status_fn}
     {limit_label_fn}
     {status_key_fn}
+    {keyring_fn}
     {tooltip_fn}
     root.agoText = agoText;
     root.formatResetText = formatResetText;
-    root.statusLabel = statusLabel;
     root.localizedLimitLabel = localizedLimitLabel;
     root.localizedStatusKey = localizedStatusKey;
+    root.isSecretServiceKeyring = isSecretServiceKeyring;
     console.log(JSON.stringify(tooltipText()));
     """
     proc = subprocess.run(
-        [node, "-e", script, str(UI_HELPERS_JS), json.dumps(state)],
+        [node, "-e", script, str(UI_HELPERS_JS), json.dumps(state), json.dumps(translations or {})],
         capture_output=True, text=True, timeout=20, check=True,
     )
     return json.loads(proc.stdout)
 
 
-def _eval_full_tab_status(providers: dict, enabled: list[str], muted: list[str], never_worked: list[str], key: str):
+def _eval_full_tab_status(
+    providers: dict,
+    enabled: list[str],
+    muted: list[str],
+    never_worked: list[str],
+    key: str,
+    diagnostics: dict | None = None,
+    translations: dict[str, str] | None = None,
+):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not available")
-    status_fn = _extract_qml_function(UI / "FullRepresentation.qml", "statusLabel")
+    keyring_backend_fn = _extract_qml_function(UI / "FullRepresentation.qml", "keyringBackend")
+    keyring_fn = _extract_qml_function(UI / "FullRepresentation.qml", "isSecretServiceKeyring")
+    msg_key_fn = _extract_qml_function(UI / "FullRepresentation.qml", "localizedMessageKey")
     inc_fn = _extract_qml_function(UI / "FullRepresentation.qml", "providerIncident")
     bad_fn = _extract_qml_function(UI / "FullRepresentation.qml", "tabStatusBad")
     msg_fn = _extract_qml_function(UI / "FullRepresentation.qml", "tabStatusMessage")
     payload = {
         "providers": providers,
+        "diagnostics": diagnostics or {},
         "enabled": enabled,
         "muted": muted,
         "neverWorked": never_worked,
@@ -2003,15 +2017,16 @@ def _eval_full_tab_status(providers: dict, enabled: list[str], muted: list[str],
     script = f"""
     const UIHelpers = require(process.argv[1]);
     const st = JSON.parse(process.argv[2]);
+    const tr = JSON.parse(process.argv[3]);
     function i18n(s, ...args) {{
-        let out = String(s);
+        let out = Object.prototype.hasOwnProperty.call(tr, s) ? String(tr[s]) : String(s);
         for (let i = 0; i < args.length; ++i)
             out = out.split("%" + (i + 1)).join(String(args[i]));
         return out;
     }}
     const root = {{
         selectedProvider: st.key,
-        telemetry: {{ providers: st.providers }},
+        telemetry: {{ providers: st.providers, diagnostics: st.diagnostics }},
         overviewProviders: () => st.enabled,
         mutedProvidersValue: () => st.muted,
         providerMuted: (k) => st.muted.indexOf(k) >= 0,
@@ -2019,11 +2034,15 @@ def _eval_full_tab_status(providers: dict, enabled: list[str], muted: list[str],
         statusIsBad: (s) => UIHelpers.statusIsBad(s),
         tabLabel: (k) => UIHelpers.tabLabel(k),
     }};
-    {status_fn}
+    {keyring_backend_fn}
+    {keyring_fn}
+    {msg_key_fn}
     {inc_fn}
     {bad_fn}
     {msg_fn}
-    root.statusLabel = statusLabel;
+    root.keyringBackend = keyringBackend;
+    root.isSecretServiceKeyring = isSecretServiceKeyring;
+    root.localizedMessageKey = localizedMessageKey;
     root.providerIncident = providerIncident;
     root.tabStatusBad = tabStatusBad;
     root.tabStatusMessage = tabStatusMessage;
@@ -2033,10 +2052,126 @@ def _eval_full_tab_status(providers: dict, enabled: list[str], muted: list[str],
     }}));
     """
     proc = subprocess.run(
-        [node, "-e", script, str(UI_HELPERS_JS), json.dumps(payload)],
+        [node, "-e", script, str(UI_HELPERS_JS), json.dumps(payload), json.dumps(translations or {})],
         capture_output=True, text=True, timeout=20, check=True,
     )
     return json.loads(proc.stdout)
+
+
+def test_legacy_status_label_switches_removed_and_tooltips_are_keyring_aware():
+    main_src = (UI / "main.qml").read_text(encoding="utf-8")
+    full_src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    assert "function statusLabel(" not in main_src
+    assert "function statusLabel(" not in full_src
+    assert '"PyGObject missing"' not in main_src
+    assert '"PyGObject missing"' not in full_src
+
+    secret_diag = {"browser": {"keyring": {"backend": "secret-service"}}}
+    kwallet_diag = {"browser": {"keyring": {"backend": "kwallet"}}}
+    cases = [
+        ("wallet-locked", secret_diag, "Keyring locked"),
+        ("wallet-locked", kwallet_diag, "KWallet locked"),
+        ("missing-dependency", secret_diag, "Keyring tools missing"),
+        ("cookie-decrypt-failed", kwallet_diag, "Cookie error"),
+        ("api-empty", kwallet_diag, "No usage data"),
+    ]
+    for status, diag, expected in cases:
+        providers = {"codex": {"label": "Codex", "status": status, "message": "", "limits": []}}
+        tip = _eval_main_tooltip({
+            "selectedProvider": "codex",
+            "loading": False,
+            "telemetry": {"timestamp": "", "diagnostics": diag, "providers": providers},
+        })
+        assert tip == f"Codex: {expected}"
+
+        all_tip = _eval_main_tooltip({
+            "selectedProvider": "all",
+            "activeProviders": ["codex"],
+            "loading": False,
+            "telemetry": {"timestamp": "", "diagnostics": diag, "providers": providers},
+        })
+        assert f"Codex: {expected}" in all_tip
+
+        tab = _eval_full_tab_status(providers, ["codex"], [], [], "codex", diagnostics=diag)
+        assert tab["bad"] is True
+        assert tab["msg"] == expected
+
+    # Localized messageKey takes precedence over raw English p.message.
+    tr = {"%1 request timed out": "%1: Anfrage abgelaufen"}
+    providers = {
+        "claude": {
+            "label": "Claude",
+            "status": "timeout",
+            "message": "Claude request timed out",
+            "messageKey": "timeout",
+            "limits": [],
+        },
+    }
+    localized_tip = _eval_main_tooltip(
+        {"selectedProvider": "claude", "loading": False, "telemetry": {"timestamp": "", "providers": providers}},
+        translations=tr,
+    )
+    assert localized_tip == "Claude: Claude: Anfrage abgelaufen"
+    localized_tab = _eval_full_tab_status(providers, ["claude"], [], [], "claude", translations=tr)
+    assert localized_tab["msg"] == "Claude: Anfrage abgelaufen"
+
+
+def test_missing_dependency_empty_state_uses_plain_language():
+    full_src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    empty_fn = _extract_qml_function(UI / "FullRepresentation.qml", "emptyStateBaseMessage")
+    for forbidden in (
+        "PyGObject",
+        "libsecret",
+        "python-gobject",
+        "python3-gi",
+        "python3-gobject",
+        "libsecret-tools",
+    ):
+        assert forbidden not in empty_fn, f"missing-dependency empty state must not expose {forbidden}"
+    assert "System keyring tools aren't installed" in empty_fn
+    assert "Copy the install command below" in empty_fn
+    assert "function localizedLimitSublabel(" in full_src
+
+
+def test_overview_provider_row_and_usage_limit_card_localize_labels_and_sublabels():
+    overview_src = (UI / "components" / "OverviewProviderRow.qml").read_text(encoding="utf-8")
+    card_src = (UI / "components" / "UsageLimitCard.qml").read_text(encoding="utf-8")
+    assert "root.localizedLimitLabel(row.primaryLimit)" in overview_src
+    assert "root.localizedLimitSublabel(row.modelData)" in card_src
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    summary_fn = _extract_qml_function(UI / "components" / "OverviewProviderRow.qml", "summaryText")
+    script = f"""
+    const UIHelpers = require(process.argv[1]);
+    const tr = {{
+        "Session": "Sitzung",
+        "Weekly": "Wöchentlich",
+        "%1 · %2% used": "%1 · %2% genutzt",
+    }};
+    function i18n(s, ...args) {{
+        let out = Object.prototype.hasOwnProperty.call(tr, s) ? String(tr[s]) : String(s);
+        for (let i = 0; i < args.length; ++i)
+            out = out.split("%" + (i + 1)).join(String(args[i]));
+        return out;
+    }}
+    const root = {{
+        localizedLimitLabel: (limit) => UIHelpers.localizedLimitLabel(limit, undefined, i18n),
+    }};
+    const row = {{
+        hasLimit: true,
+        statusCue: "",
+        primaryLimit: {{ label: "Session", labelKey: "session", percent: 68 }},
+        pct: 68,
+        showRemaining: false,
+        provider: {{ stale: false }},
+    }};
+    {summary_fn}
+    console.log(JSON.stringify(summaryText()));
+    """
+    proc = subprocess.run([node, "-e", script, str(UI_HELPERS_JS)], capture_output=True, text=True, timeout=20, check=True)
+    assert json.loads(proc.stdout) == "Sitzung · 68% genutzt"
 
 
 def test_panel_tooltip_preserves_cached_limits_while_loading_and_localizes_status_slugs():
@@ -2497,6 +2632,68 @@ def test_probe_full_empty_state_metrics_body_height_includes_statusline_setup(tm
     assert shows_true is True
     assert h_unconfigured > h_configured
     assert scroller["interactive"] is False
+
+
+def test_settings_open_on_provider_keys_scoped_to_enabled_via_node():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+
+    def _extract_fn(name: str) -> str:
+        m = re.search(r"function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{", full)
+        assert m, f"function {name} not found"
+        depth, i = 1, m.end()
+        while depth:
+            depth += {"{": 1, "}": -1}.get(full[i], 0)
+            i += 1
+        return full[m.start():i]
+
+    js = "\n".join([
+        "const UIHelpers = require('./io.github.dlansama.tallybar/contents/ui/lib/ui_helpers.js');",
+        "let currentProviders = null;",
+        "const root = {",
+        "  allProviderKeys: UIHelpers.ALL_PROVIDER_KEYS,",
+        "  configValue(key, fallback) { return key === 'providers' && currentProviders !== null ? currentProviders : fallback; },",
+        "};",
+        _extract_fn("providersValue"),
+        _extract_fn("openOnProviderKeys"),
+        "root.providersValue = providersValue;",
+        "root.openOnProviderKeys = openOnProviderKeys;",
+        """
+        function run(providers) {
+          currentProviders = providers;
+          return root.openOnProviderKeys();
+        }
+        const out = {
+          threeEnabled: run(['codex', 'claude', 'gemini']),
+          twoReordered: run(['gemini', 'codex']),
+          singleEnabled: run(['claude']),
+          duplicateSingle: run(['claude', 'claude']),
+          unknownFiltered: run(['unknown', 'codex']),
+          emptyFallback: run([]),
+          missingFallback: run(null),
+        };
+        process.stdout.write(JSON.stringify(out));
+        """,
+    ])
+    proc = subprocess.run(
+        [node, "-e", js],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    res = json.loads(proc.stdout)
+    assert res["threeEnabled"] == ["all", "codex", "claude", "gemini"]
+    assert res["twoReordered"] == ["all", "gemini", "codex"]
+    assert res["singleEnabled"] == ["claude"]
+    assert res["duplicateSingle"] == ["claude"]
+    assert res["unknownFiltered"] == ["codex"]
+    assert res["emptyFallback"][0] == "all"
+    assert len(res["emptyFallback"]) > 2
+    assert res["missingFallback"] == res["emptyFallback"]
 
 
 def test_live_chart_loading_and_error_subtitle_csv_and_overlay_state():

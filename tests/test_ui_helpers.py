@@ -784,6 +784,24 @@ def test_localized_limit_label(limit_or_key, fallback, expected):
         assert _run_js_fn("localizedLimitLabel", limit_or_key) == expected
 
 
+@pytest.mark.parametrize("limit_or_key, fallback, expected", [
+    ({"sublabelKey": "5-hour", "sublabel": "Custom"}, None, "5-hour"),
+    ({"sublabelKey": "weekly", "sublabel": "Custom"}, None, "Weekly"),
+    ({"sublabel": "5-hour"}, None, "5-hour"),
+    ({"sublabel": "Weekly"}, None, "Weekly"),
+    ({"sublabel": "Claude Code 80% · Chats 15%"}, None, "Claude Code 80% · Chats 15%"),
+    ("5-hour", None, "5-hour"),
+    ("weekly", None, "Weekly"),
+    ("", "Weekly", "Weekly"),
+    ("", "Claude · GPT", "Claude · GPT"),
+    (None, None, ""),
+])
+def test_localized_limit_sublabel(limit_or_key, fallback, expected):
+    assert _run_js_fn("localizedLimitSublabel", limit_or_key, fallback) == expected
+    if fallback is None:
+        assert _run_js_fn("localizedLimitSublabel", limit_or_key) == expected
+
+
 @pytest.mark.parametrize("provider, key, label, opts, expected", [
     ("claude", "no-usage-data", "Claude", None, "No usage data"),
     ("claude", "missing-cookies", "Claude", None, "No matching browser cookies"),
@@ -806,6 +824,30 @@ def test_localized_limit_label(limit_or_key, fallback, expected):
     ("grok", "grok-bot-store-error", "Grok", None, "Couldn't read Grok Bot's sign-in store"),
     ("grok", "grok-bot-pooled-allowance", "Grok", None, "This account uses your team's pooled Grok Bot allowance"),
     ("grok", "grok-bot-no-weekly", "Grok", None, "Grok Bot reported no weekly usage figure for this account"),
+    ("copilot", "rate-limited", "Copilot", None, "Copilot API rate limited"),
+    ("cursor", "no-local-credentials", "Cursor", None, "No local Cursor credentials found"),
+    ("claude", "claude-oauth-expired", "Claude", None, "Claude Code sign-in expired — open Claude Code to renew it"),
+    ("claude", "claude-statusline-missing", "Claude", None, "No Claude Code statusLine capture found — configure the hook in Settings and run Claude Code."),
+    ("claude", "claude-statusline-invalid-timestamp", "Claude", None, "Claude Code statusLine capture has no valid timestamp — run Claude Code to refresh it."),
+    ("claude", "claude-statusline-expired", "Claude", None, "Claude Code statusLine capture has expired — run Claude Code to refresh it."),
+    ("claude", "claude-statusline-reset", "Claude", None, "Claude Code statusLine windows have reset — run Claude Code to refresh them."),
+    ("codex", "codex-not-installed", "Codex", None, "Codex CLI not installed — install it, then run codex login."),
+    ("codex", "codex-signed-out", "Codex", None, "Not signed in to Codex — run codex login in a terminal."),
+    ("codex", "codex-api-key-sign-in", "Codex", None, "Codex is signed in with an API key, which has no plan limits — run codex login in a terminal to sign in with ChatGPT."),
+    ("codex", "codex-cli-error", "Codex", None, "Couldn't read usage from Codex CLI"),
+    ("codex", "codex-cli-unreachable", "Codex", None, "Couldn't reach Codex CLI"),
+    ("copilot", "copilot-unauthorized", "Copilot", None, "GitHub Copilot sign-in was rejected — sign in again in your editor or run gh auth login."),
+    ("cursor", "cursor-unauthorized", "Cursor", None, "Cursor sign-in was rejected — open Cursor and sign in again."),
+    ("antigravity", "antigravity-no-saved-sign-in", "Antigravity", None, "No saved Antigravity sign-in found"),
+    ("antigravity", "antigravity-sign-in-incomplete", "Antigravity", None, "Antigravity sign-in is incomplete — open Antigravity or sign in again."),
+    ("antigravity", "antigravity-sign-in-expired", "Antigravity", None, "Antigravity sign-in expired — open Antigravity or sign in again."),
+    ("antigravity", "antigravity-unauthorized", "Antigravity", None, "Antigravity sign-in was rejected — sign in again to restore usage."),
+    ("antigravity", "antigravity-sign-in-unavailable", "Antigravity", None, "Antigravity sign-in isn't available — sign in again to restore usage."),
+    ("antigravity", "antigravity-partial-unavailable", "Antigravity", None, "Full Antigravity session limits are temporarily unavailable — try again soon."),
+    ("antigravity", "antigravity-not-installed", "Antigravity", None, "Antigravity isn't installed — install the app or the agy CLI from antigravity.google."),
+    ("antigravity", "antigravity-not-running", "Antigravity", None, "Antigravity isn't running — open the app or run agy to read live usage."),
+    ("antigravity", "antigravity-connecting", "Antigravity", None, "Antigravity is running, but TallyBar couldn't connect to it yet. Wait a moment and retry."),
+    ("antigravity", "antigravity-no-response", "Antigravity", None, "Antigravity didn't respond with usage data. Try again in a moment."),
     ("claude", "unknown-key", "Claude", None, ""),
     (None, None, None, None, ""),
     ("claude", "", "Claude", None, ""),
@@ -850,36 +892,6 @@ def test_localized_status_label_options():
     assert _run_js_fn("localizedStatusLabel", "cookie-decrypt-failed", {"detailedCookieError": True}) == "Cookie decrypt failed"
 
 
-@pytest.mark.parametrize("status, expected", [
-    ("missing-cookies", "Sign-in needed"),
-    ("unauthorized", "Sign-in needed"),
-    ("missing-oauth", "Sign-in needed"),
-    ("oauth-expired", "Sign-in needed"),
-    ("cookie-decrypt-failed", "Cookie decryption failed"),
-    ("missing-cli", "Not installed"),
-    ("missing-dependency", "PyGObject missing"),
-    ("wallet-locked", "KWallet locked"),
-    ("wallet-state-unknown", "KWallet locked"),
-    ("not-running", "Not running"),
-    ("no-port", "Not running"),
-    ("timeout", "Timed out"),
-    ("partial", "Partial data"),
-    ("api-error", "Unavailable"),
-    ("api-empty", "Unavailable"),
-    ("error", "Unavailable"),
-    ("oauth-unavailable", "Unavailable"),
-    ("ok", ""),
-    ("idle", ""),
-    ("loading", ""),
-    ("cookies-ready", ""),
-    ("unknown-status", ""),
-    ("", ""),
-    (None, ""),
-])
-def test_status_label_all_statuses(status, expected):
-    assert _run_js_fn("statusLabel", status) == expected
-
-
 def test_qml_localization_wrappers_delegate_to_ui_helpers():
     import re
 
@@ -887,11 +899,10 @@ def test_qml_localization_wrappers_delegate_to_ui_helpers():
     checks = [
         ("main.qml", "localizedLimitLabel", "UIHelpers.localizedLimitLabel("),
         ("main.qml", "localizedStatusKey", "UIHelpers.localizedMessageKey("),
-        ("main.qml", "statusLabel", "UIHelpers.statusLabel("),
         ("FullRepresentation.qml", "localizedLimitLabel", "UIHelpers.localizedLimitLabel("),
+        ("FullRepresentation.qml", "localizedLimitSublabel", "UIHelpers.localizedLimitSublabel("),
         ("FullRepresentation.qml", "localizedMessageKey", "UIHelpers.localizedMessageKey("),
         ("FullRepresentation.qml", "overviewStatusCue", "UIHelpers.localizedStatusLabel("),
-        ("FullRepresentation.qml", "statusLabel", "UIHelpers.statusLabel("),
         ("CompactRepresentation.qml", "statusTextFor", "UIHelpers.localizedStatusLabel("),
     ]
     for filename, fn_name, expected_call in checks:

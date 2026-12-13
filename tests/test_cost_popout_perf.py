@@ -273,7 +273,7 @@ def test_settings_popout_gates_hidden_repeaters_and_uses_indexed_delegates():
 
     for prop, gate in (
         ("orderedKeys", r"settingsPopout\.visible\s*\?\s*root\.orderedProviderKeys\(\)\s*:\s*\[\]"),
-        ("openOnKeys", r'settingsPopout\.visible\s*\?\s*\["all"\]\.concat\(root\.orderedProviderKeys\(\)\)\s*:\s*\[\]'),
+        ("openOnKeys", r"settingsPopout\.visible\s*\?\s*root\.openOnProviderKeys\(\)\s*:\s*\[\]"),
     ):
         assert re.search(rf"readonly\s+property\s+var\s+{prop}\s*:\s*{gate}", code), (
             f"SettingsPopout.qml missing visibility-gated property `{prop}`"

@@ -358,12 +358,16 @@ def test_every_audited_control_uses_activate_area_with_accessibility(rel_path, m
 def test_cost_popout_focus_lifecycle_and_checked_tabs():
     popout = (UI / "CostPopout.qml").read_text(encoding="utf-8")
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    helpers = (UI / "lib" / "popout_helpers.js").read_text(encoding="utf-8")
     assert "property Item costOpener: null" in full
-    assert "root.costOpener = win ? win.activeFocusItem : null" in full
+    assert "function captureOpener(" in full
+    assert "const opener = win ? win.activeFocusItem : null;" in full
+    assert "root.costOpener = captured.opener;" in full
     assert "property bool keyNavigating: false" in full
     assert "property bool keyNavigating: false" in popout
     assert "Qt.callLater(costPopout.focusSelectedTab)" in popout
-    assert "const opener = root.costOpener;" in popout
+    assert 'PopoutHelpers.restorePopoutOpener(root, "costOpener"' in popout
+    assert "const opener = root[openerProp];" in helpers
     assert "selected: parent.selected" in popout
     assert "gridColumns: 7" in popout
     assert "readonly property bool inMonthCell: Boolean(monthCell.bucket && monthCell.bucket.inMonth === true)" in popout
@@ -531,10 +535,12 @@ def test_overview_provider_row_uses_provider_accent_and_emits_provider_requested
 
 def test_settings_has_reorder_controls_and_all_opens_on_chip():
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     assert "root.moveProvider(" in settings
     assert 'i18n("Move %1 left"' in settings
     assert 'i18n("Move %1 right"' in settings
-    assert '["all"].concat(' in settings
+    assert "root.openOnProviderKeys()" in settings
+    assert '["all"].concat(' in full
     assert 'i18n("Open on All")' in settings
 
 
@@ -792,7 +798,8 @@ def test_every_cost_popout_control_is_keyboard_reachable():
 
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     assert "property Item costOpener: null" in full
-    assert "root.costOpener = win ? win.activeFocusItem : null" in full
+    assert "function captureOpener(" in full
+    assert "root.costOpener = captured.opener;" in full
 
 
 def test_cost_popout_keyboard_navigation_and_copy(tmp_path):
@@ -934,25 +941,20 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
     min_target = int(min_target_m.group(1))
     assert min_target >= 24, f"minPointerTargetSize ({min_target}) < 24"
 
-    # Close buttons: the Text parent of closeCostDrawerMouse / closeSettingsMouse owns the size.
-    for name, src, mouse_id in [
-        ("CostPopout close button", cost, "closeCostDrawerMouse"),
-        ("SettingsPopout close button", settings, "closeSettingsMouse"),
+    # Close buttons: shared PopoutCloseButton component owns the 24x24 minimum size
+    # and is used by both CostPopout and SettingsPopout.
+    close_btn_path = UI / "components" / "PopoutCloseButton.qml"
+    assert close_btn_path.is_file(), "PopoutCloseButton.qml must exist under ui/components/"
+    close_btn = close_btn_path.read_text(encoding="utf-8")
+    assert _layout_int(close_btn, "preferredWidth") >= min_target, f"PopoutCloseButton width < {min_target}"
+    assert _layout_int(close_btn, "preferredHeight") >= min_target, f"PopoutCloseButton height < {min_target}"
+    for name, src, btn_id in [
+        ("CostPopout close button", cost, "closeCostDrawerButton"),
+        ("SettingsPopout close button", settings, "closeSettingsButton"),
     ]:
-        # Walk one block out from the MouseArea/ActivateArea to its enclosing Text.
-        m = re.search(rf"\bid\s*:\s*{mouse_id}\b", src)
-        assert m, f"{name}: {mouse_id} missing"
-        # Find the Text { ... } enclosing this mouse area.
-        text_matches = [tm for tm in re.finditer(r"\bText\s*\{", src[:m.start()])]
-        assert text_matches, f"{name}: enclosing Text not found"
-        start = text_matches[-1].end()
-        depth, i = 1, start
-        while i < len(src) and depth:
-            depth += {"{": 1, "}": -1}.get(src[i], 0)
-            i += 1
-        block = src[start:i - 1]
-        assert _layout_int(block, "preferredWidth") >= min_target, f"{name} width < {min_target}"
-        assert _layout_int(block, "preferredHeight") >= min_target, f"{name} height < {min_target}"
+        assert re.search(rf"PopoutCloseButton\s*\{{\s*id\s*:\s*{btn_id}\b", src), (
+            f"{name}: PopoutCloseButton ({btn_id}) missing"
+        )
 
     # Shared ToggleSwitch component enforces 24 px defaults and Layout minimums.
     toggle_comp = _qml_block(settings, r"component\s+ToggleSwitch\s*:\s*Rectangle")
@@ -1756,13 +1758,15 @@ def test_popout_keyboard_modality_propagation_and_pointer_open_ring_suppression(
     assert "function toggleSettingsPopout(fromKeyboard)" in full
     assert "root.settingsOpenedByKeyboard = false;" in full
 
+    helpers = (UI / "lib" / "popout_helpers.js").read_text(encoding="utf-8")
+    assert "popout.keyNavigating = fromKeyboard;" in helpers
+    assert "root[keyboardFlagProp] = false;" in helpers
+
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
-    assert "settingsPopout.keyNavigating = root.settingsOpenedByKeyboard === true;" in settings
-    assert "root.settingsOpenedByKeyboard = false;" in settings
+    assert 'PopoutHelpers.handoffPopoutOpen(settingsPopout, root, "settingsOpenedByKeyboard")' in settings
 
     cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
-    assert "costPopout.keyNavigating = root.costOpenedByKeyboard === true;" in cost
-    assert "root.costOpenedByKeyboard = false;" in cost
+    assert 'PopoutHelpers.handoffPopoutOpen(costPopout, root, "costOpenedByKeyboard")' in cost
 
     cost_sec = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
     assert "root.toggleCostPopout(costMouse.lastActivatedByKeyboard)" in cost_sec
@@ -1800,6 +1804,9 @@ def test_settings_provider_repeaters_use_stable_count_models_and_reorder_focus()
 
     assert "model: settingsCard.orderedKeys.length" in settings
     assert "model: settingsCard.openOnKeys.length" in settings
+    assert "readonly property var openOnKeys: settingsPopout.visible ? root.openOnProviderKeys() : []" in settings
+    assert 'String(settingsCard.openOnKeys[index] || "all")' not in settings
+    assert 'String(settingsCard.openOnKeys[index] || "")' in settings
     assert "function focusMovedProviderButton()" in settings
     assert "showProvidersRepeater.itemAt(i)" in settings
     assert "function onTelemetryChanged()" in settings
@@ -1814,11 +1821,14 @@ def test_safe_opener_restoration_and_view_switch_focus_handoff():
     assert "providerDock.focusSelectedTab()" in full
     assert "heroPanel.focusRefreshButton()" in full
 
+    helpers = (UI / "lib" / "popout_helpers.js").read_text(encoding="utf-8")
+    assert "root.restoreFocusOrFallback(opener)" in helpers
+
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
-    assert "root.restoreFocusOrFallback(opener)" in settings
+    assert 'PopoutHelpers.restorePopoutOpener(root, "settingsOpener"' in settings
 
     cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
-    assert "root.restoreFocusOrFallback(opener)" in cost
+    assert 'PopoutHelpers.restorePopoutOpener(root, "costOpener"' in cost
 
     tab_bar = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
     assert "function focusSelectedTab()" in tab_bar
@@ -2578,11 +2588,14 @@ def test_metrics_scroller_focus_reveal_keyboard_scroll_and_overview_focus_ring()
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
 
     # Focus-reveal helpers and window activeFocusItem tracking.
+    helpers = (UI / "lib" / "popout_helpers.js").read_text(encoding="utf-8")
     assert "function inMetricsContent(item)" in full
     assert "function revealMetricsItem(item)" in full
-    assert "metricsScroller.height <= 0" in full
-    assert "top - 8" in full
-    assert "top + item.height - metricsScroller.height + 8" in full
+    assert "PopoutHelpers.isDescendantOf(item, metricsContent)" in full
+    assert "PopoutHelpers.revealItemInFlickable(metricsScroller, item, 8, 8)" in full
+    assert "view.height <= 0 || !view.interactive" in helpers
+    assert "top - pad" in helpers
+    assert "top + itemHeight - view.height + pad" in helpers
     assert re.search(
         r"Connections\s*\{[^}]*target:\s*root\.Window\.window[^}]*function\s+onActiveFocusItemChanged\s*\(\)",
         full,
@@ -2764,11 +2777,13 @@ def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
     assert "onActiveFocusChanged:" in add_mouse and "providerDock.ensureItemVisible(addProviderButton)" in add_mouse
 
     # Vertical focus-reveal helper in FullRepresentation.qml wired to Window.activeFocusItemChanged.
+    helpers = (UI / "lib" / "popout_helpers.js").read_text(encoding="utf-8")
     in_metrics = _qml_block(full, r"function\s+inMetricsContent\s*\(\s*item\s*\)")
-    assert "metricsContent" in in_metrics
+    assert "PopoutHelpers.isDescendantOf(item, metricsContent)" in in_metrics
     reveal_metrics = _qml_block(full, r"function\s+revealMetricsItem\s*\(\s*item\s*\)")
-    assert "metricsScroller.contentItem" in reveal_metrics
-    assert "metricsScroller.contentY" in reveal_metrics
+    assert "PopoutHelpers.revealItemInFlickable(metricsScroller, item, 8, 8)" in reveal_metrics
+    assert "view.contentItem" in helpers
+    assert "view.contentY" in helpers
     assert "target: root.Window.window" in full
     assert "function onActiveFocusItemChanged()" in full
     assert "root.inMetricsContent(item)" in full
