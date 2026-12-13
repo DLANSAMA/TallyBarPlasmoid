@@ -3601,3 +3601,144 @@ def test_popup_chrome_controls_scale_and_cost_popout_targets_and_tooltips():
     assert "root.budgetPaceText()" in pace_row
 
 
+def test_toggleable_state_api_across_disclosure_controls():
+    """Shared ActivateArea toggleable/checked API wires statusLineConfigureChip,
+    inspectHourButton, and compactArea without affecting non-toggle buttons."""
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+
+    # 1. ActivateArea defines optional toggleable/checked properties and binds them to Accessible.
+    assert "property bool toggleable: false" in area
+    assert "property bool checked: false" in area
+    m = re.search(r"Accessible\.checkable\s*:\s*([^\n]+(?:\n\s+\|\|[^\n]+)*)", area)
+    assert m and "area.toggleable" in m.group(1)
+    assert "Accessible.checked: area.checked" in area
+
+    # 2. OptionChip forwards toggleable/checked and statusLineConfigureChip tracks statusLineConfirming.
+    _, _, option_chip = _inline_component_block(settings, "OptionChip")
+    chip_area = _qml_block(option_chip, r"ActivateArea\s*\{\s*id:\s*chipArea\b")
+    assert "toggleable: chip.accessibleCheckable" in chip_area
+    assert "checked: chip.accessibleChecked" in chip_area
+
+    status_chip = _qml_block(settings, r"OptionChip\s*\{\s*id:\s*statusLineConfigureChip\b")
+    assert "accessibleRole: Accessible.Button" in status_chip
+    assert "accessibleCheckable: true" in status_chip
+    assert "accessibleChecked: settingsPopout.statusLineConfirming" in status_chip
+    for btn_id in ("statusLineCopyChip", "statusLineApplyChip", "statusLineCancelChip"):
+        btn = _qml_block(settings, rf"OptionChip\s*\{{\s*id:\s*{btn_id}\b")
+        assert "accessibleRole: Accessible.Button" in btn
+        assert "accessibleCheckable: true" not in btn
+
+    # 3. CostControlButton forwards toggleable/checked and inspectHourButton tracks activeHourExpanded.
+    _, _, control_btn = _inline_component_block(cost, "CostControlButton")
+    assert "property bool toggleable: false" in control_btn
+    assert "property bool checked: false" in control_btn
+    control_area = _qml_block(control_btn, r"ActivateArea\s*\{\s*id:\s*controlArea\b")
+    assert "toggleable: controlBtn.toggleable" in control_area
+    assert "checked: controlBtn.checked" in control_area
+
+    stepper = _object_block_for_id(cost, "hourStepperRow")
+    assert re.search(
+        r'readonly\s+property\s+bool\s+activeHourExpanded\s*:\s*hourStepperRow\.hasHours\s*'
+        r'&&\s*Boolean\(hourStepperRow\.activeBucket\)\s*'
+        r'&&\s*chartArea\.expandedKey\s*===\s*\("h:"\s*\+\s*String\(hourStepperRow\.activeBucket\.hour\)\)',
+        stepper,
+    ), "hourStepperRow must compute activeHourExpanded from hasHours, activeBucket, and expandedKey"
+
+    inspect_btn = _object_block_for_id(cost, "inspectHourButton")
+    assert "toggleable: hourStepperRow.hasHours" in inspect_btn
+    assert "checked: hourStepperRow.activeHourExpanded" in inspect_btn
+    for btn_id in ("prevHourButton", "nextHourButton", "copyHourButton"):
+        btn = _object_block_for_id(cost, btn_id)
+        assert "toggleable:" not in btn
+
+    # 4. CompactRepresentation exposes expanded and wires compactArea; main.qml binds root.expanded.
+    assert "property bool expanded: false" in compact
+    compact_area = _object_block_for_id(compact, "compactArea")
+    assert "toggleable: true" in compact_area
+    assert "checked: root.expanded" in compact_area
+    compact_inst = _qml_block(main_qml, r"compactRepresentation:\s*CompactRepresentation\s*\{")
+    assert "expanded: root.expanded" in compact_inst
+
+    # 5. Existing direct Accessible.checkable/checked bindings remain intact.
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    cost_section = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
+    all_ai = _object_block_for_id(footer, "allAiMouse")
+    assert "Accessible.checkable: true" in all_ai
+    assert "Accessible.checked: root.allAiExpanded" in all_ai
+    cost_mouse = _object_block_for_id(cost_section, "costMouse")
+    assert "Accessible.checkable: true" in cost_mouse
+    assert "Accessible.checked: root.costDrawerOpen" in cost_mouse
+    _, _, bucket_mouse = _inline_component_block(cost, "ChartBucketMouse")
+    assert "Accessible.checkable: bucketMouse.interactive" in bucket_mouse
+    assert "Accessible.checked: bucketMouse.interactive && bucketMouse.chartHost.expandedKey === bucketMouse.bucketKey" in bucket_mouse
+
+
+def test_activate_area_toggleable_state_and_override_qml_probe(tmp_path):
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "activate_toggleable", f"""
+import QtQuick
+import QtQuick.Window
+import "{comp_url}" as Comp
+
+Window {{
+    id: win
+    width: 240; height: 120; visible: true
+    property bool expandedState: false
+    property bool overrideChecked: false
+
+    Comp.ActivateArea {{
+        id: plainBtn
+        width: 40; height: 24
+        Accessible.role: Accessible.Button
+        Accessible.name: "Plain"
+    }}
+
+    Comp.ActivateArea {{
+        id: toggleBtn
+        width: 40; height: 24
+        toggleable: true
+        checked: win.expandedState
+        Accessible.role: Accessible.Button
+        Accessible.name: "Toggle"
+    }}
+
+    Comp.ActivateArea {{
+        id: overrideBtn
+        width: 40; height: 24
+        Accessible.role: Accessible.Button
+        Accessible.name: "Override"
+        Accessible.checkable: true
+        Accessible.checked: win.overrideChecked
+    }}
+
+    Timer {{
+        interval: 80; running: true; repeat: false
+        onTriggered: {{
+            console.log("PLAIN " + plainBtn.Accessible.checkable + " " + plainBtn.Accessible.checked);
+            console.log("TOGGLE_OFF " + toggleBtn.Accessible.checkable + " " + toggleBtn.Accessible.checked);
+            win.expandedState = true;
+            console.log("TOGGLE_ON " + toggleBtn.Accessible.checkable + " " + toggleBtn.Accessible.checked);
+            toggleBtn.toggleable = false;
+            win.expandedState = false;
+            console.log("TOGGLE_DISABLED " + toggleBtn.Accessible.checkable + " " + toggleBtn.Accessible.checked);
+            console.log("OVERRIDE_OFF " + overrideBtn.Accessible.checkable + " " + overrideBtn.Accessible.checked);
+            win.overrideChecked = true;
+            console.log("OVERRIDE_ON " + overrideBtn.Accessible.checkable + " " + overrideBtn.Accessible.checked);
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "PLAIN false false" in err, err
+    assert "TOGGLE_OFF true false" in err, err
+    assert "TOGGLE_ON true true" in err, err
+    assert "TOGGLE_DISABLED false false" in err, err
+    assert "OVERRIDE_OFF true false" in err, err
+    assert "OVERRIDE_ON true true" in err, err
+
+
+

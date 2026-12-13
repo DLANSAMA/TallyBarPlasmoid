@@ -139,6 +139,8 @@ PlasmaCore.PopupPlasmaWindow {
         property bool autoWidth: false
         required property string accessibleName
         property string accessibleDescription: ""
+        property bool toggleable: false
+        property bool checked: false
         property Item focusFallback: null
         readonly property alias hovered: controlArea.containsMouse
         readonly property alias controlFocused: controlArea.activeFocus
@@ -184,6 +186,8 @@ PlasmaCore.PopupPlasmaWindow {
             focusFallback: controlBtn.focusFallback
             hoverEnabled: true
             cursorShape: controlBtn.active ? Qt.PointingHandCursor : Qt.ArrowCursor
+            toggleable: controlBtn.toggleable
+            checked: controlBtn.checked
             Accessible.role: Accessible.Button
             Accessible.name: controlBtn.accessibleName
             Accessible.description: controlBtn.accessibleDescription
@@ -1555,6 +1559,9 @@ PlasmaCore.PopupPlasmaWindow {
                     readonly property string activeHourLabel: (hasHours && activeBucket)
                         ? root.formatHourLong(activeBucket.hour)
                         : i18n("No hourly data")
+                    readonly property bool activeHourExpanded: hourStepperRow.hasHours
+                        && Boolean(hourStepperRow.activeBucket)
+                        && chartArea.expandedKey === ("h:" + String(hourStepperRow.activeBucket.hour))
                     readonly property bool anyHovered: prevHourButton.hovered
                         || inspectHourButton.hovered
                         || nextHourButton.hovered
@@ -1646,6 +1653,8 @@ PlasmaCore.PopupPlasmaWindow {
                             ? i18n("Inspect %1 breakdown", hourStepperRow.activeHourLabel)
                             : i18n("No hourly data")
                         accessibleDescription: i18n("Toggle the per-model breakdown for the selected hour")
+                        toggleable: hourStepperRow.hasHours
+                        checked: hourStepperRow.activeHourExpanded
                         onEntered: chartTipHideTimer.stop()
                         onExited: hourStepperRow.scheduleTipHideIfIdle()
                         onControlFocusedChanged: {

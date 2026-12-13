@@ -1571,6 +1571,7 @@ PlasmoidItem {
 
     compactRepresentation: CompactRepresentation {
         vertical: Plasmoid.formFactor === PlasmaCore.Types.Vertical
+        expanded: root.expanded
         selectedProvider: root.panelProvider
         activeProviders: root.activeProviders
         telemetry: root.telemetry

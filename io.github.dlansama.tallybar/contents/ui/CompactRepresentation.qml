@@ -30,6 +30,7 @@ Item {
     readonly property bool pulseActive: root.warning && Kirigami.Units.longDuration > 0 && root.warningPulseEnabled()
     property real warningPulse: 1.0
     property bool vertical: false
+    property bool expanded: false
     readonly property real indicatorWidth: root.vertical ? 16 : Math.max(24, Math.min(root.width > 0 ? root.width - 8 : 30, 30))
     readonly property real barHeight: 3
     readonly property real barGap: 4
@@ -550,6 +551,8 @@ Item {
         stepWithArrows: false
         focusOnPress: false
         keyboardOnlyRing: true
+        toggleable: true
+        checked: root.expanded
 
         Accessible.role: Accessible.Button
         Accessible.name: root.selectedProvider === "all"
