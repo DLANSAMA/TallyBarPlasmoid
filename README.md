@@ -62,6 +62,13 @@ Antigravity's trajectory databases. Tokens are priced against the
 [LiteLLM](https://github.com/BerriAI/litellm) model catalog (fetched once and
 cached on disk), which is why the heading reads *"Cost (if pay-per-use)"* — it
 is what your usage *would* have cost on the API, not what you were charged.
+To override negotiated rates or price local/private models, place a per-MTok
+JSON map in `~/.tallybar/custom_pricing.json` (e.g.
+`{"my-local-model": {"input": 0, "output": 0}}`); custom entries take precedence
+over cached and built-in rates and clear matching models from `Estimated rate`.
+For air-gapped hosts, enable **Offline pricing mode** in Settings → Advanced
+(`offlinePricing: true` in `~/.tallybar/config.json`) or pass `--offline` on the
+CLI to skip remote LiteLLM price-list fetches and silence price-list warnings.
 Each request is priced on its own, at the rate in force on the day it happened. A model
 that costs more for long prompts (Claude Haiku 5.5 past 100K tokens, GPT-5.5 past 272K)
 is billed at the higher rate only for the requests whose prompt crosses that size. A
@@ -240,7 +247,7 @@ Each provider fails on its own, and its tab says why:
 | `Cost scan still running — showing the last totals` | A large log history is still being read by a background helper | Nothing; it finishes on its own and the next refresh picks it up |
 | `First cost scan running — totals appear when done` | The first scan of a large log history is still running | Nothing; cost appears once it finishes (about a minute) |
 | `Cost scan timed out — totals may be stale` | Reading the local logs took too long; the previous totals are kept | Nothing; the next refresh usually finishes |
-| `Price list update failed — costs use cached rates` | The price catalog could not be downloaded | Nothing; the cached prices are used |
+| `Price list update failed — costs use cached rates` | The price catalog could not be downloaded | Nothing; cached rates are used. Enable **Offline pricing mode** (`offlinePricing` / `--offline`) to silence this on air-gapped hosts |
 
 To see what the widget sees from a terminal, run `tallybar` (installed to `~/.local/bin/tallybar`
 by `make install` or `make install-cli`), or pass `--format json --pretty` for the raw snapshot:
@@ -265,10 +272,12 @@ automatically when stdout is piped, `--no-color` is passed, or `NO_COLOR` is set
 tallybar                                    # live table of enabled providers
 tallybar --cached                           # instant table from the last cached snapshot
 tallybar --provider claude --no-network     # inspect one provider offline
+tallybar --offline                          # fetch live quotas without updating the remote price list
 tallybar --cached --format statusline       # single-line summary for bars and prompts
 tallybar --cached --format waybar           # Waybar custom-module JSON (text, tooltip, class)
 tallybar --watch 60                         # refresh the table every 60s (minimum 10s; Ctrl+C exits cleanly)
 tallybar --cost                             # per-provider pay-per-use cost summary (JSON or --format csv)
+tallybar --cost --offline                   # cost summary using local cache, custom_pricing.json, and built-in rates
 ```
 
 ### Status bar and prompt snippets

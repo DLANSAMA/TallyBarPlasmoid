@@ -874,3 +874,132 @@ def test_fetch_litellm_pricing_rejects_non_https_url_and_missing_ssl(monkeypatch
     assert pricing_data._fetch_litellm_pricing(timeout=1.0) is None
     assert pricing_data.last_fetch_error == "TLS unavailable"
 
+
+def test_custom_pricing_precedence_over_cache_and_fallback(tmp_path, monkeypatch):
+    import json
+
+    custom_path = tmp_path / "custom_pricing.json"
+    custom_path.write_text(json.dumps({
+        "claude-sonnet-4": {"input": 1.25, "output": 6.0, "cache_read": 0.1},
+        "my-local-llama": {"input": 0.0, "output": 0.0},
+    }), encoding="utf-8")
+    monkeypatch.setattr(pricing_data, "CUSTOM_PRICING_PATH", custom_path)
+
+    live = [("claude-sonnet-4", {"input": 3.0, "output": 15.0}), ("gpt-5", {"input": 1.25, "output": 10.0})]
+    with patch.object(pricing_data, "_load_cache", return_value=live):
+        assert pricing_data.get_pricing("claude-sonnet-4") == {"input": 1.25, "output": 6.0, "cache_read": 0.1}
+        assert pricing_data.get_pricing("my-local-llama") == {"input": 0.0, "output": 0.0}
+        # Non-overridden models keep cached/fallback rates
+        assert pricing_data.get_pricing("gpt-5") == {"input": 1.25, "output": 10.0}
+
+
+def test_custom_pricing_skips_list_rate_from_override(tmp_path, monkeypatch):
+    import json
+
+    custom_path = tmp_path / "custom_pricing.json"
+    # Even when input matches _INTRO_INPUT (2.00), custom override must NOT switch to LIST_RATE_FROM (4.00).
+    custom_path.write_text(json.dumps({
+        "gemini-4-argon": {"input": 2.00, "output": 9.00, "cache_read": 0.05},
+    }), encoding="utf-8")
+    monkeypatch.setattr(pricing_data, "CUSTOM_PRICING_PATH", custom_path)
+
+    with patch.object(pricing_data, "_load_cache", return_value=None), \
+         patch.object(pricing_data, "_load_cache_stale", return_value=None):
+        assert pricing_data.get_pricing("gemini-4-argon", "2026-12-15") == {
+            "input": 2.00, "output": 9.00, "cache_read": 0.05,
+        }
+
+
+def test_custom_pricing_reloads_when_mtime_changes(tmp_path, monkeypatch):
+    import json
+    import os
+
+    custom_path = tmp_path / "custom_pricing.json"
+    monkeypatch.setattr(pricing_data, "CUSTOM_PRICING_PATH", custom_path)
+
+    with patch.object(pricing_data, "_load_cache", return_value=None), \
+         patch.object(pricing_data, "_load_cache_stale", return_value=None):
+        assert pricing_data.get_pricing("custom-edge-model") == {}
+
+        custom_path.write_text(json.dumps({"custom-edge-model": {"input": 1.5, "output": 3.0}}), encoding="utf-8")
+        assert pricing_data.get_pricing("custom-edge-model") == {"input": 1.5, "output": 3.0}
+
+        # Update file and bump mtime explicitly so reload is deterministic on any filesystem
+        custom_path.write_text(json.dumps({"custom-edge-model": {"input": 2.5, "output": 5.0}}), encoding="utf-8")
+        st = custom_path.stat()
+        os.utime(custom_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        assert pricing_data.get_pricing("custom-edge-model") == {"input": 2.5, "output": 5.0}
+
+        # Deleting the file clears the custom override without invalidate_cache()
+        custom_path.unlink()
+        assert pricing_data.get_pricing("custom-edge-model") == {}
+
+
+def test_custom_pricing_ignores_malformed_file_and_drops_invalid_entries(tmp_path, monkeypatch):
+    custom_path = tmp_path / "custom_pricing.json"
+    monkeypatch.setattr(pricing_data, "CUSTOM_PRICING_PATH", custom_path)
+
+    with patch.object(pricing_data, "_load_cache", return_value=None), \
+         patch.object(pricing_data, "_load_cache_stale", return_value=None):
+        # Malformed JSON
+        custom_path.write_text("{not valid json", encoding="utf-8")
+        assert pricing_data.get_pricing("claude-sonnet-5")["input"] == 2.0
+
+        # Non-dict top-level
+        custom_path.write_text("[1, 2, 3]", encoding="utf-8")
+        assert pricing_data.get_pricing("claude-sonnet-5")["input"] == 2.0
+
+        # Mix of valid and invalid model entries (non-dict, empty, negative, NaN, Infinity, bool, string)
+        custom_path.write_text(
+            '{"good-model": {"input": 1.0, "output": 2.0}, '
+            '"zero-model": {"input": 0, "output": 0}, '
+            '"bad-nondict": 42, '
+            '"bad-empty": {}, '
+            '"bad-neg": {"input": -1.0, "output": 2.0}, '
+            '"bad-nan": {"input": NaN, "output": 1.0}, '
+            '"bad-inf": {"input": Infinity, "output": 1.0}, '
+            '"bad-bool": {"input": true, "output": 1.0}, '
+            '"bad-str": {"input": "free"}}',
+            encoding="utf-8",
+        )
+        assert pricing_data.get_pricing("good-model") == {"input": 1.0, "output": 2.0}
+        assert pricing_data.get_pricing("zero-model") == {"input": 0.0, "output": 0.0}
+        for bad in ("bad-nondict", "bad-empty", "bad-neg", "bad-nan", "bad-inf", "bad-bool", "bad-str"):
+            assert pricing_data.get_pricing(bad) == {}, bad
+
+
+@pytest.mark.asyncio
+async def test_refresh_pricing_keeps_custom_overrides_active_without_saving_them_to_cache(tmp_path, monkeypatch):
+    import json
+
+    cache_path = tmp_path / "pricing_cache.json"
+    custom_path = tmp_path / "custom_pricing.json"
+    custom_path.write_text(json.dumps({
+        "my-private-model": {"input": 0.5, "output": 1.5},
+        "gpt-5": {"input": 0.99, "output": 4.99},
+    }), encoding="utf-8")
+    monkeypatch.setattr(pricing_data, "PRICING_CACHE_PATH", cache_path)
+    monkeypatch.setattr(pricing_data, "CUSTOM_PRICING_PATH", custom_path)
+
+    fake_raw = {
+        "gpt-5": {
+            "litellm_provider": "openai",
+            "mode": "chat",
+            "input_cost_per_token": 1.25e-6,
+            "output_cost_per_token": 1e-5,
+        },
+    }
+    with patch.object(pricing_data, "_fetch_litellm_pricing", return_value=fake_raw):
+        assert await pricing_data.refresh_pricing(timeout=1.0) is True
+
+    # In-memory lookup honors custom overrides
+    assert pricing_data.get_pricing("my-private-model") == {"input": 0.5, "output": 1.5}
+    assert pricing_data.get_pricing("gpt-5") == {"input": 0.99, "output": 4.99}
+
+    # Disk cache stays pure LiteLLM fetched data (no custom entries)
+    saved = json.loads(cache_path.read_text(encoding="utf-8"))
+    saved_map = dict(saved["pricing"])
+    assert "my-private-model" not in saved_map
+    assert saved_map["gpt-5"]["input"] == pytest.approx(1.25)
+
+

@@ -3988,3 +3988,84 @@ async def test_build_snapshot_single_provider_codex_worst_case_respects_bound():
     assert snap["ok"] is True
     assert snap["diagnostics"]["browser"]["status"] == "timeout"
     assert elapsed <= backend.refresh_worst_case_seconds(args.timeout) + 0.5, elapsed
+
+
+def test_offline_pricing_config_default_and_persistence(tmp_path, monkeypatch):
+    cfg_path = tmp_path / "config.json"
+    monkeypatch.setattr(backend, "CONFIG_PATH", cfg_path)
+
+    assert backend.public_config({})["offlinePricing"] is False
+
+    saved = backend.update_config_values({"offlinePricing": True})
+    assert saved["offlinePricing"] is True
+    assert backend.public_config(backend.load_config())["offlinePricing"] is True
+
+    # Non-boolean truthy value must not enable offlinePricing
+    saved = backend.update_config_values({"offlinePricing": "yes"})
+    assert saved["offlinePricing"] is False
+    assert backend.public_config(backend.load_config())["offlinePricing"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via_flag", [True, False])
+async def test_build_snapshot_offline_pricing_skips_refresh_without_disabling_providers(via_flag):
+    import pricing_data
+
+    refresh_calls = 0
+    codex_calls = 0
+
+    async def fake_refresh_pricing(timeout=10.0):
+        nonlocal refresh_calls
+        refresh_calls += 1
+        return True
+
+    async def ok_provider(*a, **k):
+        return {"status": "ok", "limits": []}
+
+    async def fake_codex(*a, **k):
+        nonlocal codex_calls
+        codex_calls += 1
+        return {"status": "ok", "limits": []}
+
+    args = argparse.Namespace(no_network=False, offline=via_flag, timeout=1.0, background=True, provider=None)
+    cfg = {"offlinePricing": not via_flag, "providers": ["codex"]}
+
+    with patch("backend.load_config", return_value=cfg), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", return_value=([], {})), \
+         patch("backend.run_threaded_provider", side_effect=ok_provider), \
+         patch("backend.run_codex_rpc", side_effect=fake_codex), \
+         patch("backend.compute_local_cost_summaries", return_value={}), \
+         patch.object(pricing_data, "cache_is_current", return_value=False), \
+         patch.object(pricing_data, "refresh_pricing", side_effect=fake_refresh_pricing):
+        snap = await backend.build_snapshot(args)
+
+    assert refresh_calls == 0
+    assert codex_calls == 1
+    assert snap["diagnostics"].get("pricing_offline") is True
+    assert "pricing_refresh_error" not in snap["diagnostics"]
+
+
+def test_cli_cost_offline_flag_parses_and_skips_refresh(monkeypatch, capsys):
+    import pricing_data
+
+    refresh_calls = 0
+
+    async def fake_refresh_pricing(timeout=10.0):
+        nonlocal refresh_calls
+        refresh_calls += 1
+        return True
+
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--cost", "--offline"])
+    with patch("backend.load_config", return_value={}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.compute_local_cost_summaries", return_value={}), \
+         patch.object(pricing_data, "cache_is_current", return_value=False), \
+         patch.object(pricing_data, "refresh_pricing", side_effect=fake_refresh_pricing):
+        rc = backend.main()
+
+    assert rc == 0
+    assert refresh_calls == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "providers" in out and "totals" in out
+
