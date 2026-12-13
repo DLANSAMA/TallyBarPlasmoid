@@ -1252,6 +1252,114 @@ def test_aggregated_groups_keep_unmapped_enums_and_tiers_distinct(monkeypatch, t
     assert {"Model M999", "Model M998", "Claude", "Gemini 3.1 Pro"} <= hist_families
 
 
+def test_aggregate_antigravity_entries_coerces_non_int_tokens_without_double_counting():
+    """String/None token counts coerce via int(x or 0) without double-counting partially
+    accumulated lanes, respect skip_zero_tokens, apply prompt-tier thresholds on coerced
+    totals, and map invalid hour values to None."""
+    from providers import cost as cm
+
+    day = "2026-04-10"
+    entries = {
+        # Base-tier bucket (hour 9): first entry seeds int lanes; second mixes int u with
+        # string c and None o (previously risked double-counting u on TypeError retry).
+        "s1#0": {"d": day, "h": 9, "me": 1016, "u": 1_000, "c": 200, "o": 100},
+        "s1#1": {"d": day, "h": 9, "me": 1016, "u": 500, "c": "300", "o": None},
+        # All-string single call > 200K threshold on Gemini 3.1 Pro -> long-context tier.
+        "s2#0": {"d": day, "h": 9, "me": 1016, "u": "150000", "c": "60000", "o": "1000"},
+        # Multi-record (n=2) and cli: entries > 200K with string tokens stay on base tier.
+        "s3:0": {"d": day, "h": 9, "me": 1016, "u": "210000", "c": "", "o": "500", "n": 2},
+        "cli:sess": {"d": day, "h": 9, "me": 1016, "u": "220000", "c": None, "o": "250"},
+        # Invalid hour values all collapse to hour=None (bucket 24).
+        "bad_h1#0": {"d": day, "h": "9", "me": 1026, "u": "100", "c": None, "o": 50},
+        "bad_h2#0": {"d": day, "h": 24, "me": 1026, "u": 200, "c": "50", "o": ""},
+        "bad_h3#0": {"d": day, "h": -1, "me": 1026, "u": 300, "c": 0, "o": "25"},
+        "bad_h4#0": {"d": day, "h": True, "me": 1026, "u": 400, "c": 0, "o": 0},
+        # Zero-token entries (both int and coerced None/""/"0").
+        "zero_int#0": {"d": day, "h": 11, "me": 1026, "u": 0, "c": 0, "o": 0},
+        "zero_str#0": {"d": day, "h": 12, "me": 1026, "u": None, "c": "0", "o": ""},
+    }
+
+    groups_skip = cm._aggregate_antigravity_entries(entries, {}, skip_zero_tokens=True)
+    # Zero-token hours 11 and 12 must be omitted when skip_zero_tokens=True.
+    assert all(g.hour not in (11, 12) for g in groups_skip)
+
+    # Gemini 3.1 Pro at hour 9 should emit two groups: base tier and long-context tier.
+    gemini_h9 = [g for g in groups_skip if g.family == "Gemini 3.1 Pro" and g.hour == 9]
+    assert len(gemini_h9) == 2
+    base_g, long_g = gemini_h9[0], gemini_h9[1]
+    # Base: (1000+500+210000+220000, 200+300+0+0, 100+0+500+250) — no double-counting of u=500.
+    assert (base_g.u, base_g.c, base_g.o) == (431_500, 500, 850)
+    assert (long_g.u, long_g.c, long_g.o) == (150_000, 60_000, 1_000)
+    # Long-context tier bills at a higher per-input-token rate than base tier.
+    assert (long_g.u_cost / long_g.u) > (base_g.u_cost / base_g.u)
+
+    # All four invalid-hour Claude entries merge into a single hour=None group.
+    claude_hourless = [g for g in groups_skip if g.family == "Claude" and g.hour is None]
+    assert len(claude_hourless) == 1
+    assert (claude_hourless[0].u, claude_hourless[0].c, claude_hourless[0].o) == (1_000, 50, 75)
+
+    # With skip_zero_tokens=False, the zero-token hours 11 and 12 are preserved.
+    groups_keep = cm._aggregate_antigravity_entries(entries, {}, skip_zero_tokens=False)
+    zero_hours = sorted(g.hour for g in groups_keep if g.hour in (11, 12))
+    assert zero_hours == [11, 12]
+    for g in groups_keep:
+        if g.hour in (11, 12):
+            assert (g.u, g.c, g.o) == (0, 0, 0)
+            assert g.cost == 0.0
+
+
+def test_aggregate_antigravity_entries_hourly_vs_daily_emission_parity():
+    """Hourly (need_hour=True) and daily-only (need_hour=False) emission paths produce
+    identical per-(day, norm_key, family) token sums, USD costs, and is_estimated flags."""
+    from providers import cost as cm
+
+    day1 = "2026-04-09"
+    day2 = "2026-04-10"
+    entries = {
+        "a#0": {"d": day1, "h": 8, "me": 1016, "u": 10_000, "c": 2_000, "o": 500},
+        "a#1": {"d": day1, "h": 14, "me": 1016, "u": "250000", "c": "1000", "o": "2000"},
+        "a#2": {"d": day1, "me": 1016, "u": 5_000, "c": None, "o": 300},
+        "b#0": {"d": day2, "h": 0, "me": 1026, "u": 12_000, "c": 4_000, "o": 1_000},
+        "b#1": {"d": day2, "h": 23, "me": 1026, "u": "8000", "c": "1000", "o": "500"},
+        "u#0": {"d": day2, "h": 5, "me": 1999, "u": 3_000, "c": 0, "o": 400},
+        "z#0": {"d": day2, "h": 6, "me": 1026, "u": 0, "c": 0, "o": 0},
+    }
+
+    hourly_groups = cm._aggregate_antigravity_entries(
+        entries, {}, skip_zero_tokens=True, track_estimated=True,
+    )
+    # hour_day on an unrelated date forces need_hour=False for all entries above.
+    daily_groups = cm._aggregate_antigravity_entries(
+        entries, {}, skip_zero_tokens=True, hour_day="1970-01-01", track_estimated=True,
+    )
+
+    assert any(g.hour is not None for g in hourly_groups)
+    assert all(g.hour is None for g in daily_groups)
+
+    def _rollup(groups):
+        totals: dict[tuple[str, str | None, str], list] = {}
+        for g in groups:
+            key = (g.day, g.norm_key, g.family)
+            acc = totals.setdefault(key, [0, 0, 0, 0.0, 0.0, 0.0, 0.0, g.is_estimated])
+            acc[0] += g.u
+            acc[1] += g.c
+            acc[2] += g.o
+            acc[3] += g.cost
+            acc[4] += g.u_cost
+            acc[5] += g.o_cost
+            acc[6] += g.c_cost
+            assert acc[7] == g.is_estimated
+        return totals
+
+    h_roll = _rollup(hourly_groups)
+    d_roll = _rollup(daily_groups)
+    assert set(h_roll) == set(d_roll)
+    for key in h_roll:
+        assert h_roll[key][:3] == d_roll[key][:3]
+        assert h_roll[key][3:7] == pytest.approx(d_roll[key][3:7], rel=1e-12, abs=1e-12)
+        assert h_roll[key][7] == d_roll[key][7]
+
+
 def _pb_varint(n: int) -> bytes:
     out = bytearray()
     while True:
