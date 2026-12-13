@@ -705,7 +705,7 @@ def _make_args(
 async def test_build_snapshot_attaches_incident_on_carried_forward_reading(monkeypatch):
     monkeypatch.setattr(backend, "poll_provider_statuses", provider_status.poll_provider_statuses)
 
-    fresh_ts = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    fresh_ts = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
     cached_snapshot = {
         "ok": True,
         "timestamp": fresh_ts,
@@ -995,7 +995,7 @@ async def test_poll_provider_statuses_copilot_and_cursor_scoped_and_filtered():
 async def test_build_snapshot_grok_single_provider_skips_status_http_and_preserves_incidents(monkeypatch):
     monkeypatch.setattr(backend, "poll_provider_statuses", provider_status.poll_provider_statuses)
 
-    fresh_ts = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    fresh_ts = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
     claude_inc = {
         "level": "major",
         "title": "Carried Claude outage",
@@ -1037,7 +1037,7 @@ async def test_build_snapshot_grok_single_provider_skips_status_http_and_preserv
 async def test_build_snapshot_scoped_provider_preserves_untargeted_carried_incidents(monkeypatch):
     monkeypatch.setattr(backend, "poll_provider_statuses", provider_status.poll_provider_statuses)
 
-    fresh_ts = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    fresh_ts = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
     codex_inc = {
         "level": "minor",
         "title": "Carried Codex issue",

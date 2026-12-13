@@ -864,7 +864,7 @@ def test_rpc_local_hour(monkeypatch):
     assert agmod._rpc_local_hour(iso) == expected
     # Sanity: in any tz with a non-zero UTC offset this differs from the naive UTC hour (0),
     # proving localisation. (Skip the strict inequality only in the pathological UTC case.)
-    if dt.datetime.now(dt.timezone.utc).astimezone().utcoffset() != dt.timedelta(0):
+    if dt.datetime.now(dt.UTC).astimezone().utcoffset() != dt.timedelta(0):
         assert agmod._rpc_local_hour(iso) != 0
 
 
