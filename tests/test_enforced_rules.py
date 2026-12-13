@@ -597,3 +597,105 @@ def test_control_borders_placeholders_and_banner_focus_rings_meet_wcag_contrast(
         "degradedActionButton must not bind focus ring to root.accentColor()"
     )
 
+
+def test_accent_fill_color_meets_wcag_nontext_contrast():
+    """Run lib/format.js under node and verify Fmt.accentFillColor meets WCAG 2.2 SC 1.4.11
+    (>= 3.0:1) on Breeze Light (#eff0f1) and Breeze Dark (#232629) at 0.95, 0.72, and 0.62
+    opacity for all 7 providers plus #e0a23c at 1.0, and guard CompactRepresentation.qml bindings."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available; Fmt.accentFillColor not checked")
+
+    format_js = UI / "lib" / "format.js"
+    all_providers = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+    breeze_light = (0xEF, 0xF0, 0xF1)
+    breeze_dark = _DARK_SURFACES["#232629"]
+    script = (
+        "const f = require(process.argv[1]);"
+        "const allProviders = JSON.parse(process.argv[2]);"
+        "const out = {"
+        "  lightProviders: Object.fromEntries(allProviders.map(p => [p, {raw: f.providerAccent(p), fill: f.accentFillColor(f.providerAccent(p), '#eff0f1', 3.0, 0.62)}])),"
+        "  darkProviders: Object.fromEntries(allProviders.map(p => [p, {raw: f.providerAccent(p), fill: f.accentFillColor(f.providerAccent(p), '#232629', 3.0, 0.62)}])),"
+        "  badgeLight: f.accentFillColor('#e0a23c', '#eff0f1', 3.0, 1.0),"
+        "  badgeDark: f.accentFillColor('#e0a23c', '#232629', 3.0, 1.0),"
+        "  lightArgbSurface: f.accentFillColor(f.providerAccent('claude'), '#ffeff0f1', 3.0, 0.62),"
+        "  darkArgbSurface: f.accentFillColor(f.providerAccent('gemini'), '#ff232629', 3.0, 0.62),"
+        "  emptySurface: f.accentFillColor(f.providerAccent('gemini'), '', 3.0, 0.62),"
+        "  invalidSurface: f.accentFillColor(f.providerAccent('gemini'), 'not-a-color', 3.0, 0.62),"
+        "  missingAlpha: f.accentFillColor('#e0a23c', '#eff0f1', 3.0),"
+        "  zeroAlpha: f.accentFillColor('#e0a23c', '#eff0f1', 3.0, 0),"
+        "  negAlpha: f.accentFillColor('#e0a23c', '#eff0f1', 3.0, -0.5),"
+        "  nanAlpha: f.accentFillColor('#e0a23c', '#eff0f1', 3.0, Number.NaN),"
+        "  highAlpha: f.accentFillColor('#e0a23c', '#eff0f1', 3.0, 1.5),"
+        "  shortHex: f.accentFillColor('#ff0', '#eff0f1', 3.0, 0.62),"
+        "  passthrough: f.accentFillColor('not-a-hex', '#eff0f1', 3.0, 0.62),"
+        "  nullHex: f.accentFillColor(null, '#eff0f1', 3.0, 0.62)"
+        "};"
+        "console.log(JSON.stringify(out));"
+    )
+    proc = subprocess.run(
+        [node, "-e", script, str(format_js), json.dumps(all_providers)],
+        capture_output=True, text=True, timeout=20, check=True,
+    )
+    data = json.loads(proc.stdout)
+
+    for provider, pair in data["lightProviders"].items():
+        rgb = _hex_to_rgb(pair["fill"])
+        raw_rgb = _hex_to_rgb(pair["raw"])
+        assert _rel_luminance(rgb) <= _rel_luminance(raw_rgb), f"{provider} should darken on Breeze Light"
+        for alpha in (0.95, 0.72, 0.62):
+            ratio = _contrast_ratio(_composite(rgb, breeze_light, alpha), breeze_light)
+            assert ratio >= 3.0, (
+                f"{provider} ({pair['fill']}) at alpha={alpha} on #eff0f1 has contrast {ratio:.2f}:1 (< 3.0)"
+            )
+
+    for provider, pair in data["darkProviders"].items():
+        rgb = _hex_to_rgb(pair["fill"])
+        for alpha in (0.95, 0.72, 0.62):
+            ratio = _contrast_ratio(_composite(rgb, breeze_dark, alpha), breeze_dark)
+            assert ratio >= 3.0, (
+                f"{provider} ({pair['fill']}) at alpha={alpha} on #232629 has contrast {ratio:.2f}:1 (< 3.0)"
+            )
+
+    for provider in ("antigravity", "copilot", "cursor"):
+        pair = data["darkProviders"][provider]
+        assert pair["fill"] == pair["raw"], (
+            f"already-compliant {provider} on #232629 should return unchanged ({pair['raw']} vs {pair['fill']})"
+        )
+
+    badge_light_rgb = _hex_to_rgb(data["badgeLight"])
+    assert _rel_luminance(badge_light_rgb) < _rel_luminance(_hex_to_rgb("#e0a23c"))
+    assert _contrast_ratio(badge_light_rgb, breeze_light) >= 3.0
+    assert data["badgeDark"] == "#e0a23c"
+    assert _contrast_ratio(_hex_to_rgb(data["badgeDark"]), breeze_dark) >= 3.0
+
+    assert data["lightArgbSurface"] == data["lightProviders"]["claude"]["fill"]
+    assert data["darkArgbSurface"] == data["darkProviders"]["gemini"]["fill"]
+    assert data["emptySurface"] == data["darkProviders"]["gemini"]["fill"]
+    assert data["invalidSurface"] == data["darkProviders"]["gemini"]["fill"]
+
+    for key in ("missingAlpha", "zeroAlpha", "negAlpha", "nanAlpha", "highAlpha"):
+        assert data[key] == data["badgeLight"], f"{key} should clamp/default to alpha=1.0"
+    assert _contrast_ratio(_composite(_hex_to_rgb(data["shortHex"]), breeze_light, 0.62), breeze_light) >= 3.0
+    assert data["passthrough"] == "not-a-hex"
+    assert data["nullHex"] is None
+
+    compact = _strip_qml_comments((UI / "CompactRepresentation.qml").read_text())
+    fill_body = _function_body(compact, "compactFillColor")
+    assert "Fmt.accentFillColor(root.accentColor(), String(Kirigami.Theme.backgroundColor), 3.0, 0.62)" in fill_body
+    status_body = _function_body(compact, "statusIndicatorColor")
+    assert 'Fmt.accentFillColor("#e0a23c", String(Kirigami.Theme.backgroundColor), 3.0, 1.0)' in status_body
+
+    primary_fill = _qml_block_by_id(compact, "primaryFill")
+    secondary_fill = _qml_block_by_id(compact, "secondaryFill")
+    assert "color: root.compactFillColor()" in primary_fill
+    assert "color: root.compactFillColor()" in secondary_fill
+
+    status_bad_badge = _qml_block_by_id(compact, "statusBadBadge")
+    reading_stale_badge = _qml_block_by_id(compact, "readingStaleBadge")
+    assert "color: root.statusIndicatorColor()" in status_bad_badge
+    assert "#e0a23c" not in status_bad_badge
+    assert "border.color: root.statusIndicatorColor()" in reading_stale_badge
+    assert "#e0a23c" not in reading_stale_badge
+
+

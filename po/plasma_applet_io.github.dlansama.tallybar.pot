@@ -1450,7 +1450,11 @@ msgstr ""
 msgid "Refresh usage data now"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:3892
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:4026
+msgid "Collapse"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/FullRepresentation.qml:4045
 msgid "Collapse error details"
 msgstr ""
 

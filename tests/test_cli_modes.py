@@ -430,6 +430,12 @@ def test_backend_format_validation_errors(monkeypatch, capsys):
     assert backend.main() == 2
     assert "supports only --format json or table" in capsys.readouterr().err
 
+    for bad_fmt in ("waybar", "csv"):
+        monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--cached", "--format", bad_fmt])
+        assert backend.main() == 2
+        err = capsys.readouterr().err
+        assert "--blocks supports only --format json, table, or statusline" in err
+
     monkeypatch.setattr(sys, "argv", ["backend.py", "--watch", "5"])
     with pytest.raises(SystemExit) as excinfo:
         backend.main()
@@ -633,6 +639,34 @@ def test_tools_tallybar_prefers_installed_backend_and_sets_defaults(tmp_path):
     assert "--cost-history" in argv_hist
     assert "--once" not in argv_hist
     assert argv_hist[argv_hist.index("--format") + 1] == "table"
+
+    # --blocks defaults to --format table (without --once)
+    proc_blocks = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--blocks", "--cached"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    assert proc_blocks.returncode == 0, proc_blocks.stderr
+    argv_blocks = json.loads(proc_blocks.stdout)["argv"]
+    assert "--blocks" in argv_blocks
+    assert "--cached" in argv_blocks
+    assert "--once" not in argv_blocks
+    assert argv_blocks[argv_blocks.index("--format") + 1] == "table"
+
+    # Explicit --format json with --blocks overrides default table
+    proc_blocks_json = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--blocks", "--cached", "--format", "json"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    assert proc_blocks_json.returncode == 0, proc_blocks_json.stderr
+    argv_blocks_json = json.loads(proc_blocks_json.stdout)["argv"]
+    assert argv_blocks_json.count("--format") == 1
+    assert argv_blocks_json[argv_blocks_json.index("--format") + 1] == "json"
 
     # Explicit --format json / csv overrides default table
     proc_cost_json = subprocess.run(
@@ -1187,16 +1221,43 @@ def test_conflicting_mode_flags_exit_with_code_2(monkeypatch, capsys, tmp_path):
         ["backend.py", "--cached", "--once"],
         ["backend.py", "--last-snapshot", "--cost"],
         ["backend.py", "--cost", "--watch"],
+        ["backend.py", "--blocks", "--cost"],
+        ["backend.py", "--blocks", "--cost-history"],
+        ["backend.py", "--blocks", "--watch"],
+        ["backend.py", "--blocks", "--once"],
+        ["backend.py", "--cost-history", "--cost"],
+        ["backend.py", "--cost-history", "--cached"],
+        ["backend.py", "--cost-history", "--last-snapshot"],
+        ["backend.py", "--cost-history", "--watch"],
+        ["backend.py", "--cost-history", "--once"],
     ):
         monkeypatch.setattr(sys, "argv", argv)
-        assert backend.main() == 2
+        assert backend.main() == 2, f"expected exit 2 for {argv}"
         err = capsys.readouterr().err
         assert "conflicting mode flags" in err
+
+    # --blocks --cached and --blocks --last-snapshot remain valid cached-source modifiers
+    snap = _load_mock_snapshot()
+    backend.save_snapshot(snap)
+    for ok_argv in (
+        ["backend.py", "--blocks", "--cached"],
+        ["backend.py", "--blocks", "--last-snapshot"],
+    ):
+        monkeypatch.setattr(sys, "argv", ok_argv)
+        assert backend.main() == 0, f"expected exit 0 for {ok_argv}"
+        parsed = json.loads(capsys.readouterr().out)
+        assert "providers" in parsed and "totals" in parsed
 
     home = tmp_path / "home"
     home.mkdir()
     env = _isolated_env(home)
-    for cli_args in (["--cached", "--cost"], ["--cached", "--watch"]):
+    for cli_args in (
+        ["--cached", "--cost"],
+        ["--cached", "--watch"],
+        ["--blocks", "--cost"],
+        ["--blocks", "--cost-history"],
+        ["--cost-history", "--cached"],
+    ):
         proc = subprocess.run(
             [str(TOOLS_TALLYBAR), *cli_args],
             capture_output=True,
@@ -1206,6 +1267,218 @@ def test_conflicting_mode_flags_exit_with_code_2(monkeypatch, capsys, tmp_path):
         )
         assert proc.returncode == 2, f"expected exit 2 for {cli_args}, got {proc.returncode}"
         assert "conflicting mode flags" in proc.stderr
+
+
+def test_tools_tallybar_blocks_cached_renders_table_by_default(tmp_path):
+    home = tmp_path / "home"
+    tallybar_dir = home / ".tallybar"
+    tallybar_dir.mkdir(parents=True)
+    snap = _load_mock_snapshot()
+    snap["providers"]["claude"]["costSummary"]["activeBlock"] = {
+        "startTime": "2026-05-10T12:00:00Z",
+        "endTime": "2026-05-10T17:00:00Z",
+        "elapsedMinutes": 165,
+        "remainingMinutes": 135,
+        "tokens": 6_200_000,
+        "cost": 18.40,
+        "burnRatePerHour": 6.70,
+        "projectedCost": 33.50,
+        "windowSource": "quota",
+    }
+    (tallybar_dir / "last_snapshot.json").write_text(json.dumps(snap), encoding="utf-8")
+    env = _isolated_env(home)
+
+    proc = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--blocks", "--cached", "--no-color"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=20,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert not ANSI_RE.search(proc.stdout)
+    assert "Claude" in proc.stdout
+    assert "$18.40" in proc.stdout
+    # Must be a terminal table, not raw JSON
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(proc.stdout)
+
+
+def test_format_cost_table_and_history_strip_untrusted_ansi_and_preserve_color():
+    poisoned_cost = {
+        "generatedAt": "\x1b]0;ts\x072026-bad-ts\r\x08",
+        "providers": {
+            "\x1b[31mclaude\x1b[0m": {
+                "costToday": 10.0,
+                "cost7d": 20.0,
+                "cost30d": 30.0,
+                "burnRatePerDay": 1.0,
+                "projectedMonthlyCost": 30.0,
+                "stale": True,
+            },
+        },
+        "totals": {"cost30d": 30.0, "burnRatePerDay": 1.0, "projectedMonthlyCost": 30.0},
+        "history": [
+            {
+                "date": "\x1b[2J2026-03-14\r",
+                "provider": "\x9b31mclaude\x9b0m",
+                "tokens": 100_000,
+                "cost_usd": 1.25,
+            },
+        ],
+        "groupBy": "session",
+        "rows": [
+            {
+                "provider": "\x1b]0;evil\x07claude",
+                "project": "\x1b[31mproj-α\x1b[0m\r\n",
+                "session": "\x9d0;osc\x9csess-1\x08",
+                "tokens": 50_000,
+                "cost_usd": 0.75,
+            },
+        ],
+        "degraded": True,
+        "degradedReason": "\x1b]0;deg\x07cost_summary_timeout\x08",
+    }
+    plain_cost = cli_format.format_cost_table(poisoned_cost, color=False)
+    colored_cost = cli_format.format_cost_table(poisoned_cost, color=True)
+    _assert_no_terminal_controls(plain_cost, allow_newlines=True)
+    assert ANSI_RE.search(colored_cost)
+    assert ANSI_RE.sub("", colored_cost) == plain_cost
+    assert "2026-bad-ts" in plain_cost
+    assert "Claude (stale)" in plain_cost
+    assert "proj-α" in plain_cost
+    assert "sess-1" in plain_cost
+    assert "cost summary timeout" in plain_cost
+
+    # Also test project breakdown path fallback and poisoned filter
+    poisoned_proj = {
+        "generatedAt": "2026-03-15T14:22:08-04:00",
+        "providers": {},
+        "groupBy": "project",
+        "projectFilter": "\x1b]0;evil\x07beta\r\x08",
+        "rows": [
+            {
+                "provider": "\x1b[31mcodex\x1b[0m",
+                "project": "\x1b]0;only-osc\x07",
+                "path": "\x1b[2J/work/beta-repo\x08",
+                "tokens": 36_000,
+                "cost_usd": 0.18,
+            },
+        ],
+    }
+    plain_proj = cli_format.format_cost_table(poisoned_proj, color=False)
+    colored_proj = cli_format.format_cost_table(poisoned_proj, color=True)
+    _assert_no_terminal_controls(plain_proj, allow_newlines=True)
+    assert ANSI_RE.sub("", colored_proj) == plain_proj
+    assert "(filter: beta)" in plain_proj
+    assert "/work/beta-repo" in plain_proj
+
+    # format_cost_history_table: week, day, month, and error payloads
+    poisoned_week = {
+        "ok": True,
+        "provider": "\x1b[31mclaude\x1b[0m",
+        "mode": "\x1b]0;m\x07week",
+        "periodStart": "\x1b[2J2026-03-09",
+        "periodEnd": "2026-03-15\r\x08",
+        "buckets": [
+            {"date": "\x9b31m2026-03-14\x9b0m", "day": "\x1b]0;d\x07Sat\x08", "tokens": 500_000, "cost": 5.0},
+        ],
+        "totalTokens": 500_000,
+        "totalCost": 5.0,
+        "models": [{"model": "\x1b[31mclaude-sonnet-4-5\x1b[0m\x08", "tokens": 500_000, "cost": 5.0}],
+    }
+    plain_week = cli_format.format_cost_history_table(poisoned_week, color=False)
+    colored_week = cli_format.format_cost_history_table(poisoned_week, color=True)
+    _assert_no_terminal_controls(plain_week, allow_newlines=True)
+    assert ANSI_RE.search(colored_week)
+    assert ANSI_RE.sub("", colored_week) == plain_week
+    assert "Claude (week: 2026-03-09 to 2026-03-15)" in plain_week
+    assert "2026-03-14" in plain_week and "Sat" in plain_week
+    assert "claude-sonnet-4-5" in plain_week
+
+    poisoned_day = {
+        "ok": True,
+        "provider": "claude",
+        "mode": "day",
+        "date": "\x1b[2J2026-03-15\x08",
+        "buckets": [{"hour": 9, "label": "\x1b[31m9a\x1b[0m\r", "tokens": 10_000, "cost": 0.25}],
+        "totalTokens": 10_000,
+        "totalCost": 0.25,
+    }
+    plain_day = cli_format.format_cost_history_table(poisoned_day, color=False)
+    _assert_no_terminal_controls(plain_day, allow_newlines=True)
+    assert "9a" in plain_day
+
+    poisoned_err = {"ok": False, "error": "\x1b]0;pwn\x07bad\r\nerror\x08"}
+    plain_err = cli_format.format_cost_history_table(poisoned_err, color=False)
+    colored_err = cli_format.format_cost_history_table(poisoned_err, color=True)
+    _assert_no_terminal_controls(plain_err, allow_newlines=False)
+    assert ANSI_RE.sub("", colored_err) == plain_err
+    assert plain_err == "Error: bad error"
+
+
+def test_format_cost_table_project_filter_hides_global_totals():
+    filtered_export = {
+        "generatedAt": "2026-03-15T14:22:08-04:00",
+        "providers": {
+            "claude": {
+                "costToday": 41.24,
+                "cost7d": 182.5,
+                "cost30d": 620.0,
+                "burnRatePerDay": 20.67,
+                "projectedMonthlyCost": 620.1,
+            },
+            "codex": {
+                "costToday": 5.67,
+                "cost7d": 28.0,
+                "cost30d": 110.0,
+                "burnRatePerDay": 3.67,
+                "projectedMonthlyCost": 110.1,
+            },
+        },
+        "totals": {
+            "cost30d": 730.0,
+            "burnRatePerDay": 24.34,
+            "projectedMonthlyCost": 730.2,
+            "tokens": 250_000,
+            "cost_usd": 3.5,
+        },
+        "totalsScope": "filtered",
+        "groupBy": "project",
+        "projectFilter": "tallybar",
+        "rows": [
+            {"provider": "claude", "project": "TallyBarPlasmoid", "tokens": 250_000, "cost_usd": 3.5},
+        ],
+    }
+    plain = cli_format.format_cost_table(filtered_export, color=False)
+    colored = cli_format.format_cost_table(filtered_export, color=True)
+    assert ANSI_RE.sub("", colored) == plain
+
+    # Unfiltered top provider summary table and global totals must be omitted
+    assert "Burn/Day" not in plain
+    assert "$730" not in plain
+    assert "$620" not in plain
+    assert "Breakdown by project (filter: tallybar)" in plain
+    assert "TallyBarPlasmoid" in plain
+    total_lines = [ln for ln in plain.splitlines() if ln.lstrip().startswith("Total")]
+    assert len(total_lines) == 1
+    assert "250K" in total_lines[0] and "$3.50" in total_lines[0]
+
+    # Empty filtered rows must also omit the unfiltered global provider table
+    empty_filtered = dict(filtered_export, rows=[])
+    empty_out = cli_format.format_cost_table(empty_filtered, color=False)
+    assert "Burn/Day" not in empty_out
+    assert "$730" not in empty_out
+    assert "No matching cost rows." in empty_out
+
+    # cost_export() attaches totalsScope metadata while preserving existing keys
+    snap = _load_mock_snapshot()
+    global_export = backend.cost_export(snap)
+    assert global_export["totalsScope"] == "global"
+    proj_export = backend.cost_export(snap, project="tallybar")
+    assert proj_export["totalsScope"] == "filtered"
+    assert proj_export["projectFilter"] == "tallybar"
+    assert "tokens" in proj_export["totals"] and "cost_usd" in proj_export["totals"]
 
 
 def test_tools_tallybar_help_shows_prog_and_interactive(tmp_path):

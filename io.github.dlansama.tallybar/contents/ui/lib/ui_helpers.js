@@ -669,6 +669,19 @@ function relativeReset(resetAt, nowMs, fallback) {
     return "Resets in " + minutes + "m";
 }
 
+function isActiveBlockCurrent(block, nowMs) {
+    if (!block || typeof block !== "object")
+        return false;
+    const hasUsage = Number(block.tokens || 0) > 0 || Number(block.cost || 0) > 0;
+    if (!hasUsage)
+        return false;
+    const endMs = parseIsoMs(block.endTime);
+    if (!isNaN(endMs) && typeof nowMs === "number" && isFinite(nowMs))
+        return endMs > nowMs;
+    const fallback = Number(block.remainingMinutes);
+    return isFinite(fallback) && fallback > 0;
+}
+
 function activeBlockRemainingMinutes(block, nowMs) {
     if (!block || typeof block !== "object")
         return 0;
@@ -1642,6 +1655,7 @@ if (typeof module !== 'undefined') {
         formatQuotaPercent: formatQuotaPercent,
         parseIsoMs: parseIsoMs,
         relativeReset: relativeReset,
+        isActiveBlockCurrent: isActiveBlockCurrent,
         activeBlockRemainingMinutes: activeBlockRemainingMinutes,
         activeBlockProgress: activeBlockProgress,
         activeBlockRemainingParts: activeBlockRemainingParts,
