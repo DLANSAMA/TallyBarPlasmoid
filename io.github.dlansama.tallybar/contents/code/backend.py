@@ -3650,6 +3650,24 @@ def _render_snapshot(snapshot: dict[str, Any], args: argparse.Namespace) -> str:
     return format_snapshot(snapshot, fmt, provider=args.provider, color=use_color)
 
 
+def _render_blocks(
+    snapshot: dict[str, Any],
+    args: argparse.Namespace,
+    *,
+    export: dict[str, Any] | None = None,
+) -> str:
+    fmt = getattr(args, "format", "json") or "json"
+    if fmt == "json":
+        payload = export if export is not None else blocks_export(snapshot, provider=args.provider)
+        return _dump_json(payload, bool(getattr(args, "pretty", False)))
+    from cli_format import format_blocks, format_blocks_statusline, should_use_color
+
+    use_color = should_use_color(no_color=bool(getattr(args, "no_color", False)))
+    if fmt == "statusline":
+        return format_blocks_statusline(snapshot, provider=args.provider, color=use_color)
+    return format_blocks(snapshot, provider=args.provider, color=use_color)
+
+
 def _collect_once_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     # Background refreshes skip while the screen is locked (foreground ones, including the
     # KWallet unlock path, always run): re-paint the cache, no save_snapshot, no notifications.
@@ -3715,10 +3733,11 @@ def _collect_once_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         diags_raw = snapshot.get("diagnostics")
         diags = diags_raw if isinstance(diags_raw, dict) else {}
         cost_ok = not (diags.get("cost_summary_timeout") or diags.get("cost_summary_error"))
-        # Non-JSON CLI/Waybar runs never deliver desktop notifications, so they must not
-        # consume one-shot alerts in notify_state.json out from under the Plasma widget.
+        # Non-JSON CLI/Waybar runs and --blocks runs never deliver desktop notifications,
+        # so they must not consume one-shot alerts in notify_state.json out from under
+        # the Plasma widget.
         # → tests/test_cli_modes.py::test_non_json_formats_do_not_mutate_notify_state
-        if getattr(args, "format", "json") == "json":
+        if getattr(args, "format", "json") == "json" and not getattr(args, "blocks", False):
             snapshot["notifications"] = compute_notifications(
                 snapshot.get("providers") or {},
                 snapshot.get("config") or {},
@@ -3756,8 +3775,12 @@ def _run_watch(args: argparse.Namespace, interval: float) -> int:
     try:
         while not stop:
             snapshot = _collect_once_snapshot(args)
-            rendered = _render_snapshot(snapshot, args)
-            if sys.stdout.isatty():
+            rendered = (
+                _render_blocks(snapshot, args)
+                if getattr(args, "blocks", False)
+                else _render_snapshot(snapshot, args)
+            )
+            if sys.stdout.isatty() and getattr(args, "format", "json") == "table":
                 sys.stdout.write("\x1b[2J\x1b[H")
             print(rendered, flush=True)
             if stop:
@@ -3810,7 +3833,7 @@ def main() -> int:
     )
     parser.add_argument("--version", action="store_true", help="print the widget version and build commit, then exit")
     parser.add_argument("--once", action="store_true", help="print one telemetry snapshot")
-    parser.add_argument("--watch", nargs="?", const=60.0, default=None, type=float, metavar="SECONDS", help="refresh snapshots in a loop (default 60s, minimum 10s)")
+    parser.add_argument("--watch", nargs="?", const=60.0, default=None, type=float, metavar="SECONDS", help="refresh snapshots or --blocks summaries in a loop (default 60s, minimum 10s)")
     parser.add_argument("--provider", choices=PROVIDER_ORDER, default=None, help="refresh only one provider (skips other providers and the local cost scan)")
     parser.add_argument("--timeout", type=float, default=12.0, help="per-provider timeout in seconds")
     parser.add_argument("--no-network", action="store_true", help="skip remote dashboard API calls")
@@ -3831,7 +3854,7 @@ def main() -> int:
     parser.add_argument("--set-refresh-interval", type=float, help="write the refresh interval to the TallyBar config")
     parser.add_argument("--last-snapshot", "--cached", dest="last_snapshot", action="store_true", help="print the cached last snapshot (no network) and exit")
     parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON, CSV, or table) and exit")
-    parser.add_argument("--blocks", action="store_true", help="print active 5-hour billing-block summary and exit")
+    parser.add_argument("--blocks", action="store_true", help="print active 5-hour billing-block summary (combinable with --cached or --watch)")
     parser.add_argument("--cost-history", action="store_true", help="query local historical cost/token buckets for a provider and period (no network) and exit")
     parser.add_argument("--mode", choices=("day", "week", "month"), default="week", help="period mode for --cost-history (day, week, or month)")
     parser.add_argument("--date", type=str, default=None, help="anchor date (YYYY-MM-DD) for --cost-history")
@@ -3858,7 +3881,7 @@ def main() -> int:
         args.background = False
 
     selected_modes: list[str] = []
-    if args.last_snapshot and not args.blocks:
+    if args.last_snapshot and (not args.blocks or args.watch is not None):
         selected_modes.append("--cached/--last-snapshot")
     if args.blocks:
         selected_modes.append("--blocks")
@@ -3866,7 +3889,7 @@ def main() -> int:
         selected_modes.append("--cost")
     if args.cost_history:
         selected_modes.append("--cost-history")
-    if args.watch is not None:
+    if args.watch is not None and (not args.blocks or args.last_snapshot):
         selected_modes.append("--watch")
     if args.once:
         selected_modes.append("--once")
@@ -3973,6 +3996,13 @@ def main() -> int:
         if args.format not in ("json", "table", "statusline"):
             print("--blocks supports only --format json, table, or statusline", file=sys.stderr)
             return 2
+        if args.watch is not None:
+            _load_lazy_symbol("math")
+            if not math.isfinite(args.watch) or args.watch < 10.0:
+                parser.error("--watch interval must be at least 10 seconds")
+            _load_lazy_symbol("signal")
+            signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+            return _run_watch(args, float(args.watch))
         _load_lazy_symbol("signal")
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         fatal = False
@@ -3989,15 +4019,9 @@ def main() -> int:
                 fatal = True
         if args.format == "json":
             export = blocks_export(snapshot, provider=args.provider)
-            print(_dump_json(export, args.pretty))
+            print(_render_blocks(snapshot, args, export=export))
             return 3 if (fatal or export.get("degraded")) else 0
-        from cli_format import format_blocks, format_blocks_statusline, should_use_color
-
-        use_color = should_use_color(no_color=bool(getattr(args, "no_color", False)))
-        if args.format == "statusline":
-            print(format_blocks_statusline(snapshot, provider=args.provider, color=use_color))
-        else:
-            print(format_blocks(snapshot, provider=args.provider, color=use_color))
+        print(_render_blocks(snapshot, args))
         return 3 if fatal else 0
 
     if args.last_snapshot:

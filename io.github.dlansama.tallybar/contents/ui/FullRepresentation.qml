@@ -1251,15 +1251,6 @@ Item {
         return hint;
     }
 
-    // True when the selected provider's empty state is a locked/unreadable KWallet — the
-    // states that get the "Unlock KWallet" button. wallet-state-unknown (the wallet
-    // couldn't be checked during a background refresh) is treated like wallet-locked here:
-    // unlocking and a foreground refresh is the same remedy.
-    function emptyStateShowsUnlock() {
-        const s = String(root.providerData().status || "");
-        return s === "wallet-locked" || s === "wallet-state-unknown";
-    }
-
     function emptyStateRecoveryActions() {
         const p = root.providerData();
         const actions = UIHelpers.recoveryActionsFor(
@@ -1370,35 +1361,6 @@ Item {
         }
     }
 
-    // True when the empty state should show a Retry button: a recoverable error state where
-    // neither KWallet unlock nor browser sign-in applies.
-    function emptyStateShowsRetry() {
-        if (root.loading || root.emptyStateShowsUnlock() || root.emptyStateShowsSignIn())
-            return false;
-        if (root.lastError.length > 0 && root.emptyStateMode() === "full")
-            return true;
-        const s = String(root.providerData().status || "");
-        switch (s) {
-        case "timeout":
-        case "api-error":
-        case "error":
-        case "not-running":
-        case "no-port":
-        case "api-empty":
-        case "cookie-decrypt-failed":
-        case "unauthorized":
-        case "missing-dependency":
-        case "missing-cli":
-        case "partial":
-        case "missing-oauth":
-        case "oauth-expired":
-        case "oauth-unavailable":
-            return true;
-        default:
-            return false;
-        }
-    }
-
     function emptyStateShowsAction() {
         return root.emptyStateRecoveryActions().length > 0 || root.emptyStateShowsHideTab();
     }
@@ -1467,15 +1429,6 @@ Item {
             return false;
         const sl = root.claudeStatusLineDiagnostics();
         return !(sl && sl.configured === true);
-    }
-
-    // Inline secondary "Hide <Provider>" button for a never-worked tab with a bad status,
-    // only when more than one tab is visible (never hide the last remaining tab).
-    function emptyStateShowsHide() {
-        return root.emptyStateMode() !== "none"
-            && root.providerNeverWorked(root.selectedProvider)
-            && root.statusIsBad(String(root.providerData().status || ""))
-            && root.switcherTabs().length > 1;
     }
 
     // The empty-state message, enriched with a remediation hint per status. Falls

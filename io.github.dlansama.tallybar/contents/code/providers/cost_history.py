@@ -37,6 +37,7 @@ from accounting import (
 from accounting import log_parsers as _lp
 from accounting.pricing import (
     _ResolvedRates,
+    _claude_usage_lanes,
     _resolve_rates,
     _split_from_lanes,
     _usage_counts,
@@ -371,12 +372,21 @@ def _iter_claude_cached_records_with_splits(
             lanes[7] += n.cache_create_tokens
             lanes[8] += unsplit
 
+    local_slots_get = local_slots.get
+    rate_cache_get = rate_cache.get
+    groups_get = groups.get
+    fromtimestamp = dt.datetime.fromtimestamp
+    claude_lanes = _claude_usage_lanes
+    resolve_rates = _resolve_rates
+
     for rec in records:
-        usage, model, t, _out = rec[:4]
+        usage = rec[0]
+        model = rec[1]
+        t = rec[2]
         minute = t // 60
-        slot = local_slots.get(minute)
+        slot = local_slots_get(minute)
         if slot is None:
-            local = dt.datetime.fromtimestamp(minute * 60, tz=tz)
+            local = fromtimestamp(minute * 60, tz=tz)
             slot = local_slots[minute] = (local.date().isoformat(), local.hour)
         day_key, hour = slot
         if single_gap:
@@ -389,7 +399,39 @@ def _iter_claude_cached_records_with_splits(
             for s, e in gap_iso_ranges
         ):
             continue
-        _accum_part(usage, model, day_key, hour)
+        parsed = claude_lanes(usage)
+        if parsed is not None:
+            in_tok, out_tok, cc_1h, cc_5m, cr_tok, cc_tok, fast = parsed
+            rate_key = (model, day_key)
+            rates = rate_cache_get(rate_key)
+            if rates is None:
+                rates = rate_cache[rate_key] = resolve_rates(model, day_key)
+            threshold = rates.threshold
+            is_long = threshold != 0.0 and (in_tok + cc_1h + cc_5m + cr_tok) > threshold
+            is_fast = fast and rates.is_claude
+            group_key = (day_key, hour, model, is_long, is_fast)
+            lanes = groups_get(group_key)
+            if lanes is None:
+                groups[group_key] = [
+                    in_tok,
+                    out_tok,
+                    0,
+                    cc_1h,
+                    cc_5m,
+                    cr_tok,
+                    0,
+                    cc_tok,
+                    0,
+                ]
+            else:
+                lanes[0] += in_tok
+                lanes[1] += out_tok
+                lanes[3] += cc_1h
+                lanes[4] += cc_5m
+                lanes[5] += cr_tok
+                lanes[7] += cc_tok
+        else:
+            _accum_part(usage, model, day_key, hour)
         if type(usage) is dict and "advisor" in usage:
             for part_usage, part_model in _lp._advisor_parts(usage, model):
                 _accum_part(part_usage, part_model, day_key, hour)

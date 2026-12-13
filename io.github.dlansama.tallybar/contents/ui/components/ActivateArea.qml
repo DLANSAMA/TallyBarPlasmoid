@@ -31,6 +31,8 @@ MouseArea {
     // because it (or an ancestor) becomes hidden or disabled.
     property Item focusFallback: null
     property bool busy: false
+    property bool toggleable: false
+    property bool checked: false
     property int idleCursorShape: Qt.PointingHandCursor
     property bool lastActivatedByKeyboard: false
     property bool _hadActiveFocus: false
@@ -160,9 +162,11 @@ MouseArea {
 
     activeFocusOnTab: true
     cursorShape: area.busy ? Qt.ArrowCursor : area.idleCursorShape
-    Accessible.checkable: Accessible.role === Accessible.CheckBox
+    Accessible.checkable: area.toggleable
+                          || Accessible.role === Accessible.CheckBox
                           || Accessible.role === Accessible.RadioButton
                           || Accessible.role === Accessible.PageTab
+    Accessible.checked: area.checked
     onActiveFocusChanged: {
         if (area.activeFocus) {
             area._hadActiveFocus = true;

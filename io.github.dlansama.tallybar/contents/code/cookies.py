@@ -243,10 +243,6 @@ def discover_gecko_cookie_stores(home: Path) -> list[CookieStore]:
     return stores
 
 
-def discover_firefox_cookie_stores(home: Path) -> list[Path]:
-    return [store.path for store in discover_gecko_cookie_stores(home)]
-
-
 # Chromium stores times as MICROSECONDS since 1601-01-01 (the Windows FILETIME epoch).
 _CHROMIUM_EPOCH_OFFSET = 11_644_473_600
 

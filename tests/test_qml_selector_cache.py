@@ -178,3 +178,72 @@ def test_format_js_caches_accent_text_color_by_hex_and_target():
     assert out["a4"].startswith("#") and len(out["a4"]) == 7
     assert out["inv"] == "not-a-hex"
     assert out["nonStr"] is None
+
+
+def test_format_js_normalizes_invalid_surface_and_evicts_cache_at_256():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+
+    script = """
+    const fs = require("fs");
+    const vm = require("vm");
+    const src = fs.readFileSync(process.argv[1], "utf8");
+    const api = vm.runInNewContext(
+        src + "\\n({ accentTextColor, accentFillColor, _accentTextColorCache, getSize: () => _accentTextColorCacheSize });",
+        {}
+    );
+
+    const tDefault = api.accentTextColor("#d97757");
+    const tEmpty = api.accentTextColor("#d97757", undefined, "");
+    const tInv1 = api.accentTextColor("#d97757", undefined, "not-a-color");
+    const tInv2 = api.accentTextColor("#d97757", undefined, "garbage-surface");
+    const tNullHex = api.accentTextColor(null, undefined, "not-a-color");
+    const tBadHex = api.accentTextColor("not-a-hex", undefined, "not-a-color");
+    const keysAfterInvalidSurface = Object.keys(api._accentTextColorCache);
+    const sizeAfterInvalidSurface = api.getSize();
+
+    const fDefault = api.accentFillColor("#2f74f5", "#232629", 3.0, 0.62);
+    const fInv1 = api.accentFillColor("#2f74f5", "not-a-color", 3.0, 0.62);
+    const fInv2 = api.accentFillColor("#2f74f5", "still-invalid", 3.0, 0.62);
+    const sizeAfterFillInvalid = api.getSize();
+
+    // Fill remaining slots up to 256 entries.
+    for (let i = 0; i < 254; ++i) {
+        const hex = "#" + i.toString(16).padStart(6, "0");
+        api.accentTextColor(hex);
+    }
+    const sizeAt256 = api.getSize();
+    const keyCountAt256 = Object.keys(api._accentTextColorCache).length;
+
+    // 257th distinct entry triggers full eviction before inserting the new entry.
+    const evictedResult = api.accentTextColor("#abcdef");
+    const sizeAfterEviction = api.getSize();
+    const keyCountAfterEviction = Object.keys(api._accentTextColorCache).length;
+
+    console.log(JSON.stringify({
+        tDefault, tEmpty, tInv1, tInv2, tNullHex, tBadHex,
+        keysAfterInvalidSurface, sizeAfterInvalidSurface,
+        fDefault, fInv1, fInv2, sizeAfterFillInvalid,
+        sizeAt256, keyCountAt256,
+        evictedResult, sizeAfterEviction, keyCountAfterEviction,
+    }));
+    """
+    proc = subprocess.run([node, "-e", script, str(FORMAT_JS)], capture_output=True, text=True, check=True, timeout=15)
+    out = json.loads(proc.stdout)
+
+    assert out["tDefault"] == out["tEmpty"] == out["tInv1"] == out["tInv2"]
+    assert out["tNullHex"] is None
+    assert out["tBadHex"] == "not-a-hex"
+    assert out["sizeAfterInvalidSurface"] == 1
+    assert len(out["keysAfterInvalidSurface"]) == 1
+    assert "#232629" in out["keysAfterInvalidSurface"][0]
+
+    assert out["fDefault"] == out["fInv1"] == out["fInv2"]
+    assert out["sizeAfterFillInvalid"] == 2
+
+    assert out["sizeAt256"] == 256
+    assert out["keyCountAt256"] == 256
+    assert out["evictedResult"].startswith("#") and len(out["evictedResult"]) == 7
+    assert out["sizeAfterEviction"] == 1
+    assert out["keyCountAfterEviction"] == 1
