@@ -1402,10 +1402,7 @@ Window {{
         function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
         function emptyStateHint() {{ return ""; }}
         function emptyStateMessage() {{ return "Sign in to Gemini"; }}
-        function emptyStateShowsUnlock() {{ return false; }}
         function emptyStateShowsSignIn() {{ return false; }}
-        function emptyStateShowsRetry() {{ return false; }}
-        function emptyStateShowsHide() {{ return false; }}
         function emptyStateRecoveryActions() {{ return []; }}
         function emptyStateShowsHideTab() {{ return false; }}
         function emptyStateActionLabel() {{ return ""; }}

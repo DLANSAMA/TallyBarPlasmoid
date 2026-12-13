@@ -49,16 +49,20 @@ def test_copilot_token_discovery_across_candidate_paths(tmp_path):
     hosts = tmp_path / "hosts.json"
     cfg = tmp_path / "config.json"
 
-    assert copilot.discover_copilot_token((apps, hosts, cfg)) is None
+    assert copilot.discover_copilot_tokens((apps, hosts, cfg)) == []
 
     cfg.write_text(json.dumps({"token": "gho_from_config"}), encoding="utf-8")
-    assert copilot.discover_copilot_token((apps, hosts, cfg)) == "gho_from_config"
+    assert copilot.discover_copilot_tokens((apps, hosts, cfg)) == ["gho_from_config"]
 
     hosts.write_text(json.dumps({"github.com": {"oauth_token": "ghu_from_hosts"}}), encoding="utf-8")
-    assert copilot.discover_copilot_token((apps, hosts, cfg)) == "ghu_from_hosts"
+    assert copilot.discover_copilot_tokens((apps, hosts, cfg)) == ["ghu_from_hosts", "gho_from_config"]
 
     apps.write_text(json.dumps({"github.com:Iv1.abc": {"oauth_token": "gho_from_apps"}}), encoding="utf-8")
-    assert copilot.discover_copilot_token((apps, hosts, cfg)) == "gho_from_apps"
+    assert copilot.discover_copilot_tokens((apps, hosts, cfg)) == [
+        "gho_from_apps",
+        "ghu_from_hosts",
+        "gho_from_config",
+    ]
 
 
 def test_parse_copilot_usage_quota_snapshots():
@@ -525,7 +529,6 @@ def test_copilot_tokens_prioritize_github_com_and_deduplicate_fifo(tmp_path):
         "ghu_enterprise",
         "ghu_other",
     ]
-    assert copilot.discover_copilot_token((apps, hosts, cfg)) == "ghu_github_primary"
 
 
 def test_copilot_tokens_respect_xdg_config_home(tmp_path, monkeypatch):

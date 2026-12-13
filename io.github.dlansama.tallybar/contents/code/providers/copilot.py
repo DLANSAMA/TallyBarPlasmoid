@@ -228,12 +228,6 @@ def discover_copilot_tokens(
     return tokens
 
 
-def discover_copilot_token(paths: tuple[Path, ...] | None = None) -> str | None:
-    """Return the first non-empty OAuth token found in local Copilot config files, or None."""
-    tokens = discover_copilot_tokens(paths)
-    return tokens[0] if tokens else None
-
-
 def _base_result(**overrides: Any) -> dict[str, Any]:
     result = {**default_provider(COPILOT_LABEL, COPILOT_SOURCE), "accentColor": COPILOT_ACCENT}
     result.update(overrides)
