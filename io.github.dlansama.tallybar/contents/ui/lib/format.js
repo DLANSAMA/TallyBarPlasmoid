@@ -90,6 +90,8 @@ function providerAccent(providerKey) {
     if (providerKey === "grok") return "#1d9bf0";
     if (providerKey === "copilot") return "#a78bfa";
     if (providerKey === "cursor") return "#38bdf8";
+    if (providerKey === "openrouter") return "#2dd4bf";
+    if (providerKey === "opencode") return "#8b5cf6";
     return "#218df4";
 }
 

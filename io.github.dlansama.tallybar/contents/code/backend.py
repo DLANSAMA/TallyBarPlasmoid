@@ -85,6 +85,7 @@ if TYPE_CHECKING:
         run_grok_bot,
         run_grok_local,
         run_openai_cookie_api,
+        run_openrouter_api,
     )
 
 # Heavy modules deferred off fast IPC paths (--version, --last-snapshot, --set-config,
@@ -156,6 +157,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
     "run_grok_bot": ("providers", "run_grok_bot"),
     "run_grok_local": ("providers", "run_grok_local"),
     "run_openai_cookie_api": ("providers", "run_openai_cookie_api"),
+    "run_openrouter_api": ("providers", "run_openrouter_api"),
 }
 
 
@@ -258,17 +260,22 @@ __all__ = [
     "run_grok_bot",
     "run_grok_local",
     "run_openai_cookie_api",
+    "run_openrouter_api",
     "run_threaded_provider",
     "save_config",
     "save_snapshot",
     "scrub_credentials",
     "set_manual_cookie",
+    "set_openrouter_key",
+    "clear_openrouter_key",
+    "openrouter_key_status",
+    "OPENROUTER_KEY_PATH",
     "to_daemon_thread",
     "update_config_values",
     "update_refresh_interval",
 ]
 
-PROVIDER_ORDER = ("codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor")
+PROVIDER_ORDER = ("codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode")
 PROVIDER_SOURCE_OPTIONS: dict[str, tuple[str, ...]] = {
     "claude": ("auto", "browser", "oauth", "statusline"),
     "codex": ("auto", "cli", "browser"),
@@ -284,9 +291,11 @@ COST_SCAN_IN_PROCESS = False
 _LEGACY_PROVIDER_CATALOG = ("codex", "claude", "gemini", "antigravity", "grok")
 CONFIG_PATH = Path.home() / ".tallybar" / "config.json"
 MANUAL_COOKIES_PATH = Path.home() / ".tallybar" / "manual_cookies.json"
+OPENROUTER_KEY_PATH = Path.home() / ".tallybar" / "openrouter_api_key.json"
 SNAPSHOT_PATH = Path.home() / ".tallybar" / "last_snapshot.json"
 NOTIFY_STATE_PATH = Path.home() / ".tallybar" / "notify_state.json"
 MANUAL_COOKIE_MAX_BYTES = 32 * 1024
+OPENROUTER_KEY_MAX_BYTES = 4096
 MANUAL_COOKIE_BROWSER = "Manual"
 _MANUAL_COOKIE_NAME_RE: re.Pattern[str] | None = None
 
@@ -612,6 +621,9 @@ def _enabled_providers(config: dict[str, Any], providers: dict[str, Any] | None 
             enabled.append(p)
     for p in PROVIDER_ORDER:
         if p not in catalog and p not in seen:
+            # Local-only OpenCode stays hidden when no session files exist unless explicitly enabled.
+            if p == "opencode" and isinstance(providers, dict) and not _is_active_provider(providers.get(p)):
+                continue
             seen.add(p)
             enabled.append(p)
     return enabled or list(PROVIDER_ORDER)
@@ -836,6 +848,131 @@ def clear_manual_cookie(provider: str) -> dict[str, Any]:
     if sources.get(provider) == "manual":
         return update_config_values({"cookieSources": {provider: "auto"}})
     return config
+
+
+def _validate_openrouter_api_key(raw: str) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("OpenRouter API key must be text.")
+    if len(raw.encode("utf-8")) > OPENROUTER_KEY_MAX_BYTES:
+        raise ValueError("OpenRouter API key exceeds maximum length.")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError("OpenRouter API key contains invalid control characters.")
+    cleaned = raw.strip()
+    if cleaned.lower().startswith("bearer "):
+        cleaned = cleaned[7:].strip()
+    if not cleaned:
+        raise ValueError("OpenRouter API key is empty.")
+    if any(ch.isspace() for ch in cleaned):
+        raise ValueError("OpenRouter API key must not contain whitespace.")
+    return cleaned
+
+
+def _load_openrouter_key_record() -> dict[str, Any]:
+    path = OPENROUTER_KEY_PATH
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return {}
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            return {}
+        with os.fdopen(fd, "rb") as fh:
+            raw = fh.read(OPENROUTER_KEY_MAX_BYTES + 1024)
+    except OSError:
+        return {}
+    if len(raw) > OPENROUTER_KEY_MAX_BYTES + 1024:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    api_key = data.get("apiKey")
+    if not isinstance(api_key, str) or not api_key.strip():
+        return {}
+    return {
+        "apiKey": api_key.strip(),
+        "updatedAt": str(data.get("updatedAt") or ""),
+    }
+
+
+def openrouter_key_status() -> dict[str, Any]:
+    """Safe metadata for Settings UI — never includes the raw API key."""
+    env_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    rec = _load_openrouter_key_record()
+    file_configured = bool(rec.get("apiKey"))
+    if env_key:
+        return {
+            "configured": True,
+            "source": "env",
+            "fileConfigured": file_configured,
+            "updatedAt": str(rec.get("updatedAt") or ""),
+        }
+    if file_configured:
+        return {
+            "configured": True,
+            "source": "file",
+            "fileConfigured": True,
+            "updatedAt": str(rec.get("updatedAt") or ""),
+        }
+    return {
+        "configured": False,
+        "source": "",
+        "fileConfigured": False,
+        "updatedAt": "",
+    }
+
+
+def set_openrouter_key(raw_key: str) -> dict[str, Any]:
+    """Validate and store the OpenRouter API key atomically at mode 0600."""
+    _load_lazy_symbol("now_iso")
+    cleaned = _validate_openrouter_api_key(raw_key)
+    import fcntl
+    OPENROUTER_KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        OPENROUTER_KEY_PATH.parent.chmod(0o700)
+    except OSError:
+        pass
+    lock_path = OPENROUTER_KEY_PATH.with_name(".openrouter_api_key.lock")
+    with _open_lock_0600(lock_path) as lock_fh:
+        lock_fd = lock_fh.fileno()
+        if not flock_with_timeout(lock_fd, 2.0):
+            raise TimeoutError("Timed out waiting for OpenRouter key lock")
+        try:
+            payload = {
+                "apiKey": cleaned,
+                "updatedAt": now_iso(),
+            }
+            _atomic_write_text(
+                OPENROUTER_KEY_PATH,
+                json.dumps(payload, indent=2, sort_keys=True) + "\n",
+                mode=0o600,
+            )
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    return load_config()
+
+
+def clear_openrouter_key() -> dict[str, Any]:
+    """Delete the saved OpenRouter API key file."""
+    import fcntl
+    if OPENROUTER_KEY_PATH.parent.exists():
+        lock_path = OPENROUTER_KEY_PATH.with_name(".openrouter_api_key.lock")
+        with _open_lock_0600(lock_path) as lock_fh:
+            lock_fd = lock_fh.fileno()
+            if not flock_with_timeout(lock_fd, 2.0):
+                raise TimeoutError("Timed out waiting for OpenRouter key lock")
+            try:
+                try:
+                    OPENROUTER_KEY_PATH.unlink()
+                except FileNotFoundError:
+                    pass
+            finally:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    return load_config()
 
 
 def manual_cookies_for_provider(
@@ -1312,6 +1449,7 @@ def public_config(config: dict[str, Any], providers: dict[str, Any] | None = Non
         "providerSources": _provider_sources(config),
         "cookieSources": _normalize_cookie_sources(config.get("cookieSources")),
         "manualCookieStatus": manual_cookie_status(),
+        "openrouterKeyStatus": openrouter_key_status(),
         # Per-provider mute. A muted provider is dropped from the panel's
         # attention/badge logic and from desktop notifications, but stays visible in the popup.
         "mutedProviders": config.get("mutedProviders", []),
@@ -2371,6 +2509,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         "grok": {**default_provider("Grok", "local-grok-logs"), "accentColor": "#1d9bf0"},
         "copilot": {**default_provider("Copilot", "copilot-api"), "accentColor": "#a78bfa"},
         "cursor": {**default_provider("Cursor", "cursor-api"), "accentColor": "#38bdf8"},
+        "openrouter": {**default_provider("OpenRouter", "openrouter-api"), "accentColor": "#2dd4bf"},
+        "opencode": {**default_provider("OpenCode", "local-opencode-logs"), "accentColor": "#8b5cf6"},
     }
     if not cost_only:
         # Grok Bot's own reading (Cursor's dashboard service, through the Grok Bot desktop
@@ -2572,6 +2712,15 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                                         args.timeout,
                                         timeout=args.timeout,
                                         fallback=providers["cursor"],
+                                    )
+                                )
+                            if "openrouter" in target_providers:
+                                api_tasks["openrouter"] = group.create_task(
+                                    run_threaded_provider(
+                                        run_openrouter_api,
+                                        args.timeout,
+                                        timeout=args.timeout,
+                                        fallback=providers["openrouter"],
                                     )
                                 )
                             # Missing, expired or pre-upgrade pricing cache (one get_pricing refuses,
@@ -2925,6 +3074,13 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                     "Cursor",
                     expired=non_cookie_to_expired,
                 )
+            if "openrouter" in target_providers:
+                providers["openrouter"] = get_task_result(
+                    api_tasks.get("openrouter"),
+                    providers["openrouter"],
+                    "OpenRouter",
+                    expired=non_cookie_to_expired,
+                )
 
             # Lazy OpenAI cookie fallback: only fire the authenticated chatgpt.com GET in auto
             # mode when the local codex CLI RPC did NOT succeed (saves a Cloudflare-flaggable call).
@@ -3017,6 +3173,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 providers["copilot"].update(status="idle", message="Network skipped (--no-network)")
             if "cursor" in target_providers:
                 providers["cursor"].update(status="idle", message="Network skipped (--no-network)")
+            if "openrouter" in target_providers:
+                providers["openrouter"].update(status="idle", message="Network skipped (--no-network)")
 
         if "claude" in target_providers and claude_source == "statusline":
             providers["claude"] = read_claude_statusline_provider(
@@ -3111,7 +3269,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # a short grace window off the cached snapshot loaded up top; beyond it the real error
         # resurfaces.
         fresh_antigravity = providers["antigravity"]
-        for _name in ("claude", "gemini", "codex", "antigravity", "copilot", "cursor"):
+        for _name in ("claude", "gemini", "codex", "antigravity", "copilot", "cursor", "openrouter"):
             if _name == "claude" and claude_source == "statusline":
                 continue
             if _name in target_providers:
@@ -3819,6 +3977,8 @@ def main() -> int:
     parser.add_argument("--prepare-manual-cookie-handoff", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--manual-cookie-handoff-receiver", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--clear-manual-cookie", action="store_true", help="clear the saved manual Cookie header for --provider and exit")
+    parser.add_argument("--set-openrouter-key", action="store_true", help="save an OpenRouter API key at 0600 (reads from stdin or --from-file) and exit")
+    parser.add_argument("--clear-openrouter-key", action="store_true", help="clear the saved OpenRouter API key file and exit")
     parser.add_argument("--install-claude-statusline", action="store_true", help="explicitly configure ~/.claude/settings.json to run TallyBar's packaged Claude Code statusLine script (creates .bak backup) and exit")
     parser.add_argument("--remove-claude-statusline", action="store_true", help="explicitly remove TallyBar's Claude Code statusLine hook from ~/.claude/settings.json (restoring any chained command) and exit")
     args = parser.parse_args()
@@ -3923,6 +4083,38 @@ def main() -> int:
             return 2
         try:
             config = clear_manual_cookie(args.provider)
+        except (ValueError, TimeoutError, OSError) as exc:
+            _load_lazy_symbol("scrub_credentials")
+            print(scrub_credentials(str(exc)), file=sys.stderr)
+            return 2
+        cached_providers = load_snapshot().get("providers")
+        print(json.dumps(
+            {"ok": True, "config": public_config(config, cached_providers if isinstance(cached_providers, dict) else None)},
+            indent=2 if args.pretty else None,
+        ))
+        return 0
+
+    if args.set_openrouter_key:
+        try:
+            if args.from_file is not None:
+                raw_key = read_and_unlink_manual_cookie_handoff(args.from_file)
+            else:
+                raw_key = sys.stdin.read(OPENROUTER_KEY_MAX_BYTES + 64)
+            config = set_openrouter_key(raw_key.rstrip("\r\n"))
+        except (ValueError, TimeoutError, OSError) as exc:
+            _load_lazy_symbol("scrub_credentials")
+            print(scrub_credentials(str(exc)), file=sys.stderr)
+            return 2
+        cached_providers = load_snapshot().get("providers")
+        print(json.dumps(
+            {"ok": True, "config": public_config(config, cached_providers if isinstance(cached_providers, dict) else None)},
+            indent=2 if args.pretty else None,
+        ))
+        return 0
+
+    if args.clear_openrouter_key:
+        try:
+            config = clear_openrouter_key()
         except (ValueError, TimeoutError, OSError) as exc:
             _load_lazy_symbol("scrub_credentials")
             print(scrub_credentials(str(exc)), file=sys.stderr)

@@ -17,7 +17,7 @@ from typing import Any, TextIO
 from accounting.formatting import compact_token_count, compact_usd, numeric_value, parse_timestamp
 from parsers import _TERMINAL_ESCAPE_RE, sanitize_terminal_text
 
-_DEFAULT_PROVIDER_ORDER = ("codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor")
+_DEFAULT_PROVIDER_ORDER = ("codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode")
 
 _ANSI_RE = _TERMINAL_ESCAPE_RE
 _ANSI_RESET = "\x1b[0m"

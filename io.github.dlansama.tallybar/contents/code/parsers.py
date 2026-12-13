@@ -1454,3 +1454,90 @@ def parse_cursor_period_usage(payload: Any) -> dict[str, Any]:
         limits.append(on_demand)
 
     return {"limits": limits, "tier": tier}
+
+
+def parse_openrouter_usage(credits_payload: Any, key_payload: Any) -> dict[str, Any]:
+    """Parse OpenRouter ``/api/v1/credits`` and ``/api/v1/auth/key`` responses into
+    standard limit rows, creditBalance, and optional spend summary."""
+    credits_data = credits_payload.get("data") if isinstance(credits_payload, dict) else None
+    if not isinstance(credits_data, dict):
+        credits_data = credits_payload if isinstance(credits_payload, dict) else {}
+
+    key_data = key_payload.get("data") if isinstance(key_payload, dict) else None
+    if not isinstance(key_data, dict):
+        key_data = key_payload if isinstance(key_payload, dict) else {}
+
+    limits: list[dict[str, Any]] = []
+    credit_balance: dict[str, Any] | None = None
+
+    total_credits = _finite_number(credits_data.get("total_credits"))
+    total_usage = _finite_number(credits_data.get("total_usage"))
+    if total_credits is not None and total_credits >= 0:
+        used_credits = max(0.0, total_usage) if total_usage is not None else 0.0
+        remaining_credits = max(0.0, total_credits - used_credits)
+        pct_used = (used_credits / total_credits * 100.0) if total_credits > 0 else 0.0
+        credit_balance = {
+            "remaining": round(remaining_credits, 4),
+            "total": round(total_credits, 4),
+            "used": round(used_credits, 4),
+            "currency": "USD",
+        }
+        limits.append({
+            "label": "Credits",
+            "labelKey": "credits",
+            "percent": max(0.0, min(100.0, pct_used)),
+            "reset": "",
+            "unit": "percent",
+            "detailText": f"${remaining_credits:.2f} remaining · ${total_credits:.2f} total",
+        })
+
+    key_limit = _finite_number(key_data.get("limit"))
+    key_remaining = _finite_number(key_data.get("limit_remaining"))
+    key_usage = _finite_number(key_data.get("usage"))
+    if key_limit is not None and key_limit > 0:
+        if key_usage is not None and key_usage >= 0:
+            used_val = key_usage
+        elif key_remaining is not None:
+            used_val = max(0.0, key_limit - key_remaining)
+        else:
+            used_val = 0.0
+        pct_key = used_val / key_limit * 100.0
+        reset_val = key_data.get("limit_reset")
+        reset_str = str(reset_val).strip() if isinstance(reset_val, str) and reset_val.strip() else ""
+        limits.append({
+            "label": "Key limit",
+            "percent": max(0.0, min(100.0, pct_key)),
+            "reset": reset_str,
+            "unit": "percent",
+            "detailText": f"${used_val:.2f} / ${key_limit:.2f}",
+        })
+
+    usage_daily = _finite_number(key_data.get("usage_daily"))
+    usage_weekly = _finite_number(key_data.get("usage_weekly"))
+    usage_monthly = _finite_number(key_data.get("usage_monthly"))
+    cost_summary: dict[str, Any] | None = None
+    if any(v is not None and v >= 0 for v in (usage_daily, usage_weekly, usage_monthly)):
+        daily = max(0.0, usage_daily) if usage_daily is not None else 0.0
+        weekly = max(0.0, usage_weekly) if usage_weekly is not None else daily
+        monthly = max(0.0, usage_monthly) if usage_monthly is not None else weekly
+        if daily > 0 or weekly > 0 or monthly > 0:
+            cost_summary = {
+                "source": "openrouter-api",
+                "todayCost": round(daily, 4),
+                "todayTokens": 0,
+                "last7DaysCost": round(weekly, 4),
+                "last7DaysTokens": 0,
+                "last30DaysCost": round(monthly, 4),
+                "last30DaysTokens": 0,
+            }
+
+    is_free = key_data.get("is_free_tier") is True
+    tier = "Free" if is_free else "API key"
+
+    return {
+        "limits": limits,
+        "creditBalance": credit_balance,
+        "tier": tier,
+        "costSummary": cost_summary,
+    }
+

@@ -70,6 +70,9 @@ PlasmoidItem {
     property string manualCookieError: ""
     property string manualCookieErrorProvider: ""
     property int manualCookieSuccessSeq: 0
+    property string openrouterKeyError: ""
+    property int openrouterKeySuccessSeq: 0
+    property string _pendingOpenRouterKey: ""
     property string pendingManualRefreshProvider: ""
     property string _pendingManualCookieProvider: ""
     property string _pendingManualCookieHeader: ""
@@ -149,6 +152,18 @@ PlasmoidItem {
                 "label": "Cursor",
                 "status": "loading",
                 "source": "cursor-api",
+                "limits": []
+            },
+            "openrouter": {
+                "label": "OpenRouter",
+                "status": "loading",
+                "source": "openrouter-api",
+                "limits": []
+            },
+            "opencode": {
+                "label": "OpenCode",
+                "status": "loading",
+                "source": "local-opencode-logs",
                 "limits": []
             }
         }
@@ -386,6 +401,70 @@ PlasmoidItem {
     function clearManualCookieError() {
         root.manualCookieError = "";
         root.manualCookieErrorProvider = "";
+    }
+
+    function setOpenRouterKeyFromFileCommand(handoffPath) {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend)
+            + " --set-openrouter-key --from-file " + root.shellQuote(handoffPath);
+    }
+
+    function clearOpenRouterKeyCommand() {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend) + " --clear-openrouter-key";
+    }
+
+    function saveOpenRouterKey(rawKey) {
+        if (root.configSaving)
+            return;
+        root.lastConfigWrite = { "kind": "openrouter-key-save", "provider": "openrouter" };
+        root.configSaving = true;
+        root.openrouterKeyError = "";
+        root.pendingManualRefreshProvider = "openrouter";
+        root._pendingOpenRouterKey = String(rawKey || "");
+        configWatchdog.restart();
+        configExecutable.exec(root.prepareManualCookieHandoffCommand());
+    }
+
+    function _completeOpenRouterKeyHandoff(port, token, handoffPath) {
+        const apiKey = root._pendingOpenRouterKey;
+        root._pendingOpenRouterKey = "";
+        const xhr = new XMLHttpRequest();
+        root._pendingManualCookieXhr = xhr;
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return;
+            root._pendingManualCookieXhr = null;
+            if (!root.configSaving)
+                return;
+            if (xhr.status === 200) {
+                configExecutable.exec(root.setOpenRouterKeyFromFileCommand(handoffPath));
+            } else {
+                configWatchdog.stop();
+                root.configSaving = false;
+                root.pendingManualRefreshProvider = "";
+                root.openrouterKeyError = i18n("Could not hand off OpenRouter API key to backend.");
+            }
+        };
+        xhr.open("POST", "http://127.0.0.1:" + port + "/handoff");
+        xhr.setRequestHeader("Content-Type", "text/plain; charset=utf-8");
+        xhr.setRequestHeader("X-TallyBar-Handoff-Token", token);
+        xhr.send(apiKey);
+    }
+
+    function clearOpenRouterKey() {
+        if (root.configSaving)
+            return;
+        root.lastConfigWrite = { "kind": "openrouter-key-clear", "provider": "openrouter" };
+        root.configSaving = true;
+        root.openrouterKeyError = "";
+        root.pendingManualRefreshProvider = "openrouter";
+        configWatchdog.restart();
+        configExecutable.exec(root.clearOpenRouterKeyCommand());
+    }
+
+    function clearOpenRouterKeyError() {
+        root.openrouterKeyError = "";
     }
 
     function retryLastConfigWrite() {
@@ -1466,6 +1545,9 @@ PlasmoidItem {
                 && (root.lastConfigWrite.kind === "manual-save"
                     || root.lastConfigWrite.kind === "manual-import"
                     || root.lastConfigWrite.kind === "manual-clear"));
+            const isOpenRouterKeyWrite = !!(root.lastConfigWrite
+                && (root.lastConfigWrite.kind === "openrouter-key-save"
+                    || root.lastConfigWrite.kind === "openrouter-key-clear"));
             const manualProv = isManualWrite ? String(root.lastConfigWrite.provider || "") : "";
             const result = root.parseBackendResponse("config", exitCode, stdout, stderr);
 
@@ -1488,6 +1570,23 @@ PlasmoidItem {
                 return;
             }
 
+            if (isOpenRouterKeyWrite
+                && root.lastConfigWrite.kind === "openrouter-key-save"
+                && root._pendingOpenRouterKey.length > 0
+                && result.error === ""
+                && exitCode === 0
+                && result.parsed
+                && result.parsed.port
+                && result.parsed.token
+                && result.parsed.handoffPath) {
+                root._completeOpenRouterKeyHandoff(
+                    Number(result.parsed.port),
+                    String(result.parsed.token),
+                    String(result.parsed.handoffPath)
+                );
+                return;
+            }
+
             configWatchdog.stop();
             const shouldRefresh = root.refreshAfterConfigSave;
             root.refreshAfterConfigSave = false;
@@ -1495,6 +1594,7 @@ PlasmoidItem {
             root.pendingConfigHadCookieSources = false;
             root._pendingManualCookieHeader = "";
             root._pendingManualCookieProvider = "";
+            root._pendingOpenRouterKey = "";
 
             const refreshProv = root.pendingManualRefreshProvider;
             root.pendingManualRefreshProvider = "";
@@ -1508,10 +1608,18 @@ PlasmoidItem {
                 }
                 root.manualCookieError = "";
                 root.manualCookieErrorProvider = "";
+            } else if (isOpenRouterKeyWrite) {
+                if (result.error.length > 0 || exitCode !== 0 || !result.parsed) {
+                    root.openrouterKeyError = result.error.length > 0
+                        ? result.error
+                        : i18n("Could not update OpenRouter API key.");
+                    return;
+                }
+                root.openrouterKeyError = "";
             } else {
                 root.configError = result.error;
             }
-            if ((isManualWrite || root.configError === "") && exitCode === 0 && result.parsed) {
+            if ((isManualWrite || isOpenRouterKeyWrite || root.configError === "") && exitCode === 0 && result.parsed) {
                 try {
                     const parsed = result.parsed;
                     if (parsed && parsed.config) {
@@ -1521,6 +1629,8 @@ PlasmoidItem {
                         root.configWriteSeq++;
                         if (isManualWrite)
                             root.manualCookieSuccessSeq++;
+                        if (isOpenRouterKeyWrite)
+                            root.openrouterKeySuccessSeq++;
                         root.lastConfigWrite = null;
                         if (parsed.config.notificationsEnabled === false)
                             root.notifyError = "";
@@ -1652,6 +1762,8 @@ PlasmoidItem {
         manualCookieError: root.manualCookieError
         manualCookieErrorProvider: root.manualCookieErrorProvider
         manualCookieSuccessSeq: root.manualCookieSuccessSeq
+        openrouterKeyError: root.openrouterKeyError
+        openrouterKeySuccessSeq: root.openrouterKeySuccessSeq
         notifyError: root.notifyError
         costHistoryLoading: root.costHistoryLoading
         costHistoryError: root.costHistoryError
@@ -1694,6 +1806,15 @@ PlasmoidItem {
         }
         onClearManualCookieErrorRequested: () => {
             root.clearManualCookieError();
+        }
+        onOpenRouterKeySaveRequested: (rawKey) => {
+            root.saveOpenRouterKey(rawKey);
+        }
+        onOpenRouterKeyClearRequested: () => {
+            root.clearOpenRouterKey();
+        }
+        onClearOpenRouterKeyErrorRequested: () => {
+            root.clearOpenRouterKeyError();
         }
         onClaudeStatusLineActionRequested: (action) => {
             root.runClaudeStatusLineAction(action);

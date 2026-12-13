@@ -58,6 +58,8 @@ _CLAUDE_PARSE_VERSION = 7
 _CODEX_PARSE_VERSION = 4
 _GROK_PARSE_VERSION = 3
 _GEMINI_PARSE_VERSION = 4
+_OPENCODE_PARSE_VERSION = 1
+OPENCODE_STORAGE_DIR = Path.home() / ".local" / "share" / "opencode" / "storage"
 # The shape of a Claude file's folded state (_claude_state) in the Claude store; bump it
 # on any change to that shape. → tests/test_claude_log_store.py::test_state_shape_is_pinned
 _CLAUDE_STATE_VERSION = 1
@@ -3311,3 +3313,264 @@ def local_gemini_token_summary(
             )
 
     return acc.build("local-gemini-logs")
+
+
+def _opencode_data_root(opencode_dir: Path | None = None) -> Path:
+    if opencode_dir is not None:
+        return opencode_dir
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg_data:
+        candidate = Path(xdg_data).expanduser() / "opencode" / "storage"
+        if candidate.is_dir():
+            return candidate
+    return OPENCODE_STORAGE_DIR
+
+
+def _opencode_session_files(base: Path):
+    """Yield OpenCode session/message JSON and JSONL files under ``base`` without following symlinks."""
+    msg_dir = base / "message"
+    walk_roots = [msg_dir] if msg_dir.is_dir() else [base]
+    seen: set[Path] = set()
+    for walk_root in walk_roots:
+        for dirpath, dirnames, filenames in os.walk(walk_root, followlinks=False):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            dp = Path(dirpath)
+            for fname in sorted(filenames):
+                if not (fname.endswith(".json") or fname.endswith(".jsonl")):
+                    continue
+                p = dp / fname
+                if p not in seen:
+                    seen.add(p)
+                    yield p
+
+
+def _opencode_path_attribution(path: Path, root: Path) -> tuple[str, str, str]:
+    """Return ``(project_name, project_path, session_id)`` from an OpenCode message path."""
+    try:
+        rel = path.relative_to(root)
+    except ValueError:
+        rel = path
+    parts = rel.parts
+    session_id = ""
+    if len(parts) >= 3 and parts[0] == "message":
+        session_id = parts[1]
+    elif len(parts) >= 2:
+        session_id = parts[-2]
+    else:
+        session_id = path.stem
+    return "", "", session_id
+
+
+def _opencode_timestamp_iso(msg: dict[str, Any]) -> str | None:
+    raw: Any = None
+    time_obj = msg.get("time")
+    if isinstance(time_obj, dict):
+        raw = time_obj.get("completed") or time_obj.get("created")
+    if raw is None:
+        for key in ("timestamp", "completedAt", "createdAt", "time"):
+            val = msg.get(key)
+            if isinstance(val, (str, int, float)) and not isinstance(val, bool):
+                raw = val
+                break
+    if isinstance(raw, str):
+        text = raw.strip()
+        return text or None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        sec = float(raw) / 1000.0 if raw > 1e11 else float(raw)
+        if sec > 0:
+            try:
+                return dt.datetime.fromtimestamp(sec, tz=dt.UTC).isoformat()
+            except (OverflowError, OSError, ValueError):
+                return None
+    return None
+
+
+def _opencode_model_name(msg: dict[str, Any]) -> str | None:
+    model_raw = msg.get("modelID") or msg.get("model")
+    if isinstance(model_raw, dict):
+        model_raw = model_raw.get("modelID") or model_raw.get("id")
+    if not isinstance(model_raw, str) or not model_raw.strip():
+        return None
+    model = model_raw.strip()
+    provider_raw = msg.get("providerID") or msg.get("provider")
+    if isinstance(provider_raw, str):
+        provider = provider_raw.strip().lower()
+        if provider == "openrouter" and not model.lower().startswith("openrouter/"):
+            return f"openrouter/{model}"
+    return model
+
+
+def _opencode_normalize_tokens(raw_tokens: dict[str, Any]) -> dict[str, Any]:
+    norm: dict[str, Any] = {}
+    for key in (
+        "input_tokens", "inputTokens", "promptTokenCount", "input",
+        "output_tokens", "outputTokens", "candidatesTokenCount", "output",
+        "cache_read_input_tokens", "cacheReadInputTokens",
+        "cache_creation_input_tokens", "cacheCreationInputTokens",
+        "cached_input_tokens", "cachedInputTokens", "cached",
+        "thoughtsTokenCount", "thoughts",
+        "total_tokens", "totalTokens",
+    ):
+        val = raw_tokens.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+            norm[key] = int(val)
+    reasoning = raw_tokens.get("reasoning")
+    if reasoning is None:
+        reasoning = raw_tokens.get("reasoning_tokens")
+    if isinstance(reasoning, (int, float)) and not isinstance(reasoning, bool) and reasoning > 0:
+        norm.setdefault("thoughts", int(reasoning))
+    cache = raw_tokens.get("cache")
+    if isinstance(cache, dict):
+        c_read = cache.get("read")
+        if isinstance(c_read, (int, float)) and not isinstance(c_read, bool) and c_read > 0:
+            norm.setdefault("cache_read_input_tokens", int(c_read))
+        c_write = cache.get("write")
+        if isinstance(c_write, (int, float)) and not isinstance(c_write, bool) and c_write > 0:
+            norm.setdefault("cache_creation_input_tokens", int(c_write))
+    return slim_usage(norm)
+
+
+def _opencode_messages(path: Path, start: int = 0,
+                       end: int | None = None) -> list[Any] | None:
+    if path.suffix == ".jsonl":
+        messages: list[Any] = []
+        try:
+            fh = path.open("rb")
+        except OSError:
+            return None
+        with fh:
+            if start:
+                fh.seek(start)
+            while True:
+                if end is not None and fh.tell() >= end:
+                    break
+                line = fh.readline()
+                if not line:
+                    break
+                if end is not None and fh.tell() > end:
+                    line = line[:len(line) - (fh.tell() - end)]
+                    if not line:
+                        break
+                try:
+                    obj = json.loads(line.decode("utf-8", "replace"))
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict):
+                    messages.append(obj)
+        return messages
+    try:
+        text_handle = path.open("r", encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    with text_handle:
+        try:
+            doc = json.load(text_handle)
+        except json.JSONDecodeError:
+            return []
+    if isinstance(doc, list):
+        return doc
+    if isinstance(doc, dict):
+        if isinstance(doc.get("messages"), list):
+            return doc["messages"]
+        return [doc]
+    return []
+
+
+def _parse_opencode_file(path: Path, start: int = 0,
+                         end: int | None = None) -> list[dict[str, Any]] | None:
+    """Per-message usage records for OpenCode JSON/JSONL session files."""
+    messages = _opencode_messages(path, start, end)
+    if messages is None:
+        return None
+    out: list[dict[str, Any]] = []
+    by_id: dict[str, int] = {}
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if isinstance(role, str) and role.lower() != "assistant":
+            continue
+        raw_tokens = msg.get("tokens")
+        if not isinstance(raw_tokens, dict):
+            raw_tokens = msg.get("usage")
+        if not isinstance(raw_tokens, dict):
+            continue
+        usage = _opencode_normalize_tokens(raw_tokens)
+        if usage_token_total(usage) <= 0:
+            continue
+        ts = _opencode_timestamp_iso(msg)
+        if not ts:
+            continue
+        rec: dict[str, Any] = {"t": ts, "m": _opencode_model_name(msg), "u": usage}
+        msg_id = msg.get("id")
+        if isinstance(msg_id, str) and msg_id:
+            rec["r"] = msg_id
+            at = by_id.get(msg_id)
+            if at is not None:
+                if usage_token_total(rec["u"]) > usage_token_total(out[at]["u"]):
+                    out[at] = rec
+                continue
+            by_id[msg_id] = len(out)
+        out.append(rec)
+    return out
+
+
+def local_opencode_token_summary(
+    opencode_dir: Path | None = None,
+    now: dt.datetime | None = None,
+    cache_dir: Any = _UNSET,
+    deadline: float | None = None,
+    quota_reset_at: dt.datetime | str | None = None,
+    include_block_samples: bool = False,
+) -> dict[str, Any] | None:
+    root = _opencode_data_root(opencode_dir)
+    if not root.is_dir():
+        return None
+    cache_path = _resolve_cache_path(cache_dir, opencode_dir, "opencode_logs.json")
+
+    acc = _SummaryAccumulator(now, quota_reset_at=quota_reset_at, include_block_samples=include_block_samples)
+    default_model = DEFAULT_MODEL_FOR_PROVIDER["opencode"]
+    store = _ShardedLogStore(
+        cache_path, _OPENCODE_PARSE_VERSION, _RECORD_STATE_VERSION,
+        _valid_record_state, _merge_gemini_state, _gemini_state,
+    )
+
+    seen_ids: set[str] = set()
+    for path, _off, state in _cached_sharded_states(
+        _opencode_session_files(root), store, _parse_opencode_file,
+        _gemini_state, _merge_gemini_state, _EMPTY_RECORD_STATE,
+        root_name=root.name or str(root),
+        deadline=deadline, window_start=acc.window_start,
+        can_tail=lambda p: p.suffix == ".jsonl",
+    ):
+        if state["hi"] is None or state["hi"] < acc.window_start:
+            continue
+        project_name, project_path, session_id = _opencode_path_attribution(path, root)
+        for t, raw_model, tokens_data, msg_id in state["r"]:
+            if t is None or t < acc.window_start:
+                continue
+            if msg_id:
+                if msg_id in seen_ids:
+                    continue
+                seen_ids.add(msg_id)
+            if not isinstance(tokens_data, dict):
+                continue
+            model = raw_model or default_model
+            day_key, hour, is_today = acc.local_slot(t)
+            split = usage_split(tokens_data, model, day_key)
+            if split.tokens <= 0:
+                continue
+            acc.add_split(
+                split,
+                model,
+                day_key,
+                hour,
+                in_30d=t >= acc.month_window_start,
+                is_today=is_today,
+                project=project_name,
+                project_path=project_path,
+                session=session_id,
+                timestamp=t,
+            )
+
+    return acc.build("local-opencode-logs")

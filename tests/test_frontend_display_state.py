@@ -2303,7 +2303,7 @@ def test_all_tab_incident_aggregation_probe(tmp_path):
 
 def test_ui_helpers_consolidated_provider_and_telemetry_lookups():
     keys = _node(UI_HELPERS_JS, "console.log(JSON.stringify(m.ALL_PROVIDER_KEYS))")
-    assert keys == ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+    assert keys == ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode"]
 
     # isRemainingUsageMode handles null/missing telemetry/config cleanly
     assert _js("isRemainingUsageMode", None) is False
