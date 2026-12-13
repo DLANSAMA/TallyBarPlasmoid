@@ -24,7 +24,7 @@ FAILED = {"label": "Claude", "status": "missing-cookies", "limits": [], "message
 
 def _payload():
     """The recorded response shape with live dates (the pace detail reads the clock)."""
-    reset = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=3)).isoformat()
+    reset = (dt.datetime.now(dt.UTC) + dt.timedelta(days=3)).isoformat()
     return json.loads(FIXTURE.read_text().replace("RESET_WEEK", reset))
 
 
@@ -153,7 +153,7 @@ async def test_429_backs_off_and_the_next_refresh_does_not_call():
     res = await _run(_Http(429, {http_helpers.RETRY_AFTER_KEY: 120}))
     assert res["status"] == "api-error" and "rate-limiting" in res["message"]
     until = dt.datetime.fromisoformat(res[claude_mod.OAUTH_RATE_LIMIT_KEY])
-    assert 60 <= (until - dt.datetime.now(dt.timezone.utc)).total_seconds() <= 130
+    assert 60 <= (until - dt.datetime.now(dt.UTC)).total_seconds() <= 130
     http = _Http()
     again = await _run(http, prev={claude_mod.OAUTH_RATE_LIMIT_KEY: res[claude_mod.OAUTH_RATE_LIMIT_KEY]})
     assert http.calls == [] and again["status"] == "api-error"
@@ -163,7 +163,7 @@ async def test_429_backs_off_and_the_next_refresh_does_not_call():
 @pytest.mark.asyncio
 async def test_the_claude_ai_backoff_does_not_stop_the_oauth_route():
     _write_creds()
-    stamp = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)).isoformat()
+    stamp = (dt.datetime.now(dt.UTC) + dt.timedelta(minutes=5)).isoformat()
     res = await _run(_Http(), prev={"rateLimitedUntil": stamp})
     assert res["status"] == "ok"
 
@@ -313,10 +313,10 @@ async def _snapshot(claude_result, oauth_result, no_network=False, config=None):
 
 
 def _statusline_capture():
-    resets = dt.datetime.now(dt.timezone.utc).timestamp() + 7200
+    resets = dt.datetime.now(dt.UTC).timestamp() + 7200
     claude_mod.CLAUDE_STATUSLINE_PATH.parent.mkdir(parents=True, exist_ok=True)
     claude_mod.CLAUDE_STATUSLINE_PATH.write_text(json.dumps({
-        "capturedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "capturedAt": dt.datetime.now(dt.UTC).isoformat(),
         "rateLimits": {"five_hour": {"usedPercent": 33.0, "resetsAt": resets}}}))
 
 

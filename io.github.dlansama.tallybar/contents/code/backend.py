@@ -1802,6 +1802,7 @@ def cost_export(
         "burnRatePerDay": round(total_burn, 6),
         "projectedMonthlyCost": round(total_burn * 30.0, 6),
     }
+    out["totalsScope"] = "filtered" if project_q is not None else "global"
     # Surface a degraded run: if the (slow) trajectory cost scan timed out, no provider
     # carries a costSummary, so {providers:{}, totals: all-zero} would be byte-identical to
     # a legitimate no-spend result. Flag it so a script reading --cost can tell a timed-out
@@ -3445,7 +3446,7 @@ def main() -> int:
     parser.add_argument("--cost-history", action="store_true", help="query local historical cost/token buckets for a provider and period (no network) and exit")
     parser.add_argument("--mode", choices=("day", "week", "month"), default="week", help="period mode for --cost-history (day, week, or month)")
     parser.add_argument("--date", type=str, default=None, help="anchor date (YYYY-MM-DD) for --cost-history")
-    parser.add_argument("--format", choices=("json", "csv", "table", "statusline", "waybar"), default="json", help="output format (json, csv for --cost, table for snapshots/--cost/--cost-history, statusline, or waybar)")
+    parser.add_argument("--format", choices=("json", "csv", "table", "statusline", "waybar"), default="json", help="output format (json, csv for --cost, table for snapshots/--blocks/--cost/--cost-history, statusline for snapshots/--blocks, or waybar for snapshots)")
     parser.add_argument("--from", dest="date_from", type=str, default=None, help="start date (YYYY-MM-DD, inclusive) for --cost history filtering")
     parser.add_argument("--to", dest="date_to", type=str, default=None, help="end date (YYYY-MM-DD, inclusive) for --cost history filtering")
     parser.add_argument("--granularity", choices=("day", "month"), default="day", help="row granularity for --cost CSV/date-filtered export (day or month)")
@@ -3462,10 +3463,14 @@ def main() -> int:
         args.background = False
 
     selected_modes: list[str] = []
-    if args.last_snapshot:
+    if args.last_snapshot and not args.blocks:
         selected_modes.append("--cached/--last-snapshot")
+    if args.blocks:
+        selected_modes.append("--blocks")
     if args.cost:
         selected_modes.append("--cost")
+    if args.cost_history:
+        selected_modes.append("--cost-history")
     if args.watch is not None:
         selected_modes.append("--watch")
     if args.once:
@@ -3548,13 +3553,11 @@ def main() -> int:
         return _run_set_config(args.set_config, pretty=args.pretty)
 
     if args.blocks:
-        if args.format == "csv":
-            print("--format csv is only supported with --cost", file=sys.stderr)
+        if args.format not in ("json", "table", "statusline"):
+            print("--blocks supports only --format json, table, or statusline", file=sys.stderr)
             return 2
         _load_lazy_symbol("signal")
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-        format_explicit = any(a == "--format" or a.startswith("--format=") for a in argv)
-        blocks_fmt = args.format if format_explicit else "table"
         fatal = False
         if args.last_snapshot:
             snapshot = load_snapshot()
@@ -3567,14 +3570,14 @@ def main() -> int:
             except BaseException as exc:
                 snapshot = _degraded_snapshot(_exc_detail(exc), notifications=False)
                 fatal = True
-        if blocks_fmt == "json":
+        if args.format == "json":
             export = blocks_export(snapshot, provider=args.provider)
             print(_dump_json(export, args.pretty))
             return 3 if (fatal or export.get("degraded")) else 0
         from cli_format import format_blocks, format_blocks_statusline, should_use_color
 
         use_color = should_use_color(no_color=bool(getattr(args, "no_color", False)))
-        if blocks_fmt == "statusline":
+        if args.format == "statusline":
             print(format_blocks_statusline(snapshot, provider=args.provider, color=use_color))
         else:
             print(format_blocks(snapshot, provider=args.provider, color=use_color))

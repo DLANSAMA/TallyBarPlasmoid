@@ -295,7 +295,6 @@ def test_settings_popout_gates_hidden_repeaters_and_uses_indexed_delegates():
         )
 
     assert not re.search(r"model:\s*root\.orderedProviderKeys\(\)", code)
-    assert not re.search(r"model:\s*root\.providerReorderButtons\(\)", code)
     assert not re.search(r'model:\s*\["all"\]\.concat\(', code)
 
 

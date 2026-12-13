@@ -415,8 +415,16 @@ def test_cli_blocks_cached_formats(monkeypatch, capsys):
     snap = _sample_snapshot_with_blocks()
     backend.save_snapshot(snap)
 
-    # Default --blocks -> formatted table
-    monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--cached", "--no-color"])
+    # Default backend.py --blocks -> JSON (wrapper tools/tallybar injects --format table)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--cached"])
+    assert backend.main() == 0
+    default_data = json.loads(capsys.readouterr().out)
+    assert "claude" in default_data["providers"]
+    assert "codex" not in default_data["providers"]
+    assert default_data["totals"]["cost"] == pytest.approx(18.40)
+
+    # --blocks --format table -> formatted table
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--cached", "--format", "table", "--no-color"])
     assert backend.main() == 0
     out = capsys.readouterr().out
     assert "Claude" in out
