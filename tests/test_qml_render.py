@@ -1251,6 +1251,24 @@ def test_empty_state_section_uses_activate_area_for_link_and_buttons():
     assert "Qt.openUrlExternally" not in src
 
 
+def test_empty_state_link_is_always_underlined_at_rest():
+    """WCAG 2.2 SC 1.4.1 / F73 / G182: sign-in links must be underlined at rest, not only on hover/focus."""
+    src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    text_block = _qml_block(src, r"Text\s*\{\s*id:\s*emptyStateText\b")
+    underline_lines = [
+        line.strip()
+        for line in text_block.splitlines()
+        if "font.underline:" in line.split("//", 1)[0]
+    ]
+    assert underline_lines == ["font.underline: isLink"], underline_lines
+    assert "containsMouse" not in underline_lines[0]
+    assert "keyboardFocused" not in underline_lines[0]
+    assert (
+        "font.weight: isLink && (emptyStateLinkArea.containsMouse || emptyStateLinkArea.keyboardFocused)"
+        " ? Font.Medium : Font.Normal"
+    ) in text_block
+
+
 def test_action_footer_uses_activate_area_for_all_controls():
     src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", src)
