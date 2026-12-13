@@ -1667,9 +1667,27 @@ def test_budget_pace_and_action_footer_non_color_budget_cues():
     m = re.search(r"function budgetPaceText\(\)\s*\{(.*?)\n    \}", full, re.S)
     assert m, "budgetPaceText() not found"
     pace_body = m.group(1)
-    assert "root.budgetPaceStatus()" in pace_body
-    assert 'i18n("%1 · Over budget"' in pace_body
-    assert 'i18n("%1 · Near budget"' in pace_body
+    assert "projectedMonthlyCost" not in pace_body
+    assert "root.allAiProjectedMonthCost()" in pace_body
+    assert "root.monthlyBudgetValue()" in pace_body
+    assert 'i18n("~%1 / %2"' in pace_body
+
+    status_m = re.search(r"function budgetPaceStatusText\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert status_m, "budgetPaceStatusText() not found"
+    status_body = status_m.group(1)
+    assert "root.budgetPaceStatus()" in status_body
+    assert 'i18n("Over budget")' in status_body
+    assert 'i18n("Near budget")' in status_body
+
+    tip_m = re.search(r"function budgetPaceTooltipText\(nowDate\)\s*\{(.*?)\n    \}", full, re.S)
+    assert tip_m, "budgetPaceTooltipText() not found"
+    tip_body = tip_m.group(1)
+    assert "projectedMonthlyCost" not in tip_body
+    assert "root.allAiTotals()" in tip_body
+    assert "UIHelpers.allAiProjectedMonthCost(" in tip_body
+    assert "root.selectedProvider" in tip_body
+    assert "d.getDate() < 3" in tip_body
+    assert 'i18n("Days 1–2: projection equals month-to-date spend until day 3.")' in tip_body
 
     footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
     assert "property string spendText:" in footer
@@ -1735,14 +1753,30 @@ def test_probe_budget_pace_text_includes_near_and_over_labels(tmp_path):
     for k, p in snap_near["providers"].items():
         if "costSummary" in p:
             p["costSummary"]["monthlyTokenUsage"] = [{"inMonth": True, "cost": 85.0 if k == "claude" else 0.0}]
-            p["costSummary"]["projectedMonthlyCost"] = 85.0 if k == "claude" else 0.0
-    near_txt = _probe(tmp_path, snap_near, ["item.budgetPaceText()"], provider="claude")[0]
-    assert "Near budget" in near_txt or "Over budget" in near_txt
+            p["costSummary"]["projectedMonthlyCost"] = 999.0 if k == "claude" else 0.0
+    near_pace, near_status, early_tip, mid_tip = _probe(
+        tmp_path,
+        snap_near,
+        [
+            "item.budgetPaceText()",
+            "item.budgetPaceStatusText()",
+            "item.budgetPaceTooltipText(new Date(2026, 5, 2))",
+            "item.budgetPaceTooltipText(new Date(2026, 5, 15))",
+        ],
+        provider="claude",
+    )
+    assert near_pace.startswith("~$") and "/ $100" in near_pace
+    assert "%" not in near_pace
+    assert near_status in ("Near budget", "Over budget")
+    assert "Days 1–2: projection equals month-to-date spend until day 3." in early_tip
+    assert "Claude this month: $85.00 (85% of budget)" in early_tip
+    assert "All AI calendar pace: ~$170 / $100 (170%)" in mid_tip
+    assert "Over budget" in mid_tip
 
     snap_over = copy.deepcopy(snap_near)
     snap_over["config"]["monthlyBudget"] = 50
-    over_txt = _probe(tmp_path, snap_over, ["item.budgetPaceText()"], provider="claude")[0]
-    assert "Over budget" in over_txt
+    over_status = _probe(tmp_path, snap_over, ["item.budgetPaceStatusText()"], provider="claude")[0]
+    assert over_status == "Over budget"
 
 
 # ---- ExtraUsageSection remaining mode & credit-only label guard ------------------------

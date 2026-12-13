@@ -3528,13 +3528,26 @@ def test_popup_chrome_controls_scale_and_cost_popout_targets_and_tooltips():
     assert "Layout.preferredHeight: root.scaledPx(16)" in active_block
     assert "Layout.preferredHeight: root.scaledPx(13)" not in active_block
 
-    # Budget pace row exposes full budgetPaceText() via PlainToolTip on hover.
+    # Budget pace row splits compact projection + reserved-width status badge and opens
+    # multi-line calendar-month breakdown tooltip on hover or keyboard focus.
     pace_row = _object_block_for_id(cost, "budgetPaceRow")
     assert "PlainToolTip {" in pace_row
     assert "id: budgetPaceTip" in pace_row
     assert "parent: budgetPaceRow" in pace_row
-    assert "coordinator: costPopout" in pace_row
-    assert "triggerHovered: budgetPaceHover.hovered" in pace_row
+    assert "coordinator: costPopout.tooltipCoordinator" in pace_row
+    assert "root.budgetPaceTooltipText()" in pace_row
+    assert "triggerHovered: budgetPaceMouse.containsMouse" in pace_row
+    assert "triggerFocused: budgetPaceMouse.keyboardFocused" in pace_row
+    assert "ActivateArea {" in pace_row
+    assert "id: budgetPaceMouse" in pace_row
+    assert "Accessible.name:" in pace_row
+    assert "Accessible.description:" in pace_row
     assert "root.budgetPaceText()" in pace_row
+    assert "id: budgetPaceStatusBadge" in pace_row
+    assert "Layout.fillWidth: false" in pace_row
+    assert "Layout.minimumWidth: implicitWidth" in pace_row
+    assert "root.budgetPaceStatusText()" in pace_row
+    badge_block = _object_block_for_id(cost, "budgetPaceStatusBadge")
+    assert "elide:" not in badge_block
 
 
