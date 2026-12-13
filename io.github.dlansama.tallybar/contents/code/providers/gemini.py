@@ -14,7 +14,7 @@ from accounting import (
     now_iso,
 )
 from cookies import BrowserCookie, cookiejar_for_domains, has_session_cookies
-from http_helpers import http_text, scrub_credentials
+from http_helpers import HttpsKeepAliveSession, http_text, scrub_credentials
 from io_helpers import atomic_write_text
 from parsers import (
     fresh_credit_balance,
@@ -292,115 +292,116 @@ def _run_batchexecute_provider(
         primary_domains=primary_domains,
     )
 
-    cached = load_tokens_fn()
-    if cached is not None:
-        cached_data = _fetch_batchexecute_via_post(
-            jar, timeout, *cached, rpc_id=rpc_id, post_fn=post_fn, parse_fn=parse_fn
-        )
-        if is_valid_fn(cached_data):
-            return build_ok_fn(result, cached_data)
-
-    try:
-        status, html = http_text(
-            page_url,
-            jar,
-            timeout,
-            headers={
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            },
-        )
-    except Exception as exc:
-        if _is_timeout_exc(exc):
-            result.update(status="timeout", message=f"{service_name} request timed out", messageKey="timeout")
-        else:
-            result.update(
-                status="api-error",
-                message=plain.get("unreachable") or scrub_credentials(str(exc))[:160],
-                messageKey="unreachable",
+    with HttpsKeepAliveSession(jar=jar):
+        cached = load_tokens_fn()
+        if cached is not None:
+            cached_data = _fetch_batchexecute_via_post(
+                jar, timeout, *cached, rpc_id=rpc_id, post_fn=post_fn, parse_fn=parse_fn
             )
-        return result
-    if status == 401 or status == 403:
-        result.update(
-            status="unauthorized",
-            message=plain.get("unauthorized") or f"{service_name} rejected session cookies ({status})",
-            messageKey="unauthorized",
-        )
-        if signin_fallback_url is not None:
-            result["actionUrl"] = signin_fallback_url
-        return result
-    if status < 200 or status >= 300:
-        result.update(
-            status="api-error",
-            message=plain.get("http-error") or f"{page_label} returned HTTP {status}",
-            messageKey="service-unavailable",
-        )
-        return result
+            if is_valid_fn(cached_data):
+                return build_ok_fn(result, cached_data)
 
-    at = extract_embedded_config_value(html, "SNlM0e")
-    bl = extract_embedded_config_value(html, "cfb2h")
-    sid = extract_embedded_config_value(html, "FdrFJe")
-    if not at or not bl or not sid:
-        if _looks_signed_out(html, at, bl, sid):
+        try:
+            status, html = http_text(
+                page_url,
+                jar,
+                timeout,
+                headers={
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                },
+            )
+        except Exception as exc:
+            if _is_timeout_exc(exc):
+                result.update(status="timeout", message=f"{service_name} request timed out", messageKey="timeout")
+            else:
+                result.update(
+                    status="api-error",
+                    message=plain.get("unreachable") or scrub_credentials(str(exc))[:160],
+                    messageKey="unreachable",
+                )
+            return result
+        if status == 401 or status == 403:
             result.update(
                 status="unauthorized",
-                message=f"Google session signed out — sign in to {signin_host} in your browser",
-                messageKey="google-signed-out",
+                message=plain.get("unauthorized") or f"{service_name} rejected session cookies ({status})",
+                messageKey="unauthorized",
             )
             if signin_fallback_url is not None:
-                result["actionUrl"] = _extract_signin_url(html)
-        else:
-            result.update(
-                status="api-empty",
-                message=plain.get("page-empty") or f"{page_label} loaded without required RPC tokens",
-                messageKey="page-empty",
-            )
-        return result
-
-    try:
-        rpc_status, text = post_fn(jar, timeout, rpc_id, at, bl, sid)
-    except Exception as exc:
-        if _is_timeout_exc(exc):
-            result.update(status="timeout", message=f"{service_name} request timed out", messageKey="timeout")
-        else:
+                result["actionUrl"] = signin_fallback_url
+            return result
+        if status < 200 or status >= 300:
             result.update(
                 status="api-error",
-                message=plain.get("unreachable") or scrub_credentials(str(exc))[:160],
-                messageKey="unreachable",
+                message=plain.get("http-error") or f"{page_label} returned HTTP {status}",
+                messageKey="service-unavailable",
             )
-        return result
-    if rpc_status == 401 or rpc_status == 403:
-        result.update(
-            status="unauthorized",
-            message=plain.get("unauthorized") or f"{rpc_label} rejected session cookies ({rpc_status})",
-            messageKey="unauthorized",
-        )
-        if signin_fallback_url is not None:
-            result["actionUrl"] = signin_fallback_url
-        return result
-    if rpc_status < 200 or rpc_status >= 300:
-        result.update(
-            status="api-error",
-            message=plain.get("http-error") or f"{rpc_label} returned HTTP {rpc_status}",
-            messageKey="service-unavailable",
-        )
-        return result
+            return result
 
-    try:
-        payload = parse_batchexecute_payload(text, rpc_id)
-        parsed = parse_fn(payload)
-    except Exception as exc:
-        result.update(
-            status="api-error",
-            message=plain.get("parse-error") or f"{parse_error_prefix}: {scrub_credentials(str(exc))[:120]}",
-            messageKey="parse-error",
-        )
-        return result
-    if not is_valid_fn(parsed):
-        result.update(status="api-empty", message=empty_message, messageKey="no-usage-limits")
-        return result
+        at = extract_embedded_config_value(html, "SNlM0e")
+        bl = extract_embedded_config_value(html, "cfb2h")
+        sid = extract_embedded_config_value(html, "FdrFJe")
+        if not at or not bl or not sid:
+            if _looks_signed_out(html, at, bl, sid):
+                result.update(
+                    status="unauthorized",
+                    message=f"Google session signed out — sign in to {signin_host} in your browser",
+                    messageKey="google-signed-out",
+                )
+                if signin_fallback_url is not None:
+                    result["actionUrl"] = _extract_signin_url(html)
+            else:
+                result.update(
+                    status="api-empty",
+                    message=plain.get("page-empty") or f"{page_label} loaded without required RPC tokens",
+                    messageKey="page-empty",
+                )
+            return result
 
-    save_tokens_fn(at, bl, sid)
-    return build_ok_fn(result, parsed)
+        try:
+            rpc_status, text = post_fn(jar, timeout, rpc_id, at, bl, sid)
+        except Exception as exc:
+            if _is_timeout_exc(exc):
+                result.update(status="timeout", message=f"{service_name} request timed out", messageKey="timeout")
+            else:
+                result.update(
+                    status="api-error",
+                    message=plain.get("unreachable") or scrub_credentials(str(exc))[:160],
+                    messageKey="unreachable",
+                )
+            return result
+        if rpc_status == 401 or rpc_status == 403:
+            result.update(
+                status="unauthorized",
+                message=plain.get("unauthorized") or f"{rpc_label} rejected session cookies ({rpc_status})",
+                messageKey="unauthorized",
+            )
+            if signin_fallback_url is not None:
+                result["actionUrl"] = signin_fallback_url
+            return result
+        if rpc_status < 200 or rpc_status >= 300:
+            result.update(
+                status="api-error",
+                message=plain.get("http-error") or f"{rpc_label} returned HTTP {rpc_status}",
+                messageKey="service-unavailable",
+            )
+            return result
+
+        try:
+            payload = parse_batchexecute_payload(text, rpc_id)
+            parsed = parse_fn(payload)
+        except Exception as exc:
+            result.update(
+                status="api-error",
+                message=plain.get("parse-error") or f"{parse_error_prefix}: {scrub_credentials(str(exc))[:120]}",
+                messageKey="parse-error",
+            )
+            return result
+        if not is_valid_fn(parsed):
+            result.update(status="api-empty", message=empty_message, messageKey="no-usage-limits")
+            return result
+
+        save_tokens_fn(at, bl, sid)
+        return build_ok_fn(result, parsed)
 
 
 def run_gemini_web(
