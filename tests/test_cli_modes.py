@@ -656,6 +656,22 @@ def test_tools_tallybar_prefers_installed_backend_and_sets_defaults(tmp_path):
     assert "--once" not in argv_blocks
     assert argv_blocks[argv_blocks.index("--format") + 1] == "table"
 
+    # --blocks --watch defaults to --format table (without --once)
+    proc_blocks_watch = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--blocks", "--watch", "60"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    assert proc_blocks_watch.returncode == 0, proc_blocks_watch.stderr
+    argv_blocks_watch = json.loads(proc_blocks_watch.stdout)["argv"]
+    assert "--blocks" in argv_blocks_watch
+    assert "--watch" in argv_blocks_watch
+    assert argv_blocks_watch[argv_blocks_watch.index("--watch") + 1] == "60"
+    assert "--once" not in argv_blocks_watch
+    assert argv_blocks_watch[argv_blocks_watch.index("--format") + 1] == "table"
+
     # Explicit --format json with --blocks overrides default table
     proc_blocks_json = subprocess.run(
         [str(TOOLS_TALLYBAR), "--blocks", "--cached", "--format", "json"],
@@ -1224,7 +1240,8 @@ def test_conflicting_mode_flags_exit_with_code_2(monkeypatch, capsys, tmp_path):
         ["backend.py", "--cost", "--watch"],
         ["backend.py", "--blocks", "--cost"],
         ["backend.py", "--blocks", "--cost-history"],
-        ["backend.py", "--blocks", "--watch"],
+        ["backend.py", "--blocks", "--cached", "--watch"],
+        ["backend.py", "--blocks", "--last-snapshot", "--watch"],
         ["backend.py", "--blocks", "--once"],
         ["backend.py", "--cost-history", "--cost"],
         ["backend.py", "--cost-history", "--cached"],
@@ -1257,6 +1274,8 @@ def test_conflicting_mode_flags_exit_with_code_2(monkeypatch, capsys, tmp_path):
         ["--cached", "--watch"],
         ["--blocks", "--cost"],
         ["--blocks", "--cost-history"],
+        ["--blocks", "--cached", "--watch"],
+        ["--blocks", "--last-snapshot", "--watch"],
         ["--cost-history", "--cached"],
     ):
         proc = subprocess.run(
