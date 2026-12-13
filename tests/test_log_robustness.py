@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "io.github.dlansama.tallyb
 import accounting
 from accounting import log_parsers as lp
 
-_NOW = dt.datetime(2026, 6, 9, 12, 0, tzinfo=dt.timezone.utc).astimezone()
+_NOW = dt.datetime(2026, 6, 9, 12, 0, tzinfo=dt.UTC).astimezone()
 
 
 def _grok_line(ts, sid, prompt):

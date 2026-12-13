@@ -82,7 +82,7 @@ Item {
             text: root.isSelectedProviderRefreshing()
                 ? i18n("Refreshing %1", root.providerData().label)
                 : i18n("Refresh %1 (%2)", root.providerData().label, i18n("Ctrl+R"))
-            coordinator: root
+            coordinator: root.tooltipCoordinator
             triggerHovered: refreshProviderMouse.containsMouse
             triggerFocused: refreshProviderMouse.activeFocus
         }

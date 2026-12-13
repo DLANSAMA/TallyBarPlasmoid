@@ -1061,7 +1061,7 @@ class _SecretServiceGioClient:
                 pass
         self._session_path = ""
 
-    def __enter__(self) -> "_SecretServiceGioClient":
+    def __enter__(self) -> _SecretServiceGioClient:
         return self
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
@@ -1412,7 +1412,7 @@ class _SecretServiceCliClient:
     def close(self) -> None:
         return None
 
-    def __enter__(self) -> "_SecretServiceCliClient":
+    def __enter__(self) -> _SecretServiceCliClient:
         return self
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
@@ -1574,7 +1574,7 @@ class KeyringClient:
                 except Exception:
                     pass
 
-    def __enter__(self) -> "KeyringClient":
+    def __enter__(self) -> KeyringClient:
         return self
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:

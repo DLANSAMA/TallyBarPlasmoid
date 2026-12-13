@@ -18,7 +18,7 @@ import pytest
 import accounting
 from accounting import log_parsers as lp
 
-_NOW = dt.datetime(2026, 5, 28, 12, 0, 0, tzinfo=dt.timezone.utc)
+_NOW = dt.datetime(2026, 5, 28, 12, 0, 0, tzinfo=dt.UTC)
 _PRICES = {
     "input": 2.0,
     "output": 10.0,
@@ -323,13 +323,13 @@ def test_dst_boundary_equivalence_across_providers(tmp_path, monkeypatch):
     time.tzset()
     try:
         # Spring-forward: 2026-03-08 02:00 EST -> 03:00 EDT; test summary on 2026-03-15
-        spring_now = dt.datetime(2026, 3, 15, 12, 0, 0, tzinfo=dt.timezone.utc)
+        spring_now = dt.datetime(2026, 3, 15, 12, 0, 0, tzinfo=dt.UTC)
         # Fall-back: 2026-11-01 02:00 EDT -> 01:00 EST; test summary on 2026-11-08
-        fall_now = dt.datetime(2026, 11, 8, 12, 0, 0, tzinfo=dt.timezone.utc)
+        fall_now = dt.datetime(2026, 11, 8, 12, 0, 0, tzinfo=dt.UTC)
 
         for label, now, edge in (
-            ("spring", spring_now, dt.datetime(2026, 3, 8, 6, 30, 0, tzinfo=dt.timezone.utc)),
-            ("fall", fall_now, dt.datetime(2026, 11, 1, 5, 30, 0, tzinfo=dt.timezone.utc)),
+            ("spring", spring_now, dt.datetime(2026, 3, 8, 6, 30, 0, tzinfo=dt.UTC)),
+            ("fall", fall_now, dt.datetime(2026, 11, 1, 5, 30, 0, tzinfo=dt.UTC)),
         ):
             base = tmp_path / label
             cache = base / "cache"
@@ -374,7 +374,7 @@ def test_dst_boundary_equivalence_across_providers(tmp_path, monkeypatch):
 
 def test_warm_refresh_never_opens_out_of_window_monthly_shards(tmp_path, monkeypatch):
     cache = tmp_path / "cache"
-    old_ts = dt.datetime(2026, 1, 15, 12, 0, 0, tzinfo=dt.timezone.utc)
+    old_ts = dt.datetime(2026, 1, 15, 12, 0, 0, tzinfo=dt.UTC)
 
     # Codex: old Jan file + active May file
     codex_dir = tmp_path / "codex"

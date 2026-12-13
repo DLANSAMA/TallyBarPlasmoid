@@ -19,7 +19,7 @@ import io_helpers  # noqa: E402
 
 
 def _iso(offset_seconds: float = 5.0) -> str:
-    return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=offset_seconds)).isoformat()
+    return (dt.datetime.now(dt.UTC) - dt.timedelta(seconds=offset_seconds)).isoformat()
 
 
 def _pin_backend_clock(monkeypatch) -> dt.datetime:
@@ -95,7 +95,7 @@ async def test_cost_carry_keeps_original_stale_as_of_and_expires(monkeypatch):
     noon = _pin_backend_clock(monkeypatch)
 
     def ago(seconds: float) -> str:
-        return (noon - dt.timedelta(seconds=seconds)).astimezone(dt.timezone.utc).isoformat()
+        return (noon - dt.timedelta(seconds=seconds)).astimezone(dt.UTC).isoformat()
 
     old = ago(3 * 3600)
     cached = _cached_with_cost(ago(5))

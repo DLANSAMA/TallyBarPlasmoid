@@ -68,9 +68,27 @@ def test_no_plain_tooltip_overrides_visible_directly():
     assert not missing_bindings, "PlainToolTip missing required bindings:\n" + "\n".join(missing_bindings)
 
 
+def test_tooltip_coordinator_component_and_no_inline_registries():
+    coord = (UI / "components" / "TooltipCoordinator.qml").read_text(encoding="utf-8")
+    assert "QtObject {" in coord
+    assert "property var _tooltips: []" in coord
+    assert "function registerTooltip(tip)" in coord
+    assert "function unregisterTooltip(tip)" in coord
+    assert "function dismissActiveTooltips()" in coord
+
+    for name in ("FullRepresentation.qml", "CostPopout.qml", "SettingsPopout.qml"):
+        src = (UI / name).read_text(encoding="utf-8")
+        assert "TooltipCoordinator {" in src, f"{name} must instantiate TooltipCoordinator"
+        assert "readonly property alias tooltipCoordinator:" in src, f"{name} must expose tooltipCoordinator alias"
+        assert "_tooltips" not in src, f"{name} must not define an inline _tooltips registry"
+        assert "function registerTooltip(" not in src, f"{name} must not define inline registerTooltip"
+        assert "function unregisterTooltip(" not in src, f"{name} must not define inline unregisterTooltip"
+        assert "function dismissActiveTooltips(" not in src, f"{name} must not define inline dismissActiveTooltips"
+
+
 def test_provider_header_binds_tooltip_coordinator_without_local_escape():
     src = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
-    assert "coordinator: root" in src
+    assert "coordinator: root.tooltipCoordinator" in src
     assert "triggerHovered: refreshProviderMouse.containsMouse" in src
     assert "triggerFocused: refreshProviderMouse.activeFocus" in src
     assert "Qt.Key_Escape" not in src
@@ -80,7 +98,7 @@ def test_provider_tab_bar_binds_tooltip_to_hover_focus_and_escape():
     src = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
     assert "triggerHovered: tabMouse.containsMouse" in src
     assert "triggerFocused: tabMouse.keyboardFocused" in src
-    assert src.count("coordinator: root") == 4
+    assert src.count("coordinator: root.tooltipCoordinator") == 4
     assert "Qt.Key_Escape" not in src
     assert "providerTab.statusTipText" in src
     assert "Accessible.description:" in src
@@ -90,7 +108,7 @@ def test_action_footer_binds_tooltip_to_hover_focus_and_escape():
     src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
     assert "triggerHovered: quickActionMouse.containsMouse" in src
     assert "triggerFocused: quickActionMouse.keyboardFocused" in src
-    assert src.count("coordinator: root") == 2
+    assert src.count("coordinator: root.tooltipCoordinator") == 2
     assert "Qt.Key_Escape" not in src
 
 
@@ -101,7 +119,7 @@ def test_cost_section_supports_keyboard_window_cycling_and_escape():
     assert "Qt.Key_Up" in src
     assert "Qt.Key_Down" in src
     assert "Qt.Key_Escape" not in src
-    assert "coordinator: root" in src
+    assert "coordinator: root.tooltipCoordinator" in src
     assert "triggerHovered: costMouse.containsMouse" in src
     assert "triggerFocused: costMouse.keyboardFocused" in src
     assert "Layout.preferredHeight: visible ? root.costSectionHeight() : 0" in src
@@ -111,12 +129,11 @@ def test_cost_section_supports_keyboard_window_cycling_and_escape():
 def test_full_representation_centralizes_tooltip_dismissal_and_degraded_banner_a11y():
     src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     assert "focus: true" in src
-    assert "function registerTooltip(tip)" in src
-    assert "function unregisterTooltip(tip)" in src
-    assert "function dismissActiveTooltips()" in src
+    assert "TooltipCoordinator {" in src
+    assert "readonly property alias tooltipCoordinator:" in src
     esc = re.search(r"Keys\.onEscapePressed:\s*\(event\)\s*=>\s*\{(.*?)\n    \}", src, re.S)
     assert esc, "FullRepresentation must handle top-level Keys.onEscapePressed"
-    assert "root.dismissActiveTooltips()" in esc.group(1)
+    assert "root.tooltipCoordinator.dismissActiveTooltips()" in esc.group(1)
     assert "event.accepted = true" in esc.group(1)
 
     assert "readonly property int degradedBannerHeight: (root.degradedBannerExpanded ? root.degradedBannerExpandedHeight : root.degradedBannerStripHeight) + 8" in src
@@ -126,15 +143,14 @@ def test_full_representation_centralizes_tooltip_dismissal_and_degraded_banner_a
     assert "enabledCondition: degradedBanner.visible && !root.degradedBannerExpanded && root.degradedText().length > 0" in src
     assert "triggerHovered: degradedBannerHover.hovered" in src
     assert "triggerFocused: degradedBannerToggle.keyboardFocused" in src
-    assert "coordinator: root" in src
+    assert "coordinator: root.tooltipCoordinator" in src
 
 
 def test_settings_popout_centralizes_tooltip_dismissal():
     src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
-    assert "function registerTooltip(tip)" in src
-    assert "function unregisterTooltip(tip)" in src
-    assert "function dismissActiveTooltips()" in src
-    assert "coordinator: settingsPopout" in src
+    assert "TooltipCoordinator {" in src
+    assert "readonly property alias tooltipCoordinator:" in src
+    assert "coordinator: settingsPopout.tooltipCoordinator" in src
     assert "triggerHovered: configErrorHover.hovered" in src
 
     card_esc = re.search(
@@ -144,7 +160,7 @@ def test_settings_popout_centralizes_tooltip_dismissal():
     )
     assert card_esc, "settingsCard must handle Keys.onEscapePressed"
     card_body = card_esc.group(1)
-    assert card_body.index("settingsPopout.dismissActiveTooltips()") < card_body.index("root.settingsDrawerOpen = false")
+    assert card_body.index("settingsPopout.tooltipCoordinator.dismissActiveTooltips()") < card_body.index("root.settingsDrawerOpen = false")
 
     budget_esc_bodies = []
     for m in re.finditer(r"Keys\.onEscapePressed:\s*\(event\)\s*=>\s*\{", src):
@@ -157,15 +173,19 @@ def test_settings_popout_centralizes_tooltip_dismissal():
             budget_esc_bodies.append(body)
     assert len(budget_esc_bodies) >= 2, "budgetEditorRow and budgetField must both handle Escape"
     for body in budget_esc_bodies:
-        assert body.index("settingsPopout.dismissActiveTooltips()") < body.index("settingsPopout.cancelBudgetEdit()")
+        assert body.index("settingsPopout.tooltipCoordinator.dismissActiveTooltips()") < body.index("settingsPopout.cancelBudgetEdit()")
 
 
 def test_cost_popout_chart_tip_hover_escape_and_keyboard_buckets():
     src = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    assert "TooltipCoordinator {" in src
+    assert "readonly property alias tooltipCoordinator:" in src
+    assert src.count("coordinator: costPopout.tooltipCoordinator") == 6
     # Escape dismisses open chartTip and expandedKey before closing CostPopout.
     esc = re.search(r"Keys\.onEscapePressed:\s*\(event\)\s*=>\s*\{(.*?)\n        \}", src, re.S)
     assert esc, "CostPopout must handle Keys.onEscapePressed"
     esc_body = esc.group(1)
+    assert esc_body.index("costPopout.tooltipCoordinator.dismissActiveTooltips()") < esc_body.index("root.costDrawerOpen = false")
     assert esc_body.index("chartArea.tipShown") < esc_body.index("root.costDrawerOpen = false")
     assert 'chartArea.expandedKey = ""' in esc_body
     assert "chartArea.tipShown = false" in esc_body
@@ -254,7 +274,7 @@ def test_overview_provider_row_binds_tooltip_to_hover_focus_and_escape():
     assert "readonly property string statusTipText:" in src
     assert "root.tabStatusMessage(row.providerKey)" in src
     assert "PlainToolTip {" in src
-    assert "coordinator: root" in src
+    assert "coordinator: root.tooltipCoordinator" in src
     assert "enabledCondition: row.statusBad && row.statusTipText.length > 0" in src
     assert "triggerHovered: rowMouse.containsMouse" in src
     assert "triggerFocused: rowMouse.activeFocus" in src
@@ -270,7 +290,7 @@ def test_incident_and_degraded_banners_use_plain_tooltip_contract_without_visibl
     inc = incident_block.group(0)
     assert "PlainToolTip {" in inc
     assert "id: incidentTip" in inc
-    assert "coordinator: root" in inc
+    assert "coordinator: root.tooltipCoordinator" in inc
     assert "triggerHovered: incidentMouse.containsMouse" in inc
     assert "triggerFocused: incidentMouse.activeFocus" in inc
     assert "enabledCondition: root.incidentBannerText().length > 0" in inc
@@ -281,7 +301,7 @@ def test_incident_and_degraded_banners_use_plain_tooltip_contract_without_visibl
     deg = degraded_block.group(0)
     assert "PlainToolTip {" in deg
     assert "id: degradedBannerTip" in deg
-    assert "coordinator: root" in deg
+    assert "coordinator: root.tooltipCoordinator" in deg
     assert "triggerHovered: degradedBannerHover.hovered" in deg
     assert "triggerFocused: degradedBannerToggle.keyboardFocused" in deg
     assert "enabledCondition: degradedBanner.visible && !root.degradedBannerExpanded && root.degradedText().length > 0" in deg
@@ -291,7 +311,7 @@ def test_incident_and_degraded_banners_use_plain_tooltip_contract_without_visibl
 def test_settings_browser_profile_chips_bind_tooltip_to_hover_focus_and_escape():
     src = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert "id: bpChipTip" in src
-    assert "coordinator: settingsPopout" in src
+    assert "coordinator: settingsPopout.tooltipCoordinator" in src
     assert "enabledCondition: !modelData.auto" in src
     assert "triggerHovered: bpChipMouse.containsMouse" in src
     assert "triggerFocused: bpChipMouse.activeFocus" in src

@@ -960,14 +960,6 @@ def _build_host_like_predicate(column: str, normalized_domains: tuple[str, ...])
     return clauses, params
 
 
-def _build_host_like_where(column: str, normalized_domains: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
-    """Build a parameterized SQLite LIKE superset filter, or empty strings to fall back."""
-    clauses, params = _build_host_like_predicate(column, normalized_domains)
-    if not clauses:
-        return "", ()
-    return f"WHERE {clauses}", params
-
-
 def _host_matches_normalized(host: str, normalized_domains: tuple[str, ...]) -> bool:
     normalized = host.lstrip(".").lower()
     for domain in normalized_domains:
@@ -1179,14 +1171,6 @@ def _collect_keyring_passwords(
         else:
             passwords = client.safe_storage_passwords()
         return passwords, client.diagnostics(passwords)
-
-
-def _open_kwallet_and_collect_passwords(
-    background: bool,
-    families: set[str] | None = None,
-) -> tuple[dict[str, list[bytes]], dict[str, Any]]:
-    client_cls = KWalletClient if KWalletClient is not _DEFAULT_KWALLET_CLIENT else KeyringClient
-    return _collect_keyring_passwords(client_cls, background, families=families)
 
 
 def _merge_password_buckets(*sources: dict[str, list[bytes]]) -> dict[str, list[bytes]]:

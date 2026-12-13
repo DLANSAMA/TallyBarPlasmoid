@@ -118,7 +118,7 @@ def test_qml_rounds_percent_through_the_helper():
 
 # ---- reset countdown: parity with parsers.relative_reset -------------------------------
 
-NOW = dt.datetime(2026, 3, 15, 12, 0, 0, tzinfo=dt.timezone.utc)
+NOW = dt.datetime(2026, 3, 15, 12, 0, 0, tzinfo=dt.UTC)
 NOW_MS = int(NOW.timestamp() * 1000)
 
 
@@ -418,7 +418,7 @@ QML6 = shutil.which("qml6")
 
 def _snapshot(**providers):
     snap = json.loads(MOCK.read_text())
-    snap["timestamp"] = dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec="seconds")
+    snap["timestamp"] = dt.datetime.now(dt.UTC).astimezone().isoformat(timespec="seconds")
     for key, patch in providers.items():
         snap["providers"][key].update(copy.deepcopy(patch))
     return snap
@@ -447,7 +447,7 @@ def _probe(tmp_path, snap, exprs, provider="claude", component="FullRepresentati
 
 
 def _iso(delta):
-    return (dt.datetime.now(dt.timezone.utc) + delta).astimezone().isoformat(timespec="seconds")
+    return (dt.datetime.now(dt.UTC) + delta).astimezone().isoformat(timespec="seconds")
 
 
 @pytest.mark.real_clock("the QML child process reads the real clock")
@@ -714,8 +714,36 @@ def test_degraded_banner_expands_inline_with_untruncated_error_and_actions():
     assert "property bool degradedBannerExpanded: false" in src
     assert "degradedBannerExpandedHeight" in src
     assert "root.copyToClipboard(root.degradedFullText()" in src
-    assert "root.refreshRequested()" in src
     assert "TextEdit {" in src and "id: clipboardHelper" in src
+
+    expanded = re.search(r"ColumnLayout\s*\{\s*id:\s*degradedBannerContent\b(.*?)\n            \}", src, re.S)
+    assert expanded, "degradedBannerContent ColumnLayout not found"
+    body = expanded.group(1)
+
+    # Expanded primary action reuses degradedAction()/triggerDegradedAction() and hides on informational banners.
+    assert "RowLayout {" in body
+    assert "readonly property string actionKind: root.degradedAction()" in body
+    assert "visible: actionKind.length > 0" in body
+    assert "onActivated: root.triggerDegradedAction()" in body
+    assert "root.refreshRequested()" not in body
+    assert 'actionKind === "unlock"' in body
+    assert 'actionKind === "dismiss-notify"' in body
+    assert 'actionKind === "retry-config"' in body
+    assert 'i18n("Refreshing…")' in body
+    assert "Accessible.description:" in body
+
+    # Visible Collapse button with upward chevron aligned right in RowLayout, preserving focus handoff.
+    assert 'text: "▴"' in body
+    assert 'text: i18n("Collapse")' in body
+    assert "Layout.preferredHeight: root.scaledPx(root.minPointerTargetSize)" in body
+    assert "id: degradedBannerCollapse" in body
+    assert "keyNavHost: root" in body
+    assert "focusFallback: degradedBannerToggle" in body
+    assert "onActivated: root.degradedBannerExpanded = false" in body
+    assert 'Accessible.name: i18n("Collapse error details")' in body
+
+    pot_src = (REPO / "po" / "plasma_applet_io.github.dlansama.tallybar.pot").read_text(encoding="utf-8")
+    assert 'msgid "Collapse"' in pot_src
 
 
 def test_settings_popout_displays_config_error_and_diagnostics_copy():

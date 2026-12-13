@@ -47,7 +47,7 @@ async def test_usage_definite_miss_stays_api_empty():
 
 
 def test_statusline_fallback_carries_backoff_credit_and_probe_stamp():
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     until = (now + dt.timedelta(minutes=10)).isoformat()
     past = (now - dt.timedelta(minutes=10)).isoformat()
     cap = {"capturedAt": now.isoformat(), "rateLimits": {"five_hour": {
@@ -63,7 +63,7 @@ def test_statusline_fallback_carries_backoff_credit_and_probe_stamp():
 
 
 def _iso(seconds):
-    return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=seconds)).isoformat()
+    return (dt.datetime.now(dt.UTC) + dt.timedelta(seconds=seconds)).isoformat()
 
 
 def test_no_run_out_projection_before_five_percent_of_window():
@@ -120,7 +120,7 @@ def test_credit_amount_text():
 
 
 def test_millisecond_reset_is_accepted_and_garbage_is_not_fatal():
-    secs = dt.datetime.now(dt.timezone.utc).timestamp() + 3600
+    secs = dt.datetime.now(dt.UTC).timestamp() + 3600
     a = codex_limit_from_window("primary", "Session", {"usedPercent": 5, "resetsAt": secs})
     b = codex_limit_from_window("primary", "Session", {"usedPercent": 5, "resetsAt": secs * 1000})
     assert a["reset"] == b["reset"]

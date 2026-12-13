@@ -92,7 +92,7 @@ def transcript():
     """One Claude message from today, so the claude summary exists."""
     path = Path.home() / ".claude" / "projects" / "p" / "s.jsonl"
     path.parent.mkdir(parents=True)
-    stamp = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    stamp = dt.datetime.now(dt.UTC).isoformat().replace("+00:00", "Z")
     path.write_text(json.dumps({
         "type": "assistant", "timestamp": stamp, "uuid": "u1",
         "message": {"id": "m1", "model": "claude-sonnet-4-5",
@@ -119,7 +119,7 @@ def _wait_for(predicate, seconds=10.0):
 
 
 def _iso():
-    return dt.datetime.now(dt.timezone.utc).isoformat()
+    return dt.datetime.now(dt.UTC).isoformat()
 
 
 def _cached_with_cost():

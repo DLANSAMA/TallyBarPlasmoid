@@ -115,7 +115,7 @@ Item {
                 parent: leftChevron
                 delay: 350
                 text: i18n("Scroll provider tabs left")
-                coordinator: root
+                coordinator: root.tooltipCoordinator
                 triggerHovered: leftChevron.hovered
                 triggerFocused: leftChevron.keyboardFocused
             }
@@ -217,7 +217,7 @@ Item {
                             parent: providerTab
                             delay: 350
                             text: providerTab.tabTipText
-                            coordinator: root
+                            coordinator: root.tooltipCoordinator
                             enabledCondition: providerTab.hasStatusTip || providerTab.shortcutKey.length > 0
                             triggerHovered: tabMouse.containsMouse
                             triggerFocused: tabMouse.keyboardFocused
@@ -381,7 +381,7 @@ Item {
                         parent: addProviderButton
                         delay: 350
                         text: i18n("Add provider")
-                        coordinator: root
+                        coordinator: root.tooltipCoordinator
                         triggerHovered: addMouse.containsMouse
                         triggerFocused: addMouse.keyboardFocused
                     }
@@ -461,7 +461,7 @@ Item {
                 parent: rightChevron
                 delay: 350
                 text: i18n("Scroll provider tabs right")
-                coordinator: root
+                coordinator: root.tooltipCoordinator
                 triggerHovered: rightChevron.hovered
                 triggerFocused: rightChevron.keyboardFocused
             }

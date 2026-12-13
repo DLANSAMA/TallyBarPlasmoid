@@ -32,7 +32,7 @@ from providers import cost_history as chmod  # noqa: E402
 
 
 def test_empty_buckets_accept_explicit_target_date():
-    anchor = dt.datetime(2026, 9, 17, 15, 0, tzinfo=dt.timezone.utc)
+    anchor = dt.datetime(2026, 9, 17, 15, 0, tzinfo=dt.UTC)
     target = dt.date(2026, 2, 15)
 
     week = bucketsmod.empty_weekly_token_buckets(anchor, target_date=target)
@@ -70,8 +70,8 @@ def test_query_cost_history_reads_codex_parse_cache_without_network(monkeypatch,
     monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache_dir)
     monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
 
-    ts1 = dt.datetime(2026, 2, 10, 9, 30, tzinfo=dt.timezone.utc).astimezone().isoformat()
-    ts2 = dt.datetime(2026, 2, 10, 14, 15, tzinfo=dt.timezone.utc).astimezone().isoformat()
+    ts1 = dt.datetime(2026, 2, 10, 9, 30, tzinfo=dt.UTC).astimezone().isoformat()
+    ts2 = dt.datetime(2026, 2, 10, 14, 15, tzinfo=dt.UTC).astimezone().isoformat()
     cache_payload = {
         "schema": lpmod._CACHE_SCHEMA_VERSION,
         "version": lpmod._CODEX_PARSE_VERSION,
@@ -112,9 +112,9 @@ def test_query_cost_history_claude_live_cache_advisor_and_subagent(monkeypatch, 
     monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache_dir)
     monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
 
-    t1 = int(dt.datetime(2026, 2, 10, 10, 15, tzinfo=dt.timezone.utc).astimezone().timestamp())
-    t2 = int(dt.datetime(2026, 2, 10, 11, 20, tzinfo=dt.timezone.utc).astimezone().timestamp())
-    t3 = int(dt.datetime(2026, 2, 10, 12, 5, tzinfo=dt.timezone.utc).astimezone().timestamp())
+    t1 = int(dt.datetime(2026, 2, 10, 10, 15, tzinfo=dt.UTC).astimezone().timestamp())
+    t2 = int(dt.datetime(2026, 2, 10, 11, 20, tzinfo=dt.UTC).astimezone().timestamp())
+    t3 = int(dt.datetime(2026, 2, 10, 12, 5, tzinfo=dt.UTC).astimezone().timestamp())
     day_target = dt.datetime.fromtimestamp(t1).date()
 
     # Two files in Claude's hot cache:
@@ -216,8 +216,8 @@ def test_query_cost_history_gemini_live_cache_dedupes_before_date_filter(monkeyp
     monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache_dir)
     monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
 
-    ts_prev = dt.datetime(2026, 2, 9, 22, 0, tzinfo=dt.timezone.utc).astimezone()
-    ts_in = dt.datetime(2026, 2, 10, 10, 0, tzinfo=dt.timezone.utc).astimezone()
+    ts_prev = dt.datetime(2026, 2, 9, 22, 0, tzinfo=dt.UTC).astimezone()
+    ts_in = dt.datetime(2026, 2, 10, 10, 0, tzinfo=dt.UTC).astimezone()
     target_day = ts_in.date()
 
     cache_payload = {
@@ -274,8 +274,8 @@ def test_query_cost_history_grok_live_cache_dedupes_and_merges_archive(monkeypat
         },
     )
 
-    ts_early = dt.datetime(2026, 2, 8, 12, 0, tzinfo=dt.timezone.utc).astimezone()
-    ts_live = dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.timezone.utc).astimezone()
+    ts_early = dt.datetime(2026, 2, 8, 12, 0, tzinfo=dt.UTC).astimezone()
+    ts_live = dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.UTC).astimezone()
     target_day = ts_live.date()
 
     cache_payload = {
@@ -387,7 +387,7 @@ def test_query_cost_history_antigravity_past_35d_reads_v2_archive_and_partial(mo
         "antigravity",
         "month",
         dt.date(2026, 1, 15),
-        now=dt.datetime(2026, 4, 1, 12, 0, tzinfo=dt.timezone.utc),
+        now=dt.datetime(2026, 4, 1, 12, 0, tzinfo=dt.UTC),
     )
     assert res["ok"] is True
     assert res["fromArchive"] is True
@@ -913,7 +913,7 @@ def _build_claude_compacted_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         for idx, (ts, req_key, inp, out) in enumerate(records):
             lines.append(json.dumps({
                 "type": "assistant",
-                "timestamp": ts.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+                "timestamp": ts.astimezone(dt.UTC).isoformat().replace("+00:00", "Z"),
                 "uuid": f"{req_key}-{idx}",
                 "requestId": req_key,
                 "message": {
@@ -936,13 +936,13 @@ def test_claude_shard_pruning_opens_only_overlapping_shards_and_keeps_resumed_se
     # 6 monthly sessions (2025-10 .. 2026-03) plus a resumed session starting in 2025-11 and ending in 2026-02.
     sessions: list[tuple[str, list[tuple[dt.datetime, str, int, int]]]] = []
     for month_idx, (yr, mo) in enumerate([(2025, 10), (2025, 11), (2025, 12), (2026, 1), (2026, 2), (2026, 3)]):
-        ts = dt.datetime(yr, mo, 15, 12, 0, tzinfo=dt.timezone.utc)
+        ts = dt.datetime(yr, mo, 15, 12, 0, tzinfo=dt.UTC)
         sessions.append((f"proj/m{month_idx}.jsonl", [(ts, f"req-m{month_idx}", 1000, 500)]))
     sessions.append((
         "proj/resumed.jsonl",
         [
-            (dt.datetime(2025, 11, 20, 12, 0, tzinfo=dt.timezone.utc), "req-resumed-nov", 2000, 1000),
-            (dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.timezone.utc), "req-resumed-feb", 4000, 1000),
+            (dt.datetime(2025, 11, 20, 12, 0, tzinfo=dt.UTC), "req-resumed-nov", 2000, 1000),
+            (dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.UTC), "req-resumed-feb", 4000, 1000),
         ],
     ))
     _build_claude_compacted_store(tmp_path, monkeypatch, sessions)
@@ -978,15 +978,15 @@ def test_claude_shard_pruning_opens_only_overlapping_shards_and_keeps_resumed_se
 def test_query_cost_history_sealed_archive_skips_live_scan_and_unsealed_falls_back(monkeypatch, tmp_path):
     arc_path = tmp_path / "cost_archive.json"
     monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", arc_path)
-    now = dt.datetime(2026, 6, 15, 12, 0, tzinfo=dt.timezone.utc)
+    now = dt.datetime(2026, 6, 15, 12, 0, tzinfo=dt.UTC)
 
     # Create a Claude store with live data in 2026-01 (1500 tokens) and 2026-02 (1500 tokens).
     _build_claude_compacted_store(
         tmp_path,
         monkeypatch,
         [
-            ("proj/jan.jsonl", [(dt.datetime(2026, 1, 10, 12, 0, tzinfo=dt.timezone.utc), "r-jan", 1000, 500)]),
-            ("proj/feb.jsonl", [(dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.timezone.utc), "r-feb", 1000, 500)]),
+            ("proj/jan.jsonl", [(dt.datetime(2026, 1, 10, 12, 0, tzinfo=dt.UTC), "r-jan", 1000, 500)]),
+            ("proj/feb.jsonl", [(dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.UTC), "r-feb", 1000, 500)]),
         ],
     )
 
@@ -1179,7 +1179,7 @@ def test_claude_cached_records_lane_aggregation_matches_per_request_usage_split(
     cache_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache_dir)
 
-    base_ts = int(dt.datetime(2026, 3, 15, 14, 10, tzinfo=dt.timezone.utc).timestamp())
+    base_ts = int(dt.datetime(2026, 3, 15, 14, 10, tzinfo=dt.UTC).timestamp())
     # Folded state with multiple requests sharing (day, hour, model) across standard,
     # long-context (>200K prompt), fast-mode, advisor, malformed non-dict, and negative-unsplit records.
     grouped: dict[str, list] = {
@@ -1212,11 +1212,11 @@ def test_claude_cached_records_lane_aggregation_matches_per_request_usage_split(
 
     got_rows = chmod._iter_claude_cached_records(dt.date(2026, 3, 1), dt.date(2026, 3, 31))
 
-    # Reference: per-request usage_split via _iter_claude_priced_parts.
+    # Reference: per-request usage_split via _iter_claude_attributed_priced_parts.
     folded_records, _ = lpmod._fold_claude_states([state])
     expected_rows = [
         (day_key, hour, split.tokens, split.cost, str(part_model))
-        for _t, day_key, hour, part_model, split in lpmod._iter_claude_priced_parts(
+        for _t, day_key, hour, part_model, split, _proj, _ppath, _sid in lpmod._iter_claude_attributed_priced_parts(
             folded_records, start_iso="2026-03-01", end_iso="2026-03-31"
         )
         if split.tokens > 0 or split.cost > 0.0
@@ -1250,9 +1250,9 @@ def test_collect_cost_history_rows_claude_multi_gap_loads_store_once_and_skips_s
         tmp_path,
         monkeypatch,
         [
-            ("proj/jan.jsonl", [(dt.datetime(2026, 1, 15, 12, 0, tzinfo=dt.timezone.utc), "r-jan", 1000, 500)]),
-            ("proj/feb.jsonl", [(dt.datetime(2026, 2, 15, 12, 0, tzinfo=dt.timezone.utc), "r-feb", 2000, 500)]),
-            ("proj/mar.jsonl", [(dt.datetime(2026, 3, 15, 12, 0, tzinfo=dt.timezone.utc), "r-mar", 3000, 500)]),
+            ("proj/jan.jsonl", [(dt.datetime(2026, 1, 15, 12, 0, tzinfo=dt.UTC), "r-jan", 1000, 500)]),
+            ("proj/feb.jsonl", [(dt.datetime(2026, 2, 15, 12, 0, tzinfo=dt.UTC), "r-feb", 2000, 500)]),
+            ("proj/mar.jsonl", [(dt.datetime(2026, 3, 15, 12, 0, tzinfo=dt.UTC), "r-mar", 3000, 500)]),
         ],
     )
     arc_path.write_text(json.dumps({
@@ -1290,7 +1290,7 @@ def test_collect_cost_history_rows_claude_multi_gap_loads_store_once_and_skips_s
         ["claude"],
         date_from=dt.date(2026, 1, 1),
         date_to=dt.date(2026, 3, 31),
-        now=dt.datetime(2026, 4, 15, 12, 0, tzinfo=dt.timezone.utc),
+        now=dt.datetime(2026, 4, 15, 12, 0, tzinfo=dt.UTC),
     )
 
     assert load_calls == 1
@@ -1310,7 +1310,7 @@ def test_query_cost_history_unsealed_claude_month_with_live_overlap_loads_store_
         tmp_path,
         monkeypatch,
         [
-            ("proj/feb.jsonl", [(dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.timezone.utc), "r-feb", 1000, 500)]),
+            ("proj/feb.jsonl", [(dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.UTC), "r-feb", 1000, 500)]),
         ],
     )
     arc_path.write_text(json.dumps({
@@ -1341,12 +1341,45 @@ def test_query_cost_history_unsealed_claude_month_with_live_overlap_loads_store_
         "claude",
         "month",
         dt.date(2026, 2, 15),
-        now=dt.datetime(2026, 6, 15, 12, 0, tzinfo=dt.timezone.utc),
+        now=dt.datetime(2026, 6, 15, 12, 0, tzinfo=dt.UTC),
     )
 
     assert load_calls == 1
     assert res["fromArchive"] is False
     assert res["partial"] is True
     assert res["totalTokens"] == 1500
+
+
+def test_claude_attributed_records_prunes_non_overlapping_shards(monkeypatch, tmp_path):
+    _build_claude_compacted_store(
+        tmp_path,
+        monkeypatch,
+        [
+            ("-home-alice-code-alpha/jan-sess.jsonl", [(dt.datetime(2026, 1, 15, 12, 0, tzinfo=dt.timezone.utc), "r-jan", 1000, 500)]),
+            ("-home-alice-code-beta/feb-sess.jsonl", [(dt.datetime(2026, 2, 15, 12, 0, tzinfo=dt.timezone.utc), "r-feb", 2000, 500)]),
+            ("-home-alice-code-alpha/mar-sess.jsonl", [(dt.datetime(2026, 3, 15, 12, 0, tzinfo=dt.timezone.utc), "r-mar", 3000, 500)]),
+        ],
+    )
+    monkeypatch.setattr(lpmod, "_claude_extra_roots", lambda _primary: (tmp_path / "projects",))
+
+    opened: list[str] = []
+    real_read = lpmod._ClaudeLogStore._read
+    monkeypatch.setattr(
+        lpmod._ClaudeLogStore,
+        "_read",
+        staticmethod(lambda path: (opened.append(Path(path).name), real_read(path))[1]),
+    )
+
+    rows = chmod._iter_claude_attributed_records(dt.date(2026, 2, 1), dt.date(2026, 2, 28))
+
+    shard_reads = {n for n in opened if n.startswith("claude_logs.m")}
+    assert shard_reads == {"claude_logs.m2026-02.json"}
+    assert len(rows) == 1
+    day_key, _hour, tokens, _cost, _model, project_name, _project_path, session_id = rows[0]
+    assert day_key == "2026-02-15"
+    assert tokens == 2500
+    assert project_name == "beta"
+    assert session_id == "feb-sess"
+
 
 
