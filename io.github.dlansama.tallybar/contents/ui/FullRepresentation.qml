@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import "lib/format.js" as Fmt
 import "lib/ui_helpers.js" as UIHelpers
+import "lib/popout_helpers.js" as PopoutHelpers
 import "components"
 
 Item {
@@ -2515,6 +2516,20 @@ Item {
         return false;
     }
 
+    function captureOpener(host, fromKeyboard) {
+        const target = host || root;
+        const win = target === root
+            ? root.Window.window
+            : (target && target.Window ? target.Window.window : null);
+        const opener = win ? win.activeFocusItem : null;
+        const openedByKeyboard = fromKeyboard === true
+            || (fromKeyboard === undefined && !!(opener && opener.lastActivatedByKeyboard === true));
+        return {
+            "opener": opener,
+            "openedByKeyboard": openedByKeyboard
+        };
+    }
+
     function toggleCostPopout(fromKeyboard) {
         if (!root.hasCostSection()) {
             root.costDrawerOpen = false;
@@ -2523,10 +2538,9 @@ Item {
         root.settingsDrawerOpen = false;  // the two flyouts are mutually exclusive
         // Preserve the user's last selected costGraphMode across popout reopens.
         if (!root.costDrawerOpen) {
-            const win = root.Window.window;
-            root.costOpener = win ? win.activeFocusItem : null;
-            root.costOpenedByKeyboard = fromKeyboard === true
-                || (fromKeyboard === undefined && !!(root.costOpener && root.costOpener.lastActivatedByKeyboard === true));
+            const captured = root.captureOpener(root, fromKeyboard);
+            root.costOpener = captured.opener;
+            root.costOpenedByKeyboard = captured.openedByKeyboard;
         }
         root.costDrawerOpen = !root.costDrawerOpen;
     }
@@ -2535,10 +2549,9 @@ Item {
         root.costDrawerOpen = false;  // mutually exclusive with the cost flyout
         root.settingsTargetSection = "";
         if (!root.settingsDrawerOpen) {
-            const win = root.Window.window;
-            root.settingsOpener = win ? win.activeFocusItem : null;
-            root.settingsOpenedByKeyboard = fromKeyboard === true
-                || (fromKeyboard === undefined && !!(root.settingsOpener && root.settingsOpener.lastActivatedByKeyboard === true));
+            const captured = root.captureOpener(root, fromKeyboard);
+            root.settingsOpener = captured.opener;
+            root.settingsOpenedByKeyboard = captured.openedByKeyboard;
         }
         root.settingsDrawerOpen = !root.settingsDrawerOpen;
     }
@@ -3521,25 +3534,12 @@ Item {
     readonly property bool drawerExpanded: root.costDrawerOpen && root.hasCostSection()
 
     function inMetricsContent(item) {
-        for (let it = item; it; it = it.parent) {
-            if (it === metricsContent)
-                return true;
-        }
-        return false;
+        return PopoutHelpers.isDescendantOf(item, metricsContent);
     }
 
     function revealMetricsItem(item) {
         // Focus can land before layout sizes the viewport; a 0-high view would mis-scroll.
-        if (!item || !metricsScroller || metricsScroller.height <= 0)
-            return;
-        const maxY = Math.max(0, metricsScroller.contentHeight - metricsScroller.height);
-        if (maxY <= 0)
-            return;
-        const top = item.mapToItem(metricsScroller.contentItem, 0, 0).y;
-        if (top < metricsScroller.contentY + 8)
-            metricsScroller.contentY = Math.max(0, Math.min(maxY, top - 8));
-        else if (top + item.height > metricsScroller.contentY + metricsScroller.height - 8)
-            metricsScroller.contentY = Math.max(0, Math.min(maxY, top + item.height - metricsScroller.height + 8));
+        PopoutHelpers.revealItemInFlickable(metricsScroller, item, 8, 8);
     }
 
     Connections {

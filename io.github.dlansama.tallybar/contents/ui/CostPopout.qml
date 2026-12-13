@@ -9,6 +9,7 @@ import QtQuick.Layouts
 import org.kde.plasma.core as PlasmaCore
 import "components"
 import "lib/format.js" as Fmt
+import "lib/popout_helpers.js" as PopoutHelpers
 
 PlasmaCore.PopupPlasmaWindow {
     id: costPopout
@@ -246,8 +247,7 @@ PlasmaCore.PopupPlasmaWindow {
 
     onVisibleChanged: {
         if (visible) {
-            costPopout.keyNavigating = root.costOpenedByKeyboard === true;
-            root.costOpenedByKeyboard = false;
+            PopoutHelpers.handoffPopoutOpen(costPopout, root, "costOpenedByKeyboard");
             chartArea.weekFocusIndex = 0;
             chartArea.hourFocusIndex = 0;
             chartArea.monthFocusIndex = -1;
@@ -258,12 +258,7 @@ PlasmaCore.PopupPlasmaWindow {
             copiedTimer.stop();
             // Hand focus back to the control that opened the popout (CostSection when opened
             // from the keyboard) or a visible fallback so the next Tab continues in order.
-            const opener = root.costOpener;
-            root.costOpener = null;
-            if (root && root.restoreFocusOrFallback)
-                root.restoreFocusOrFallback(opener);
-            else if (opener)
-                opener.forceActiveFocus(Qt.OtherFocusReason);
+            PopoutHelpers.restorePopoutOpener(root, "costOpener", Qt.OtherFocusReason);
         }
     }
 
@@ -275,22 +270,11 @@ PlasmaCore.PopupPlasmaWindow {
     }
 
     function inColumn(item) {
-        for (let it = item; it; it = it.parent) {
-            if (it === costColumn)
-                return true;
-        }
-        return false;
+        return PopoutHelpers.isDescendantOf(item, costColumn);
     }
 
     function reveal(item) {
-        const view = costScroller;
-        if (view.height <= 0 || !view.interactive)
-            return;
-        const top = item.mapToItem(view.contentItem, 0, 0).y;
-        if (top < view.contentY)
-            view.contentY = Math.max(0, top - 8);
-        else if (top + item.height > view.contentY + view.height)
-            view.contentY = Math.min(Math.max(0, view.contentHeight - view.height), top + item.height - view.height + 8);
+        PopoutHelpers.revealItemInFlickable(costScroller, item, 0, 8);
     }
 
     onActiveFocusItemChanged: {
@@ -327,8 +311,7 @@ PlasmaCore.PopupPlasmaWindow {
         readonly property string activeBreakdownTab: costPopout.visible ? root.effectiveCostBreakdownTab() : "models"
 
         implicitWidth: root.drawerWidth
-        implicitHeight: Math.min(root.drawerHeight,
-                                 (Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight : 1000) - 48)
+        implicitHeight: PopoutHelpers.cappedPopoutHeight(root.drawerHeight, Screen.desktopAvailableHeight)
         focus: true
 
         Keys.onEscapePressed: (event) => {
@@ -342,10 +325,6 @@ PlasmaCore.PopupPlasmaWindow {
                 chartArea.pendingTip = "";
                 chartArea.tipShown = false;
                 hourStepperRow.dismissTips();
-                event.accepted = true;
-                return;
-            }
-            if (costPopout.dismissActiveTooltips()) {
                 event.accepted = true;
                 return;
             }
@@ -446,29 +425,12 @@ PlasmaCore.PopupPlasmaWindow {
 
                 }
 
-                Text {
-                    Layout.preferredWidth: root.scaledPx(24)
-                    Layout.preferredHeight: root.scaledPx(24)
-                    color: closeCostDrawerMouse.containsMouse ? root.primaryTextColor() : root.mutedTextColor(0.7)
-                    font.family: root.uiFont
-                    font.pixelSize: root.scaledPx(21)
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    text: "×"
-
-                    ActivateArea {
-                        id: closeCostDrawerMouse
-                        ringRadius: 5
-                        Accessible.role: Accessible.Button
-                        Accessible.name: i18n("Close token usage")
-                        Accessible.description: i18n("Close the token usage graph")
-
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        hoverEnabled: true
-                        onActivated: root.costDrawerOpen = false
-                    }
-
+                PopoutCloseButton {
+                    id: closeCostDrawerButton
+                    root: costPopout.root
+                    accessibleName: i18n("Close token usage")
+                    accessibleDescription: i18n("Close the token usage graph")
+                    onActivated: root.costDrawerOpen = false
                 }
 
 	                }
