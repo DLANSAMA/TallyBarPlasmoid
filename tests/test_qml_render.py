@@ -455,14 +455,40 @@ def test_cost_popout_tooltip_wrapping_copy_feedback_and_baseline_rule():
 
 
 def test_settings_popout_has_overlay_scrollbar_and_clamped_anchor():
+    scrollbar = (UI / "components" / "OverlayScrollBar.qml").read_text(encoding="utf-8")
+    assert "required property Flickable flickable" in scrollbar
+    assert "property real restingOpacity: 0" in scrollbar
+    assert "property bool siblingOfFlickable: true" in scrollbar
+    assert "visible: bar.flickable.interactive" in scrollbar
+    assert "bar.flickable.visibleArea.yPosition" in scrollbar
+    assert "bar.flickable.visibleArea.heightRatio" in scrollbar
+    assert "opacity: bar.active ? 0.85 : bar.restingOpacity" in scrollbar
+    assert "Easing.OutCubic" in scrollbar
+
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert "HoverHandler {" in settings
-    assert "visible: settingsScroller.interactive" in settings
-    assert "settingsScroller.visibleArea.yPosition" in settings
-    assert "settingsScroller.visibleArea.heightRatio" in settings
+    settings_sb = _qml_block(settings, r"OverlayScrollBar\s*\{")
+    assert "flickable: settingsScroller" in settings_sb
+    assert "hovered: settingsHover.hovered" in settings_sb
+    assert "restingOpacity: 0.35" in settings_sb
+    assert "id: clipboardHelper" not in settings
+    assert "root.copyToClipboard(" in settings
     assert not re.search(r"\bMouseArea\s*\{", settings)
 
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    cost_sb = _qml_block(cost, r"OverlayScrollBar\s*\{")
+    assert "flickable: costScroller" in cost_sb
+    assert "hovered: costHover.hovered" in cost_sb
+    assert "restingOpacity: 0" in cost_sb
+    assert "id: clipboardHelper" not in cost
+    assert "root.copyToClipboard(" in cost
+
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    full_sb = _qml_block(full, r"OverlayScrollBar\s*\{")
+    assert "flickable: metricsScroller" in full_sb
+    assert "hovered: metricsHover.hovered" in full_sb
+    assert "restingOpacity: 0" in full_sb
+    assert "siblingOfFlickable: false" in full_sb
     flyout = re.search(r"id:\s*flyoutAnchor(.*?)\n    \}", full, re.S)
     anchor = re.search(r"id:\s*settingsAnchor(.*?)\n    \}", full, re.S)
     assert flyout and "anchors.verticalCenterOffset: 160" in flyout.group(1)
@@ -1229,7 +1255,7 @@ def test_action_footer_uses_activate_area_for_all_controls():
     assert src.count("stepWithArrows: false") == 3
     assert src.count("focusOnPress: false") == 4
     assert src.count("keyboardOnlyRing: true") == 4
-    assert src.count("coordinator: root") == 2
+    assert src.count("coordinator: root.tooltipCoordinator") == 2
     assert "Qt.Key_Escape" not in src
 
 
@@ -1483,7 +1509,8 @@ def test_system_font_scaling_static_invariants():
     # CostPopout caps height to available screen height and wraps content in a Flickable.
     assert "id: costScroller" in cost
     assert "Screen.desktopAvailableHeight" in cost
-    assert "visible: costScroller.interactive" in cost
+    assert "OverlayScrollBar {" in cost
+    assert "flickable: costScroller" in cost
 
     # AccessibleTextField scales typography, inner padding, and implicitHeight with textScale.
     assert "property real textScale: 1.0" in field
@@ -1582,7 +1609,10 @@ def test_settings_popout_tabs_mute_scope_and_rest_scrollbar():
     assert 'i18n("Claude Code sign-in fallback")' in advanced_sec
     assert 'i18n("DIAGNOSTICS")' in advanced_sec
 
-    assert "opacity: (settingsScroller.moving || settingsHover.hovered) ? 0.85 : 0.35" in src
+    settings_sb = _qml_block(src, r"OverlayScrollBar\s*\{")
+    assert "flickable: settingsScroller" in settings_sb
+    assert "hovered: settingsHover.hovered" in settings_sb
+    assert "restingOpacity: 0.35" in settings_sb
 
 
 def test_plain_tooltip_hover_persistence_and_host_escape_dismissal(tmp_path):
@@ -1614,34 +1644,14 @@ Window {{
             id: host
             anchors.fill: parent
             focus: true
-            property var _tooltips: []
+            readonly property alias tooltipCoordinator: tooltipRegistry
 
-            function registerTooltip(tip) {{
-                if (tip && host._tooltips.indexOf(tip) < 0)
-                    host._tooltips.push(tip);
-            }}
-
-            function unregisterTooltip(tip) {{
-                const idx = host._tooltips.indexOf(tip);
-                if (idx >= 0)
-                    host._tooltips.splice(idx, 1);
-            }}
-
-            function dismissActiveTooltips() {{
-                let dismissedAny = false;
-                const list = host._tooltips.slice();
-                for (let i = 0; i < list.length; ++i) {{
-                    const tip = list[i];
-                    if (tip && (tip.visible || tip.shouldShow)) {{
-                        tip.dismiss();
-                        dismissedAny = true;
-                    }}
-                }}
-                return dismissedAny;
+            Comp.TooltipCoordinator {{
+                id: tooltipRegistry
             }}
 
             Keys.onEscapePressed: (event) => {{
-                if (host.dismissActiveTooltips())
+                if (host.tooltipCoordinator.dismissActiveTooltips())
                     event.accepted = true;
             }}
 
@@ -1655,7 +1665,7 @@ Window {{
                     parent: trigger
                     delay: 0
                     text: "Full diagnostic detail"
-                    coordinator: host
+                    coordinator: host.tooltipCoordinator
                     enabledCondition: true
                     triggerHovered: trigger.hovered
                     triggerFocused: false
@@ -1673,7 +1683,7 @@ Window {{
     Timer {{
         interval: 200; running: true; repeat: false
         onTriggered: {{
-            console.log("registered=" + host._tooltips.length);
+            console.log("registered=" + host.tooltipCoordinator._tooltips.length);
             trigger.hovered = true;
             console.log("hoverShow visible=" + tip.visible + " shouldShow=" + tip.shouldShow + " latched=" + tip.hoverLatched);
             // Pointer leaves trigger toward tooltip: hoverLatched keeps it open across the gap.
@@ -2105,7 +2115,7 @@ def test_popup_keyboard_shortcuts_and_arrow_navigation_static():
     assert "stepWithArrows: false" not in qa_body
     assert "onActivated:" in qa_body
     assert "Qt.Key_Escape" not in qa_body
-    assert "coordinator: root" in footer
+    assert "coordinator: root.tooltipCoordinator" in footer
 
 
 def test_popup_keyboard_shortcuts_and_escape_order(tmp_path):
@@ -2733,7 +2743,7 @@ def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
         assert "PlainToolTip {" in block
         assert f"id: {tip_id}" in block
         assert f'i18n("{label}")' in block
-        assert "coordinator: root" in block
+        assert "coordinator: root.tooltipCoordinator" in block
         assert f"triggerHovered: {chevron_id}.hovered" in block
         assert f"triggerFocused: {chevron_id}.keyboardFocused" in block
         assert "Qt.Key_Escape" not in block

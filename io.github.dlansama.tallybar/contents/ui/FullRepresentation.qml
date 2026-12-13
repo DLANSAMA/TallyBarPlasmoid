@@ -13,30 +13,10 @@ Item {
     // triggers qmllint's [id-shadows-member] warning and inside a delegate resolves to the
     // delegate's own undefined `root` property. → tests/test_qml_render.py
     readonly property Item host: root
-    property var _tooltips: []
+    readonly property alias tooltipCoordinator: tooltipRegistry
 
-    function registerTooltip(tip) {
-        if (tip && root._tooltips.indexOf(tip) < 0)
-            root._tooltips.push(tip);
-    }
-
-    function unregisterTooltip(tip) {
-        const idx = root._tooltips.indexOf(tip);
-        if (idx >= 0)
-            root._tooltips.splice(idx, 1);
-    }
-
-    function dismissActiveTooltips() {
-        let dismissedAny = false;
-        const list = root._tooltips.slice();
-        for (let i = 0; i < list.length; ++i) {
-            const tip = list[i];
-            if (tip && (tip.visible || tip.shouldShow)) {
-                tip.dismiss();
-                dismissedAny = true;
-            }
-        }
-        return dismissedAny;
+    TooltipCoordinator {
+        id: tooltipRegistry
     }
 
     property var telemetry: ({
@@ -3145,7 +3125,7 @@ Item {
         event.accepted = true;
         if (event.isAutoRepeat)
             return;
-        if (root.dismissActiveTooltips())
+        if (root.tooltipCoordinator.dismissActiveTooltips())
             return;
         if (root.settingsDrawerOpen)
             root.settingsDrawerOpen = false;
@@ -3682,7 +3662,7 @@ Item {
                 parent: incidentBanner
                 delay: 300
                 text: root.incidentBannerText()
-                coordinator: root
+                coordinator: root.tooltipCoordinator
                 enabledCondition: root.incidentBannerText().length > 0
                 triggerHovered: incidentMouse.containsMouse
                 triggerFocused: incidentMouse.activeFocus
@@ -3716,7 +3696,7 @@ Item {
                 parent: degradedBanner
                 delay: 300
                 text: root.degradedText()
-                coordinator: root
+                coordinator: root.tooltipCoordinator
                 enabledCondition: degradedBanner.visible && !root.degradedBannerExpanded && root.degradedText().length > 0
                 triggerHovered: degradedBannerHover.hovered
                 triggerFocused: degradedBannerToggle.keyboardFocused
@@ -4054,34 +4034,12 @@ Item {
 
             }
 
-            Rectangle {
-                anchors.right: parent.right
-                anchors.rightMargin: 1
-                y: Math.max(0, Math.min(metricsScroller.height - height, metricsScroller.visibleArea.yPosition * metricsScroller.height))
-                width: 3
-                height: Math.max(28, metricsScroller.visibleArea.heightRatio * metricsScroller.height)
-                radius: width / 2
-                visible: metricsScroller.interactive
-                color: Qt.rgba(1, 1, 1, (metricsScroller.moving || metricsHover.hovered) ? 0.32 : 0.24)
-                // macOS overlay scrollbar: hidden at rest, fades in on scroll or hover.
-                opacity: (metricsScroller.moving || metricsHover.hovered) ? 0.85 : 0
-
-                Behavior on opacity {
-                    NumberAnimation {
-                        duration: metricsScroller.moving ? 120 : 450
-                        easing.type: Easing.OutCubic
-                    }
-
-                }
-
-                Behavior on color {
-                    ColorAnimation {
-                        duration: 160
-                        easing.type: Easing.OutCubic
-                    }
-
-                }
-
+            // macOS overlay scrollbar: hidden at rest, fades in on scroll or hover.
+            OverlayScrollBar {
+                flickable: metricsScroller
+                hovered: metricsHover.hovered
+                restingOpacity: 0
+                siblingOfFlickable: false
             }
 
             Rectangle {
