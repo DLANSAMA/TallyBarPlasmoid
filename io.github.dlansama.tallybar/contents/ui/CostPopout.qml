@@ -340,11 +340,53 @@ PlasmaCore.PopupPlasmaWindow {
             id: costScroller
 
             anchors.fill: parent
+            activeFocusOnTab: costScroller.interactive
+            Accessible.role: Accessible.Pane
+            Accessible.name: i18n("Token usage details")
             contentWidth: width
             contentHeight: Math.max(root.drawerHeight, costColumn.implicitHeight + 24)
+            flickableDirection: Flickable.VerticalFlick
             interactive: contentHeight > height
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+
+            onContentHeightChanged: {
+                const maxY = Math.max(0, contentHeight - height);
+                if (contentY > maxY)
+                    contentY = maxY;
+            }
+            onHeightChanged: {
+                const maxY = Math.max(0, contentHeight - height);
+                if (contentY > maxY)
+                    contentY = maxY;
+            }
+
+            Keys.onPressed: (event) => {
+                if (!costScroller.interactive)
+                    return;
+                const maxY = Math.max(0, costScroller.contentHeight - costScroller.height);
+                const step = 40;
+                const pageStep = Math.max(step, costScroller.height - 24);
+                if (event.key === Qt.Key_Up) {
+                    costScroller.contentY = Math.max(0, costScroller.contentY - step);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Down) {
+                    costScroller.contentY = Math.min(maxY, costScroller.contentY + step);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_PageUp) {
+                    costScroller.contentY = Math.max(0, costScroller.contentY - pageStep);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_PageDown) {
+                    costScroller.contentY = Math.min(maxY, costScroller.contentY + pageStep);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Home) {
+                    costScroller.contentY = 0;
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_End) {
+                    costScroller.contentY = maxY;
+                    event.accepted = true;
+                }
+            }
 
             HoverHandler {
                 id: costHover
@@ -2253,21 +2295,18 @@ PlasmaCore.PopupPlasmaWindow {
                 Repeater {
                     model: tokenCard.modelRows.length
 
-                    delegate: RowLayout {
+                    delegate: Item {
                         id: modelRow
 
                         required property int index
                         readonly property var row: tokenCard.modelRows[index] || ({})
                         readonly property string tipText: root.costBreakdownRowTooltip(modelRow.row)
+                        readonly property string rowLabel: root.costBreakdownRowLabel(modelRow.row)
+                        readonly property string rowMetrics: root.compactUsd(Number(modelRow.row.cost || 0)) + " · "
+                            + i18n("%1 tok", Fmt.compactCount(Number(modelRow.row.tokens || 0)))
 
                         Layout.fillWidth: true
                         Layout.preferredHeight: root.costModelRowHeight  // mirrored in drawerHeightFor()
-                        spacing: 10
-
-                        HoverHandler {
-                            id: breakdownRowHover
-                            enabled: modelRow.tipText.length > 0
-                        }
 
                         PlainToolTip {
                             id: breakdownRowTip
@@ -2276,28 +2315,49 @@ PlasmaCore.PopupPlasmaWindow {
                             text: modelRow.tipText
                             coordinator: costPopout.tooltipCoordinator
                             enabledCondition: modelRow.tipText.length > 0
-                            triggerHovered: breakdownRowHover.hovered
-                            triggerFocused: false
+                            triggerHovered: breakdownRowArea.containsMouse
+                            triggerFocused: breakdownRowArea.keyboardFocused
                         }
 
-                        Text {
-                            Layout.fillWidth: true
-                            color: root.primaryTextColor(0.86)
-                            elide: Text.ElideRight
-                            font.family: root.uiFont
-                            font.pixelSize: root.scaledPx(11)
-                            textFormat: Text.PlainText
-                            text: root.costBreakdownRowLabel(modelRow.row)
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: 10
+
+                            Text {
+                                Layout.fillWidth: true
+                                color: root.primaryTextColor(0.86)
+                                elide: Text.ElideRight
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(11)
+                                textFormat: Text.PlainText
+                                text: modelRow.rowLabel
+                            }
+
+                            Text {
+                                color: root.mutedTextColor(0.72)
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(11)
+                                horizontalAlignment: Text.AlignRight
+                                textFormat: Text.PlainText
+                                text: modelRow.rowMetrics
+                            }
                         }
 
-                        Text {
-                            color: root.mutedTextColor(0.72)
-                            font.family: root.uiFont
-                            font.pixelSize: root.scaledPx(11)
-                            horizontalAlignment: Text.AlignRight
-                            textFormat: Text.PlainText
-                            text: root.compactUsd(Number(modelRow.row.cost || 0)) + " · "
-                                + i18n("%1 tok", Fmt.compactCount(Number(modelRow.row.tokens || 0)))
+                        ActivateArea {
+                            id: breakdownRowArea
+
+                            anchors.fill: parent
+                            ringRadius: 4
+                            enabled: modelRow.tipText.length > 0
+                            activeFocusOnTab: modelRow.tipText.length > 0
+                            hoverEnabled: modelRow.tipText.length > 0
+                            idleCursorShape: Qt.ArrowCursor
+                            stepRow: false
+                            focusOnPress: false
+                            Accessible.ignored: modelRow.tipText.length === 0
+                            Accessible.role: modelRow.tipText.length > 0 ? Accessible.ListItem : Accessible.NoRole
+                            Accessible.name: modelRow.tipText.length > 0 ? (modelRow.rowLabel + ", " + modelRow.rowMetrics) : ""
+                            Accessible.description: modelRow.tipText.replace(/\n/g, ", ")
                         }
                     }
                 }
@@ -2316,6 +2376,19 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
         }
+
+            Rectangle {
+                x: 0
+                y: costScroller.contentY
+                width: costScroller.width
+                height: costScroller.height
+                radius: 8
+                color: "transparent"
+                border.width: 2
+                border.color: root.accentColor()
+                visible: costScroller.activeFocus
+                z: 10
+            }
         }
 
         // A sibling of the Flickable, not a child: children land in its contentItem and
