@@ -356,6 +356,26 @@ def _drop_marker24_at_entries(entries: dict[str, Any], deadline: float | None,
     return removed, failed, unreached
 
 
+def _build_disk_scan_indexes(
+    entries: dict[str, Any],
+) -> tuple[dict[str, list[str]], set[str], set[str], dict[str, set[str]]]:
+    """Snapshot per-stem key indexes needed when scanning trajectory DBs or flipping CLI stems."""
+    hash_keys_by_stem: dict[str, list[str]] = {}
+    colon_stems: set[str] = set()
+    at_stems: set[str] = set()
+    seen_gen_idx_by_stem: dict[str, set[str]] = {}
+    for k in entries:
+        if "#" in k:
+            hash_keys_by_stem.setdefault(k.rsplit("#", 1)[0], []).append(k)
+        if ":" in k:
+            colon_stems.add(k.rsplit(":", 1)[0])
+        if "@" in k:
+            at_stem, at_suffix = k.rsplit("@", 1)
+            at_stems.add(at_stem)
+            seen_gen_idx_by_stem.setdefault(at_stem, set()).add(at_suffix.split(".", 1)[0])
+    return hash_keys_by_stem, colon_stems, at_stems, seen_gen_idx_by_stem
+
+
 def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: float | None = None) -> dict[str, Any]:
     """Fold any newly-seen Antigravity generations into the persistent ledger.
 
@@ -422,14 +442,6 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
             if ledger.pop("dbScanned", None) is not None:
                 changed = True
 
-        # 0) Normalize legacy model strings to exact picker display names (idempotent;
-        # runs under the lock so it can't lose a race with a concurrent refresh).
-        for e in entries.values():
-            legacy = _LEGACY_MODEL_STRINGS.get(e.get("model"))
-            if legacy is not None:
-                e["model"] = legacy
-                changed = True
-
         # The gen pass's dated path once took marker-24 records too, duplicating the steps
         # usage of the same stem. Checked once per ledger; a stem the deadline left unchecked
         # stays pending, and one whose DB can't be read is retried a few times and then kept
@@ -492,9 +504,46 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
         # → tests/test_antigravity_ledger_integrity.py::test_a_refresh_cut_before_the_disk_lookup_uses_up_no_attempt
         # → tests/test_antigravity_ledger_integrity.py::test_rows_the_deadline_left_unread_use_up_no_attempt
         # → tests/test_antigravity_ledger_integrity.py::test_new_generation_waits_for_its_disk_lookup
-        retry_keys = [k for k, e in entries.items()
-                      if "#" in k and e.get("h") is None
-                      and _as_attempts(e.get(_DATED_FROM_MODIFIED)) < _DISK_TIME_ATTEMPTS]
+        # Single pre-merge scan over entries: normalize legacy model strings (under the lock),
+        # detect expired entries, collect hourless/retry '#' keys and stem sets, and index DB keys
+        # only for stems the RPC actually harvested this run.
+        legacy_models = _LEGACY_MODEL_STRINGS
+        has_rpc_usage = bool(rpc_usage)
+        at_dotted_match = _AT_DOTTED_SUFFIX_RE.fullmatch
+        retry_keys: list[str] = []
+        hourless_hash_keys: list[str] = []
+        hash_stems: set[str] = set()
+        colon_keyed_stems: set[str] = set()
+        has_colon_and_hash = False
+        has_expired = False
+        entries_mutated = False
+        db_keys_by_stem: dict[str, list[str]] = {}
+        for k, e in entries.items():
+            legacy = legacy_models.get(e.get("model"))
+            if legacy is not None:
+                e["model"] = legacy
+                changed = True
+            if not has_expired and e.get("d", "") < cutoff:
+                has_expired = True
+            has_colon = ":" in k
+            if has_colon:
+                c_stem, c_suffix = k.rsplit(":", 1)
+                colon_keyed_stems.add(c_stem)
+                if has_rpc_usage and c_stem in rpc_usage and c_suffix.isdigit():
+                    db_keys_by_stem.setdefault(c_stem, []).append(k)
+            if "#" in k:
+                hash_stems.add(k.rsplit("#", 1)[0])
+                if has_colon:
+                    has_colon_and_hash = True
+                if e.get("h") is None:
+                    hourless_hash_keys.append(k)
+                    if _as_attempts(e.get(_DATED_FROM_MODIFIED)) < _DISK_TIME_ATTEMPTS:
+                        retry_keys.append(k)
+            if has_rpc_usage and "@" in k:
+                a_stem, a_suffix = k.rsplit("@", 1)
+                if a_stem in rpc_usage and (a_suffix.isdigit() or at_dotted_match(a_suffix)):
+                    db_keys_by_stem.setdefault(a_stem, []).append(k)
+
         wanted: dict[str, set[int]] = {}
         for cascade_id, records in rpc_usage.items():
             for rec in records:
@@ -551,32 +600,24 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                 e[_DATED_FROM_MODIFIED] = (_DISK_TIME_ATTEMPTS if got == "final"
                                            else _as_attempts(e.get(_DATED_FROM_MODIFIED)) + 1)
             changed = True
+            entries_mutated = True
 
         # A generation can't postdate its cascade's lastModifiedTime: an hourless '#' entry
         # whose date is later than its cascade's watermark was stamped with a harvest day,
         # so it moves back to the watermark's local date.
         # → tests/test_antigravity_ledger_integrity.py::test_harvest_day_entries_move_to_their_watermark_day
-        for k, e in entries.items():
-            if "#" not in k or e.get("h") is not None:
+        for k in hourless_hash_keys:
+            e = entries.get(k)
+            if e is None or e.get("h") is not None:
                 continue
             mark_date = _rpc_local_date(str(marks.get(k.rsplit("#", 1)[0]) or ""))
             if mark_date and e.get("d", "") > mark_date:
                 e["d"] = mark_date
                 changed = True
+                entries_mutated = True
 
         rpc_covered: set[str] = set()
         deferred: set[str] = set()
-        db_keys_by_stem: dict[str, list[str]] = {}
-        if rpc_usage:
-            for k in entries:
-                if ":" in k:
-                    stem, suffix = k.rsplit(":", 1)
-                    if suffix.isdigit():
-                        db_keys_by_stem.setdefault(stem, []).append(k)
-                if "@" in k:
-                    stem, suffix = k.rsplit("@", 1)
-                    if suffix.isdigit() or _AT_DOTTED_SUFFIX_RE.fullmatch(suffix):
-                        db_keys_by_stem.setdefault(stem, []).append(k)
         for cascade_id, records in rpc_usage.items():
             rpc_covered.add(cascade_id)
             # With neither an RPC nor a disk time, a generation is dated from the cascade's
@@ -591,6 +632,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
             for key in db_keys_by_stem.pop(cascade_id, ()):
                 del entries[key]
                 changed = True
+                entries_mutated = True
             for rec in records:
                 key = f"{cascade_id}#{rec['stepKey']}"
                 rec_hour = rec.get("hour")
@@ -603,6 +645,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                             stored["d"] = rec["date"]
                         stored.pop(_DATED_FROM_MODIFIED, None)
                         changed = True
+                        entries_mutated = True
                     # Re-resolve the model when the mapping has improved: a placeholder unknown
                     # at capture time fell back to a family default. Heal it in place (keeps
                     # date/hour/tokens — only the pricing/breakdown name changes).
@@ -615,10 +658,12 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                     if fixed and entries[key].get("model") != fixed:
                         entries[key]["model"] = fixed
                         changed = True
+                        entries_mutated = True
                     enum = _placeholder_enum(rec["model_placeholder"])
                     if enum is not None and entries[key].get("me") != enum:
                         entries[key]["me"] = enum
                         changed = True
+                        entries_mutated = True
                     continue
                 sk = str(rec["stepKey"])
                 slot = _floor_slot(cascade_id, sk)
@@ -657,6 +702,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                     entry[_DATED_FROM_MODIFIED] = _DISK_TIME_ATTEMPTS if on_disk == "final" else 1
                 entries[key] = entry
                 changed = True
+                entries_mutated = True
 
         # 2) On-disk trajectory DBs — fallback for conversations the RPC didn't cover. Skip any
         # conversation the RPC owns now or owned on a prior run (its ``<id>#…`` entries persist).
@@ -666,21 +712,20 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
         # First-scan backdating gates (colon_stems, at_stems) are snapshotted once per run: a
         # stem with NO prior entries of a shape is a backlog ingest, dated to the DB file mtime
         # (stamping ``today`` would inflate "Today"); once it has some, new records are genuinely
-        # new. All post-RPC stem indexes are built in a single pass over ``entries``.
-        hash_keys_by_stem: dict[str, list[str]] = {}
-        colon_stems: set[str] = set()
-        at_stems: set[str] = set()
-        seen_gen_idx_by_stem: dict[str, set[str]] = {}
-        for k in entries:
-            if "#" in k:
-                hash_keys_by_stem.setdefault(k.rsplit("#", 1)[0], []).append(k)
-            if ":" in k:
-                colon_stems.add(k.rsplit(":", 1)[0])
-            if "@" in k:
-                at_stem, at_suffix = k.rsplit("@", 1)
-                at_stems.add(at_stem)
-                seen_gen_idx_by_stem.setdefault(at_stem, set()).add(at_suffix.split(".", 1)[0])
-        rpc_stems = rpc_covered | hash_keys_by_stem.keys()
+        # new. Built lazily on the first DB that misses the scan memo or triggers a CLI flip so
+        # warm zero-change refreshes skip indexing ``entries`` entirely.
+        rpc_stems = rpc_covered | hash_stems
+        disk_indexes: tuple[
+            dict[str, list[str]], set[str], set[str], dict[str, set[str]]
+        ] | None = None
+
+        def _ensure_disk_indexes() -> tuple[
+            dict[str, list[str]], set[str], set[str], dict[str, set[str]]
+        ]:
+            nonlocal disk_indexes
+            if disk_indexes is None:
+                disk_indexes = _build_disk_scan_indexes(entries)
+            return disk_indexes
         # Per-DB scan memo (additive ledger key, rides the .bak mirror): skip BOTH passes
         # for a DB whose content signature (_db_signature: main + -wal mtime_ns/size)
         # matches its last COMPLETE scan (rows that never create entries can't be skipped
@@ -725,9 +770,11 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                     # exact conversation, the RPC re-harvest purges ':' and takes the
                     # stem back — ownership follows liveness. The rescan dates each row by
                     # its own step timestamp, so the session keeps its real days.
+                    hash_keys_by_stem = _ensure_disk_indexes()[0]
                     for key in hash_keys_by_stem.pop(stem, ()):
                         del entries[key]
                         changed = True
+                        entries_mutated = True
                     # The ledger's ':' keys were purged when the RPC took over, so a
                     # scan memo from the disk-owned era may still match the unchanged
                     # file — honoring it would skip the rescan and lose the stem.
@@ -736,6 +783,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                 if sig and not force_scan and old_memo.get(stem) == sig:
                     seen_memo[stem] = sig
                     continue
+                _, colon_stems, at_stems, seen_gen_idx_by_stem = _ensure_disk_indexes()
                 db_ok = True   # any sqlite failure below blocks this run's memo
                 # A row carries its own step timestamp (_pb_step_secs) and is dated by it.
                 # Without one: today for a stem already holding ':' entries, else the DB
@@ -804,6 +852,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                             # size is known, so the cost summary bills it at the base rates.
                             entries[f"{stem}:{idx}"]["n"] = len(found)
                         changed = True
+                        entries_mutated = True
 
                 # CLI DBs: STOP after the steps pass (their gen_metadata rows are exact 2x
                 # duplicates of the steps usage — see CLAUDE.md "Antigravity CLI (agy) capture").
@@ -888,6 +937,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                                     }
                                     seen_gen_idx_by_stem.setdefault(stem, set()).add(str(idx))
                                     changed = True
+                                    entries_mutated = True
                             continue
                         # gi counts every dated generation, so keys stay stable; only
                         # marker 26 is ingested (a 24-record duplicates a steps row).
@@ -910,6 +960,7 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
                             }
                             seen_gen_idx_by_stem.setdefault(stem, set()).add(str(idx))
                             changed = True
+                            entries_mutated = True
 
                 # Both passes completed cleanly within budget -> memo this content state.
                 if db_ok and sig and not deadline_passed(deadline):
@@ -926,23 +977,46 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
             ledger["dbScanned"] = new_memo
             changed = True
 
-        # Prune entries past the retention horizon (``cutoff``, computed before the scan).
-        for key in list(entries.keys()):
-            e = entries[key]
-            if e.get("d", "") < cutoff:
-                del entries[key]
+        # Prune entries past the retention horizon (``cutoff``, computed before the scan) and
+        # collect post-prune stem sets in one pass; zero-mutation runs with nothing expired
+        # reuse the stem sets from the pre-merge scan.
+        keyed_stems: set[str] = set()
+        if entries_mutated or has_expired:
+            expired_keys: list[str] = []
+            stems_with_entries: set[str] = set()
+            for key, e in entries.items():
+                if e.get("d", "") < cutoff:
+                    expired_keys.append(key)
+                    sep = ":" if ":" in key else "#" if "#" in key else None
+                    if sep:
+                        stem, idx_str = key.rsplit(sep, 1)
+                        slot = _floor_slot(stem, idx_str)
+                        if slot and (sep == "#" or slot[0] == stem):
+                            new_pruned[slot[0]] = max(new_pruned.get(slot[0], -1), slot[1])
+                    continue
+                has_colon = ":" in key
+                if "#" in key:
+                    h_stem = key.rsplit("#", 1)[0]
+                    stems_with_entries.add(h_stem)
+                    if scan_complete and not has_colon:
+                        keyed_stems.add(h_stem)
+                if scan_complete and has_colon:
+                    keyed_stems.add(key.rsplit(":", 1)[0])
+            if expired_keys:
+                for key in expired_keys:
+                    del entries[key]
                 changed = True
-                sep = ":" if ":" in key else "#" if "#" in key else None
-                if sep:
-                    stem, idx_str = key.rsplit(sep, 1)
-                    slot = _floor_slot(stem, idx_str)
-                    if slot and (sep == "#" or slot[0] == stem):
-                        new_pruned[slot[0]] = max(new_pruned.get(slot[0], -1), slot[1])
+        else:
+            stems_with_entries = hash_stems
+            if scan_complete:
+                if has_colon_and_hash:
+                    keyed_stems = {k.rsplit(":" if ":" in k else "#", 1)[0]
+                                   for k in entries if ":" in k or "#" in k}
+                else:
+                    keyed_stems = colon_keyed_stems | hash_stems
         # A complete scan drops the floors of conversations that are gone; a cut one keeps
         # them all.
         if scan_complete:
-            keyed_stems = {k.rsplit(":" if ":" in k else "#", 1)[0]
-                           for k in entries if ":" in k or "#" in k}
             alive = visited_stems | keyed_stems | harvest.listed
             new_pruned = {k: v for k, v in new_pruned.items() if k.removesuffix("#g") in alive}
         if new_pruned != old_pruned:
@@ -952,7 +1026,6 @@ def update_antigravity_token_ledger(now: dt.datetime | None = None, deadline: fl
         # Merge + prune watermarks AFTER the entry prune: keep marks only for cascades live
         # this run or with persisted ``#`` entries. The ``new_marks != marks`` gate is
         # load-bearing (tests/test_rpc_watermarks.py::test_no_write_churn_when_marks_identical).
-        stems_with_entries = {k.rsplit("#", 1)[0] for k in entries if "#" in k}
         new_marks = {k: v for k, v in marks.items() if k in stems_with_entries}
         new_marks.update((k, v) for k, v in live_marks.items() if k not in deferred)
         if new_marks != marks:
