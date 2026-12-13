@@ -1604,7 +1604,7 @@ def test_partial_carry_forward_leaves_other_statuses_untouched():
 # ---------------------------------------------------------------------------
 
 def _iso(offset_seconds: float = 0.0) -> str:
-    ts = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=offset_seconds)
+    ts = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=offset_seconds)
     return ts.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
@@ -2496,8 +2496,10 @@ async def test_corrupt_price_cache_timestamp_degrades_to_built_in(fetched_at):
     pricing_data.invalidate_cache()
     cache = pricing_data.PRICING_CACHE_PATH
     cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text('{"version": %d, "fetchedAt": %s, "pricing": [["m", {"input": 1.0}]]}'
-                     % (pricing_data.PRICING_CACHE_VERSION, fetched_at), encoding="utf-8")
+    cache.write_text(
+        f'{{"version": {pricing_data.PRICING_CACHE_VERSION:d}, "fetchedAt": {fetched_at}, "pricing": [["m", {{"input": 1.0}}]]}}',
+        encoding="utf-8",
+    )
     assert pricing_data.catalog_age_days() is None
 
     async def failing(*a, **k):
@@ -2542,8 +2544,10 @@ def _write_price_cache(fetched_at_json):
     pricing_data.invalidate_cache()
     cache = pricing_data.PRICING_CACHE_PATH
     cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text('{"version": %d, "fetchedAt": %s, "pricing": [["m", {"input": 1.0}]]}'
-                     % (pricing_data.PRICING_CACHE_VERSION, fetched_at_json), encoding="utf-8")
+    cache.write_text(
+        f'{{"version": {pricing_data.PRICING_CACHE_VERSION:d}, "fetchedAt": {fetched_at_json}, "pricing": [["m", {{"input": 1.0}}]]}}',
+        encoding="utf-8",
+    )
 
 
 def test_old_cache_age_survives_the_cost_scan_loading_it():

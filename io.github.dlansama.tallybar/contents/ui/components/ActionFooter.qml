@@ -153,7 +153,7 @@ ColumnLayout {
                 parent: allAiHeader
                 delay: 350
                 text: allAiRow.tooltipText
-                coordinator: root
+                coordinator: root.tooltipCoordinator
                 triggerHovered: allAiMouse.containsMouse
                 triggerFocused: allAiMouse.keyboardFocused
             }
@@ -329,7 +329,7 @@ ColumnLayout {
                         parent: quickAction
                         delay: 450
                         text: quickAction.tooltipText
-                        coordinator: root
+                        coordinator: root.tooltipCoordinator
                         triggerHovered: quickActionMouse.containsMouse
                         triggerFocused: quickActionMouse.keyboardFocused
                     }

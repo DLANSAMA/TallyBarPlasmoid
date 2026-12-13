@@ -68,8 +68,6 @@ _SCOPED_PREFIX = "scoped:v1:"
 _SCOPED_RE = re.compile(r"scoped:v1:([0-9a-f]{64}):(.+)", re.S)
 _MAX_SECRETS_BYTES = 1_000_000
 
-# int32 max — the app's "no limit" sentinel for a spend limit (``wEe`` in main-app.cjs).
-_UNLIMITED_CENTS = 2147483647
 _WEEK_MINUTES = 10080
 
 _NOT_SIGNED_IN = "Open Grok Bot and sign in to see its weekly usage"

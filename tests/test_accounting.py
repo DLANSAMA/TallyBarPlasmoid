@@ -257,7 +257,7 @@ def test_usage_token_total_and_breakdown_helper_matches_separate_calls():
 
 
 def test_empty_weekly_and_monthly_buckets():
-    current = dt.datetime(2026, 5, 27, 12, 0, 0, tzinfo=dt.timezone.utc)
+    current = dt.datetime(2026, 5, 27, 12, 0, 0, tzinfo=dt.UTC)
     weekly = accounting.empty_weekly_token_buckets(current)
     assert len(weekly) == 7
     assert "2026-05-27" in weekly
@@ -405,7 +405,7 @@ def test_enrich_ui_formatting():
 # per-provider accounting rule.
 
 _FLAT_PRICES = {"input": 10.0, "output": 10.0, "cache_write": 10.0, "cache_read": 10.0}
-_NOW = dt.datetime(2026, 5, 28, 12, 0, 0, tzinfo=dt.timezone.utc)
+_NOW = dt.datetime(2026, 5, 28, 12, 0, 0, tzinfo=dt.UTC)
 
 
 def test_local_claude_token_summary(tmp_path):
@@ -1045,7 +1045,7 @@ def test_local_summary_deadline_threads_through_gemini_walker(tmp_path):
 
 
 def test_empty_hourly_buckets():
-    current = dt.datetime(2026, 5, 27, 9, 30, 0, tzinfo=dt.timezone.utc)
+    current = dt.datetime(2026, 5, 27, 9, 30, 0, tzinfo=dt.UTC)
     hourly = accounting.empty_hourly_token_buckets(current)
     assert len(hourly) == 24
     # 12-hour clock labels with a/p suffix (axis tags for the Day view).
@@ -1063,7 +1063,7 @@ def test_empty_hourly_buckets():
 def test_bucket_models_breakdown_serialized():
     # Each day/hour/month bucket carries its own per-model attribution (top-4 by cost),
     # rendered by the cost popout's pinned click-tooltip.
-    current = dt.datetime(2026, 5, 27, 9, 30, 0, tzinfo=dt.timezone.utc)
+    current = dt.datetime(2026, 5, 27, 9, 30, 0, tzinfo=dt.UTC)
     daily = accounting.empty_weekly_token_buckets(current)
     key = current.date().isoformat()
     accounting.bucket_add(daily[key], 1000, 0.50, "claude-opus-4-6")
@@ -1189,9 +1189,9 @@ def test_local_grok_billing_week_window(tmp_path):
     start TIME must be EXCLUDED; one inside the window is INCLUDED; one at/after week_end is EXCLUDED.
     A call without week args must not produce billingWeekTokens/billingWeekCost."""
     # Billing period: Fri 2026-07-04 13:20:44 UTC -> Fri 2026-07-11 13:20:44 UTC
-    week_start = dt.datetime(2026, 7, 4, 13, 20, 44, tzinfo=dt.timezone.utc)
-    week_end   = dt.datetime(2026, 7, 11, 13, 20, 44, tzinfo=dt.timezone.utc)
-    now_inside = dt.datetime(2026, 7, 10, 12, 0, 0, tzinfo=dt.timezone.utc)
+    week_start = dt.datetime(2026, 7, 4, 13, 20, 44, tzinfo=dt.UTC)
+    week_end   = dt.datetime(2026, 7, 11, 13, 20, 44, tzinfo=dt.UTC)
+    now_inside = dt.datetime(2026, 7, 10, 12, 0, 0, tzinfo=dt.UTC)
 
     def _grok_line(ts: dt.datetime, loop: int, prompt: int = 10000, completion: int = 1000,
                    sid: str = "s1") -> str:
@@ -1208,9 +1208,9 @@ def test_local_grok_billing_week_window(tmp_path):
             },
         })
 
-    before_start = dt.datetime(2026, 7, 4, 10, 0, 0, tzinfo=dt.timezone.utc)
-    inside       = dt.datetime(2026, 7, 7, 12, 0, 0, tzinfo=dt.timezone.utc)
-    at_end       = dt.datetime(2026, 7, 11, 13, 20, 44, tzinfo=dt.timezone.utc)
+    before_start = dt.datetime(2026, 7, 4, 10, 0, 0, tzinfo=dt.UTC)
+    inside       = dt.datetime(2026, 7, 7, 12, 0, 0, tzinfo=dt.UTC)
+    at_end       = dt.datetime(2026, 7, 11, 13, 20, 44, tzinfo=dt.UTC)
 
     lines = [
         _grok_line(before_start, loop=0, prompt=5000, completion=500, sid="s1"),
@@ -2234,7 +2234,7 @@ def _fixture_codex(tmp_path):
 
 
 def _fixture_grok(tmp_path):
-    ts = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.timezone.utc)
+    ts = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.UTC)
     lines = [json.dumps({"ts": ts.isoformat(), "msg": "model changed", "sid": "s1",
                          "ctx": {"model": "grok-build"}}),
              _grok_done(ts, "s1", 5000, 1200, 400, reasoning=100)]
@@ -3126,6 +3126,67 @@ def test_claude_bytes_fast_path_avoids_full_line_json_loads(tmp_path, monkeypatc
     assert state == _lp._claude_state(records)
     assert len(loaded_payloads) == 1
     assert big_marker not in loaded_payloads[0]
+
+
+def test_claude_escaped_unicode_and_bom_parity(tmp_path):
+    ts1 = (_NOW - dt.timedelta(minutes=3)).isoformat().replace("+00:00", "Z")
+    ts2 = (_NOW - dt.timedelta(minutes=2)).isoformat().replace("+00:00", "Z")
+    ts3 = (_NOW - dt.timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
+
+    lines = [
+        # Escaped "assistant" (\u0061) with UTF-8 BOM prefix
+        b"\xef\xbb\xbf" + (
+            '{"type":"\\u0061ssistant","timestamp":"' + ts1 + '",'
+            '"message":{"id":"msg_esc_a","model":"claude-sonnet-4",'
+            '"usage":{"input_tokens":11,"output_tokens":4}}}'
+        ).encode("utf-8"),
+        # Literal "assistant" + escaped "usage" (\u0075) with UTF-8 BOM prefix
+        b"\xef\xbb\xbf" + (
+            '{"type":"assistant","timestamp":"' + ts2 + '",'
+            '"message":{"id":"msg_esc_u","model":"claude-opus-4",'
+            '"\\u0075sage":{"input_tokens":22,"output_tokens":9}}}'
+        ).encode("utf-8"),
+        # Fast-path line with UTF-8 BOM prefix (exercises u_pos -= 3)
+        b"\xef\xbb\xbf" + json.dumps({
+            "type": "assistant",
+            "timestamp": ts3,
+            "message": {
+                "id": "msg_bom_fast",
+                "model": "claude-haiku-4-5",
+                "content": [{"type": "text", "text": "hello bom"}],
+                "usage": {"input_tokens": 33, "output_tokens": 12},
+            },
+        }, separators=(",", ":")).encode("utf-8"),
+    ]
+
+    main_file = tmp_path / "proj" / "bom_esc.jsonl"
+    main_file.parent.mkdir(parents=True)
+    raw = b"\n".join(lines) + b"\n"
+    main_file.write_bytes(raw)
+
+    sub_file = tmp_path / "proj" / "bom_esc" / "subagents" / "agent-bom.jsonl"
+    sub_file.parent.mkdir(parents=True)
+    sub_file.write_bytes(raw)
+
+    line0_end = len(lines[0]) + 1
+    line1_end = line0_end + len(lines[1]) + 1
+
+    for path in (main_file, sub_file):
+        records = _lp._parse_claude_file(path)
+        assert records is not None
+        assert [r["r"] for r in records] == ["msg_esc_a", "msg_esc_u", "msg_bom_fast"]
+        assert _lp._parse_claude_file_to_state(path) == _lp._claude_state(records)
+
+        # Byte-range slicing parity across BOM and escaped-Unicode lines
+        mid_records = _lp._parse_claude_file(path, start=line0_end, end=line1_end)
+        assert mid_records is not None
+        assert [r["r"] for r in mid_records] == ["msg_esc_u"]
+        assert _lp._parse_claude_file_to_state(path, start=line0_end, end=line1_end) == _lp._claude_state(mid_records)
+
+    missing = tmp_path / "proj" / "does_not_exist.jsonl"
+    assert _lp._parse_claude_file(missing) is None
+    assert _lp._parse_claude_file_to_state(missing) is None
+
 
 
 

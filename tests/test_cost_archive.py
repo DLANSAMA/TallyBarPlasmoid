@@ -29,7 +29,7 @@ def _summary(*month_buckets):
 
 
 def _now(year, month, day):
-    return dt.datetime(year, month, day, 12, 0, 0, tzinfo=dt.timezone.utc)
+    return dt.datetime(year, month, day, 12, 0, 0, tzinfo=dt.UTC)
 
 
 def test_current_month_upsert_sums_inmonth_buckets(monkeypatch, tmp_path):

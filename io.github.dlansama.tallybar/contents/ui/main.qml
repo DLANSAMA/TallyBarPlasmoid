@@ -564,23 +564,6 @@ PlasmoidItem {
         );
     }
 
-    function providerStatusText(providerKey, p) {
-        if (!p)
-            return i18n("No usage data");
-        const keyMsg = root.localizedStatusKey(providerKey, p.messageKey, p.label);
-        if (keyMsg.length > 0)
-            return keyMsg;
-        const s = String(p.status || "");
-        const label = UIHelpers.localizedStatusLabel(
-            s,
-            { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
-            i18n
-        );
-        if (label.length > 0)
-            return label;
-        return String(p.message || "") || s || i18n("No usage data");
-    }
-
     function formatResetText(limit) {
         const _ = root.tooltipTick;
         return UIHelpers.formatResetText(limit, Date.now(), i18n);
