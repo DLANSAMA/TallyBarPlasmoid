@@ -1874,12 +1874,14 @@ def test_busy_triggers_use_activate_area_without_dropping_focus():
     assert "activeFocusOnTab: !quickAction.isBusy" not in qa_block
 
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    for mouse_id in ("degradedActionMouse", "bannerRetryMouse"):
+    for mouse_id, btn_id in (("degradedActionMouse", "degradedActionButton"), ("bannerRetryMouse", "bannerActionButton")):
         deg_block = _object_block_for_id(full, mouse_id)
-        assert "busy: root.loading" in deg_block
-        assert 'i18n("Refreshing…")' in deg_block
+        assert f"busy: {btn_id}.actionBusy" in deg_block
+        assert f"root.degradedActionBusyLabel({btn_id}.actionKind)" in deg_block
         assert "enabled: !root.loading" not in deg_block
         assert "activeFocusOnTab: !root.loading" not in deg_block
+        assert f"enabled: !{btn_id}.actionBusy" not in deg_block
+        assert f"activeFocusOnTab: !{btn_id}.actionBusy" not in deg_block
 
 
 def test_activate_area_soft_busy_and_modality_qml_probe(tmp_path):
