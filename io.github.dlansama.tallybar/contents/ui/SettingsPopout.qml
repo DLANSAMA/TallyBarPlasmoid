@@ -106,11 +106,15 @@ PlasmaCore.PopupPlasmaWindow {
     property string profileProvider: "claude"
     property bool manualCookieEditing: false
     property string manualCookieError: ""
+    property string lastManualCookieAction: ""
 
     onProfileProviderChanged: {
         settingsPopout.manualCookieEditing = false;
         settingsPopout.manualCookieError = "";
+        settingsPopout.lastManualCookieAction = "";
         manualCookieField.text = "";
+        if (root && root.clearManualCookieError)
+            root.clearManualCookieError();
     }
 
     function profileOptions() {
@@ -178,17 +182,37 @@ PlasmaCore.PopupPlasmaWindow {
         return i18n("Saved · %1 cookies", st.cookieCount);
     }
 
+    function focusManualCookieChip() {
+        if (!settingsPopout.visible)
+            return;
+        for (let i = 0; i < browserProfileRepeater.count; ++i) {
+            const chip = browserProfileRepeater.itemAt(i);
+            if (chip && chip.modelData && chip.modelData.manual && chip.takeFocus) {
+                chip.takeFocus();
+                return;
+            }
+        }
+    }
+
     function startManualCookieEdit() {
         settingsPopout.manualCookieError = "";
+        settingsPopout.lastManualCookieAction = "";
+        if (root && root.clearManualCookieError)
+            root.clearManualCookieError();
         settingsPopout.manualCookieEditing = true;
         manualCookieField.text = "";
         manualCookieField.forceActiveFocus(Qt.OtherFocusReason);
     }
 
-    function cancelManualCookieEdit() {
+    function cancelManualCookieEdit(restoreFocus) {
         settingsPopout.manualCookieEditing = false;
         settingsPopout.manualCookieError = "";
+        settingsPopout.lastManualCookieAction = "";
         manualCookieField.text = "";
+        if (root && root.clearManualCookieError)
+            root.clearManualCookieError();
+        if (restoreFocus === true)
+            settingsPopout.focusManualCookieChip();
     }
 
     function saveManualCookie() {
@@ -196,6 +220,7 @@ PlasmaCore.PopupPlasmaWindow {
             return;
         const check = UIHelpers.validateManualCookieHeader(manualCookieField.text);
         if (!check.ok) {
+            settingsPopout.lastManualCookieAction = "";
             if (check.error === "too-large")
                 settingsPopout.manualCookieError = i18n("Cookie header exceeds 32 KiB limit.");
             else if (check.error === "control-chars")
@@ -207,15 +232,20 @@ PlasmaCore.PopupPlasmaWindow {
             return;
         }
         settingsPopout.manualCookieError = "";
-        manualCookieField.copyPlaintextToClipboard();
-        manualCookieField.text = "";
-        root.manualCookieImportRequested(settingsPopout.profileProvider);
+        settingsPopout.lastManualCookieAction = "save";
+        if (root && root.clearManualCookieError)
+            root.clearManualCookieError();
+        // Keep manualCookieField.text intact until backend confirms Save succeeded so draft survives failure.
+        root.manualCookieSaveRequested(settingsPopout.profileProvider, manualCookieField.text);
     }
 
     function importManualCookieFromClipboard() {
         if (root.configSaving)
             return;
         settingsPopout.manualCookieError = "";
+        settingsPopout.lastManualCookieAction = "import";
+        if (root && root.clearManualCookieError)
+            root.clearManualCookieError();
         manualCookieField.text = "";
         root.manualCookieImportRequested(settingsPopout.profileProvider);
     }
@@ -224,9 +254,21 @@ PlasmaCore.PopupPlasmaWindow {
         if (root.configSaving)
             return;
         settingsPopout.manualCookieError = "";
-        settingsPopout.manualCookieEditing = false;
-        manualCookieField.text = "";
+        settingsPopout.lastManualCookieAction = "clear";
+        if (root && root.clearManualCookieError)
+            root.clearManualCookieError();
         root.manualCookieClearRequested(settingsPopout.profileProvider);
+    }
+
+    function retryManualCookieAction() {
+        if (root.configSaving)
+            return;
+        if (settingsPopout.lastManualCookieAction === "save")
+            settingsPopout.saveManualCookie();
+        else if (settingsPopout.lastManualCookieAction === "import")
+            settingsPopout.importManualCookieFromClipboard();
+        else if (settingsPopout.lastManualCookieAction === "clear")
+            settingsPopout.clearManualCookie();
     }
 
     visualParent: anchorItem
@@ -285,6 +327,23 @@ PlasmaCore.PopupPlasmaWindow {
             }
         }
 
+        function onManualCookieErrorChanged() {
+            if (root.manualCookieError.length > 0) {
+                if (root.manualCookieErrorProvider.length === 0
+                    || root.manualCookieErrorProvider === settingsPopout.profileProvider) {
+                    settingsPopout.manualCookieError = root.manualCookieError;
+                    settingsPopout.manualCookieEditing = true;
+                }
+            }
+        }
+
+        function onManualCookieSuccessSeqChanged() {
+            settingsPopout.manualCookieEditing = false;
+            settingsPopout.manualCookieError = "";
+            settingsPopout.lastManualCookieAction = "";
+            manualCookieField.text = "";
+        }
+
         function onSettingsTargetSectionChanged() {
             if (settingsPopout.visible && root.settingsTargetSection === "browserProfiles") {
                 root.settingsTargetSection = "";
@@ -338,7 +397,10 @@ PlasmaCore.PopupPlasmaWindow {
             settingsPopout.budgetError = "";
             settingsPopout.manualCookieEditing = false;
             settingsPopout.manualCookieError = "";
+            settingsPopout.lastManualCookieAction = "";
             manualCookieField.text = "";
+            if (root && root.clearManualCookieError)
+                root.clearManualCookieError();
             settingsPopout.pendingReorderFocusKey = "";
             settingsPopout.pendingReorderFocusDelta = 0;
             if (root.configError.length === 0)
@@ -391,7 +453,10 @@ PlasmaCore.PopupPlasmaWindow {
             settingsPopout.statusLineConfirming = false;
             settingsPopout.manualCookieEditing = false;
             settingsPopout.manualCookieError = "";
+            settingsPopout.lastManualCookieAction = "";
             manualCookieField.text = "";
+            if (root && root.clearManualCookieError)
+                root.clearManualCookieError();
         }
         settingsPopout.activeTab = tabId;
         settingsScroller.contentY = 0;
@@ -2370,7 +2435,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 delay: 350
                                 text: modelData.label
                                 coordinator: settingsPopout
-                                enabledCondition: !modelData.auto
+                                enabledCondition: !modelData.auto && !modelData.manual
                                 triggerHovered: bpChipMouse.containsMouse
                                 triggerFocused: bpChipMouse.activeFocus
                             }
@@ -2383,17 +2448,16 @@ PlasmaCore.PopupPlasmaWindow {
                                 gridColumns: 2
                                 onActivated: {
                                     if (modelData.manual) {
-                                        settingsPopout.startManualCookieEdit();
-                                    } else if (modelData.auto) {
-                                        settingsPopout.cancelManualCookieEdit();
                                         const curSrc = root.cookieSourceFor(settingsPopout.profileProvider);
                                         const st = root.manualCookieStatusFor(settingsPopout.profileProvider);
-                                        if (curSrc === "manual" || (st && st.configured))
-                                            root.manualCookieClearRequested(settingsPopout.profileProvider);
-                                        else
-                                            root.setCookieSource(settingsPopout.profileProvider, "auto");
+                                        if (curSrc !== "manual" && st && st.configured)
+                                            root.setCookieSource(settingsPopout.profileProvider, "manual");
+                                        settingsPopout.startManualCookieEdit();
+                                    } else if (modelData.auto) {
+                                        settingsPopout.cancelManualCookieEdit(false);
+                                        root.setCookieSource(settingsPopout.profileProvider, "auto");
                                     } else {
-                                        settingsPopout.cancelManualCookieEdit();
+                                        settingsPopout.cancelManualCookieEdit(false);
                                         root.setCookieSource(
                                             settingsPopout.profileProvider,
                                             {
@@ -2453,9 +2517,28 @@ PlasmaCore.PopupPlasmaWindow {
                         onTextEdited: settingsPopout.manualCookieError = ""
                         onAccepted: settingsPopout.saveManualCookie()
                         Keys.onEscapePressed: (event) => {
-                            settingsPopout.cancelManualCookieEdit();
-                            event.accepted = true;
+                            if (settingsPopout.manualCookieEditing
+                                || manualCookieField.text.length > 0
+                                || settingsPopout.manualCookieError.length > 0) {
+                                settingsPopout.cancelManualCookieEdit(true);
+                                event.accepted = true;
+                            } else {
+                                event.accepted = false;
+                            }
                         }
+                    }
+
+                    OptionChip {
+                        id: manualCookieImportButton
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.scaledPx(28)
+                        chipHeight: root.scaledPx(28)
+                        label: i18n("Import from clipboard")
+                        accessibleRole: Accessible.Button
+                        accessibleName: i18n("Import cookie header from clipboard for %1", root.providerShortLabel(settingsPopout.profileProvider))
+                        accessibleDescription: i18n("Read the Cookie header from the system clipboard and save it")
+                        accessibleChecked: false
+                        onActivated: settingsPopout.importManualCookieFromClipboard()
                     }
 
                     RowLayout {
@@ -2464,25 +2547,14 @@ PlasmaCore.PopupPlasmaWindow {
                         spacing: 6
 
                         OptionChip {
-                            id: manualCookieImportButton
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: root.scaledPx(28)
-                            chipHeight: root.scaledPx(28)
-                            label: i18n("Import from clipboard")
-                            accessibleRole: Accessible.Button
-                            accessibleName: i18n("Import cookie header from clipboard for %1", root.providerShortLabel(settingsPopout.profileProvider))
-                            accessibleDescription: i18n("Read the Cookie header from the system clipboard and save it")
-                            accessibleChecked: false
-                            onActivated: settingsPopout.importManualCookieFromClipboard()
-                        }
-
-                        OptionChip {
                             id: manualCookieSaveButton
-                            Layout.preferredWidth: root.scaledPx(56)
+                            Layout.fillWidth: true
                             Layout.preferredHeight: root.scaledPx(28)
                             chipHeight: root.scaledPx(28)
                             label: i18n("Save")
                             selected: true
+                            activeColor: root.tabAccentTintColor(settingsPopout.profileProvider, 0.28)
+                            activeBorderColor: root.tabAccentTintColor(settingsPopout.profileProvider, 0.55)
                             accessibleRole: Accessible.Button
                             accessibleName: i18n("Save manual cookie header for %1", root.providerShortLabel(settingsPopout.profileProvider))
                             accessibleDescription: i18n("Validate and save the entered Cookie header")
@@ -2491,8 +2563,21 @@ PlasmaCore.PopupPlasmaWindow {
                         }
 
                         OptionChip {
+                            id: manualCookieCancelButton
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: root.scaledPx(28)
+                            chipHeight: root.scaledPx(28)
+                            label: i18n("Cancel")
+                            accessibleRole: Accessible.Button
+                            accessibleName: i18n("Cancel manual cookie edit for %1", root.providerShortLabel(settingsPopout.profileProvider))
+                            accessibleDescription: i18n("Discard unsaved input and exit manual cookie edit mode")
+                            accessibleChecked: false
+                            onActivated: settingsPopout.cancelManualCookieEdit(true)
+                        }
+
+                        OptionChip {
                             id: manualCookieClearButton
-                            Layout.preferredWidth: root.scaledPx(56)
+                            Layout.fillWidth: true
                             Layout.preferredHeight: root.scaledPx(28)
                             chipHeight: root.scaledPx(28)
                             label: i18n("Clear")
@@ -2504,16 +2589,52 @@ PlasmaCore.PopupPlasmaWindow {
                         }
                     }
 
-                    AccessibleAlertText {
-                        id: manualCookieErrorText
+                    RowLayout {
+                        id: manualCookieErrorRow
                         visible: manualCookieEditor.visible && settingsPopout.manualCookieError.length > 0
                         Layout.fillWidth: true
-                        color: "#ff665d"
+                        spacing: 8
+
+                        AccessibleAlertText {
+                            id: manualCookieErrorText
+                            visible: manualCookieEditor.visible && settingsPopout.manualCookieError.length > 0
+                            Layout.fillWidth: true
+                            color: "#ff665d"
+                            font.family: root.uiFont
+                            font.pixelSize: root.scaledPx(10)
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            text: settingsPopout.manualCookieError
+                        }
+
+                        OptionChip {
+                            id: manualCookieRetryButton
+                            visible: settingsPopout.lastManualCookieAction.length > 0
+                            Layout.preferredWidth: root.scaledPx(52)
+                            Layout.preferredHeight: root.scaledPx(24)
+                            chipHeight: root.scaledPx(24)
+                            labelPixelSize: root.scaledPx(10)
+                            label: i18n("Retry")
+                            selected: true
+                            activeColor: Qt.rgba(147 / 255, 0, 10 / 255, 0.45)
+                            activeBorderColor: Qt.rgba(242 / 255, 95 / 255, 108 / 255, 0.6)
+                            accessibleRole: Accessible.Button
+                            accessibleName: i18n("Retry manual cookie action for %1", root.providerShortLabel(settingsPopout.profileProvider))
+                            accessibleDescription: i18n("Retry the failed manual cookie request")
+                            accessibleChecked: false
+                            onActivated: settingsPopout.retryManualCookieAction()
+                        }
+                    }
+
+                    Text {
+                        id: manualCookieAutoNote
+                        Layout.fillWidth: true
+                        color: root.mutedTextColor(0.6)
                         font.family: root.uiFont
                         font.pixelSize: root.scaledPx(10)
                         wrapMode: Text.WordWrap
                         textFormat: Text.PlainText
-                        text: settingsPopout.manualCookieError
+                        text: i18n("Switching to Auto keeps your saved cookie. Use Clear to delete it.")
                     }
                 }
 

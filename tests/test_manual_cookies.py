@@ -154,6 +154,175 @@ def test_cli_set_manual_cookie_rejects_invalid_provider_and_malformed_input(monk
     assert "not_valid_cookie" not in err
 
 
+def test_cli_set_manual_cookie_from_file_ingests_0600_and_unlinks(tmp_path, monkeypatch, capsys):
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(mode=0o700)
+    os.chmod(runtime_dir, 0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+
+    secret = "sk-ant-sid01-PRIVATE_HANDOFF_SECRET_12345"
+    handoff = backend.create_manual_cookie_handoff_file()
+    assert stat.S_IMODE(handoff.stat().st_mode) == 0o600
+    handoff.write_text(f"Cookie: sessionKey={secret}; __cf_bm=cf_handoff_99", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-file", str(handoff)],
+    )
+    rc = backend.main()
+    assert rc == 0
+    assert not handoff.exists(), "transient handoff file must be unlinked immediately after read"
+
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+    assert out["config"]["cookieSources"]["claude"] == "manual"
+    assert out["config"]["manualCookieStatus"]["claude"]["configured"] is True
+    assert out["config"]["manualCookieStatus"]["claude"]["cookieCount"] == 2
+    assert secret not in json.dumps(out)
+    assert stat.S_IMODE(backend.MANUAL_COOKIES_PATH.stat().st_mode) == 0o600
+
+
+def test_cli_set_manual_cookie_from_file_unlinks_on_error(tmp_path, monkeypatch, capsys):
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(mode=0o700)
+    os.chmod(runtime_dir, 0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+
+    handoff = backend.create_manual_cookie_handoff_file()
+    handoff.write_text("malformed_cookie_without_equals_sk-ant-sid01-SECRET999", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-file", str(handoff)],
+    )
+    rc = backend.main()
+    assert rc == 2
+    assert not handoff.exists(), "transient handoff file must be unlinked even when validation fails"
+    err = capsys.readouterr().err
+    assert "SECRET999" not in err
+
+
+def test_read_and_unlink_manual_cookie_handoff_refuses_symlinks(tmp_path, monkeypatch, capsys):
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(mode=0o700)
+    os.chmod(runtime_dir, 0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("sessionKey=should_never_be_read", encoding="utf-8")
+    os.chmod(outside, 0o600)
+    link = runtime_dir / "handoff-symlink.tmp"
+    os.symlink(outside, link)
+
+    with pytest.raises(ValueError, match="symlink"):
+        backend.read_and_unlink_manual_cookie_handoff(str(link))
+    assert outside.exists(), "symlink target must not be deleted"
+    assert link.is_symlink()
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-file", str(link)],
+    )
+    assert backend.main() == 2
+    assert "symlink" in capsys.readouterr().err.lower()
+    assert outside.exists()
+
+
+def test_read_and_unlink_manual_cookie_handoff_rejects_outside_runtime_dir_and_bad_mode(tmp_path, monkeypatch, capsys):
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(mode=0o700)
+    os.chmod(runtime_dir, 0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+
+    outside = tmp_path / "not_in_runtime.tmp"
+    outside.write_text("sessionKey=abc", encoding="utf-8")
+    os.chmod(outside, 0o600)
+    with pytest.raises(ValueError, match="XDG_RUNTIME_DIR"):
+        backend.read_and_unlink_manual_cookie_handoff(str(outside))
+    assert outside.exists()
+
+    world_readable = runtime_dir / "handoff-badmode.tmp"
+    world_readable.write_text("sessionKey=abc", encoding="utf-8")
+    os.chmod(world_readable, 0o644)
+    with pytest.raises(ValueError, match="0600"):
+        backend.read_and_unlink_manual_cookie_handoff(str(world_readable))
+    assert not world_readable.exists(), "bad-mode file inside XDG_RUNTIME_DIR should still be unlinked"
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-clipboard", "--from-file", str(outside)],
+    )
+    assert backend.main() == 2
+    assert "cannot be combined" in capsys.readouterr().err
+
+
+def test_prepare_manual_cookie_handoff_roundtrip_and_token_auth(tmp_path, monkeypatch, capsys):
+    import urllib.error
+    import urllib.request
+
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(mode=0o700)
+    os.chmod(runtime_dir, 0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+
+    info = backend.prepare_manual_cookie_handoff()
+    assert info["ok"] is True
+    handoff_path = info["handoffPath"]
+    assert os.path.exists(handoff_path)
+    assert stat.S_IMODE(os.stat(handoff_path).st_mode) == 0o600
+
+    url = f"http://127.0.0.1:{info['port']}/handoff"
+    bad_req = urllib.request.Request(
+        url,
+        data=b"__Secure-1PSID=bad",
+        headers={"X-TallyBar-Handoff-Token": "0" * 64},
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        urllib.request.urlopen(bad_req, timeout=3.0)
+    assert exc_info.value.code == 403
+
+    secret = "g_handoff_roundtrip_secret_987"
+    good_req = urllib.request.Request(
+        url,
+        data=f"__Secure-1PSID={secret}".encode("utf-8"),
+        headers={"X-TallyBar-Handoff-Token": info["token"]},
+        method="POST",
+    )
+    with urllib.request.urlopen(good_req, timeout=3.0) as resp:
+        assert resp.status == 200
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["backend.py", "--set-manual-cookie", "--provider", "gemini", "--from-file", handoff_path],
+    )
+    assert backend.main() == 0
+    assert not os.path.exists(handoff_path)
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+    assert out["config"]["cookieSources"]["gemini"] == "manual"
+    assert out["config"]["manualCookieStatus"]["gemini"]["configured"] is True
+    assert secret not in json.dumps(out)
+
+
+def test_cli_manual_cookie_error_scrubs_credentials_when_lazy_symbol_unloaded(monkeypatch, capsys):
+    # Regression guard: isolated CLI invocations must lazy-load scrub_credentials before error formatting.
+    monkeypatch.delitem(backend.__dict__, "scrub_credentials", raising=False)
+    leaked_token = "sk-ant-sid01-ABCDEFGHIJKLMNOPQRSTUVWX123456"
+    monkeypatch.setattr(
+        backend,
+        "set_manual_cookie",
+        lambda _p, _raw: (_ for _ in ()).throw(ValueError(f"backend rejected Bearer {leaked_token}")),
+    )
+    monkeypatch.setattr("sys.stdin", io.StringIO("sessionKey=valid_cookie_123\n"))
+    monkeypatch.setattr("sys.argv", ["backend.py", "--set-manual-cookie", "--provider", "claude"])
+    rc = backend.main()
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert leaked_token not in err
+    assert "[REDACTED]" in err
+
+
 # --- build_snapshot orchestration --------------------------------------------
 
 @pytest.mark.asyncio

@@ -67,7 +67,13 @@ PlasmoidItem {
     // runs as soon as the active fetch finishes or hits the watchdog timeout.
     property bool pendingRefreshAfterLoad: false
     property string configError: ""
+    property string manualCookieError: ""
+    property string manualCookieErrorProvider: ""
+    property int manualCookieSuccessSeq: 0
     property string pendingManualRefreshProvider: ""
+    property string _pendingManualCookieProvider: ""
+    property string _pendingManualCookieHeader: ""
+    property var _pendingManualCookieXhr: null
     property string notifyError: ""
     // Last attempted config write so Retry can replay it after a failure without re-toggling.
     property var lastConfigWrite: null
@@ -265,6 +271,18 @@ PlasmoidItem {
     }
 
     // Manual cookie IPC never passes raw cookie values in command arguments (/proc/<pid>/cmdline).
+    function prepareManualCookieHandoffCommand() {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend) + " --prepare-manual-cookie-handoff";
+    }
+
+    function setManualCookieFromFileCommand(provider, handoffPath) {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend)
+            + " --set-manual-cookie --provider " + provider
+            + " --from-file " + root.shellQuote(handoffPath);
+    }
+
     function setManualCookieFromClipboardCommand(provider) {
         const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
         return root.pythonExec + " " + root.shellQuote(backend)
@@ -277,6 +295,50 @@ PlasmoidItem {
             + " --clear-manual-cookie --provider " + provider;
     }
 
+    function saveManualCookie(provider, rawHeader) {
+        if (root.configSaving)
+            return;
+        if (provider !== "claude" && provider !== "gemini" && provider !== "codex")
+            return;
+        root.lastConfigWrite = { "kind": "manual-save", "provider": provider };
+        root.configSaving = true;
+        root.manualCookieError = "";
+        root.manualCookieErrorProvider = "";
+        root.pendingManualRefreshProvider = provider;
+        root._pendingManualCookieProvider = provider;
+        root._pendingManualCookieHeader = String(rawHeader || "");
+        configWatchdog.restart();
+        configExecutable.exec(root.prepareManualCookieHandoffCommand());
+    }
+
+    function _completeManualCookieHandoff(provider, port, token, handoffPath) {
+        const header = root._pendingManualCookieHeader;
+        root._pendingManualCookieHeader = "";
+        const xhr = new XMLHttpRequest();
+        root._pendingManualCookieXhr = xhr;
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return;
+            root._pendingManualCookieXhr = null;
+            if (!root.configSaving)
+                return;
+            if (xhr.status === 200) {
+                configExecutable.exec(root.setManualCookieFromFileCommand(provider, handoffPath));
+            } else {
+                configWatchdog.stop();
+                root.configSaving = false;
+                root.pendingManualRefreshProvider = "";
+                root._pendingManualCookieProvider = "";
+                root.manualCookieErrorProvider = provider;
+                root.manualCookieError = i18n("Could not hand off cookie header to backend.");
+            }
+        };
+        xhr.open("POST", "http://127.0.0.1:" + port + "/handoff");
+        xhr.setRequestHeader("Content-Type", "text/plain; charset=utf-8");
+        xhr.setRequestHeader("X-TallyBar-Handoff-Token", token);
+        xhr.send(header);
+    }
+
     function importManualCookieFromClipboard(provider) {
         if (root.configSaving)
             return;
@@ -284,7 +346,8 @@ PlasmoidItem {
             return;
         root.lastConfigWrite = { "kind": "manual-import", "provider": provider };
         root.configSaving = true;
-        root.configError = "";
+        root.manualCookieError = "";
+        root.manualCookieErrorProvider = "";
         root.pendingManualRefreshProvider = provider;
         configWatchdog.restart();
         configExecutable.exec(root.setManualCookieFromClipboardCommand(provider));
@@ -297,10 +360,16 @@ PlasmoidItem {
             return;
         root.lastConfigWrite = { "kind": "manual-clear", "provider": provider };
         root.configSaving = true;
-        root.configError = "";
+        root.manualCookieError = "";
+        root.manualCookieErrorProvider = "";
         root.pendingManualRefreshProvider = provider;
         configWatchdog.restart();
         configExecutable.exec(root.clearManualCookieCommand(provider));
+    }
+
+    function clearManualCookieError() {
+        root.manualCookieError = "";
+        root.manualCookieErrorProvider = "";
     }
 
     function retryLastConfigWrite() {
@@ -837,11 +906,30 @@ PlasmoidItem {
         onTriggered: () => {
             if (root.configSaving) {
                 console.warn("io.github.dlansama.tallybar config watchdog fired; forcing configSaving=false");
+                if (root._pendingManualCookieXhr) {
+                    try {
+                        root._pendingManualCookieXhr.abort();
+                    } catch (e) {
+                    }
+                    root._pendingManualCookieXhr = null;
+                }
+                root._pendingManualCookieHeader = "";
+                root._pendingManualCookieProvider = "";
                 root.configSaving = false;
                 root.refreshAfterConfigSave = false;
                 root.pendingConfigHadCookieSources = false;
-                if (root.configError === "")
+                root.pendingManualRefreshProvider = "";
+                const isManualWrite = !!(root.lastConfigWrite
+                    && (root.lastConfigWrite.kind === "manual-save"
+                        || root.lastConfigWrite.kind === "manual-import"
+                        || root.lastConfigWrite.kind === "manual-clear"));
+                if (isManualWrite) {
+                    root.manualCookieErrorProvider = String(root.lastConfigWrite.provider || "");
+                    if (root.manualCookieError === "")
+                        root.manualCookieError = i18n("Backend did not respond in time");
+                } else if (root.configError === "") {
                     root.configError = i18n("Backend did not respond in time");
+                }
                 // Same as refreshWatchdog: onNewData never fired, so drop the hung
                 // source(s) to keep Plasma's source dedup from reusing a dead source.
                 const sources = configExecutable.connectedSources.slice();
@@ -1337,18 +1425,58 @@ PlasmoidItem {
             const exitCode = Number(data["exit code"] || 0);
             const hadCookieSources = root.pendingConfigHadCookieSources;
             const prevConfig = root.telemetry && root.telemetry.config ? root.telemetry.config : null;
-            configWatchdog.stop();
             configExecutable.disconnectSource(sourceName);
+
+            const isManualWrite = !!(root.lastConfigWrite
+                && (root.lastConfigWrite.kind === "manual-save"
+                    || root.lastConfigWrite.kind === "manual-import"
+                    || root.lastConfigWrite.kind === "manual-clear"));
+            const manualProv = isManualWrite ? String(root.lastConfigWrite.provider || "") : "";
+            const result = root.parseBackendResponse("config", exitCode, stdout, stderr);
+
+            // Step 1 of private manual-cookie Save: receiver started and returned loopback port + token + 0600 file path.
+            if (isManualWrite
+                && root.lastConfigWrite.kind === "manual-save"
+                && root._pendingManualCookieHeader.length > 0
+                && result.error === ""
+                && exitCode === 0
+                && result.parsed
+                && result.parsed.port
+                && result.parsed.token
+                && result.parsed.handoffPath) {
+                root._completeManualCookieHandoff(
+                    manualProv,
+                    Number(result.parsed.port),
+                    String(result.parsed.token),
+                    String(result.parsed.handoffPath)
+                );
+                return;
+            }
+
+            configWatchdog.stop();
             const shouldRefresh = root.refreshAfterConfigSave;
             root.refreshAfterConfigSave = false;
             root.configSaving = false;
             root.pendingConfigHadCookieSources = false;
-            
-            const result = root.parseBackendResponse("config", exitCode, stdout, stderr);
+            root._pendingManualCookieHeader = "";
+            root._pendingManualCookieProvider = "";
+
             const refreshProv = root.pendingManualRefreshProvider;
             root.pendingManualRefreshProvider = "";
-            root.configError = result.error;
-            if (root.configError === "" && exitCode === 0 && result.parsed) {
+            if (isManualWrite) {
+                if (result.error.length > 0 || exitCode !== 0 || !result.parsed) {
+                    root.manualCookieErrorProvider = manualProv;
+                    root.manualCookieError = result.error.length > 0
+                        ? result.error
+                        : i18n("Could not update manual cookie.");
+                    return;
+                }
+                root.manualCookieError = "";
+                root.manualCookieErrorProvider = "";
+            } else {
+                root.configError = result.error;
+            }
+            if ((isManualWrite || root.configError === "") && exitCode === 0 && result.parsed) {
                 try {
                     const parsed = result.parsed;
                     if (parsed && parsed.config) {
@@ -1356,6 +1484,8 @@ PlasmoidItem {
                         const nextSources = JSON.stringify(parsed.config.providerSources || ({}));
                         root.telemetry = root.telemetryWithConfig(parsed.config);
                         root.configWriteSeq++;
+                        if (isManualWrite)
+                            root.manualCookieSuccessSeq++;
                         root.lastConfigWrite = null;
                         if (parsed.config.notificationsEnabled === false)
                             root.notifyError = "";
@@ -1399,7 +1529,12 @@ PlasmoidItem {
                     }
                 } catch (e) {
                     console.error("io.github.dlansama.tallybar: failed to parse/process config JSON in configExecutable: " + e + "\n" + e.stack);
-                    root.configError = i18n("JSON processing failed: %1", e.message);
+                    if (isManualWrite) {
+                        root.manualCookieErrorProvider = manualProv;
+                        root.manualCookieError = i18n("JSON processing failed: %1", e.message);
+                    } else {
+                        root.configError = i18n("JSON processing failed: %1", e.message);
+                    }
                 }
             }
         }
@@ -1474,6 +1609,9 @@ PlasmoidItem {
         }
         configSaving: root.configSaving
         configError: root.configError
+        manualCookieError: root.manualCookieError
+        manualCookieErrorProvider: root.manualCookieErrorProvider
+        manualCookieSuccessSeq: root.manualCookieSuccessSeq
         notifyError: root.notifyError
         costHistoryLoading: root.costHistoryLoading
         costHistoryError: root.costHistoryError
@@ -1505,11 +1643,17 @@ PlasmoidItem {
         onConfigChangeRequested: (changes) => {
             root.writeConfig(changes);
         }
+        onManualCookieSaveRequested: (provider, rawHeader) => {
+            root.saveManualCookie(provider, rawHeader);
+        }
         onManualCookieImportRequested: (provider) => {
             root.importManualCookieFromClipboard(provider);
         }
         onManualCookieClearRequested: (provider) => {
             root.clearManualCookie(provider);
+        }
+        onClearManualCookieErrorRequested: () => {
+            root.clearManualCookieError();
         }
         onClaudeStatusLineActionRequested: (action) => {
             root.runClaudeStatusLineAction(action);
