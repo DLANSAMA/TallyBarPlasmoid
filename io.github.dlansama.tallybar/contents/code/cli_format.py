@@ -5,6 +5,7 @@ inside the ``.plasmoid`` package alongside ``backend.py``.
 """
 from __future__ import annotations
 
+import datetime as dt
 import html
 import json
 import math
@@ -233,7 +234,16 @@ def _provider_today_cost(pdata: dict[str, Any]) -> tuple[float | None, int | Non
     return None, tokens_today, "-"
 
 
-def _provider_active_block(pdata: dict[str, Any]) -> dict[str, Any] | None:
+def _resolve_now(now: dt.datetime | None) -> dt.datetime:
+    ref = now if now is not None else dt.datetime.now(dt.UTC)
+    return ref if ref.tzinfo is not None else ref.replace(tzinfo=dt.UTC)
+
+
+def _provider_active_block(
+    pdata: dict[str, Any],
+    *,
+    now: dt.datetime | None = None,
+) -> dict[str, Any] | None:
     cost = pdata.get("costSummary")
     if not isinstance(cost, dict):
         return None
@@ -244,7 +254,17 @@ def _provider_active_block(pdata: dict[str, Any]) -> dict[str, Any] | None:
     spend = _finite_float(block.get("cost")) or 0.0
     if tokens <= 0 and spend <= 0.0:
         return None
-    return block
+    end_dt = parse_timestamp(block.get("endTime"))
+    if end_dt is not None:
+        ref_now = _resolve_now(now)
+        remaining_seconds = (end_dt - ref_now).total_seconds()
+        if remaining_seconds <= 0:
+            return None
+        return {**block, "remainingMinutes": max(0, int(remaining_seconds // 60))}
+    fallback = _finite_float(block.get("remainingMinutes"))
+    if fallback is None or fallback <= 0:
+        return None
+    return dict(block)
 
 
 def _format_remaining_short(minutes: int) -> str:
@@ -329,6 +349,7 @@ def format_table(
     *,
     provider: str | None = None,
     color: bool = False,
+    now: dt.datetime | None = None,
 ) -> str:
     """Format a telemetry snapshot as an aligned terminal table."""
     if not isinstance(snapshot, dict) or not snapshot:
@@ -340,7 +361,9 @@ def format_table(
             return f"Provider '{_sanitize_terminal_text(provider)}' not found in snapshot."
         return "No providers available in snapshot."
 
-    any_block = any(_provider_active_block(pdata) is not None for _, pdata in selected)
+    ref_now = _resolve_now(now)
+    blocks_by_key = {key: _provider_active_block(pdata, now=ref_now) for key, pdata in selected}
+    any_block = any(block is not None for block in blocks_by_key.values())
     headers: tuple[str, ...] = (
         ("Provider", "Plan", "Session", "Weekly", "Reset", "Today", "5h Block", "Status")
         if any_block
@@ -360,7 +383,7 @@ def format_table(
             any_cost = True
         status_cell = _format_status_cell(pdata, color=color)
         if any_block:
-            block_cell = _format_block_cell(_provider_active_block(pdata), color=color)
+            block_cell = _format_block_cell(blocks_by_key[key], color=color)
             rows.append((label, tier, session_cell, weekly_cell, reset_cell, today_cell, block_cell, status_cell))
         else:
             rows.append((label, tier, session_cell, weekly_cell, reset_cell, today_cell, status_cell))
@@ -408,6 +431,7 @@ def format_statusline(
     *,
     provider: str | None = None,
     color: bool = False,
+    now: dt.datetime | None = None,
 ) -> str:
     """Format a telemetry snapshot as a single compact statusline."""
     if not isinstance(snapshot, dict) or not snapshot:
@@ -418,6 +442,7 @@ def format_statusline(
         safe_provider = _sanitize_terminal_text(provider) if provider else ""
         return f"tallybar: no data ({safe_provider})" if safe_provider else "tallybar: no data"
 
+    ref_now = _resolve_now(now)
     segments: list[str] = []
     total_today = 0.0
     any_cost = False
@@ -433,7 +458,7 @@ def format_statusline(
         if cost_today is not None:
             total_today += max(0.0, cost_today)
             any_cost = True
-        block = _provider_active_block(pdata)
+        block = _provider_active_block(pdata, now=ref_now)
         if block is not None:
             any_block = True
             total_block_cost += max(0.0, _finite_float(block.get("cost")) or 0.0)
@@ -484,6 +509,7 @@ def format_blocks(
     *,
     provider: str | None = None,
     color: bool = False,
+    now: dt.datetime | None = None,
 ) -> str:
     """Format active 5-hour billing blocks as an aligned terminal table."""
     if not isinstance(snapshot, dict) or not snapshot:
@@ -495,6 +521,7 @@ def format_blocks(
             return f"Provider '{_sanitize_terminal_text(provider)}' not found in snapshot."
         return "No providers available in snapshot."
 
+    ref_now = _resolve_now(now)
     headers = ("Provider", "Window", "Left", "Spend", "Tokens", "Burn/hr", "Projected", "Source")
     rows: list[tuple[str, str, str, str, str, str, str, str]] = []
     total_cost = 0.0
@@ -504,7 +531,7 @@ def format_blocks(
     any_proj = False
 
     for key, pdata in selected:
-        block = _provider_active_block(pdata)
+        block = _provider_active_block(pdata, now=ref_now)
         if block is None:
             continue
         label = _sanitize_terminal_text(str(pdata.get("label") or "")) or _sanitize_terminal_text(key.title()) or "-"
@@ -568,6 +595,7 @@ def format_blocks_statusline(
     *,
     provider: str | None = None,
     color: bool = False,
+    now: dt.datetime | None = None,
 ) -> str:
     """Format active 5-hour billing blocks as a single compact statusline."""
     if not isinstance(snapshot, dict) or not snapshot:
@@ -576,9 +604,10 @@ def format_blocks_statusline(
     if not selected:
         safe_provider = _sanitize_terminal_text(provider) if provider else ""
         return f"tallybar: no active 5h blocks ({safe_provider})" if safe_provider else "tallybar: no active 5h blocks"
+    ref_now = _resolve_now(now)
     segments: list[str] = []
     for key, pdata in selected:
-        block = _provider_active_block(pdata)
+        block = _provider_active_block(pdata, now=ref_now)
         if block is None:
             continue
         label = _sanitize_terminal_text(str(pdata.get("label") or "")) or _sanitize_terminal_text(key.title()) or "-"
@@ -601,6 +630,7 @@ def format_waybar(
     snapshot: dict[str, Any],
     *,
     provider: str | None = None,
+    now: dt.datetime | None = None,
 ) -> str:
     """Format a telemetry snapshot as strict single-line Waybar custom-module JSON."""
     if not isinstance(snapshot, dict) or not snapshot:
@@ -626,8 +656,9 @@ def format_waybar(
         }
         return json.dumps(payload, separators=(",", ":"), allow_nan=False)
 
-    text = html.escape(format_statusline(snapshot, provider=provider, color=False), quote=False)
-    tooltip = f"<tt>{html.escape(format_table(snapshot, provider=provider, color=False), quote=False)}</tt>"
+    ref_now = _resolve_now(now)
+    text = html.escape(format_statusline(snapshot, provider=provider, color=False, now=ref_now), quote=False)
+    tooltip = f"<tt>{html.escape(format_table(snapshot, provider=provider, color=False, now=ref_now), quote=False)}</tt>"
 
     max_pct: float | None = None
     has_error = False
@@ -1094,12 +1125,13 @@ def format_snapshot(
     *,
     provider: str | None = None,
     color: bool = False,
+    now: dt.datetime | None = None,
 ) -> str:
     """Dispatch a telemetry snapshot to the requested CLI formatter."""
     if fmt == "table":
-        return format_table(snapshot, provider=provider, color=color)
+        return format_table(snapshot, provider=provider, color=color, now=now)
     if fmt == "statusline":
-        return format_statusline(snapshot, provider=provider, color=color)
+        return format_statusline(snapshot, provider=provider, color=color, now=now)
     if fmt == "waybar":
-        return format_waybar(snapshot, provider=provider)
+        return format_waybar(snapshot, provider=provider, now=now)
     raise ValueError(f"unsupported CLI format: {fmt!r}")
