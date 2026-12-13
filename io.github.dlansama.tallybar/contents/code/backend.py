@@ -668,6 +668,156 @@ def _provider_sources(config: dict[str, Any]) -> dict[str, str]:
 
 
 COOKIE_SOURCE_PROVIDERS = ("claude", "gemini", "codex")
+MAX_ACCOUNTS_PER_PROVIDER = 5
+DEFAULT_ACCOUNT_ID = "default"
+DEFAULT_ACCOUNT_LABEL = "Default"
+_ACCOUNT_SOURCE_MODES = ("auto", "profile", "manual")
+_ACCOUNT_ID_RE: re.Pattern[str] | None = None
+
+
+def _account_id_re() -> re.Pattern[str]:
+    global _ACCOUNT_ID_RE
+    if _ACCOUNT_ID_RE is None:
+        _load_lazy_symbol("re")
+        _ACCOUNT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+    return _ACCOUNT_ID_RE
+
+
+def _normalize_account_id(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    cleaned = value.strip().lower()
+    if not cleaned or not _account_id_re().fullmatch(cleaned):
+        return ""
+    return cleaned
+
+
+def _normalize_account_label(value: Any, fallback: str = DEFAULT_ACCOUNT_LABEL) -> str:
+    if not isinstance(value, str):
+        return fallback
+    cleaned = " ".join(value.split()).strip()
+    if not cleaned or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        return fallback
+    return cleaned[:60]
+
+
+def _account_from_legacy_cookie_source(source: Any) -> dict[str, Any]:
+    norm = _normalize_cookie_source_entry(source)
+    if norm == "manual":
+        return {"id": DEFAULT_ACCOUNT_ID, "label": DEFAULT_ACCOUNT_LABEL, "sourceMode": "manual"}
+    if isinstance(norm, dict):
+        return {
+            "id": DEFAULT_ACCOUNT_ID,
+            "label": DEFAULT_ACCOUNT_LABEL,
+            "sourceMode": "profile",
+            "browser": norm["browser"],
+            "profile": norm["profile"],
+        }
+    return {"id": DEFAULT_ACCOUNT_ID, "label": DEFAULT_ACCOUNT_LABEL, "sourceMode": "auto"}
+
+
+def _cookie_source_from_account(account: dict[str, Any]) -> str | dict[str, str]:
+    mode = account.get("sourceMode")
+    if mode == "manual":
+        return "manual"
+    if mode == "profile" and isinstance(account.get("browser"), str) and isinstance(account.get("profile"), str):
+        return {"browser": account["browser"], "profile": account["profile"]}
+    return "auto"
+
+
+def _normalize_account_entry(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    acct_id = _normalize_account_id(raw.get("id"))
+    if not acct_id:
+        return None
+    label = _normalize_account_label(raw.get("label"), acct_id.replace("-", " ").replace("_", " ").title())
+    raw_mode = raw.get("sourceMode")
+    mode = raw_mode if isinstance(raw_mode, str) and raw_mode in _ACCOUNT_SOURCE_MODES else "auto"
+    entry: dict[str, Any] = {"id": acct_id, "label": label, "sourceMode": mode}
+    if mode == "profile":
+        pin = _normalize_cookie_source_entry({"browser": raw.get("browser"), "profile": raw.get("profile")})
+        if isinstance(pin, dict):
+            entry["browser"] = pin["browser"]
+            entry["profile"] = pin["profile"]
+        else:
+            entry["sourceMode"] = "auto"
+    return entry
+
+
+def _normalize_provider_accounts(config: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """Return normalized per-provider account lists for COOKIE_SOURCE_PROVIDERS.
+
+    Migrates legacy configs without an ``accounts`` field by synthesizing a single
+    ``default`` account from ``cookieSources[provider]`` with zero data loss."""
+    raw_accounts = config.get("accounts")
+    legacy_sources = _normalize_cookie_sources(config.get("cookieSources"))
+    out: dict[str, list[dict[str, Any]]] = {}
+    for provider in COOKIE_SOURCE_PROVIDERS:
+        raw_list = raw_accounts.get(provider) if isinstance(raw_accounts, dict) else None
+        if isinstance(raw_list, list):
+            seen: set[str] = set()
+            normalized: list[dict[str, Any]] = []
+            for item in raw_list:
+                entry = _normalize_account_entry(item)
+                if entry is None or entry["id"] in seen:
+                    continue
+                seen.add(entry["id"])
+                normalized.append(entry)
+                if len(normalized) >= MAX_ACCOUNTS_PER_PROVIDER:
+                    break
+            out[provider] = normalized if normalized else [_account_from_legacy_cookie_source(legacy_sources.get(provider))]
+        else:
+            out[provider] = [_account_from_legacy_cookie_source(legacy_sources.get(provider))]
+    return out
+
+
+def _normalize_active_account_ids(
+    config: dict[str, Any],
+    accounts_map: dict[str, list[dict[str, Any]]] | None = None,
+) -> dict[str, str]:
+    accts = _normalize_provider_accounts(config) if accounts_map is None else accounts_map
+    raw_active = config.get("activeAccountId")
+    out: dict[str, str] = {}
+    for provider in COOKIE_SOURCE_PROVIDERS:
+        plist = accts.get(provider) or []
+        valid_ids = {a["id"] for a in plist}
+        chosen = _normalize_account_id(raw_active.get(provider)) if isinstance(raw_active, dict) else ""
+        if chosen and chosen in valid_ids:
+            out[provider] = chosen
+        else:
+            out[provider] = plist[0]["id"] if plist else DEFAULT_ACCOUNT_ID
+    return out
+
+
+def _active_account_for_provider(
+    accounts_map: dict[str, list[dict[str, Any]]],
+    active_ids: dict[str, str],
+    provider: str,
+) -> dict[str, Any]:
+    plist = accounts_map.get(provider) or []
+    target_id = active_ids.get(provider)
+    for acct in plist:
+        if acct["id"] == target_id:
+            return acct
+    return plist[0] if plist else {"id": DEFAULT_ACCOUNT_ID, "label": DEFAULT_ACCOUNT_LABEL, "sourceMode": "auto"}
+
+
+def _manual_cookie_key(provider: str, account_id: str | None = None) -> str:
+    acct = _normalize_account_id(account_id) if account_id is not None else DEFAULT_ACCOUNT_ID
+    return f"{provider}:{acct or DEFAULT_ACCOUNT_ID}"
+
+
+def _account_cookie_pin(provider: str, account: dict[str, Any]) -> tuple[str, str] | None:
+    mode = account.get("sourceMode")
+    if mode == "manual":
+        return (MANUAL_COOKIE_BROWSER, _manual_cookie_key(provider, account.get("id")))
+    if mode == "profile":
+        browser = account.get("browser")
+        profile = account.get("profile")
+        if isinstance(browser, str) and isinstance(profile, str) and browser and profile:
+            return (browser, profile)
+    return None
 
 
 def parse_manual_cookie_header(raw: str) -> list[tuple[str, str]]:
@@ -708,7 +858,10 @@ def parse_manual_cookie_header(raw: str) -> list[tuple[str, str]]:
 
 
 def load_manual_cookies() -> dict[str, dict[str, Any]]:
-    """Read ~/.tallybar/manual_cookies.json with O_NOFOLLOW and regular-file validation."""
+    """Read ~/.tallybar/manual_cookies.json with O_NOFOLLOW and regular-file validation.
+
+    Entries are keyed by ``<provider>:<account_id>``. Legacy flat ``<provider>``
+    entries are automatically mapped to ``<provider>:default`` on load."""
     path = MANUAL_COOKIES_PATH
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -719,7 +872,10 @@ def load_manual_cookies() -> dict[str, dict[str, Any]]:
         if not stat.S_ISREG(st.st_mode):
             os.close(fd)
             return {}
-        max_file_bytes = MANUAL_COOKIE_MAX_BYTES * len(COOKIE_SOURCE_PROVIDERS) + 65536
+        max_file_bytes = (
+            MANUAL_COOKIE_MAX_BYTES * len(COOKIE_SOURCE_PROVIDERS) * MAX_ACCOUNTS_PER_PROVIDER
+            + 65536
+        )
         with os.fdopen(fd, "rb") as fh:
             raw = fh.read(max_file_bytes + 1)
     except OSError:
@@ -733,9 +889,9 @@ def load_manual_cookies() -> dict[str, dict[str, Any]]:
     if not isinstance(data, dict):
         return {}
     cleaned: dict[str, dict[str, Any]] = {}
-    for provider in COOKIE_SOURCE_PROVIDERS:
-        entry = data.get(provider)
-        if not isinstance(entry, dict):
+    legacy_entries: dict[str, dict[str, Any]] = {}
+    for raw_key, entry in data.items():
+        if not isinstance(raw_key, str) or not isinstance(entry, dict):
             continue
         header = entry.get("header")
         if not isinstance(header, str) or not header:
@@ -745,42 +901,88 @@ def load_manual_cookies() -> dict[str, dict[str, Any]]:
         except ValueError:
             continue
         updated_at = entry.get("updatedAt")
-        cleaned[provider] = {
+        record = {
             "header": header,
             "cookieCount": len(parsed),
             "updatedAt": str(updated_at) if isinstance(updated_at, str) else "",
         }
+        if raw_key in COOKIE_SOURCE_PROVIDERS:
+            legacy_entries[raw_key] = record
+        elif ":" in raw_key:
+            provider, sep, acct_raw = raw_key.partition(":")
+            acct_id = _normalize_account_id(acct_raw)
+            if sep and provider in COOKIE_SOURCE_PROVIDERS and acct_id:
+                cleaned[f"{provider}:{acct_id}"] = record
+    # Map legacy flat <provider> entries to <provider>:default unless already present.
+    for provider, record in legacy_entries.items():
+        default_key = _manual_cookie_key(provider, DEFAULT_ACCOUNT_ID)
+        if default_key not in cleaned:
+            cleaned[default_key] = record
     return cleaned
 
 
-def manual_cookie_status(store_data: dict[str, dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
-    """Return non-secret manual cookie metadata per provider (configured, cookieCount, updatedAt)."""
+def manual_cookie_status(
+    store_data: dict[str, dict[str, Any]] | None = None,
+    config: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Return non-secret manual cookie metadata per provider (active account) and per
+    ``<provider>:<account_id>`` key (configured, cookieCount, updatedAt)."""
     data = load_manual_cookies() if store_data is None else store_data
+    cfg = load_config() if config is None else config
+    accounts_map = _normalize_provider_accounts(cfg)
+    active_ids = _normalize_active_account_ids(cfg, accounts_map)
     status: dict[str, dict[str, Any]] = {}
-    for provider in COOKIE_SOURCE_PROVIDERS:
-        entry = data.get(provider) if isinstance(data, dict) else None
+
+    def _entry_status(entry: Any) -> dict[str, Any]:
         if isinstance(entry, dict) and int(entry.get("cookieCount") or 0) > 0:
-            status[provider] = {
+            return {
                 "configured": True,
                 "cookieCount": int(entry["cookieCount"]),
                 "updatedAt": str(entry.get("updatedAt") or ""),
             }
-        else:
-            status[provider] = {
-                "configured": False,
-                "cookieCount": 0,
-                "updatedAt": "",
-            }
+        return {"configured": False, "cookieCount": 0, "updatedAt": ""}
+
+    for provider in COOKIE_SOURCE_PROVIDERS:
+        active_id = active_ids.get(provider, DEFAULT_ACCOUNT_ID)
+        active_key = _manual_cookie_key(provider, active_id)
+        entry = None
+        if isinstance(data, dict):
+            entry = data.get(active_key)
+            if entry is None and active_id == DEFAULT_ACCOUNT_ID:
+                entry = data.get(provider)
+        status[provider] = _entry_status(entry)
+        for acct in accounts_map.get(provider) or []:
+            key = _manual_cookie_key(provider, acct["id"])
+            acct_entry = data.get(key) if isinstance(data, dict) else None
+            if acct_entry is None and acct["id"] == DEFAULT_ACCOUNT_ID and isinstance(data, dict):
+                acct_entry = data.get(provider)
+            status[key] = _entry_status(acct_entry)
     return status
 
 
-def set_manual_cookie(provider: str, raw_header: str) -> dict[str, Any]:
-    """Validate and save a manual Cookie header for ``provider`` at 0600, then select manual mode."""
+def set_manual_cookie(
+    provider: str,
+    raw_header: str,
+    account_id: str | None = None,
+) -> dict[str, Any]:
+    """Validate and save a manual Cookie header for ``provider`` (and optional ``account_id``)
+    at 0600, then select manual mode for that account."""
     if provider not in COOKIE_SOURCE_PROVIDERS:
         raise ValueError(f"Unsupported manual cookie provider: {provider}")
     _load_lazy_symbol("now_iso")
     pairs = parse_manual_cookie_header(raw_header)
     canonical_header = "; ".join(f"{name}={value}" for name, value in pairs)
+    cfg = load_config()
+    accounts_map = _normalize_provider_accounts(cfg)
+    active_ids = _normalize_active_account_ids(cfg, accounts_map)
+    if account_id is not None:
+        target_id = _normalize_account_id(account_id)
+        if not target_id:
+            raise ValueError("Invalid account id.")
+    else:
+        target_id = active_ids.get(provider, DEFAULT_ACCOUNT_ID)
+    store_key = _manual_cookie_key(provider, target_id)
+
     import fcntl
     MANUAL_COOKIES_PATH.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -794,7 +996,7 @@ def set_manual_cookie(provider: str, raw_header: str) -> dict[str, Any]:
             raise TimeoutError("Timed out waiting for manual cookie lock")
         try:
             data = load_manual_cookies()
-            data[provider] = {
+            data[store_key] = {
                 "header": canonical_header,
                 "cookieCount": len(pairs),
                 "updatedAt": now_iso(),
@@ -806,13 +1008,46 @@ def set_manual_cookie(provider: str, raw_header: str) -> dict[str, Any]:
             )
         finally:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
-    return update_config_values({"cookieSources": {provider: "manual"}})
+
+    plist = [dict(a) for a in accounts_map.get(provider) or []]
+    found = False
+    for acct in plist:
+        if acct["id"] == target_id:
+            acct["sourceMode"] = "manual"
+            acct.pop("browser", None)
+            acct.pop("profile", None)
+            found = True
+            break
+    if not found:
+        if len(plist) >= MAX_ACCOUNTS_PER_PROVIDER:
+            raise ValueError(f"Maximum of {MAX_ACCOUNTS_PER_PROVIDER} accounts per provider reached.")
+        plist.append({
+            "id": target_id,
+            "label": _normalize_account_label(target_id.replace("-", " ").replace("_", " ").title()),
+            "sourceMode": "manual",
+        })
+    updates: dict[str, Any] = {"accounts": {provider: plist}}
+    if target_id == active_ids.get(provider, DEFAULT_ACCOUNT_ID):
+        updates["cookieSources"] = {provider: "manual"}
+    return update_config_values(updates)
 
 
-def clear_manual_cookie(provider: str) -> dict[str, Any]:
-    """Delete the saved manual Cookie header for ``provider`` and resume Auto if it was manual."""
+def clear_manual_cookie(provider: str, account_id: str | None = None) -> dict[str, Any]:
+    """Delete the saved manual Cookie header for ``provider`` (and optional ``account_id``)
+    and resume Auto if that account was manual."""
     if provider not in COOKIE_SOURCE_PROVIDERS:
         raise ValueError(f"Unsupported manual cookie provider: {provider}")
+    cfg = load_config()
+    accounts_map = _normalize_provider_accounts(cfg)
+    active_ids = _normalize_active_account_ids(cfg, accounts_map)
+    if account_id is not None:
+        target_id = _normalize_account_id(account_id)
+        if not target_id:
+            raise ValueError("Invalid account id.")
+    else:
+        target_id = active_ids.get(provider, DEFAULT_ACCOUNT_ID)
+    store_key = _manual_cookie_key(provider, target_id)
+
     import fcntl
     if MANUAL_COOKIES_PATH.parent.exists():
         lock_path = MANUAL_COOKIES_PATH.with_name(".manual_cookies.lock")
@@ -822,8 +1057,8 @@ def clear_manual_cookie(provider: str) -> dict[str, Any]:
                 raise TimeoutError("Timed out waiting for manual cookie lock")
             try:
                 data = load_manual_cookies()
-                if provider in data:
-                    del data[provider]
+                if store_key in data:
+                    del data[store_key]
                     _atomic_write_text(
                         MANUAL_COOKIES_PATH,
                         json.dumps(data, indent=2, sort_keys=True) + "\n",
@@ -831,22 +1066,34 @@ def clear_manual_cookie(provider: str) -> dict[str, Any]:
                     )
             finally:
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)
-    config = load_config()
-    sources = _normalize_cookie_sources(config.get("cookieSources"))
-    if sources.get(provider) == "manual":
-        return update_config_values({"cookieSources": {provider: "auto"}})
-    return config
+    plist = [dict(a) for a in accounts_map.get(provider) or []]
+    changed = False
+    for acct in plist:
+        if acct["id"] == target_id and acct.get("sourceMode") == "manual":
+            acct["sourceMode"] = "auto"
+            acct.pop("browser", None)
+            acct.pop("profile", None)
+            changed = True
+            break
+    if changed:
+        return update_config_values({"accounts": {provider: plist}})
+    return cfg
 
 
 def manual_cookies_for_provider(
     provider: str,
     store_data: dict[str, dict[str, Any]] | None = None,
+    account_id: str | None = None,
 ) -> list[BrowserCookie]:
-    """Build domain-scoped BrowserCookie records for a provider's saved manual Cookie header."""
+    """Build domain-scoped BrowserCookie records for a provider account's saved manual Cookie header."""
     if provider not in _MANUAL_PROVIDER_DOMAINS:
         return []
     data = load_manual_cookies() if store_data is None else store_data
-    entry = data.get(provider)
+    acct = _normalize_account_id(account_id) if account_id is not None else DEFAULT_ACCOUNT_ID
+    store_key = _manual_cookie_key(provider, acct)
+    entry = data.get(store_key)
+    if entry is None and acct == DEFAULT_ACCOUNT_ID:
+        entry = data.get(provider)
     if not isinstance(entry, dict):
         return []
     header = entry.get("header")
@@ -858,13 +1105,14 @@ def manual_cookies_for_provider(
         return []
     _load_lazy_symbol("BrowserCookie")
     now_ts = time.time()
+    cookie_profile = store_key if account_id is not None else provider
     out: list[BrowserCookie] = []
     for domain in _MANUAL_PROVIDER_DOMAINS[provider]:
         for name, value in pairs:
             out.append(
                 BrowserCookie(
                     browser=MANUAL_COOKIE_BROWSER,
-                    profile=provider,
+                    profile=cookie_profile,
                     host=domain,
                     name=name,
                     path="/",
@@ -1260,12 +1508,12 @@ def _pinned_cookie_stores_for_snapshot(
     config: dict[str, Any],
     target_providers: set[str] | None = None,
 ) -> set[tuple[str, str]] | None:
-    """Return the exact set of (browser, profile) stores to scan when every targeted
-    browser-backed provider has an explicit pin, inherits a global browserProfile default,
-    or uses manual cookies; or None when any targeted browser-backed provider is in Auto
-    mode with no global browserProfile fallback."""
+    """Return the exact set of (browser, profile) stores to scan when every account across
+    targeted browser-backed providers has an explicit pin, inherits a global browserProfile
+    default, or uses manual cookies; or None when any targeted account is in Auto mode with
+    no global browserProfile fallback."""
     enabled = set(_enabled_providers(config)) if target_providers is None else target_providers
-    sources = _normalize_cookie_sources(config.get("cookieSources"))
+    accounts_map = _normalize_provider_accounts(config)
     provider_sources = _provider_sources(config)
     global_fallback = _browser_profile_store(config.get("browserProfile"))
     needed: list[str] = []
@@ -1279,21 +1527,28 @@ def _pinned_cookie_stores_for_snapshot(
         return set()
     pins: set[tuple[str, str]] = set()
     for provider in needed:
-        source = sources.get(provider)
-        if source == "manual":
-            continue
-        pin = _cookie_source_pin(source)
-        if pin is None:
-            if global_fallback is None:
-                return None
-            pins.add(global_fallback)
-        else:
-            pins.add(pin)
+        for acct in accounts_map.get(provider) or []:
+            mode = acct.get("sourceMode")
+            if mode == "manual":
+                continue
+            pin = _account_cookie_pin(provider, acct)
+            if pin is None:
+                if global_fallback is None:
+                    return None
+                pins.add(global_fallback)
+            else:
+                pins.add(pin)
     return pins
 
 
 def public_config(config: dict[str, Any], providers: dict[str, Any] | None = None) -> dict[str, Any]:
     enabled = _enabled_providers(config, providers)
+    accounts_map = _normalize_provider_accounts(config)
+    active_ids = _normalize_active_account_ids(config, accounts_map)
+    synced_sources = {
+        p: _cookie_source_from_account(_active_account_for_provider(accounts_map, active_ids, p))
+        for p in COOKIE_SOURCE_PROVIDERS
+    }
     return {
         "path": str(CONFIG_PATH),
         "providers": enabled,
@@ -1310,8 +1565,10 @@ def public_config(config: dict[str, Any], providers: dict[str, Any] | None = Non
         "claudeSignInFallback": config.get("claudeSignInFallback") is True,
         "browserProfile": _normalize_browser_profile(config.get("browserProfile")),
         "providerSources": _provider_sources(config),
-        "cookieSources": _normalize_cookie_sources(config.get("cookieSources")),
-        "manualCookieStatus": manual_cookie_status(),
+        "cookieSources": synced_sources,
+        "accounts": accounts_map,
+        "activeAccountId": active_ids,
+        "manualCookieStatus": manual_cookie_status(config=config),
         # Per-provider mute. A muted provider is dropped from the panel's
         # attention/badge logic and from desktop notifications, but stays visible in the popup.
         "mutedProviders": config.get("mutedProviders", []),
@@ -1377,12 +1634,20 @@ def _has_live_reading(provider: Any) -> bool:
 
 
 def _ever_ok_seed(fired: set[str], prior_providers: Any = None) -> set[str]:
-    """Providers known to have worked before the notification state tracked it: those with
-    live data in the previous snapshot (``prior_providers``, else the cached one), plus those already alerted as broken (their armed
-    status key proves they once worked or were alerted on). Keeps an existing user's
-    currently-broken provider alerting after upgrade."""
+    """Providers (and provider:account keys) known to have worked before the notification state tracked it:
+    those with live data in the previous snapshot (``prior_providers``, else the cached one), plus those
+    already alerted as broken (their armed status key proves they once worked or were alerted on). Keeps
+    an existing user's currently-broken provider alerting after upgrade."""
     cached = prior_providers if prior_providers is not None else load_snapshot().get("providers")
-    seeded = {k for k, p in cached.items() if _has_live_reading(p)} if isinstance(cached, dict) else set()
+    seeded: set[str] = set()
+    if isinstance(cached, dict):
+        for k, p in cached.items():
+            if _has_live_reading(p):
+                seeded.add(k)
+            if isinstance(p, dict) and isinstance(p.get("accounts"), list):
+                for acct in p["accounts"]:
+                    if isinstance(acct, dict) and acct.get("id") and _has_live_reading(acct):
+                        seeded.add(f"{k}:{acct['id']}")
     return seeded | {k.split("|", 1)[1] for k in fired if k.startswith("status|")}
 
 
@@ -1498,116 +1763,171 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
                     continue
                 if _has_live_reading(provider):
                     ever_ok.add(pkey)
-                if pkey in muted:
-                    continue
+                raw_accounts = provider.get("accounts")
+                valid_accounts = [
+                    a for a in raw_accounts
+                    if isinstance(a, dict) and isinstance(a.get("id"), str) and a.get("id")
+                ] if isinstance(raw_accounts, list) else []
                 plabel = str(provider.get("label") or pkey.title())
-                # Status-transition alerts: fire ONCE when a provider first enters an
-                # actionable-bad status (sign-in / unlock / timeout / api-error), re-armed only
-                # when it returns to a healthy status. Same armed-set + de-dup as the usage
-                # crossings; keys are namespaced "status|<provider>", disjoint from the usage
-                # ("<provider>|<label>|<pct>") and budget ("budget|all|...") keys. An ambiguous
-                # status (loading / not-running / no-port / …) HOLDS the armed state — it must
-                # not re-arm, or a provider that flaps error→not-running→error would refire.
-                status = str(provider.get("status") or "")
-                skey = f"status|{pkey}"
-                # A provider that has never worked here is not alerted about: a fresh install
-                # would otherwise open with a sign-in notification for every provider.
-                # → tests/test_features.py::test_status_alert_waits_for_a_first_good_reading
-                if status in _ACTIONABLE_BAD_STATUSES and pkey in ever_ok:
-                    if skey not in previously_fired and enabled:
-                        notifications.append(_status_notification(pkey, plabel, status, provider))
-                    now_fired.add(skey)
-                elif status in _LIVE_PROVIDER_STATUSES:
-                    now_fired.discard(skey)  # recovered -> re-arm for the next outage
-                provider_live = (not status or status in _LIVE_PROVIDER_STATUSES) and not provider.get("stale")
-                for limit in provider.get("limits", []) or []:
-                    if not isinstance(limit, dict) or limit.get("isExtraUsage"):
+                if valid_accounts:
+                    is_multi = len(valid_accounts) > 1
+                    eval_targets: list[tuple[str, dict[str, Any], str, str, bool]] = [
+                        (
+                            f"{pkey}:{a['id']}",
+                            a,
+                            str(a["id"]),
+                            str(a.get("label") or a["id"]),
+                            is_multi,
+                        )
+                        for a in valid_accounts
+                    ]
+                else:
+                    eval_targets = [(pkey, provider, "", "", False)]
+
+                for acct_key, target, acct_id, acct_label, is_multi in eval_targets:
+                    if _has_live_reading(target):
+                        ever_ok.add(acct_key)
+                        ever_ok.add(pkey)
+                    if pkey in muted:
                         continue
-                    label = str(limit.get("label") or "").strip() or "Usage"
-                    try:
-                        pct = float(limit.get("percent") or 0.0)
-                    except (TypeError, ValueError):
-                        continue
-                    # Antigravity's 5-hour and weekly lanes share a label and differ in window,
-                    # so the window is part of every armed key.
-                    window = str(limit.get("window") or "").strip().lower()
-                    lane = f"{label}|{window}" if window else label
-                    if provider_live and not limit.get("stale"):
-                        depleted_key = f"depleted|{pkey}|{lane}"
-                        if pct >= 100.0:
-                            now_fired.add(depleted_key)
-                        elif pct <= _RESET_RECOVERY_MAX_PCT and depleted_key in previously_fired:
-                            now_fired.discard(depleted_key)
-                            if enabled and reset_alerts_enabled:
-                                notifications.append({
-                                    "kind": "quota-reset",
-                                    "provider": pkey,
-                                    "providerLabel": plabel,
-                                    "label": label,
-                                    "percent": round(pct, 1),
-                                    "urgency": "normal",
-                                    "title": f"{plabel}: {label} quota reset",
-                                    "body": f"{label} usage reset ({pct:.0f}% used) — ready to resume.",
-                                })
-                    if _is_weekly_limit(limit):
-                        legacy_weekly_keys = [f"weekly80|{pkey}|{lane}"]
-                        if window:
-                            legacy_weekly_keys.append(f"weekly80|{pkey}|{label}")
-                        if 80 in thresholds and pct >= 80 - _THRESHOLD_REARM_GAP:
-                            key80 = f"{pkey}|{lane}|80"
-                            if (key80 not in previously_fired
-                                    and any(lk in previously_fired for lk in legacy_weekly_keys)):
-                                migrated.add(key80)
-                                now_fired.add(key80)
-                        for lk in legacy_weekly_keys:
-                            now_fired.discard(lk)
-                        for stale in [k for k in now_fired
-                                      if k.startswith(f"weekly80|{pkey}|")
-                                      and _reset_timestamp_re().match(k.rsplit("|", 1)[-1])]:
-                            now_fired.discard(stale)
-                    # Arm each threshold this limit currently exceeds; re-arm only below
-                    # t - _THRESHOLD_REARM_GAP, holding the armed state in the gap band.
-                    for t in thresholds:
-                        key = f"{pkey}|{lane}|{t}"
-                        if window:
-                            legacy_key = f"{pkey}|{label}|{t}"
-                            if (pct >= t - _THRESHOLD_REARM_GAP and legacy_key in previously_fired
-                                    and key not in previously_fired):
-                                migrated.add(key)
+                    display_label = f"{plabel} ({acct_label})" if (is_multi and acct_label) else plabel
+                    migrate_legacy_provider_key = bool(acct_id) and (not is_multi or acct_id == DEFAULT_ACCOUNT_ID)
+                    # Status-transition alerts: fire ONCE when a provider/account first enters an
+                    # actionable-bad status (sign-in / unlock / timeout / api-error), re-armed only
+                    # when it returns to a healthy status.
+                    status = str(target.get("status") or "")
+                    skey = f"status|{acct_key}"
+                    legacy_skey = f"status|{pkey}" if migrate_legacy_provider_key else ""
+                    target_ever_ok = (acct_key in ever_ok) or (migrate_legacy_provider_key and pkey in ever_ok)
+                    if legacy_skey and legacy_skey in previously_fired and skey not in previously_fired:
+                        migrated.add(skey)
+                        now_fired.add(skey)
+                    if legacy_skey:
+                        now_fired.discard(legacy_skey)
+                    if status in _ACTIONABLE_BAD_STATUSES and target_ever_ok:
+                        if skey not in previously_fired and skey not in migrated and enabled:
+                            snotif = _status_notification(pkey, display_label, status, target)
+                            if acct_id:
+                                snotif["accountId"] = acct_id
+                                snotif["accountLabel"] = acct_label
+                            notifications.append(snotif)
+                        now_fired.add(skey)
+                    elif status in _LIVE_PROVIDER_STATUSES:
+                        now_fired.discard(skey)  # recovered -> re-arm for the next outage
+                    target_live = (not status or status in _LIVE_PROVIDER_STATUSES) and not target.get("stale")
+                    for limit in target.get("limits", []) or []:
+                        if not isinstance(limit, dict) or limit.get("isExtraUsage"):
+                            continue
+                        label = str(limit.get("label") or "").strip() or "Usage"
+                        try:
+                            pct = float(limit.get("percent") or 0.0)
+                        except (TypeError, ValueError):
+                            continue
+                        # Antigravity's 5-hour and weekly lanes share a label and differ in window,
+                        # so the window is part of every armed key.
+                        window = str(limit.get("window") or "").strip().lower()
+                        lane = f"{label}|{window}" if window else label
+                        if target_live and not limit.get("stale"):
+                            depleted_key = f"depleted|{acct_key}|{lane}"
+                            legacy_depleted_key = f"depleted|{pkey}|{lane}" if migrate_legacy_provider_key else ""
+                            was_depleted = (
+                                depleted_key in previously_fired
+                                or (bool(legacy_depleted_key) and legacy_depleted_key in previously_fired)
+                            )
+                            if legacy_depleted_key:
+                                now_fired.discard(legacy_depleted_key)
+                            if pct >= 100.0:
+                                now_fired.add(depleted_key)
+                            elif pct <= _RESET_RECOVERY_MAX_PCT and was_depleted:
+                                now_fired.discard(depleted_key)
+                                if enabled and reset_alerts_enabled:
+                                    rnotif: dict[str, Any] = {
+                                        "kind": "quota-reset",
+                                        "provider": pkey,
+                                        "providerLabel": plabel,
+                                        "label": label,
+                                        "percent": round(pct, 1),
+                                        "urgency": "normal",
+                                        "title": f"{display_label}: {label} quota reset",
+                                        "body": f"{label} usage reset ({pct:.0f}% used) — ready to resume.",
+                                    }
+                                    if acct_id:
+                                        rnotif["accountId"] = acct_id
+                                        rnotif["accountLabel"] = acct_label
+                                    notifications.append(rnotif)
+                        if _is_weekly_limit(limit):
+                            legacy_weekly_keys = [f"weekly80|{acct_key}|{lane}"]
+                            if window:
+                                legacy_weekly_keys.append(f"weekly80|{acct_key}|{label}")
+                            if migrate_legacy_provider_key:
+                                legacy_weekly_keys.append(f"weekly80|{pkey}|{lane}")
+                                if window:
+                                    legacy_weekly_keys.append(f"weekly80|{pkey}|{label}")
+                            if 80 in thresholds and pct >= 80 - _THRESHOLD_REARM_GAP:
+                                key80 = f"{acct_key}|{lane}|80"
+                                if (key80 not in previously_fired
+                                        and any(lk in previously_fired for lk in legacy_weekly_keys)):
+                                    migrated.add(key80)
+                                    now_fired.add(key80)
+                            for lk in legacy_weekly_keys:
+                                now_fired.discard(lk)
+                            for stale in [k for k in now_fired
+                                          if (k.startswith(f"weekly80|{acct_key}|")
+                                              or (migrate_legacy_provider_key and k.startswith(f"weekly80|{pkey}|")))
+                                          and _reset_timestamp_re().match(k.rsplit("|", 1)[-1])]:
+                                now_fired.discard(stale)
+                        # Arm each threshold this limit currently exceeds; re-arm only below
+                        # t - _THRESHOLD_REARM_GAP, holding the armed state in the gap band.
+                        for t in thresholds:
+                            key = f"{acct_key}|{lane}|{t}"
+                            legacy_keys: list[str] = []
+                            if window:
+                                legacy_keys.append(f"{acct_key}|{label}|{t}")
+                            if migrate_legacy_provider_key:
+                                legacy_keys.append(f"{pkey}|{lane}|{t}")
+                                if window:
+                                    legacy_keys.append(f"{pkey}|{label}|{t}")
+                            for lk in legacy_keys:
+                                if (pct >= t - _THRESHOLD_REARM_GAP and lk in previously_fired
+                                        and key not in previously_fired):
+                                    migrated.add(key)
+                                    now_fired.add(key)
+                                now_fired.discard(lk)
+                            if pct >= t:
                                 now_fired.add(key)
-                            now_fired.discard(legacy_key)
-                        if pct >= t:
-                            now_fired.add(key)
-                        elif pct < t - _THRESHOLD_REARM_GAP:
-                            now_fired.discard(key)
-                    # Notify on the HIGHEST threshold this limit currently exceeds, so a jump
-                    # straight past 90→100 alerts once at 100, not twice.
-                    crossed = [t for t in thresholds if pct >= t]
-                    if not crossed:
-                        continue
-                    top = max(crossed)
-                    key = f"{pkey}|{lane}|{top}"
-                    if key in previously_fired or key in migrated:
-                        continue
-                    if not enabled:
-                        continue  # state still tracks the crossing
-                    at_limit = top >= 100
-                    notif_item: dict[str, Any] = {
-                        "kind": "usage-threshold",
-                        "provider": pkey,
-                        "providerLabel": plabel,
-                        "label": label,
-                        "percent": round(pct, 1),
-                        "threshold": top,
-                        "urgency": "critical" if at_limit else "normal",
-                        "title": f"{plabel}: {label} {'limit reached' if at_limit else f'{top}% used'}",
-                        "body": (f"{label} is at {pct:.0f}% — limit reached." if at_limit
-                                 else f"{label} usage has passed {top}% ({pct:.0f}%)."),
-                    }
-                    label_key = str(limit.get("labelKey") or "").strip()
-                    if label_key:
-                        notif_item["labelKey"] = label_key
-                    notifications.append(notif_item)
+                            elif pct < t - _THRESHOLD_REARM_GAP:
+                                now_fired.discard(key)
+                        # Notify on the HIGHEST threshold this limit currently exceeds, so a jump
+                        # straight past 90→100 alerts once at 100, not twice.
+                        crossed = [t for t in thresholds if pct >= t]
+                        if not crossed:
+                            continue
+                        top = max(crossed)
+                        key = f"{acct_key}|{lane}|{top}"
+                        if key in previously_fired or key in migrated:
+                            continue
+                        if not enabled:
+                            continue  # state still tracks the crossing
+                        at_limit = top >= 100
+                        notif_item: dict[str, Any] = {
+                            "kind": "usage-threshold",
+                            "provider": pkey,
+                            "providerLabel": plabel,
+                            "label": label,
+                            "percent": round(pct, 1),
+                            "threshold": top,
+                            "urgency": "critical" if at_limit else "normal",
+                            "title": f"{display_label}: {label} {'limit reached' if at_limit else f'{top}% used'}",
+                            "body": (f"{label} is at {pct:.0f}% — limit reached." if at_limit
+                                     else f"{label} usage has passed {top}% ({pct:.0f}%)."),
+                        }
+                        if acct_id:
+                            notif_item["accountId"] = acct_id
+                            notif_item["accountLabel"] = acct_label
+                        label_key = str(limit.get("labelKey") or "").strip()
+                        if label_key:
+                            notif_item["labelKey"] = label_key
+                        notifications.append(notif_item)
             # Monthly-budget crossings: total month-to-date spend vs the user's optional budget.
             # Shares the same armed-set + de-dup as the usage crossings above — its keys are
             # namespaced "budget|all|<pct>", disjoint from the "<provider>|<label>|<pct>" usage
@@ -2317,16 +2637,77 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
                     config["providerSources"] = merged
             if "cookieSources" in updates and isinstance(updates["cookieSources"], dict):
                 current_sources = _normalize_cookie_sources(config.get("cookieSources"))
+                accounts_map = _normalize_provider_accounts(config)
+                active_ids = _normalize_active_account_ids(config, accounts_map)
                 for provider, raw_source in updates["cookieSources"].items():
                     if provider not in COOKIE_SOURCE_PROVIDERS:
                         continue
+                    updated_src: str | dict[str, str] | None = None
                     if raw_source in ("auto", "manual"):
-                        current_sources[provider] = raw_source
+                        updated_src = raw_source
                     elif isinstance(raw_source, dict):
                         norm = _normalize_cookie_source_entry(raw_source)
                         if isinstance(norm, dict):
-                            current_sources[provider] = norm
+                            updated_src = norm
+                    if updated_src is not None:
+                        current_sources[provider] = updated_src
+                        active_id = active_ids.get(provider, DEFAULT_ACCOUNT_ID)
+                        for acct in accounts_map[provider]:
+                            if acct["id"] == active_id:
+                                if updated_src == "manual":
+                                    acct["sourceMode"] = "manual"
+                                    acct.pop("browser", None)
+                                    acct.pop("profile", None)
+                                elif isinstance(updated_src, dict):
+                                    acct["sourceMode"] = "profile"
+                                    acct["browser"] = updated_src["browser"]
+                                    acct["profile"] = updated_src["profile"]
+                                else:
+                                    acct["sourceMode"] = "auto"
+                                    acct.pop("browser", None)
+                                    acct.pop("profile", None)
+                                break
                 config["cookieSources"] = current_sources
+                if "accounts" in config:
+                    config["accounts"] = accounts_map
+            if "accounts" in updates and isinstance(updates["accounts"], dict):
+                accounts_map = _normalize_provider_accounts(config)
+                for provider, raw_list in updates["accounts"].items():
+                    if provider not in COOKIE_SOURCE_PROVIDERS or not isinstance(raw_list, list):
+                        continue
+                    seen_ids: set[str] = set()
+                    cleaned_list: list[dict[str, Any]] = []
+                    for item in raw_list:
+                        entry = _normalize_account_entry(item)
+                        if entry is None or entry["id"] in seen_ids:
+                            continue
+                        seen_ids.add(entry["id"])
+                        cleaned_list.append(entry)
+                        if len(cleaned_list) >= MAX_ACCOUNTS_PER_PROVIDER:
+                            break
+                    if cleaned_list:
+                        accounts_map[provider] = cleaned_list
+                config["accounts"] = accounts_map
+                active_ids = _normalize_active_account_ids(config, accounts_map)
+                config["activeAccountId"] = active_ids
+                config["cookieSources"] = {
+                    p: _cookie_source_from_account(_active_account_for_provider(accounts_map, active_ids, p))
+                    for p in COOKIE_SOURCE_PROVIDERS
+                }
+            if "activeAccountId" in updates and isinstance(updates["activeAccountId"], dict):
+                accounts_map = _normalize_provider_accounts(config)
+                active_ids = _normalize_active_account_ids(config, accounts_map)
+                for provider, raw_id in updates["activeAccountId"].items():
+                    if provider not in COOKIE_SOURCE_PROVIDERS:
+                        continue
+                    acct_id = _normalize_account_id(raw_id)
+                    if acct_id and any(a["id"] == acct_id for a in accounts_map.get(provider) or []):
+                        active_ids[provider] = acct_id
+                config["activeAccountId"] = active_ids
+                config["cookieSources"] = {
+                    p: _cookie_source_from_account(_active_account_for_provider(accounts_map, active_ids, p))
+                    for p in COOKIE_SOURCE_PROVIDERS
+                }
             if "monthlyBudget" in updates:
                 # 0 (or absent) disables the budget alert.
                 try:
@@ -2452,29 +2833,39 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # fetchedAt is not re-stamped, so the carry stays age-bounded.
         # → tests/test_backend.py::test_build_snapshot_google_one_carried_when_fresh
         carried_g1 = google_one_credit_fresh(prev_antigravity)
+        accounts_map = _normalize_provider_accounts(config)
+        active_account_ids = _normalize_active_account_ids(config, accounts_map)
+        codex_multi_cookies = (
+            "codex" in target_providers
+            and codex_uses_cookies
+            and len(accounts_map["codex"]) > 1
+        )
         # Skip eager browser cookie collection when no targeted provider reads cookies upfront
-        # (e.g. grok alone, Claude on oauth/statusline, Codex on cli, or Codex on auto which
-        # collects lazily only if its local RPC fails).
+        # (e.g. grok alone, Claude on oauth/statusline, Codex on cli, or single-account Codex
+        # on auto which collects lazily only if its local RPC fails).
         needs_cookies = (
             "gemini" in target_providers
             or ("claude" in target_providers and claude_uses_cookies)
             or ("codex" in target_providers and codex_source == "browser")
+            or codex_multi_cookies
             or (not args.no_network and "antigravity" in target_providers and carried_g1 is None)
         )
 
-        cookie_sources = _normalize_cookie_sources(config.get("cookieSources"))
-        claude_pin = _provider_cookie_pin(cookie_sources, "claude")
-        gemini_pin = _provider_cookie_pin(cookie_sources, "gemini")
-        codex_pin = _provider_cookie_pin(cookie_sources, "codex")
+        gemini_active_acct = _active_account_for_provider(accounts_map, active_account_ids, "gemini")
+        codex_active_acct = _active_account_for_provider(accounts_map, active_account_ids, "codex")
+        gemini_pin = _account_cookie_pin("gemini", gemini_active_acct)
+        codex_pin = _account_cookie_pin("codex", codex_active_acct)
         only_stores = _pinned_cookie_stores_for_snapshot(config, target_providers)
-        manual_providers = {
-            p for p in COOKIE_SOURCE_PROVIDERS
-            if cookie_sources.get(p) == "manual"
-        }
+        manual_accounts: dict[str, list[str]] = {}
+        for _mp in COOKIE_SOURCE_PROVIDERS:
+            for _acct in accounts_map[_mp]:
+                if _acct.get("sourceMode") == "manual":
+                    manual_accounts.setdefault(_mp, []).append(_acct["id"])
 
         cookies: list[Any] = []
         cookies_collected = False
         api_tasks: dict[str, asyncio.Task[Any]] = {}
+        account_api_tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
         local_tasks: dict[str, asyncio.Task[Any]] = {}
         pricing_task: asyncio.Task[Any] | None = None
         status_task: asyncio.Task[dict[str, dict[str, str]]] | None = None
@@ -2677,11 +3068,17 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                     "availableStores": [],
                     "matchedCookies": 0,
                 }
-            if manual_providers:
+            if manual_accounts:
                 manual_store_data = load_manual_cookies()
                 for provider in COOKIE_SOURCE_PROVIDERS:
-                    if provider in manual_providers:
-                        cookies.extend(manual_cookies_for_provider(provider, store_data=manual_store_data))
+                    for acct_id in manual_accounts.get(provider, ()):
+                        cookies.extend(
+                            manual_cookies_for_provider(
+                                provider,
+                                store_data=manual_store_data,
+                                account_id=acct_id,
+                            )
+                        )
             cookies_collected = True
             mark("cookies", cookie_start)
 
@@ -2694,51 +3091,70 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                     async with asyncio.timeout(args.timeout + 1.0) as to:
                         async with asyncio.TaskGroup() as group:
                             if "gemini" in target_providers:
-                                gemini_arg: tuple[str, str] | str | None = (
-                                    gemini_pin if gemini_pin is not None else preferred_profile
-                                )
-                                api_tasks["gemini"] = group.create_task(
-                                    run_threaded_provider(
-                                        run_gemini_web,
-                                        cookies,
-                                        args.timeout,
-                                        *(() if gemini_arg is None else (gemini_arg,)),
-                                        timeout=args.timeout,
-                                        fallback=providers["gemini"],
+                                for acct in accounts_map["gemini"]:
+                                    acct_pin = _account_cookie_pin("gemini", acct)
+                                    gemini_arg: tuple[str, str] | str | None = (
+                                        acct_pin if acct_pin is not None else preferred_profile
                                     )
-                                )
+                                    account_api_tasks[("gemini", acct["id"])] = group.create_task(
+                                        run_threaded_provider(
+                                            run_gemini_web,
+                                            cookies,
+                                            args.timeout,
+                                            *(() if gemini_arg is None else (gemini_arg,)),
+                                            timeout=args.timeout,
+                                            fallback=copy.deepcopy(providers["gemini"]),
+                                        )
+                                    )
                             if "claude" in target_providers and claude_uses_cookies:
-                                if claude_pin is not None:
-                                    claude_coro = run_claude_api(
-                                        cookies, args.timeout, prev_claude, pinned_store=claude_pin
+                                for acct in accounts_map["claude"]:
+                                    acct_pin = _account_cookie_pin("claude", acct)
+                                    prev_acct = _previous_account_reading(
+                                        prev_claude,
+                                        acct["id"],
+                                        is_active=(acct["id"] == active_account_ids["claude"]),
                                     )
-                                elif preferred_profile is not None:
-                                    claude_coro = run_claude_api(
-                                        cookies, args.timeout, prev_claude, preferred_profile=preferred_profile
+                                    if acct_pin is not None:
+                                        claude_coro = run_claude_api(
+                                            cookies, args.timeout, prev_acct, pinned_store=acct_pin
+                                        )
+                                    elif preferred_profile is not None:
+                                        claude_coro = run_claude_api(
+                                            cookies, args.timeout, prev_acct, preferred_profile=preferred_profile
+                                        )
+                                    else:
+                                        claude_coro = run_claude_api(cookies, args.timeout, prev_acct)
+                                    account_api_tasks[("claude", acct["id"])] = group.create_task(
+                                        bounded_provider(claude_coro, args.timeout, copy.deepcopy(providers["claude"]))
                                     )
-                                else:
-                                    claude_coro = run_claude_api(cookies, args.timeout, prev_claude)
-                                api_tasks["claude"] = group.create_task(
-                                    bounded_provider(claude_coro, args.timeout, providers["claude"])
-                                )
-                            if "codex" in target_providers and codex_source == "browser":
-                                if codex_pin is not None:
-                                    codex_browser_coro = run_openai_cookie_api(
-                                        cookies, args.timeout, pinned_store=codex_pin
+                            if "codex" in target_providers and (codex_source == "browser" or codex_multi_cookies):
+                                for acct in accounts_map["codex"]:
+                                    # In auto mode, let the active auto account use the local CLI RPC
+                                    # (and lazy cookie fallback) so we don't fire an extra Cloudflare call.
+                                    if (
+                                        codex_source == "auto"
+                                        and acct["id"] == active_account_ids["codex"]
+                                        and acct.get("sourceMode") == "auto"
+                                    ):
+                                        continue
+                                    acct_pin = _account_cookie_pin("codex", acct)
+                                    if acct_pin is not None:
+                                        codex_browser_coro = run_openai_cookie_api(
+                                            cookies, args.timeout, pinned_store=acct_pin
+                                        )
+                                    elif preferred_profile is not None:
+                                        codex_browser_coro = run_openai_cookie_api(
+                                            cookies, args.timeout, preferred_profile=preferred_profile
+                                        )
+                                    else:
+                                        codex_browser_coro = run_openai_cookie_api(cookies, args.timeout)
+                                    account_api_tasks[("codex", acct["id"])] = group.create_task(
+                                        bounded_provider(
+                                            codex_browser_coro,
+                                            args.timeout,
+                                            {**default_provider("Codex", "browser-api"), "accentColor": providers["codex"]["accentColor"]},
+                                        )
                                     )
-                                elif preferred_profile is not None:
-                                    codex_browser_coro = run_openai_cookie_api(
-                                        cookies, args.timeout, preferred_profile=preferred_profile
-                                    )
-                                else:
-                                    codex_browser_coro = run_openai_cookie_api(cookies, args.timeout)
-                                api_tasks["codex"] = group.create_task(
-                                    bounded_provider(
-                                        codex_browser_coro,
-                                        args.timeout,
-                                        {**default_provider("Codex", "browser-api"), "accentColor": providers["codex"]["accentColor"]},
-                                    )
-                                )
                             # Skip the one.google.com credit RPC when the previous snapshot's balance
                             # is still fresh; it's carried forward at the apply site below.
                             if "antigravity" in target_providers and carried_g1 is None:
@@ -2859,22 +3275,28 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             providers["antigravity"] = carry_forward_partial_antigravity_lanes(
                 providers["antigravity"], cached_snapshot)
 
+        account_readings: dict[str, dict[str, dict[str, Any]]] = {
+            p: {} for p in COOKIE_SOURCE_PROVIDERS
+        }
+
         if not args.no_network:
             if "gemini" in target_providers:
-                providers["gemini"] = get_task_result(
-                    api_tasks.get("gemini"),
-                    providers["gemini"],
-                    "Gemini",
-                    expired=cookie_to_expired,
-                )
-            if "claude" in target_providers:
-                if claude_uses_cookies:
-                    providers["claude"] = get_task_result(
-                        api_tasks.get("claude"),
-                        providers["claude"],
-                        "Claude",
+                for acct in accounts_map["gemini"]:
+                    account_readings["gemini"][acct["id"]] = get_task_result(
+                        account_api_tasks.get(("gemini", acct["id"])),
+                        copy.deepcopy(providers["gemini"]),
+                        "Gemini",
                         expired=cookie_to_expired,
                     )
+            if "claude" in target_providers:
+                if claude_uses_cookies:
+                    for acct in accounts_map["claude"]:
+                        account_readings["claude"][acct["id"]] = get_task_result(
+                            account_api_tasks.get(("claude", acct["id"])),
+                            copy.deepcopy(providers["claude"]),
+                            "Claude",
+                            expired=cookie_to_expired,
+                        )
                 elif claude_source == "oauth":
                     oauth_res = get_task_result(
                         api_tasks.get("claude_oauth"),
@@ -2895,15 +3317,19 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                         }
                     else:
                         providers["claude"] = {"accentColor": claude_accent, **oauth_res}
-            if "codex" in target_providers and codex_source == "browser":
+            if "codex" in target_providers and (codex_source == "browser" or codex_multi_cookies):
                 codex_accent = providers["codex"]["accentColor"]
-                codex_res = get_task_result(
-                    api_tasks.get("codex"),
-                    {**default_provider("Codex", "browser-api"), "accentColor": codex_accent},
-                    "Codex",
-                    expired=cookie_to_expired,
-                )
-                providers["codex"] = {"accentColor": codex_accent, **codex_res}
+                for acct in accounts_map["codex"]:
+                    task = account_api_tasks.get(("codex", acct["id"]))
+                    if task is None:
+                        continue
+                    codex_res = get_task_result(
+                        task,
+                        {**default_provider("Codex", "browser-api"), "accentColor": codex_accent},
+                        "Codex",
+                        expired=cookie_to_expired,
+                    )
+                    account_readings["codex"][acct["id"]] = {"accentColor": codex_accent, **codex_res}
             if "grok" in target_providers and grok_source in ("auto", "grok-bot"):
                 providers["grokbot"] = get_task_result(
                     api_tasks.get("grokbot"),
@@ -2930,28 +3356,47 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             # mode when the local codex CLI RPC did NOT succeed (saves a Cloudflare-flaggable call).
             # bounded_provider applies its own timeout outside the TaskGroup's asyncio.timeout.
             if "codex" in target_providers and codex_source == "auto" and providers["codex"].get("status") != "ok":
-                # Capped to what's left of the refresh budget so refresh_worst_case_seconds is a
-                # guarantee the widget's watchdog can rely on, not just the usual case.
-                if not cookies_collected:
-                    cookie_budget = min(args.timeout + 1.0, max(0.1, snapshot_deadline - time.monotonic()))
-                    await _collect_cookies(cookie_budget)
-                fallback_budget = min(args.timeout, max(0.1, snapshot_deadline - time.monotonic()))
-                if codex_pin is not None:
-                    codex_coro = run_openai_cookie_api(cookies, fallback_budget, pinned_store=codex_pin)
-                elif preferred_profile is not None:
-                    codex_coro = run_openai_cookie_api(cookies, fallback_budget, preferred_profile=preferred_profile)
+                active_codex_id = active_account_ids["codex"]
+                if active_codex_id in account_readings["codex"]:
+                    codex_cookie = account_readings["codex"][active_codex_id]
                 else:
-                    codex_coro = run_openai_cookie_api(cookies, fallback_budget)
-                codex_cookie = await bounded_provider(
-                    codex_coro,
-                    fallback_budget,
-                    default_provider("Codex", "browser-api"),
-                )
+                    # Capped to what's left of the refresh budget so refresh_worst_case_seconds is a
+                    # guarantee the widget's watchdog can rely on, not just the usual case.
+                    if not cookies_collected:
+                        cookie_budget = min(args.timeout + 1.0, max(0.1, snapshot_deadline - time.monotonic()))
+                        await _collect_cookies(cookie_budget)
+                    fallback_budget = min(args.timeout, max(0.1, snapshot_deadline - time.monotonic()))
+                    if codex_pin is not None:
+                        codex_coro = run_openai_cookie_api(cookies, fallback_budget, pinned_store=codex_pin)
+                    elif preferred_profile is not None:
+                        codex_coro = run_openai_cookie_api(cookies, fallback_budget, preferred_profile=preferred_profile)
+                    else:
+                        codex_coro = run_openai_cookie_api(cookies, fallback_budget)
+                    codex_cookie = await bounded_provider(
+                        codex_coro,
+                        fallback_budget,
+                        default_provider("Codex", "browser-api"),
+                    )
                 if codex_cookie["status"] == "ok":
                     providers["codex"] = codex_cookie
                 elif (providers["codex"].get("status") == "missing-cli"
                       and codex_cookie.get("status") in ("missing-cookies", "unauthorized")):
                     providers["codex"] = codex_cookie
+
+            if "codex" in target_providers and codex_source in ("auto", "cli"):
+                active_codex_id = active_account_ids["codex"]
+                if active_codex_id not in account_readings["codex"] or codex_source == "auto":
+                    if (
+                        codex_source == "auto"
+                        and active_codex_id in account_readings["codex"]
+                        and providers["codex"].get("status") != "ok"
+                    ):
+                        pass
+                    else:
+                        account_readings["codex"][active_codex_id] = copy.deepcopy(providers["codex"])
+                for acct in accounts_map["codex"]:
+                    if acct["id"] not in account_readings["codex"]:
+                        account_readings["codex"][acct["id"]] = copy.deepcopy(providers["codex"])
 
             if "antigravity" in target_providers:
                 if carried_g1 is not None:
@@ -2970,36 +3415,48 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
 
         else:
             offline_cookie_specs: list[
-                tuple[str, tuple[str, ...], tuple[str, str] | None, tuple[str, ...] | None]
+                tuple[str, tuple[str, ...], tuple[str, ...] | None]
             ] = [
-                ("gemini", GEMINI_DOMAINS, gemini_pin, GEMINI_PRIMARY_DOMAINS),
+                ("gemini", GEMINI_DOMAINS, GEMINI_PRIMARY_DOMAINS),
             ]
             if claude_uses_cookies:
-                offline_cookie_specs.append(("claude", ("claude.ai",), claude_pin, None))
-            if codex_source == "browser":
-                offline_cookie_specs.append(("codex", OPENAI_COOKIE_DOMAINS, codex_pin, None))
-            for provider, offline_domains, pin, primary in offline_cookie_specs:
+                offline_cookie_specs.append(("claude", ("claude.ai",), None))
+            if codex_source == "browser" or codex_multi_cookies:
+                offline_cookie_specs.append(("codex", OPENAI_COOKIE_DOMAINS, None))
+            for provider, offline_domains, primary in offline_cookie_specs:
                 if provider not in target_providers:
                     continue
-                is_manual = provider in manual_providers
-                count = len(
-                    select_session_cookies(
-                        cookies,
-                        offline_domains,
-                        pinned_store=pin,
-                        preferred_profile=None if (pin is not None or is_manual) else preferred_profile,
-                        primary_domains=primary,
+                for acct in accounts_map[provider]:
+                    if (
+                        provider == "codex"
+                        and codex_source == "auto"
+                        and acct["id"] == active_account_ids["codex"]
+                        and acct.get("sourceMode") == "auto"
+                    ):
+                        account_readings["codex"][acct["id"]] = copy.deepcopy(providers["codex"])
+                        continue
+                    pin = _account_cookie_pin(provider, acct)
+                    is_manual = acct.get("sourceMode") == "manual"
+                    count = len(
+                        select_session_cookies(
+                            cookies,
+                            offline_domains,
+                            pinned_store=pin,
+                            preferred_profile=None if (pin is not None or is_manual) else preferred_profile,
+                            primary_domains=primary,
+                        )
                     )
-                )
-                providers[provider].update(
-                    status="cookies-ready" if count else "missing-cookies",
-                    source="manual-cookies" if is_manual else "browser-cookies",
-                    message=(
-                        f"{count} manual cookies ready" if (is_manual and count)
-                        else ("No manual cookie configured" if is_manual
-                              else (f"{count} matching cookies decrypted" if count else "No matching browser cookies"))
-                    ),
-                )
+                    reading = copy.deepcopy(providers[provider])
+                    reading.update(
+                        status="cookies-ready" if count else "missing-cookies",
+                        source="manual-cookies" if is_manual else "browser-cookies",
+                        message=(
+                            f"{count} manual cookies ready" if (is_manual and count)
+                            else ("No manual cookie configured" if is_manual
+                                  else (f"{count} matching cookies decrypted" if count else "No matching browser cookies"))
+                        ),
+                    )
+                    account_readings[provider][acct["id"]] = reading
             if "claude" in target_providers and claude_source == "oauth":
                 providers["claude"].update(
                     status="idle",
@@ -3024,6 +3481,15 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 accent_color=providers["claude"]["accentColor"],
             )
 
+        # Ensure every targeted cookie provider has a reading entry per configured account
+        # (covers oauth/statusline Claude and cli/single-auto Codex).
+        for _cp in COOKIE_SOURCE_PROVIDERS:
+            if _cp not in target_providers:
+                continue
+            for _acct in accounts_map[_cp]:
+                if _acct["id"] not in account_readings[_cp]:
+                    account_readings[_cp][_acct["id"]] = copy.deepcopy(providers[_cp])
+
         browser_diag = diagnostics.get("browser") or {}
         if isinstance(browser_diag, dict):
             _scrub_browser_keyring_diagnostics(browser_diag)
@@ -3036,69 +3502,53 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # resulting missing-cookies when neither KWallet nor Secret Service is unlocked so the
         # UI offers the unlock remediation instead of a misleading "sign in again". Keep the
         # distinct status so the message stays honest about which case it is.
-        cookie_provider_specs: tuple[tuple[str, tuple[str, ...], tuple[str, str] | None], ...] = tuple(
-            entry for entry in (
-                ("gemini", GEMINI_DOMAINS, gemini_pin),
-                ("claude", ("claude.ai",), claude_pin) if claude_uses_cookies else None,
-                ("codex", OPENAI_COOKIE_DOMAINS, codex_pin) if codex_uses_cookies else None,
-            )
-            if entry is not None
-        )
+        cookie_provider_domains: list[tuple[str, tuple[str, ...]]] = [
+            ("gemini", GEMINI_DOMAINS),
+        ]
+        if claude_uses_cookies:
+            cookie_provider_domains.append(("claude", ("claude.ai",)))
+        if codex_uses_cookies:
+            cookie_provider_domains.append(("codex", OPENAI_COOKIE_DOMAINS))
 
-        if browser_status in ("wallet-locked", "wallet-state-unknown"):
-            available_or_scanned = (
-                browser_diag.get("availableStores")
-                or browser_diag.get("stores")
-                or []
-            ) if isinstance(browser_diag, dict) else []
-            gecko_keys = {
-                (s.get("browser"), s.get("profile"))
-                for s in available_or_scanned
-                if isinstance(s, dict) and s.get("family") == "gecko"
-            }
-            for provider, _domains, pin in cookie_provider_specs:
-                if provider in manual_providers:
-                    continue
-                if pin is not None and pin in gecko_keys:
-                    continue
-                if provider in target_providers and providers[provider]["status"] == "missing-cookies":
-                    providers[provider].update(
-                        status=browser_status,
-                        message=relabel_message,
-                    )
-
-        # Cookies left encrypted by a missing PyGObject are an install problem, not a sign-out:
-        # missing-dependency is deliberately absent from _ACTIONABLE_BAD_STATUSES (no notification).
-        # → tests/test_backend.py::test_missing_pygobject_relabels_and_stays_quiet
-        for provider, provider_domains, pin in cookie_provider_specs:
-            if provider in manual_providers:
-                continue
-            if (provider in target_providers
-                    and providers[provider]["status"] == "missing-cookies"
-                    and pygobject_blocks_cookies(diagnostics.get("browser"), provider_domains, pinned_store=pin)):
-                providers[provider].update(status="missing-dependency", message=MISSING_PYGOBJECT_MESSAGE)
-
-        # Cookies left encrypted for another keyring/profile reason are a decryption failure, not a
-        # sign-out: cookie-decrypt-failed stays out of _ACTIONABLE_BAD_STATUSES like missing-dependency.
+        available_or_scanned = (
+            browser_diag.get("availableStores")
+            or browser_diag.get("stores")
+            or []
+        ) if isinstance(browser_diag, dict) else []
+        gecko_keys = {
+            (s.get("browser"), s.get("profile"))
+            for s in available_or_scanned
+            if isinstance(s, dict) and s.get("family") == "gecko"
+        }
         decrypt_failed_message = _cookie_decrypt_failed_message(
             browser_diag if isinstance(browser_diag, dict) else {}
         )
-        for provider, provider_domains, pin in cookie_provider_specs:
-            if provider in manual_providers:
-                continue
-            if (provider in target_providers
-                    and providers[provider]["status"] == "missing-cookies"
-                    and has_undecrypted_cookies(diagnostics.get("browser"), provider_domains, pinned_store=pin)):
-                providers[provider].update(status="cookie-decrypt-failed", message=decrypt_failed_message)
+        browser_timed_out_or_err = (
+            isinstance(browser_diag, dict) and browser_diag.get("status") in ("timeout", "error")
+        )
 
-        # A cookie collection that timed out or crashed left the jar empty: the cookie-dependent
-        # providers read "no cookies", which is a transient failure here, not a signed-out user.
-        if isinstance(browser_diag, dict) and browser_diag.get("status") in ("timeout", "error"):
-            for provider, _domains, _pin in cookie_provider_specs:
-                if provider in manual_providers:
+        for provider, provider_domains in cookie_provider_domains:
+            if provider not in target_providers:
+                continue
+            for acct in accounts_map[provider]:
+                if acct.get("sourceMode") == "manual":
                     continue
-                if provider in target_providers and providers[provider]["status"] == "missing-cookies":
-                    providers[provider].update(
+                acct_reading = account_readings[provider].get(acct["id"])
+                if not isinstance(acct_reading, dict) or acct_reading.get("status") != "missing-cookies":
+                    continue
+                pin = _account_cookie_pin(provider, acct)
+                if browser_status in ("wallet-locked", "wallet-state-unknown"):
+                    if pin is None or pin not in gecko_keys:
+                        acct_reading.update(status=browser_status, message=relabel_message)
+                        continue
+                if pygobject_blocks_cookies(diagnostics.get("browser"), provider_domains, pinned_store=pin):
+                    acct_reading.update(status="missing-dependency", message=MISSING_PYGOBJECT_MESSAGE)
+                    continue
+                if has_undecrypted_cookies(diagnostics.get("browser"), provider_domains, pinned_store=pin):
+                    acct_reading.update(status="cookie-decrypt-failed", message=decrypt_failed_message)
+                    continue
+                if browser_timed_out_or_err:
+                    acct_reading.update(
                         status="timeout",
                         message=("Browser cookie collection timed out; keeping the last reading"
                                  if browser_diag.get("status") == "timeout"
@@ -3111,9 +3561,21 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # a short grace window off the cached snapshot loaded up top; beyond it the real error
         # resurfaces.
         fresh_antigravity = providers["antigravity"]
-        for _name in ("claude", "gemini", "codex", "antigravity", "copilot", "cursor"):
+        for _name in COOKIE_SOURCE_PROVIDERS:
+            if _name not in target_providers:
+                continue
             if _name == "claude" and claude_source == "statusline":
                 continue
+            for acct in accounts_map[_name]:
+                acct_id = acct["id"]
+                is_active = acct_id == active_account_ids[_name]
+                acct_view = _cached_account_snapshot_view(
+                    cached_snapshot, _name, acct_id, is_active=is_active
+                )
+                account_readings[_name][acct_id] = carry_forward_provider_last_good(
+                    account_readings[_name][acct_id], acct_view, _name
+                )
+        for _name in ("antigravity", "copilot", "cursor"):
             if _name in target_providers:
                 providers[_name] = carry_forward_provider_last_good(providers[_name], cached_snapshot, _name)
         # The Google One balance is fetched apart from the Antigravity cloud read, so one this
@@ -3148,26 +3610,56 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # resort, and never touches a live cookie reading. Off until the user turns it on:
         # Anthropic's terms restrict using plan sign-in outside its own apps.
         # → tests/test_claude_oauth.py::test_sign_in_fallback_is_off_until_enabled
-        if ("claude" in target_providers and claude_source == "auto"
-                and config.get("claudeSignInFallback") is True
-                and not args.no_network and claude_needs_oauth(providers["claude"])):
-            providers["claude"] = apply_claude_oauth_fallback(
-                providers["claude"],
-                await bounded_provider(run_claude_oauth(args.timeout, prev_claude), args.timeout,
-                                       {"label": "Claude", "source": "claude-oauth", "limits": []}),
-            )
-
-        # Claude Code statusLine fallback (integrations/claude_code/statusline_capture.py): when
-        # the claude.ai cookie path produced no live limits — Cloudflare 403/429, signed out,
-        # wallet locked, or --no-network — use the quota Claude Code itself handed the hook.
-        # Runs AFTER the carry-forward so a carried reading is replaced only by a newer capture; a
-        # live cookie reading is never touched. → tests/test_claude_statusline_fallback.py
         if "claude" in target_providers and claude_source == "auto":
-            providers["claude"] = apply_claude_statusline_fallback(providers["claude"], load_claude_statusline())
+            active_claude_id = active_account_ids["claude"]
+            active_claude_reading = account_readings["claude"][active_claude_id]
+            if (config.get("claudeSignInFallback") is True
+                    and not args.no_network and claude_needs_oauth(active_claude_reading)):
+                active_claude_reading = apply_claude_oauth_fallback(
+                    active_claude_reading,
+                    await bounded_provider(run_claude_oauth(args.timeout, prev_claude), args.timeout,
+                                           {"label": "Claude", "source": "claude-oauth", "limits": []}),
+                )
+            # Claude Code statusLine fallback (integrations/claude_code/statusline_capture.py): when
+            # the claude.ai cookie path produced no live limits — Cloudflare 403/429, signed out,
+            # wallet locked, or --no-network — use the quota Claude Code itself handed the hook.
+            # Runs AFTER the carry-forward so a carried reading is replaced only by a newer capture; a
+            # live cookie reading is never touched. → tests/test_claude_statusline_fallback.py
+            active_claude_reading = apply_claude_statusline_fallback(
+                active_claude_reading, load_claude_statusline()
+            )
+            account_readings["claude"][active_claude_id] = active_claude_reading
 
         # Providers this run did not refresh keep their cached entry (before the incident
         # attach, so every tab still gets the current status-page incident).
         run_ts = now_iso()
+        # Assemble per-account arrays and mirror active account onto top-level provider objects.
+        for _cp in COOKIE_SOURCE_PROVIDERS:
+            if _cp not in target_providers:
+                continue
+            assembled_accounts: list[dict[str, Any]] = []
+            for acct in accounts_map[_cp]:
+                maybe_reading = account_readings[_cp].get(acct["id"])
+                reading = maybe_reading if isinstance(maybe_reading, dict) else copy.deepcopy(providers[_cp])
+                if reading.get("stale") is not True and not reading.get("fetchedAt"):
+                    reading["fetchedAt"] = run_ts
+                acct_entry: dict[str, Any] = {
+                    "id": acct["id"],
+                    "label": acct["label"],
+                    "sourceMode": acct["sourceMode"],
+                }
+                if acct.get("browser"):
+                    acct_entry["browser"] = acct["browser"]
+                if acct.get("profile"):
+                    acct_entry["profile"] = acct["profile"]
+                for field in _ACCOUNT_MIRROR_FIELDS:
+                    if field in reading:
+                        acct_entry[field] = reading[field]
+                assembled_accounts.append(acct_entry)
+            _mirror_active_account_onto_provider(
+                providers[_cp], assembled_accounts, active_account_ids[_cp]
+            )
+
         # Carried entries stay "ok", so the save gate judges only what this run fetched.
         diagnostics["refreshedProviders"] = sorted(target_providers)
         for _name in PROVIDER_ORDER:
@@ -3357,12 +3849,111 @@ def _degraded_snapshot(detail: str, *, notifications: bool = True) -> dict[str, 
     return snap
 
 
+_ACCOUNT_MIRROR_FIELDS: tuple[str, ...] = (
+    "status",
+    "source",
+    "message",
+    "plan",
+    "limits",
+    "fetchedAt",
+    "stale",
+    "staleAsOf",
+    "creditBalance",
+    "extraUsageText",
+    "formattedExtraUsageDetail",
+    "signInHint",
+)
+
+
+def _previous_account_reading(
+    prev_provider: Any,
+    acct_id: str,
+    *,
+    is_active: bool = False,
+) -> dict[str, Any] | None:
+    """Return the prior cached reading for ``acct_id`` from ``prev_provider``."""
+    if not isinstance(prev_provider, dict):
+        return None
+    prev_accounts = prev_provider.get("accounts")
+    if isinstance(prev_accounts, list):
+        for entry in prev_accounts:
+            if isinstance(entry, dict) and entry.get("id") == acct_id:
+                return entry
+    if is_active or acct_id == DEFAULT_ACCOUNT_ID:
+        return prev_provider
+    return None
+
+
+def _cached_account_snapshot_view(
+    cached_snapshot: dict[str, Any] | None,
+    provider: str,
+    acct_id: str,
+    *,
+    is_active: bool = False,
+) -> dict[str, Any] | None:
+    """Wrap an account's prior cached reading in a snapshot-shaped dict for carry-forward."""
+    if not isinstance(cached_snapshot, dict):
+        return None
+    prev_providers = cached_snapshot.get("providers")
+    if not isinstance(prev_providers, dict):
+        return None
+    prev_acct = _previous_account_reading(prev_providers.get(provider), acct_id, is_active=is_active)
+    if not isinstance(prev_acct, dict):
+        return None
+    return {**cached_snapshot, "providers": {provider: prev_acct}}
+
+
+def _mirror_active_account_onto_provider(
+    provider_dict: dict[str, Any],
+    accounts_list: list[dict[str, Any]],
+    active_id: str,
+) -> None:
+    """Attach ``accounts`` to ``provider_dict`` and mirror the active account's fields at top level."""
+    provider_dict["accounts"] = accounts_list
+    if not accounts_list:
+        return
+    active_entry = next(
+        (entry for entry in accounts_list if entry.get("id") == active_id),
+        accounts_list[0],
+    )
+    provider_dict["activeAccountId"] = active_entry.get("id", DEFAULT_ACCOUNT_ID)
+    provider_dict["accountLabel"] = active_entry.get("label", DEFAULT_ACCOUNT_LABEL)
+    for field in _ACCOUNT_MIRROR_FIELDS:
+        if field in active_entry:
+            provider_dict[field] = copy.deepcopy(active_entry[field])
+        else:
+            provider_dict.pop(field, None)
+
+
+def _apply_active_accounts_to_snapshot(snap: dict[str, Any], config: dict[str, Any]) -> None:
+    """Re-mirror each provider's active account from cached ``accounts`` onto top-level fields."""
+    providers = snap.get("providers")
+    if not isinstance(providers, dict):
+        return
+    accounts_map = _normalize_provider_accounts(config)
+    active_ids = _normalize_active_account_ids(config, accounts_map)
+    for provider in COOKIE_SOURCE_PROVIDERS:
+        pdata = providers.get(provider)
+        if not isinstance(pdata, dict):
+            continue
+        cached_accts = pdata.get("accounts")
+        if not isinstance(cached_accts, list) or not cached_accts:
+            continue
+        label_by_id = {a["id"]: a["label"] for a in accounts_map[provider]}
+        for entry in cached_accts:
+            if isinstance(entry, dict) and entry.get("id") in label_by_id:
+                entry["label"] = label_by_id[entry["id"]]
+        _mirror_active_account_onto_provider(pdata, cached_accts, active_ids[provider])
+
+
 def _refresh_config(snap: dict[str, Any]) -> None:
     """Re-stamp the live settings over a replayed snapshot, so the UI never re-adopts the
     ones the cache was saved under."""
     try:
+        cfg = load_config()
+        _apply_active_accounts_to_snapshot(snap, cfg)
         providers = snap.get("providers")
-        snap["config"] = public_config(load_config(), providers if isinstance(providers, dict) else None)
+        snap["config"] = public_config(cfg, providers if isinstance(providers, dict) else None)
     except Exception:
         snap.pop("config", None)
 
@@ -3812,7 +4403,8 @@ def main() -> int:
     parser.add_argument("--granularity", choices=("day", "month"), default="day", help="row granularity for --cost CSV/date-filtered export (day or month)")
     parser.add_argument("--group-by", dest="group_by", choices=("provider", "project", "session"), default="provider", help="group --cost output by provider (default), project, or session")
     parser.add_argument("--project", type=str, default=None, help="filter --cost output to a project name or path substring (case-insensitive)")
-    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, resetAlertsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, panelProvider, claudeSignInFallback, browserProfile, providerSources, refreshIntervalMinutes) and exit")
+    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, resetAlertsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, panelProvider, claudeSignInFallback, browserProfile, providerSources, accounts, activeAccountId, refreshIntervalMinutes) and exit")
+    parser.add_argument("--account", type=str, default=None, help="account id for --set-manual-cookie / --clear-manual-cookie (defaults to provider's active account)")
     parser.add_argument("--set-manual-cookie", action="store_true", help="save a manual Cookie header for --provider (reads from stdin, --from-file, or --from-clipboard) and exit")
     parser.add_argument("--from-clipboard", action="store_true", help="with --set-manual-cookie, read the Cookie header from the desktop clipboard instead of stdin")
     parser.add_argument("--from-file", type=str, default=None, help="with --set-manual-cookie, read and immediately unlink a 0600 transient handoff file inside $XDG_RUNTIME_DIR")
@@ -3905,7 +4497,10 @@ def main() -> int:
                 raw_cookie = _read_clipboard_text()
             else:
                 raw_cookie = sys.stdin.read(MANUAL_COOKIE_MAX_BYTES + 64)
-            config = set_manual_cookie(args.provider, raw_cookie.rstrip("\r\n"))
+            if args.account is not None:
+                config = set_manual_cookie(args.provider, raw_cookie.rstrip("\r\n"), account_id=args.account)
+            else:
+                config = set_manual_cookie(args.provider, raw_cookie.rstrip("\r\n"))
         except (ValueError, TimeoutError, OSError) as exc:
             _load_lazy_symbol("scrub_credentials")
             print(scrub_credentials(str(exc)), file=sys.stderr)
@@ -3922,7 +4517,10 @@ def main() -> int:
             print("--clear-manual-cookie requires --provider (claude, gemini, or codex)", file=sys.stderr)
             return 2
         try:
-            config = clear_manual_cookie(args.provider)
+            if args.account is not None:
+                config = clear_manual_cookie(args.provider, account_id=args.account)
+            else:
+                config = clear_manual_cookie(args.provider)
         except (ValueError, TimeoutError, OSError) as exc:
             _load_lazy_symbol("scrub_credentials")
             print(scrub_credentials(str(exc)), file=sys.stderr)

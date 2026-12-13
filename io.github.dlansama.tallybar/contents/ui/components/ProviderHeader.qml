@@ -17,20 +17,114 @@ Item {
         return true;
     }
 
-    AccessibleHeading {
-        id: headerTitle
+    RowLayout {
+        id: headerTitleRow
+
         anchors.left: parent.left
         anchors.right: refreshProviderButton.left
         anchors.top: parent.top
         anchors.leftMargin: 0
         anchors.rightMargin: 8
-        anchors.topMargin: root.scaledPx(3)
-        color: root.primaryTextColor()
-        elide: Text.ElideRight
-        font.family: root.displayFont
-        font.pixelSize: root.scaledPx(13)
-        font.weight: Font.DemiBold
-        text: root.headerTitleText()
+        anchors.topMargin: root.scaledPx(2)
+        spacing: 6
+
+        AccessibleHeading {
+            id: headerTitle
+            Layout.fillWidth: !accountSwitcherPill.visible
+            Layout.maximumWidth: accountSwitcherPill.visible
+                ? Math.max(root.scaledPx(60), headerTitleRow.width - accountSwitcherPill.implicitWidth - headerTitleRow.spacing)
+                : headerTitleRow.width
+            Layout.alignment: Qt.AlignVCenter
+            color: root.primaryTextColor()
+            elide: Text.ElideRight
+            font.family: root.displayFont
+            font.pixelSize: root.scaledPx(13)
+            font.weight: Font.DemiBold
+            text: root.headerTitleText()
+        }
+
+        Rectangle {
+            id: accountSwitcherPill
+
+            visible: root.hasMultipleAccounts()
+            Layout.alignment: Qt.AlignVCenter
+            Layout.preferredHeight: root.scaledPx(20)
+            Layout.preferredWidth: Math.min(root.scaledPx(124), accountSwitcherRow.implicitWidth + 14)
+            implicitWidth: Math.min(root.scaledPx(124), accountSwitcherRow.implicitWidth + 14)
+            radius: 6
+            color: root.accentTintColor((root.accountMenuOpen || accountSwitcherMouse.containsMouse) ? 0.26 : 0.16)
+            border.width: 1
+            border.color: root.accentTintColor(root.accountMenuOpen ? 0.55 : 0.36)
+
+            Behavior on color {
+                ColorAnimation {
+                    duration: 120
+                    easing.type: Easing.OutCubic
+                }
+            }
+
+            RowLayout {
+                id: accountSwitcherRow
+
+                anchors.fill: parent
+                anchors.leftMargin: 7
+                anchors.rightMargin: 5
+                spacing: 3
+
+                Text {
+                    id: accountSwitcherLabel
+
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    color: root.primaryTextColor(0.95)
+                    elide: Text.ElideRight
+                    font.family: root.uiFont
+                    font.pixelSize: root.scaledPx(10)
+                    font.weight: Font.DemiBold
+                    textFormat: Text.PlainText
+                    text: root.activeAccountLabel()
+                }
+
+                Kirigami.Icon {
+                    Layout.preferredWidth: root.scaledPx(10)
+                    Layout.preferredHeight: root.scaledPx(10)
+                    Layout.alignment: Qt.AlignVCenter
+                    source: root.accountMenuOpen ? "go-up" : "go-down"
+                    isMask: true
+                    color: root.primaryTextColor(0.85)
+                }
+            }
+
+            PlainToolTip {
+                id: accountSwitcherTip
+                parent: accountSwitcherPill
+                delay: 400
+                text: i18n("Switch %1 account (%2)", root.providerData().label, root.activeAccountLabel())
+                coordinator: root.tooltipCoordinator
+                enabledCondition: accountSwitcherPill.visible && !root.accountMenuOpen
+                triggerHovered: accountSwitcherMouse.containsMouse
+                triggerFocused: accountSwitcherMouse.activeFocus
+            }
+
+            ActivateArea {
+                id: accountSwitcherMouse
+
+                anchors.fill: parent
+                hoverEnabled: true
+                stepWithArrows: false
+                ringRadius: 6
+                ringColor: root.accentColor()
+                onActivated: root.toggleAccountMenu()
+                Accessible.role: Accessible.ComboBox
+                Accessible.name: i18n("%1 account: %2", root.providerData().label, root.activeAccountLabel())
+                Accessible.description: i18n("Switch between configured accounts for %1", root.providerData().label)
+            }
+        }
+
+        Item {
+            visible: accountSwitcherPill.visible
+            Layout.fillWidth: true
+        }
     }
 
     AccessibleAlertText {
@@ -38,9 +132,9 @@ Item {
 
         anchors.left: parent.left
         anchors.right: refreshProviderButton.left
-        anchors.top: headerTitle.bottom
+        anchors.top: headerTitleRow.bottom
         anchors.rightMargin: 8
-        anchors.topMargin: root.scaledPx(9)
+        anchors.topMargin: root.scaledPx(7)
         // Amber (fixed palette) once the snapshot is
         // stale (> 2× refresh interval), so an old "Updated 18m ago" actually reads as old.
         // Also amber when THIS provider's entry is a carried-forward (per-provider stale)

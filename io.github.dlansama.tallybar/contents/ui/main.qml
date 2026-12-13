@@ -72,7 +72,9 @@ PlasmoidItem {
     property int manualCookieSuccessSeq: 0
     property string pendingManualRefreshProvider: ""
     property string _pendingManualCookieProvider: ""
+    property string _pendingManualCookieAccountId: ""
     property string _pendingManualCookieHeader: ""
+    property bool pendingConfigHadAccounts: false
     property var _pendingManualCookieXhr: null
     property string notifyError: ""
     // Last attempted config write so Retry can replay it after a failure without re-toggling.
@@ -280,10 +282,60 @@ PlasmoidItem {
         root.configSaving = true;
         root.refreshAfterConfigSave = !!(obj && obj.browserProfile !== undefined);
         root.pendingConfigHadCookieSources = !!(obj && obj.cookieSources !== undefined);
+        root.pendingConfigHadAccounts = !!(obj && obj.accounts !== undefined);
         root.configError = "";
         root.pendingManualRefreshProvider = "";
         configWatchdog.restart();
         configExecutable.exec(root.setConfigCommand(obj));
+    }
+
+    // Switch the active account for a provider immediately from the cached snapshot's
+    // per-account readings (no network refresh), then persist activeAccountId to config.json.
+    function switchProviderAccount(provider, accountId) {
+        if (provider !== "claude" && provider !== "gemini" && provider !== "codex")
+            return;
+        const targetId = String(accountId || "").trim();
+        if (targetId.length === 0)
+            return;
+        const tel = root.telemetry;
+        if (tel && tel.providers && tel.providers[provider]) {
+            const copy = JSON.parse(JSON.stringify(tel));
+            const pdata = copy.providers[provider];
+            if (pdata && Array.isArray(pdata.accounts)) {
+                let chosen = null;
+                for (let i = 0; i < pdata.accounts.length; ++i) {
+                    if (pdata.accounts[i] && pdata.accounts[i].id === targetId) {
+                        chosen = pdata.accounts[i];
+                        break;
+                    }
+                }
+                if (chosen) {
+                    pdata.activeAccountId = chosen.id;
+                    pdata.accountLabel = chosen.label || chosen.id;
+                    const mirrorFields = [
+                        "status", "source", "message", "plan", "limits",
+                        "fetchedAt", "stale", "staleAsOf", "creditBalance",
+                        "extraUsageText", "formattedExtraUsageDetail", "signInHint"
+                    ];
+                    for (let j = 0; j < mirrorFields.length; ++j) {
+                        const f = mirrorFields[j];
+                        if (chosen[f] !== undefined)
+                            pdata[f] = JSON.parse(JSON.stringify(chosen[f]));
+                        else
+                            delete pdata[f];
+                    }
+                }
+            }
+            if (!copy.config || typeof copy.config !== "object")
+                copy.config = {};
+            if (!copy.config.activeAccountId || typeof copy.config.activeAccountId !== "object")
+                copy.config.activeAccountId = {};
+            copy.config.activeAccountId[provider] = targetId;
+            root.telemetry = copy;
+        }
+        const activePatch = {};
+        activePatch[provider] = targetId;
+        root.writeConfig({ "activeAccountId": activePatch });
     }
 
     // Manual cookie IPC never passes raw cookie values in command arguments (/proc/<pid>/cmdline).
@@ -292,36 +344,47 @@ PlasmoidItem {
         return root.pythonExec + " " + root.shellQuote(backend) + " --prepare-manual-cookie-handoff";
     }
 
-    function setManualCookieFromFileCommand(provider, handoffPath) {
+    function setManualCookieFromFileCommand(provider, handoffPath, accountId) {
         const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
-        return root.pythonExec + " " + root.shellQuote(backend)
+        let cmd = root.pythonExec + " " + root.shellQuote(backend)
             + " --set-manual-cookie --provider " + provider
             + " --from-file " + root.shellQuote(handoffPath);
+        if (typeof accountId === "string" && accountId.length > 0)
+            cmd += " --account " + root.shellQuote(accountId);
+        return cmd;
     }
 
-    function setManualCookieFromClipboardCommand(provider) {
+    function setManualCookieFromClipboardCommand(provider, accountId) {
         const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
-        return root.pythonExec + " " + root.shellQuote(backend)
+        let cmd = root.pythonExec + " " + root.shellQuote(backend)
             + " --set-manual-cookie --provider " + provider + " --from-clipboard";
+        if (typeof accountId === "string" && accountId.length > 0)
+            cmd += " --account " + root.shellQuote(accountId);
+        return cmd;
     }
 
-    function clearManualCookieCommand(provider) {
+    function clearManualCookieCommand(provider, accountId) {
         const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
-        return root.pythonExec + " " + root.shellQuote(backend)
+        let cmd = root.pythonExec + " " + root.shellQuote(backend)
             + " --clear-manual-cookie --provider " + provider;
+        if (typeof accountId === "string" && accountId.length > 0)
+            cmd += " --account " + root.shellQuote(accountId);
+        return cmd;
     }
 
-    function saveManualCookie(provider, rawHeader) {
+    function saveManualCookie(provider, rawHeader, accountId) {
         if (root.configSaving)
             return;
         if (provider !== "claude" && provider !== "gemini" && provider !== "codex")
             return;
-        root.lastConfigWrite = { "kind": "manual-save", "provider": provider };
+        const acct = typeof accountId === "string" ? accountId.trim() : "";
+        root.lastConfigWrite = { "kind": "manual-save", "provider": provider, "accountId": acct };
         root.configSaving = true;
         root.manualCookieError = "";
         root.manualCookieErrorProvider = "";
         root.pendingManualRefreshProvider = provider;
         root._pendingManualCookieProvider = provider;
+        root._pendingManualCookieAccountId = acct;
         root._pendingManualCookieHeader = String(rawHeader || "");
         configWatchdog.restart();
         configExecutable.exec(root.prepareManualCookieHandoffCommand());
@@ -329,6 +392,7 @@ PlasmoidItem {
 
     function _completeManualCookieHandoff(provider, port, token, handoffPath) {
         const header = root._pendingManualCookieHeader;
+        const acct = root._pendingManualCookieAccountId;
         root._pendingManualCookieHeader = "";
         const xhr = new XMLHttpRequest();
         root._pendingManualCookieXhr = xhr;
@@ -339,12 +403,13 @@ PlasmoidItem {
             if (!root.configSaving)
                 return;
             if (xhr.status === 200) {
-                configExecutable.exec(root.setManualCookieFromFileCommand(provider, handoffPath));
+                configExecutable.exec(root.setManualCookieFromFileCommand(provider, handoffPath, acct));
             } else {
                 configWatchdog.stop();
                 root.configSaving = false;
                 root.pendingManualRefreshProvider = "";
                 root._pendingManualCookieProvider = "";
+                root._pendingManualCookieAccountId = "";
                 root.manualCookieErrorProvider = provider;
                 root.manualCookieError = i18n("Could not hand off cookie header to backend.");
             }
@@ -355,32 +420,34 @@ PlasmoidItem {
         xhr.send(header);
     }
 
-    function importManualCookieFromClipboard(provider) {
+    function importManualCookieFromClipboard(provider, accountId) {
         if (root.configSaving)
             return;
         if (provider !== "claude" && provider !== "gemini" && provider !== "codex")
             return;
-        root.lastConfigWrite = { "kind": "manual-import", "provider": provider };
+        const acct = typeof accountId === "string" ? accountId.trim() : "";
+        root.lastConfigWrite = { "kind": "manual-import", "provider": provider, "accountId": acct };
         root.configSaving = true;
         root.manualCookieError = "";
         root.manualCookieErrorProvider = "";
         root.pendingManualRefreshProvider = provider;
         configWatchdog.restart();
-        configExecutable.exec(root.setManualCookieFromClipboardCommand(provider));
+        configExecutable.exec(root.setManualCookieFromClipboardCommand(provider, acct));
     }
 
-    function clearManualCookie(provider) {
+    function clearManualCookie(provider, accountId) {
         if (root.configSaving)
             return;
         if (provider !== "claude" && provider !== "gemini" && provider !== "codex")
             return;
-        root.lastConfigWrite = { "kind": "manual-clear", "provider": provider };
+        const acct = typeof accountId === "string" ? accountId.trim() : "";
+        root.lastConfigWrite = { "kind": "manual-clear", "provider": provider, "accountId": acct };
         root.configSaving = true;
         root.manualCookieError = "";
         root.manualCookieErrorProvider = "";
         root.pendingManualRefreshProvider = provider;
         configWatchdog.restart();
-        configExecutable.exec(root.clearManualCookieCommand(provider));
+        configExecutable.exec(root.clearManualCookieCommand(provider, acct));
     }
 
     function clearManualCookieError() {
@@ -396,9 +463,9 @@ PlasmoidItem {
         else if (root.lastConfigWrite.kind === "config")
             root.writeConfig(root.lastConfigWrite.payload);
         else if (root.lastConfigWrite.kind === "manual-import")
-            root.importManualCookieFromClipboard(root.lastConfigWrite.provider);
+            root.importManualCookieFromClipboard(root.lastConfigWrite.provider, root.lastConfigWrite.accountId);
         else if (root.lastConfigWrite.kind === "manual-clear")
-            root.clearManualCookie(root.lastConfigWrite.provider);
+            root.clearManualCookie(root.lastConfigWrite.provider, root.lastConfigWrite.accountId);
         else if (root.lastConfigWrite.kind === "claudeStatusLine")
             root.runClaudeStatusLineAction(root.lastConfigWrite.action);
     }
@@ -1459,6 +1526,7 @@ PlasmoidItem {
             const stderr = data["stderr"] || "";
             const exitCode = Number(data["exit code"] || 0);
             const hadCookieSources = root.pendingConfigHadCookieSources;
+            const hadAccounts = root.pendingConfigHadAccounts;
             const prevConfig = root.telemetry && root.telemetry.config ? root.telemetry.config : null;
             configExecutable.disconnectSource(sourceName);
 
@@ -1493,8 +1561,10 @@ PlasmoidItem {
             root.refreshAfterConfigSave = false;
             root.configSaving = false;
             root.pendingConfigHadCookieSources = false;
+            root.pendingConfigHadAccounts = false;
             root._pendingManualCookieHeader = "";
             root._pendingManualCookieProvider = "";
+            root._pendingManualCookieAccountId = "";
 
             const refreshProv = root.pendingManualRefreshProvider;
             root.pendingManualRefreshProvider = "";
@@ -1553,6 +1623,9 @@ PlasmoidItem {
                             }
                         } else if (refreshProv.length > 0) {
                             root.scheduleCookieSourceRefresh([refreshProv]);
+                        } else if (hadAccounts) {
+                            const changed = UIHelpers.changedAccountProviders(prevConfig, parsed.config);
+                            root.scheduleCookieSourceRefresh(changed);
                         } else if (hadCookieSources) {
                             const changed = UIHelpers.changedCookieSourceProviders(prevConfig, parsed.config);
                             root.scheduleCookieSourceRefresh(changed);
@@ -1683,14 +1756,17 @@ PlasmoidItem {
         onConfigChangeRequested: (changes) => {
             root.writeConfig(changes);
         }
-        onManualCookieSaveRequested: (provider, rawHeader) => {
-            root.saveManualCookie(provider, rawHeader);
+        onAccountSwitchRequested: (provider, accountId) => {
+            root.switchProviderAccount(provider, accountId);
         }
-        onManualCookieImportRequested: (provider) => {
-            root.importManualCookieFromClipboard(provider);
+        onManualCookieSaveRequested: (provider, rawHeader, accountId) => {
+            root.saveManualCookie(provider, rawHeader, accountId);
         }
-        onManualCookieClearRequested: (provider) => {
-            root.clearManualCookie(provider);
+        onManualCookieImportRequested: (provider, accountId) => {
+            root.importManualCookieFromClipboard(provider, accountId);
+        }
+        onManualCookieClearRequested: (provider, accountId) => {
+            root.clearManualCookie(provider, accountId);
         }
         onClearManualCookieErrorRequested: () => {
             root.clearManualCookieError();

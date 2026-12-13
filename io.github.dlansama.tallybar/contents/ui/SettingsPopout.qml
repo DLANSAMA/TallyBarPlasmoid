@@ -103,13 +103,169 @@ PlasmaCore.PopupPlasmaWindow {
         }, null, 2);
     }
 
-    // Provider currently selected in the BROWSER PROFILES picker.
+    // Provider currently selected in the ACCOUNTS picker.
     property string profileProvider: "claude"
+    property string selectedAccountId: ""
     property bool manualCookieEditing: false
     property string manualCookieError: ""
     property string lastManualCookieAction: ""
 
+    function providerAccounts(providerKey) {
+        const key = providerKey || settingsPopout.profileProvider;
+        return root.providerAccountsFor(key);
+    }
+
+    function effectiveSelectedAccountId() {
+        const list = settingsPopout.providerAccounts();
+        if (settingsPopout.selectedAccountId.length > 0) {
+            for (let i = 0; i < list.length; ++i) {
+                if (list[i] && list[i].id === settingsPopout.selectedAccountId)
+                    return settingsPopout.selectedAccountId;
+            }
+        }
+        return root.activeAccountIdFor(settingsPopout.profileProvider);
+    }
+
+    function selectedAccount() {
+        const list = settingsPopout.providerAccounts();
+        const targetId = settingsPopout.effectiveSelectedAccountId();
+        for (let i = 0; i < list.length; ++i) {
+            if (list[i] && list[i].id === targetId)
+                return list[i];
+        }
+        return list.length > 0 ? list[0] : { "id": "default", "label": i18n("Default"), "sourceMode": "auto" };
+    }
+
+    function accountSourceSummary(acct) {
+        if (!acct)
+            return i18n("Auto");
+        if (acct.sourceMode === "manual")
+            return i18n("Manual cookie");
+        if (acct.sourceMode === "profile" && acct.browser && acct.profile)
+            return UIHelpers.formatBrowserChipLabel(acct.browser, acct.profile, acct.profile);
+        return i18n("Auto");
+    }
+
+    function _cloneAccountsList() {
+        const list = settingsPopout.providerAccounts();
+        const out = [];
+        for (let i = 0; i < list.length; ++i) {
+            const a = list[i];
+            if (!a || !a.id)
+                continue;
+            const copy = {
+                "id": String(a.id),
+                "label": String(a.label || a.id),
+                "sourceMode": String(a.sourceMode || "auto")
+            };
+            if (copy.sourceMode === "profile" && a.browser && a.profile) {
+                copy.browser = String(a.browser);
+                copy.profile = String(a.profile);
+            }
+            out.push(copy);
+        }
+        return out;
+    }
+
+    function addProviderAccount() {
+        if (root.configSaving)
+            return;
+        const list = settingsPopout._cloneAccountsList();
+        if (list.length >= UIHelpers.MAX_ACCOUNTS_PER_PROVIDER)
+            return;
+        const existingIds = [];
+        for (let i = 0; i < list.length; ++i)
+            existingIds.push(list[i].id);
+        const label = i18n("Account %1", list.length + 1);
+        const newId = UIHelpers.slugifyAccountId("account-" + (list.length + 1), existingIds);
+        list.push({
+            "id": newId,
+            "label": label,
+            "sourceMode": "auto"
+        });
+        settingsPopout.selectedAccountId = newId;
+        settingsPopout.manualCookieEditing = false;
+        root.setProviderAccounts(settingsPopout.profileProvider, list);
+        Qt.callLater(function() {
+            accountLabelField.text = label;
+            accountLabelField.forceActiveFocus(Qt.OtherFocusReason);
+            accountLabelField.selectAll();
+        });
+    }
+
+    function renameSelectedAccount() {
+        if (root.configSaving)
+            return;
+        const nextLabel = String(accountLabelField.text || "").trim();
+        if (nextLabel.length === 0)
+            return;
+        const targetId = settingsPopout.effectiveSelectedAccountId();
+        const list = settingsPopout._cloneAccountsList();
+        let changed = false;
+        for (let i = 0; i < list.length; ++i) {
+            if (list[i].id === targetId) {
+                if (list[i].label !== nextLabel) {
+                    list[i].label = nextLabel;
+                    changed = true;
+                }
+                break;
+            }
+        }
+        if (changed)
+            root.setProviderAccounts(settingsPopout.profileProvider, list);
+    }
+
+    function setSelectedAccountSource(mode, browser, profile) {
+        if (root.configSaving)
+            return;
+        const targetId = settingsPopout.effectiveSelectedAccountId();
+        const list = settingsPopout._cloneAccountsList();
+        for (let i = 0; i < list.length; ++i) {
+            if (list[i].id === targetId) {
+                list[i].sourceMode = mode;
+                if (mode === "profile") {
+                    list[i].browser = String(browser || "");
+                    list[i].profile = String(profile || "");
+                } else {
+                    delete list[i].browser;
+                    delete list[i].profile;
+                }
+                break;
+            }
+        }
+        root.setProviderAccounts(settingsPopout.profileProvider, list);
+    }
+
+    function deleteProviderAccount(accountId) {
+        if (root.configSaving)
+            return;
+        const list = settingsPopout._cloneAccountsList();
+        if (list.length <= 1)
+            return;
+        const filtered = [];
+        for (let i = 0; i < list.length; ++i) {
+            if (list[i].id !== accountId)
+                filtered.push(list[i]);
+        }
+        if (filtered.length === list.length || filtered.length === 0)
+            return;
+        if (settingsPopout.selectedAccountId === accountId)
+            settingsPopout.selectedAccountId = filtered[0].id;
+        settingsPopout.manualCookieEditing = false;
+        root.setProviderAccounts(settingsPopout.profileProvider, filtered);
+    }
+
     onProfileProviderChanged: {
+        settingsPopout.selectedAccountId = root.activeAccountIdFor(settingsPopout.profileProvider);
+        settingsPopout.manualCookieEditing = false;
+        settingsPopout.manualCookieError = "";
+        settingsPopout.lastManualCookieAction = "";
+        manualCookieField.text = "";
+        if (root && root.clearManualCookieError)
+            root.clearManualCookieError();
+    }
+
+    onSelectedAccountIdChanged: {
         settingsPopout.manualCookieEditing = false;
         settingsPopout.manualCookieError = "";
         settingsPopout.lastManualCookieAction = "";
@@ -132,11 +288,12 @@ PlasmaCore.PopupPlasmaWindow {
             "label": autoLabel
         }];
         const stores = root.availableBrowserStores();
-        const pin = root.cookieSourceFor(settingsPopout.profileProvider);
-        let pinSeen = (pin === "auto" || pin === "manual");
+        const acct = settingsPopout.selectedAccount();
+        const isPinned = acct && acct.sourceMode === "profile" && acct.browser && acct.profile;
+        let pinSeen = !isPinned;
         for (let i = 0; i < stores.length; ++i) {
             const s = stores[i];
-            if (!pinSeen && s.browser === pin.browser && s.profile === pin.profile)
+            if (!pinSeen && s.browser === acct.browser && s.profile === acct.profile)
                 pinSeen = true;
             opts.push({
                 "auto": false,
@@ -151,10 +308,10 @@ PlasmaCore.PopupPlasmaWindow {
             opts.push({
                 "auto": false,
                 "manual": false,
-                "browser": pin.browser,
-                "profile": pin.profile,
-                "displayName": pin.profile,
-                "label": UIHelpers.formatBrowserChipLabel(pin.browser, pin.profile, pin.profile)
+                "browser": acct.browser,
+                "profile": acct.profile,
+                "displayName": acct.profile,
+                "label": UIHelpers.formatBrowserChipLabel(acct.browser, acct.profile, acct.profile)
             });
         }
         opts.push({
@@ -169,17 +326,21 @@ PlasmaCore.PopupPlasmaWindow {
     }
 
     function isProfileOptionSelected(opt) {
-        const cur = root.cookieSourceFor(settingsPopout.profileProvider);
+        const acct = settingsPopout.selectedAccount();
+        const mode = acct ? String(acct.sourceMode || "auto") : "auto";
         if (opt.auto)
-            return cur === "auto" && !settingsPopout.manualCookieEditing;
+            return mode === "auto" && !settingsPopout.manualCookieEditing;
         if (opt.manual)
-            return cur === "manual" || settingsPopout.manualCookieEditing;
-        return cur !== "auto" && cur !== "manual" && !settingsPopout.manualCookieEditing
-            && cur.browser === opt.browser && cur.profile === opt.profile;
+            return mode === "manual" || settingsPopout.manualCookieEditing;
+        return mode === "profile" && !settingsPopout.manualCookieEditing
+            && acct.browser === opt.browser && acct.profile === opt.profile;
     }
 
     function manualCookieStatusLabel() {
-        const st = root.manualCookieStatusFor(settingsPopout.profileProvider);
+        const st = root.manualCookieStatusForAccount(
+            settingsPopout.profileProvider,
+            settingsPopout.effectiveSelectedAccountId()
+        );
         if (!st || !st.configured)
             return i18n("No manual cookie saved");
         if (st.updatedAt && st.updatedAt.length > 0)
@@ -241,7 +402,11 @@ PlasmaCore.PopupPlasmaWindow {
         if (root && root.clearManualCookieError)
             root.clearManualCookieError();
         // Keep manualCookieField.text intact until backend confirms Save succeeded so draft survives failure.
-        root.manualCookieSaveRequested(settingsPopout.profileProvider, manualCookieField.text);
+        root.manualCookieSaveRequested(
+            settingsPopout.profileProvider,
+            manualCookieField.text,
+            settingsPopout.effectiveSelectedAccountId()
+        );
     }
 
     function importManualCookieFromClipboard() {
@@ -252,7 +417,10 @@ PlasmaCore.PopupPlasmaWindow {
         if (root && root.clearManualCookieError)
             root.clearManualCookieError();
         manualCookieField.text = "";
-        root.manualCookieImportRequested(settingsPopout.profileProvider);
+        root.manualCookieImportRequested(
+            settingsPopout.profileProvider,
+            settingsPopout.effectiveSelectedAccountId()
+        );
     }
 
     function clearManualCookie() {
@@ -262,7 +430,10 @@ PlasmaCore.PopupPlasmaWindow {
         settingsPopout.lastManualCookieAction = "clear";
         if (root && root.clearManualCookieError)
             root.clearManualCookieError();
-        root.manualCookieClearRequested(settingsPopout.profileProvider);
+        root.manualCookieClearRequested(
+            settingsPopout.profileProvider,
+            settingsPopout.effectiveSelectedAccountId()
+        );
     }
 
     function retryManualCookieAction() {
@@ -2221,10 +2392,10 @@ PlasmaCore.PopupPlasmaWindow {
                     color: root.separatorColor(0.12)
                 }
 
-                // --- Browser profiles (default + per-provider override) ---------
+                // --- Accounts (default browser profile + per-provider accounts) ---------
                 SectionHeader {
                     id: browserProfilesHeader
-                    text: i18n("BROWSER PROFILES")
+                    text: i18n("ACCOUNTS")
                 }
 
                 Text {
@@ -2324,7 +2495,7 @@ PlasmaCore.PopupPlasmaWindow {
                     font.pixelSize: root.scaledPx(10)
                     wrapMode: Text.WordWrap
                     textFormat: Text.PlainText
-                    text: i18n("Per-provider override")
+                    text: i18n("Provider accounts (up to 5 per provider)")
                 }
 
                 Row {
@@ -2338,7 +2509,8 @@ PlasmaCore.PopupPlasmaWindow {
                             required property string modelData
 
                             property bool sel: settingsPopout.profileProvider === modelData
-                            property bool isCustom: root.cookieSourceFor(modelData) !== "auto"
+                            property int accountCount: root.providerAccountsFor(modelData).length
+                            property bool isCustom: accountCount > 1 || root.cookieSourceFor(modelData) !== "auto"
 
                             width: (root.settingsWidth - 28 - 12) / 3
                             height: root.scaledPx(28)
@@ -2375,7 +2547,9 @@ PlasmaCore.PopupPlasmaWindow {
                                         font.family: root.uiFont
                                         font.pixelSize: root.scaledPx(9)
                                         textFormat: Text.PlainText
-                                        text: i18n("Custom")
+                                        text: parent.parent.parent.accountCount > 1
+                                            ? String(parent.parent.parent.accountCount)
+                                            : i18n("Custom")
                                     }
                                 }
                             }
@@ -2387,13 +2561,209 @@ PlasmaCore.PopupPlasmaWindow {
                                 hoverEnabled: true
                                 onActivated: settingsPopout.profileProvider = modelData
                                 Accessible.role: Accessible.RadioButton
-                                Accessible.name: parent.isCustom
-                                    ? i18n("Browser profile for %1 (Custom)", root.providerShortLabel(modelData))
-                                    : i18n("Browser profile for %1", root.providerShortLabel(modelData))
+                                Accessible.name: parent.accountCount > 1
+                                    ? i18n("Accounts for %1 (%2)", root.providerShortLabel(modelData), parent.accountCount)
+                                    : (parent.isCustom
+                                        ? i18n("Accounts for %1 (Custom)", root.providerShortLabel(modelData))
+                                        : i18n("Accounts for %1", root.providerShortLabel(modelData)))
                                 Accessible.checked: parent.sel
                             }
                         }
                     }
+                }
+
+                ColumnLayout {
+                    id: accountsListColumn
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Repeater {
+                        id: accountsListRepeater
+                        model: settingsPopout.providerAccounts()
+
+                        delegate: Rectangle {
+                            id: accountListRow
+                            required property var modelData
+
+                            property bool isSelected: modelData.id === settingsPopout.effectiveSelectedAccountId()
+                            property bool isActive: modelData.id === root.activeAccountIdFor(settingsPopout.profileProvider)
+                            property bool canDelete: settingsPopout.providerAccounts().length > 1
+
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: root.scaledPx(32)
+                            radius: 7
+                            color: isSelected
+                                ? root.tabAccentTintColor(settingsPopout.profileProvider, 0.20)
+                                : (accountRowSelectMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+                            border.width: isSelected ? 1 : 0
+                            border.color: root.tabAccentTintColor(settingsPopout.profileProvider, 0.45)
+
+                            ActivateArea {
+                                id: accountRowSelectMouse
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                anchors.right: accountDeleteBtn.visible ? accountDeleteBtn.left : parent.right
+                                busy: root.configSaving
+                                hoverEnabled: true
+                                ringRadius: 7
+                                ringColor: root.tabAccentTintColor(settingsPopout.profileProvider, 0.7)
+                                onActivated: settingsPopout.selectedAccountId = modelData.id
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.name: i18n("%1 (%2)", modelData.label, settingsPopout.accountSourceSummary(modelData))
+                                Accessible.checked: accountListRow.isSelected
+                            }
+
+                            RowLayout {
+                                anchors.left: parent.left
+                                anchors.right: accountDeleteBtn.visible ? accountDeleteBtn.left : parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.leftMargin: 9
+                                anchors.rightMargin: 6
+                                spacing: 6
+
+                                Rectangle {
+                                    Layout.preferredWidth: root.scaledPx(6)
+                                    Layout.preferredHeight: root.scaledPx(6)
+                                    Layout.alignment: Qt.AlignVCenter
+                                    radius: root.scaledPx(3)
+                                    color: accountListRow.isActive
+                                        ? root.tabAccentColor(settingsPopout.profileProvider)
+                                        : Qt.rgba(1, 1, 1, 0.2)
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    Layout.alignment: Qt.AlignVCenter
+                                    color: accountListRow.isSelected ? root.primaryTextColor() : root.primaryTextColor(0.82)
+                                    elide: Text.ElideRight
+                                    font.family: root.uiFont
+                                    font.pixelSize: root.scaledPx(11)
+                                    font.weight: accountListRow.isSelected ? Font.DemiBold : Font.Normal
+                                    textFormat: Text.PlainText
+                                    text: modelData.label
+                                }
+
+                                Text {
+                                    Layout.alignment: Qt.AlignVCenter
+                                    color: root.mutedTextColor(0.65)
+                                    font.family: root.uiFont
+                                    font.pixelSize: root.scaledPx(10)
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    text: settingsPopout.accountSourceSummary(modelData)
+                                }
+                            }
+
+                            Item {
+                                id: accountDeleteBtn
+                                visible: accountListRow.canDelete
+                                anchors.right: parent.right
+                                anchors.rightMargin: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: root.scaledPx(24)
+                                height: root.scaledPx(24)
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: 5
+                                    color: accountDeleteMouse.containsMouse ? Qt.rgba(0.95, 0.35, 0.35, 0.24) : "transparent"
+                                }
+
+                                Kirigami.Icon {
+                                    anchors.centerIn: parent
+                                    width: root.scaledPx(12)
+                                    height: root.scaledPx(12)
+                                    source: "edit-delete"
+                                    isMask: true
+                                    color: accountDeleteMouse.containsMouse ? "#ff665d" : root.mutedTextColor(0.65)
+                                }
+
+                                PlainToolTip {
+                                    parent: accountDeleteBtn
+                                    delay: 350
+                                    text: i18n("Remove account %1", modelData.label)
+                                    coordinator: settingsPopout.tooltipCoordinator
+                                    enabledCondition: accountDeleteBtn.visible
+                                    triggerHovered: accountDeleteMouse.containsMouse
+                                    triggerFocused: accountDeleteMouse.activeFocus
+                                }
+
+                                ActivateArea {
+                                    id: accountDeleteMouse
+                                    anchors.fill: parent
+                                    busy: root.configSaving
+                                    hoverEnabled: true
+                                    ringRadius: 5
+                                    ringColor: "#ff665d"
+                                    onActivated: settingsPopout.deleteProviderAccount(modelData.id)
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: i18n("Remove account %1", modelData.label)
+                                }
+                            }
+                        }
+                    }
+
+                    OptionChip {
+                        id: addAccountButton
+                        visible: settingsPopout.providerAccounts().length < UIHelpers.MAX_ACCOUNTS_PER_PROVIDER
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.scaledPx(26)
+                        chipHeight: root.scaledPx(26)
+                        labelPixelSize: root.scaledPx(11)
+                        label: i18n("+ Add account")
+                        accessibleRole: Accessible.Button
+                        accessibleName: i18n("Add account for %1", root.providerShortLabel(settingsPopout.profileProvider))
+                        accessibleDescription: i18n("Add another tracked account for %1 (maximum 5)", root.providerShortLabel(settingsPopout.profileProvider))
+                        accessibleChecked: false
+                        onActivated: settingsPopout.addProviderAccount()
+                    }
+                }
+
+                RowLayout {
+                    id: accountRenameRow
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    AccessibleTextField {
+                        id: accountLabelField
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.scaledPx(28)
+                        textScale: root.textScale
+                        textColor: root.primaryTextColor()
+                        fontFamily: root.uiFont
+                        fontPixelSize: root.scaledPx(11)
+                        text: settingsPopout.selectedAccount().label || ""
+                        placeholderText: i18n("Account label (e.g. Work, Personal)")
+                        placeholderColor: root.mutedTextColor(0.55)
+                        borderColor: Qt.rgba(1, 1, 1, 0.14)
+                        accessibleName: i18n("Account label for %1", root.providerShortLabel(settingsPopout.profileProvider))
+                        accessibleDescription: i18n("Edit the display label for the selected account")
+                        onAccepted: settingsPopout.renameSelectedAccount()
+                    }
+
+                    OptionChip {
+                        id: accountRenameSaveButton
+                        Layout.preferredWidth: root.scaledPx(62)
+                        Layout.preferredHeight: root.scaledPx(28)
+                        chipHeight: root.scaledPx(28)
+                        labelPixelSize: root.scaledPx(11)
+                        label: i18n("Rename")
+                        accessibleRole: Accessible.Button
+                        accessibleName: i18n("Rename selected account")
+                        accessibleChecked: false
+                        onActivated: settingsPopout.renameSelectedAccount()
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    color: root.mutedTextColor(0.65)
+                    font.family: root.uiFont
+                    font.pixelSize: root.scaledPx(10)
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: i18n("Cookie source for %1", settingsPopout.selectedAccount().label || i18n("Default"))
                 }
 
                 Grid {
@@ -2458,22 +2828,23 @@ PlasmaCore.PopupPlasmaWindow {
                                 gridColumns: 2
                                 onActivated: {
                                     if (modelData.manual) {
-                                        const curSrc = root.cookieSourceFor(settingsPopout.profileProvider);
-                                        const st = root.manualCookieStatusFor(settingsPopout.profileProvider);
-                                        if (curSrc !== "manual" && st && st.configured)
-                                            root.setCookieSource(settingsPopout.profileProvider, "manual");
+                                        const curAcct = settingsPopout.selectedAccount();
+                                        const st = root.manualCookieStatusForAccount(
+                                            settingsPopout.profileProvider,
+                                            settingsPopout.effectiveSelectedAccountId()
+                                        );
+                                        if ((!curAcct || curAcct.sourceMode !== "manual") && st && st.configured)
+                                            settingsPopout.setSelectedAccountSource("manual", "", "");
                                         settingsPopout.startManualCookieEdit();
                                     } else if (modelData.auto) {
                                         settingsPopout.cancelManualCookieEdit(false);
-                                        root.setCookieSource(settingsPopout.profileProvider, "auto");
+                                        settingsPopout.setSelectedAccountSource("auto", "", "");
                                     } else {
                                         settingsPopout.cancelManualCookieEdit(false);
-                                        root.setCookieSource(
-                                            settingsPopout.profileProvider,
-                                            {
-                                                "browser": modelData.browser,
-                                                "profile": modelData.profile
-                                            }
+                                        settingsPopout.setSelectedAccountSource(
+                                            "profile",
+                                            modelData.browser,
+                                            modelData.profile
                                         );
                                     }
                                 }
@@ -2495,7 +2866,7 @@ PlasmaCore.PopupPlasmaWindow {
                     id: manualCookieEditor
 
                     visible: settingsPopout.manualCookieEditing
-                        || root.cookieSourceFor(settingsPopout.profileProvider) === "manual"
+                        || (settingsPopout.selectedAccount() && settingsPopout.selectedAccount().sourceMode === "manual")
                     Layout.fillWidth: true
                     spacing: 6
 

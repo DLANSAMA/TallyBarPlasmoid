@@ -417,6 +417,52 @@ def _format_percent_text(value: float, suffix: str) -> str:
     return f"{whole}% {suffix}"
 
 
+def _enrich_provider_reading_formatting(p_key: str, p_data: dict[str, Any]) -> None:
+    limits = p_data.get("limits") or []
+    extra_limit = None
+    for limit in limits:
+        if not limit.get("labelKey"):
+            label_key = _canonical_label_key(limit.get("label"))
+            if label_key:
+                limit["labelKey"] = label_key
+        unit = str(limit.get("unit") or "").lower()
+        label = str(limit.get("label") or "").lower()
+        if unit in ("usd", "cost", "currency") or "on-demand" in label or "extra" in label or "monthly" in label or "credits" in label:
+            limit["isExtraUsage"] = True
+            extra_limit = limit
+        else:
+            limit["isExtraUsage"] = False
+
+    if "creditBalance" in p_data or extra_limit:
+        p_data["formattedExtraUsageDetail"] = _extra_usage_detail(extra_limit or {}, p_key, p_data.get("creditBalance"))
+    if not p_data.get("formattedExtraUsageDetail") and isinstance(p_data.get("extraUsageText"), str):
+        p_data["formattedExtraUsageDetail"] = p_data["extraUsageText"].strip()
+
+    for limit in limits:
+        pct = max(0.0, min(100.0, float(limit.get("percent") or 0)))
+        if limit.get("idle"):
+            limit["formattedUsedText"] = "Not started"
+            limit["formattedRemainingText"] = "Not started"
+        else:
+            limit["formattedUsedText"] = _format_percent_text(pct, "used")
+            rem = float(Decimal("100") - Decimal(str(pct)))
+            limit["formattedRemainingText"] = _format_percent_text(rem, "left")
+
+        pace = _metric_pace_line(limit) or _session_forecast_line(limit)
+        if pace:
+            limit["formattedDetailText"] = pace
+        else:
+            limit["formattedDetailText"] = str(limit.get("detailText") or limit.get("detail") or "").strip()
+
+        is_session_or_weekly = _is_session_window(limit) or _is_weekly_window(limit)
+        if is_session_or_weekly and _is_pace_generated_detail(limit):
+            limit["formattedDetailLeft"] = ""
+            limit["formattedDetailRight"] = ""
+        else:
+            limit["formattedDetailLeft"] = _raw_detail_left(limit)
+            limit["formattedDetailRight"] = _raw_detail_right(limit)
+
+
 def enrich_ui_formatting(providers: dict[str, Any]) -> None:
     for p_key, p_data in providers.items():
         if not isinstance(p_data, dict):
@@ -425,46 +471,9 @@ def enrich_ui_formatting(providers: dict[str, Any]) -> None:
         if p_key == "grok":
             _attach_grok_billing_week_detail(p_data)
 
-        limits = p_data.get("limits") or []
-        extra_limit = None
-        for limit in limits:
-            if not limit.get("labelKey"):
-                label_key = _canonical_label_key(limit.get("label"))
-                if label_key:
-                    limit["labelKey"] = label_key
-            unit = str(limit.get("unit") or "").lower()
-            label = str(limit.get("label") or "").lower()
-            if unit in ("usd", "cost", "currency") or "on-demand" in label or "extra" in label or "monthly" in label or "credits" in label:
-                limit["isExtraUsage"] = True
-                extra_limit = limit
-            else:
-                limit["isExtraUsage"] = False
-
-        if "creditBalance" in p_data or extra_limit:
-            p_data["formattedExtraUsageDetail"] = _extra_usage_detail(extra_limit or {}, p_key, p_data.get("creditBalance"))
-        if not p_data.get("formattedExtraUsageDetail") and isinstance(p_data.get("extraUsageText"), str):
-            p_data["formattedExtraUsageDetail"] = p_data["extraUsageText"].strip()
-
-        for limit in limits:
-            pct = max(0.0, min(100.0, float(limit.get("percent") or 0)))
-            if limit.get("idle"):
-                limit["formattedUsedText"] = "Not started"
-                limit["formattedRemainingText"] = "Not started"
-            else:
-                limit["formattedUsedText"] = _format_percent_text(pct, "used")
-                rem = float(Decimal("100") - Decimal(str(pct)))
-                limit["formattedRemainingText"] = _format_percent_text(rem, "left")
-
-            pace = _metric_pace_line(limit) or _session_forecast_line(limit)
-            if pace:
-                limit["formattedDetailText"] = pace
-            else:
-                limit["formattedDetailText"] = str(limit.get("detailText") or limit.get("detail") or "").strip()
-
-            is_session_or_weekly = _is_session_window(limit) or _is_weekly_window(limit)
-            if is_session_or_weekly and _is_pace_generated_detail(limit):
-                limit["formattedDetailLeft"] = ""
-                limit["formattedDetailRight"] = ""
-            else:
-                limit["formattedDetailLeft"] = _raw_detail_left(limit)
-                limit["formattedDetailRight"] = _raw_detail_right(limit)
+        _enrich_provider_reading_formatting(p_key, p_data)
+        accounts = p_data.get("accounts")
+        if isinstance(accounts, list):
+            for acct in accounts:
+                if isinstance(acct, dict):
+                    _enrich_provider_reading_formatting(p_key, acct)
