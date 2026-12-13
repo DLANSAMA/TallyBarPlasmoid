@@ -115,13 +115,17 @@ PlasmaCore.PopupPlasmaWindow {
     }
 
     function profileOptions() {
+        const globalProfile = root.browserProfileValue();
+        const autoLabel = globalProfile.length > 0
+            ? i18n("Default (%1)", root.browserProfileDisplayLabel(globalProfile))
+            : i18n("Auto");
         const opts = [{
             "auto": true,
             "manual": false,
             "browser": "",
             "profile": "",
             "displayName": "",
-            "label": i18n("Auto")
+            "label": autoLabel
         }];
         const stores = root.availableBrowserStores();
         const pin = root.cookieSourceFor(settingsPopout.profileProvider);
@@ -1231,62 +1235,6 @@ PlasmaCore.PopupPlasmaWindow {
                     }
                 }
 
-                // --- Browser profile pinning -----------------------------------
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 2
-                    Layout.preferredHeight: 1
-                    color: root.separatorColor(0.12)
-                }
-
-                SectionHeader {
-                    text: i18n("BROWSER PROFILE")
-                }
-
-                Grid {
-                    Layout.fillWidth: true
-                    columns: 2
-                    columnSpacing: 6
-                    rowSpacing: 6
-
-                    Repeater {
-                        model: root.browserProfileOptions()
-
-                        delegate: OptionChip {
-                            id: profileChip
-                            required property var modelData
-
-                            width: (root.settingsWidth - 28 - 6) / 2
-                            chipHeight: 28
-                            elideLabel: true
-                            gridColumns: 2
-                            label: modelData.label
-                            selected: root.browserProfileValue() === modelData.id
-                            accessibleRole: Accessible.RadioButton
-                            accessibleName: modelData.id === ""
-                                ? i18n("Browser profile Auto")
-                                : i18n("Browser profile %1", modelData.label)
-                            onActivated: {
-                                if (root.browserProfileValue() !== modelData.id) {
-                                    root.configChangeRequested({
-                                        "browserProfile": modelData.id
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    color: root.mutedTextColor(0.55)
-                    font.family: root.uiFont
-                    font.pixelSize: root.scaledPx(10)
-                    wrapMode: Text.WordWrap
-                    textFormat: Text.PlainText
-                    text: root.browserProfileCaption()
-                }
-
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.topMargin: 2
@@ -2207,10 +2155,110 @@ PlasmaCore.PopupPlasmaWindow {
                     color: root.separatorColor(0.12)
                 }
 
-                // --- Browser profiles (per-provider pinning) --------------------
+                // --- Browser profiles (default + per-provider override) ---------
                 SectionHeader {
                     id: browserProfilesHeader
                     text: i18n("BROWSER PROFILES")
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    color: root.mutedTextColor(0.65)
+                    font.family: root.uiFont
+                    font.pixelSize: root.scaledPx(10)
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: i18n("Default profile (all Auto providers)")
+                }
+
+                Grid {
+                    id: defaultBrowserProfileGrid
+                    Layout.fillWidth: true
+                    columns: 2
+                    columnSpacing: 6
+                    rowSpacing: 6
+
+                    Repeater {
+                        id: defaultBrowserProfileRepeater
+                        model: root.browserProfileOptions()
+
+                        delegate: Rectangle {
+                            id: defaultBpChip
+                            required property var modelData
+
+                            property bool sel: root.browserProfileValue() === modelData.id
+
+                            width: (root.settingsWidth - 28 - 6) / 2
+                            height: root.scaledPx(28)
+                            radius: 7
+                            color: sel ? root.accentTintColor(0.22) : (defaultBpChipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+                            border.width: sel ? 1 : 0
+                            border.color: root.accentTintColor(0.4)
+
+                            Text {
+                                id: defaultBpChipLabel
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.leftMargin: 9
+                                anchors.rightMargin: 9
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
+                                elide: Text.ElideRight
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(11)
+                                textFormat: Text.PlainText
+                                text: modelData.label
+                            }
+
+                            PlainToolTip {
+                                id: defaultBpChipTip
+                                parent: defaultBpChip
+                                delay: 350
+                                text: modelData.label
+                                coordinator: settingsPopout.tooltipCoordinator
+                                enabledCondition: modelData.id.length > 0 || defaultBpChipLabel.truncated
+                                triggerHovered: defaultBpChipMouse.containsMouse
+                                triggerFocused: defaultBpChipMouse.activeFocus
+                            }
+
+                            ActivateArea {
+                                id: defaultBpChipMouse
+                                anchors.fill: parent
+                                busy: root.configSaving
+                                hoverEnabled: true
+                                gridColumns: 2
+                                onActivated: {
+                                    if (root.browserProfileValue() !== modelData.id) {
+                                        root.configChangeRequested({
+                                            "browserProfile": modelData.id
+                                        });
+                                    }
+                                }
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.name: modelData.id === ""
+                                    ? i18n("Default browser profile Auto")
+                                    : i18n("Default browser profile %1", modelData.label)
+                                Accessible.checked: parent.sel
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.12)
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    color: root.mutedTextColor(0.65)
+                    font.family: root.uiFont
+                    font.pixelSize: root.scaledPx(10)
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: i18n("Per-provider override")
                 }
 
                 Row {
@@ -2224,6 +2272,7 @@ PlasmaCore.PopupPlasmaWindow {
                             required property string modelData
 
                             property bool sel: settingsPopout.profileProvider === modelData
+                            property bool isCustom: root.cookieSourceFor(modelData) !== "auto"
 
                             width: (root.settingsWidth - 28 - 12) / 3
                             height: root.scaledPx(28)
@@ -2232,13 +2281,37 @@ PlasmaCore.PopupPlasmaWindow {
                             border.width: sel ? 1 : 0
                             border.color: root.tabAccentTintColor(modelData, 0.45)
 
-                            Text {
+                            Row {
                                 anchors.centerIn: parent
-                                color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
-                                font.family: root.uiFont
-                                font.pixelSize: root.scaledPx(11)
-                                textFormat: Text.PlainText
-                                text: root.providerShortLabel(modelData)
+                                spacing: 4
+
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: parent.parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
+                                    font.family: root.uiFont
+                                    font.pixelSize: root.scaledPx(11)
+                                    textFormat: Text.PlainText
+                                    text: root.providerShortLabel(modelData)
+                                }
+
+                                Rectangle {
+                                    visible: parent.parent.isCustom
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: customTagLabel.implicitWidth + 8
+                                    height: customTagLabel.implicitHeight + 4
+                                    radius: 4
+                                    color: root.tabAccentTintColor(modelData, 0.25)
+
+                                    Text {
+                                        id: customTagLabel
+                                        anchors.centerIn: parent
+                                        color: root.primaryTextColor(0.9)
+                                        font.family: root.uiFont
+                                        font.pixelSize: root.scaledPx(9)
+                                        textFormat: Text.PlainText
+                                        text: i18n("Custom")
+                                    }
+                                }
                             }
 
                             ActivateArea {
@@ -2248,7 +2321,9 @@ PlasmaCore.PopupPlasmaWindow {
                                 hoverEnabled: true
                                 onActivated: settingsPopout.profileProvider = modelData
                                 Accessible.role: Accessible.RadioButton
-                                Accessible.name: i18n("Browser profile for %1", root.providerShortLabel(modelData))
+                                Accessible.name: parent.isCustom
+                                    ? i18n("Browser profile for %1 (Custom)", root.providerShortLabel(modelData))
+                                    : i18n("Browser profile for %1", root.providerShortLabel(modelData))
                                 Accessible.checked: parent.sel
                             }
                         }
@@ -2284,6 +2359,7 @@ PlasmaCore.PopupPlasmaWindow {
                             border.color: root.tabAccentTintColor(settingsPopout.profileProvider, 0.45)
 
                             Text {
+                                id: bpChipLabel
                                 anchors.left: parent.left
                                 anchors.right: parent.right
                                 anchors.leftMargin: 9
@@ -2303,7 +2379,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 delay: 350
                                 text: modelData.label
                                 coordinator: settingsPopout.tooltipCoordinator
-                                enabledCondition: !modelData.auto
+                                enabledCondition: !modelData.auto || bpChipLabel.truncated
                                 triggerHovered: bpChipMouse.containsMouse
                                 triggerFocused: bpChipMouse.activeFocus
                             }
@@ -2338,7 +2414,9 @@ PlasmaCore.PopupPlasmaWindow {
                                 }
                                 Accessible.role: Accessible.RadioButton
                                 Accessible.name: modelData.auto
-                                    ? i18n("Auto browser profile for %1", root.providerShortLabel(settingsPopout.profileProvider))
+                                    ? (root.browserProfileValue().length > 0
+                                        ? i18n("Default browser profile (%1) for %2", root.browserProfileDisplayLabel(root.browserProfileValue()), root.providerShortLabel(settingsPopout.profileProvider))
+                                        : i18n("Auto browser profile for %1", root.providerShortLabel(settingsPopout.profileProvider)))
                                     : (modelData.manual
                                         ? i18n("Manual cookie header for %1", root.providerShortLabel(settingsPopout.profileProvider))
                                         : i18n("Use %1 for %2", modelData.label, root.providerShortLabel(settingsPopout.profileProvider)))
@@ -2451,12 +2529,14 @@ PlasmaCore.PopupPlasmaWindow {
                 }
 
                 Text {
+                    id: browserProfilesCaption
                     Layout.fillWidth: true
                     color: root.mutedTextColor(0.55)
                     font.family: root.uiFont
                     font.pixelSize: root.scaledPx(10)
                     wrapMode: Text.WordWrap
-                    text: i18n("Pinned per provider. Never switches silently.")
+                    textFormat: Text.PlainText
+                    text: root.browserProfileCaption()
                 }
 
                 Rectangle {

@@ -907,6 +907,34 @@ function localizedStatusLabel(status, options, i18n) {
     }
 }
 
+// Localized tooltip/tab status label mapped from statusLabelKey(status).
+// Parameter is named `i18n` so `make pot` (xgettext) extracts all status strings here.
+function statusLabel(status, i18n) {
+    i18n = resolveI18n(i18n);
+    switch (statusLabelKey(status)) {
+    case "sign-in":
+        return i18n("Sign-in needed");
+    case "cookie-error":
+        return i18n("Cookie decryption failed");
+    case "not-installed":
+        return i18n("Not installed");
+    case "missing-dependency":
+        return i18n("PyGObject missing");
+    case "wallet-locked":
+        return i18n("KWallet locked");
+    case "not-running":
+        return i18n("Not running");
+    case "timed-out":
+        return i18n("Timed out");
+    case "partial":
+        return i18n("Partial data");
+    case "unavailable":
+        return i18n("Unavailable");
+    default:
+        return "";
+    }
+}
+
 // Structured short duration parts matching parsers.short_duration for QML i18n() formatting.
 function durationParts(seconds) {
     const total = Math.max(0, Math.floor(Number(seconds || 0)));
@@ -1257,6 +1285,38 @@ function resolveCookieHintTarget(telemetry, providerKey) {
         "displayName": bestName,
         "label": formatBrowserProfile(best.browser, best.profile, bestName)
     };
+}
+
+function formatBrowserProfileId(profileId) {
+    const raw = String(profileId || "").trim();
+    if (raw.length === 0)
+        return "";
+    const sep = raw.indexOf(":");
+    if (sep > 0 && sep < raw.length - 1)
+        return raw.slice(0, sep) + " · " + raw.slice(sep + 1);
+    return raw;
+}
+
+// Resolve the effective cookie source for cookieHint() in strict precedence order:
+// 1. per-provider manual cookie
+// 2. per-provider cookieSources pin (via resolveCookieHintTarget)
+// 3. global browserProfile default
+// 4. most recently active Auto store (via resolveCookieHintTarget)
+// 5. none (no stores discovered)
+function resolveEffectiveCookieHintSource(telemetry, providerKey) {
+    const source = cookieSourceForProvider(telemetry, providerKey);
+    if (source === "manual")
+        return { "mode": "manual", "label": "" };
+    const target = resolveCookieHintTarget(telemetry, providerKey);
+    if (target && target.pinned)
+        return { "mode": "provider-pin", "label": String(target.label || "") };
+    const cfg = telemetry && telemetry.config ? telemetry.config : null;
+    const globalProfile = cfg && typeof cfg.browserProfile === "string" ? cfg.browserProfile.trim() : "";
+    if (globalProfile.length > 0)
+        return { "mode": "global-default", "label": formatBrowserProfileId(globalProfile) };
+    if (target)
+        return { "mode": "auto", "label": String(target.label || "") };
+    return { "mode": "none", "label": "" };
 }
 
 // Local calendar YYYY-MM-DD for a JS epoch ms (defaults to now), matching the backend's
@@ -1632,6 +1692,7 @@ if (typeof module !== 'undefined') {
         localizedLimitLabel: localizedLimitLabel,
         localizedMessageKey: localizedMessageKey,
         localizedStatusLabel: localizedStatusLabel,
+        statusLabel: statusLabel,
         durationParts: durationParts,
         resetText: resetText,
         staleAsOfMs: staleAsOfMs,
@@ -1649,6 +1710,8 @@ if (typeof module !== 'undefined') {
         formatBrowserChipLabel: formatBrowserChipLabel,
         mostRecentlyActiveStore: mostRecentlyActiveStore,
         resolveCookieHintTarget: resolveCookieHintTarget,
+        formatBrowserProfileId: formatBrowserProfileId,
+        resolveEffectiveCookieHintSource: resolveEffectiveCookieHintSource,
         localIsoDate: localIsoDate,
         isoDayNumber: isoDayNumber,
         monthCellTemporalState: monthCellTemporalState,

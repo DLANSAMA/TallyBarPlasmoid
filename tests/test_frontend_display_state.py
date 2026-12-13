@@ -841,6 +841,82 @@ def test_cookie_source_save_refreshes_provider_and_queues_when_loading():
     cookie_hint_m = re.search(r"function cookieHint\(\)\s*\{.*?\n    \}", full_qml, re.S)
     assert cookie_hint_m, "cookieHint() not found"
     assert "root.refreshingProvider === root.selectedProvider" in cookie_hint_m.group(0)
+    assert "UIHelpers.resolveEffectiveCookieHintSource(root.telemetry, root.selectedProvider)" in cookie_hint_m.group(0)
+
+
+def test_effective_cookie_hint_source_precedence():
+    telemetry = {
+        "config": {
+            "browserProfile": "Chrome:Work",
+            "cookieSources": {
+                "claude": {"browser": "Firefox", "profile": "Personal"},
+                "gemini": "auto",
+                "codex": "manual",
+            },
+        },
+        "diagnostics": {
+            "browser": {
+                "availableStores": [
+                    {"browser": "Chrome", "profile": "Work", "displayName": "Work", "family": "chrome"},
+                    {"browser": "Firefox", "profile": "Personal", "displayName": "Personal", "family": "gecko"},
+                    {"browser": "Zen", "profile": "abc.default", "displayName": "Default", "family": "gecko"},
+                ],
+                "stores": [
+                    {"browser": "Zen", "profile": "abc.default", "displayName": "Default", "decrypted": 0, "lastUsedUnix": 1750000000},
+                ],
+            }
+        },
+    }
+    # 1. Per-provider manual cookie takes top precedence.
+    assert _js("resolveEffectiveCookieHintSource", telemetry, "codex") == {"mode": "manual", "label": ""}
+    # 2. Per-provider pin overrides global browserProfile.
+    assert _js("resolveEffectiveCookieHintSource", telemetry, "claude") == {
+        "mode": "provider-pin",
+        "label": "Firefox (Personal)",
+    }
+    # 3. Global browserProfile applies to Auto providers.
+    assert _js("resolveEffectiveCookieHintSource", telemetry, "gemini") == {
+        "mode": "global-default",
+        "label": "Chrome · Work",
+    }
+    # 4. Without global browserProfile, Auto falls back to most recently active store.
+    telemetry_auto = {**telemetry, "config": {**telemetry["config"], "browserProfile": ""}}
+    assert _js("resolveEffectiveCookieHintSource", telemetry_auto, "gemini") == {
+        "mode": "auto",
+        "label": "Zen (Default)",
+    }
+    # 5. No stores and no global profile -> none.
+    empty = {"config": {"browserProfile": "", "cookieSources": {"gemini": "auto"}}, "diagnostics": {"browser": {"stores": [], "availableStores": []}}}
+    assert _js("resolveEffectiveCookieHintSource", empty, "gemini") == {"mode": "none", "label": ""}
+
+
+def test_settings_popout_consolidates_browser_profiles_into_advanced_tab():
+    settings_qml = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+
+    # Display tab no longer renders a duplicate BROWSER PROFILE section.
+    display_start = settings_qml.index("id: displayTabSection")
+    alerts_start = settings_qml.index("id: alertsTabSection")
+    advanced_start = settings_qml.index("id: advancedTabSection")
+    display_sec = settings_qml[display_start:alerts_start]
+    alerts_sec = settings_qml[alerts_start:advanced_start]
+    advanced_sec = settings_qml[advanced_start:]
+
+    assert 'i18n("BROWSER PROFILE")' not in settings_qml
+    assert "browserProfileOptions()" not in display_sec
+    assert "browserProfileOptions()" not in alerts_sec
+
+    # Advanced tab BROWSER PROFILES renders both default profile picker and per-provider override picker.
+    assert 'i18n("BROWSER PROFILES")' in advanced_sec
+    assert "id: defaultBrowserProfileGrid" in advanced_sec
+    assert "model: root.browserProfileOptions()" in advanced_sec
+    assert "id: defaultBpChipTip" in advanced_sec
+    assert "id: browserProfileGrid" in advanced_sec
+    assert "model: settingsPopout.profileOptions()" in advanced_sec
+    assert "text: root.browserProfileCaption()" in advanced_sec
+    assert 'i18n("Default (%1)"' in settings_qml
+    assert "only from" not in full_qml
+    assert 'i18n("Pinned per provider. Never switches silently.")' not in settings_qml
 
 
 
@@ -2355,3 +2431,32 @@ def test_probe_pinned_source_remediation_messages_and_actions(tmp_path):
         assert got_msg == msg
         assert shows_signin is False
         assert got_actions == ["retry", "settings"]
+
+
+def test_live_chart_loading_and_error_subtitle_csv_and_overlay_state():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    cost_qml = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    # costGraphSubtitle returns "Loading…" and "Chart unavailable" in live mode before "0 this week".
+    subtitle_fn = re.search(r"function\s+costGraphSubtitle\s*\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert subtitle_fn is not None
+    sub_body = subtitle_fn.group(1)
+    live_part = sub_body[sub_body.index("if (root.chartHistoryLoading)"):]
+    assert 'i18n("Loading…")' in live_part
+    assert 'i18n("Chart unavailable")' in live_part
+    assert live_part.index('i18n("Loading…")') < live_part.index("root.costGraphTotal()")
+    assert live_part.index('i18n("Chart unavailable")') < live_part.index("root.costGraphTotal()")
+
+    # canCopyCostCsv disables CSV copy in live mode while chartHistoryLoading or chartHistoryError is set.
+    csv_fn = re.search(r"function\s+canCopyCostCsv\s*\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert csv_fn is not None
+    assert "if (root.chartHistoryLoading || root.chartHistoryError.length > 0)" in csv_fn.group(1)
+
+    # CostPopout keeps fixed chartHeight, keeps liveFooterSection visible in live mode, and routes Retry.
+    assert "readonly property int chartHeight: root.scaledPx(150)" in cost_qml
+    assert "readonly property bool showChartLoading: root.isViewingHistory() ? root.costHistoryLoading : root.chartHistoryLoading" in cost_qml
+    assert "readonly property bool showChartError: !showChartLoading && (root.isViewingHistory() ? root.costHistoryError.length > 0 : root.chartHistoryError.length > 0)" in cost_qml
+    assert "onActivated: root.isViewingHistory() ? root.retryCostHistory() : root.retryChartHistory()" in cost_qml
+    live_footer = cost_qml[cost_qml.index("id: liveFooterSection"):cost_qml.index("id: activeBlockSection")]
+    assert "visible: !root.isViewingHistory()" in live_footer
+

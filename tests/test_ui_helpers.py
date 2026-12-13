@@ -850,6 +850,36 @@ def test_localized_status_label_options():
     assert _run_js_fn("localizedStatusLabel", "cookie-decrypt-failed", {"detailedCookieError": True}) == "Cookie decrypt failed"
 
 
+@pytest.mark.parametrize("status, expected", [
+    ("missing-cookies", "Sign-in needed"),
+    ("unauthorized", "Sign-in needed"),
+    ("missing-oauth", "Sign-in needed"),
+    ("oauth-expired", "Sign-in needed"),
+    ("cookie-decrypt-failed", "Cookie decryption failed"),
+    ("missing-cli", "Not installed"),
+    ("missing-dependency", "PyGObject missing"),
+    ("wallet-locked", "KWallet locked"),
+    ("wallet-state-unknown", "KWallet locked"),
+    ("not-running", "Not running"),
+    ("no-port", "Not running"),
+    ("timeout", "Timed out"),
+    ("partial", "Partial data"),
+    ("api-error", "Unavailable"),
+    ("api-empty", "Unavailable"),
+    ("error", "Unavailable"),
+    ("oauth-unavailable", "Unavailable"),
+    ("ok", ""),
+    ("idle", ""),
+    ("loading", ""),
+    ("cookies-ready", ""),
+    ("unknown-status", ""),
+    ("", ""),
+    (None, ""),
+])
+def test_status_label_all_statuses(status, expected):
+    assert _run_js_fn("statusLabel", status) == expected
+
+
 def test_qml_localization_wrappers_delegate_to_ui_helpers():
     import re
 
@@ -857,9 +887,11 @@ def test_qml_localization_wrappers_delegate_to_ui_helpers():
     checks = [
         ("main.qml", "localizedLimitLabel", "UIHelpers.localizedLimitLabel("),
         ("main.qml", "localizedStatusKey", "UIHelpers.localizedMessageKey("),
+        ("main.qml", "statusLabel", "UIHelpers.statusLabel("),
         ("FullRepresentation.qml", "localizedLimitLabel", "UIHelpers.localizedLimitLabel("),
         ("FullRepresentation.qml", "localizedMessageKey", "UIHelpers.localizedMessageKey("),
         ("FullRepresentation.qml", "overviewStatusCue", "UIHelpers.localizedStatusLabel("),
+        ("FullRepresentation.qml", "statusLabel", "UIHelpers.statusLabel("),
         ("CompactRepresentation.qml", "statusTextFor", "UIHelpers.localizedStatusLabel("),
     ]
     for filename, fn_name, expected_call in checks:
@@ -919,4 +951,25 @@ def test_manual_cookie_ui_helpers_source_status_and_validation():
     assert _run_js_fn("validateManualCookieHeader", "not-a-cookie")["error"] == "malformed"
     assert _run_js_fn("validateManualCookieHeader", "a=1\r\nX-Test: 1")["error"] == "control-chars"
     assert _run_js_fn("validateManualCookieHeader", "a=" + ("x" * 33000))["error"] == "too-large"
+
+
+def test_sanitize_stderr_collapses_python_traceback_to_single_line():
+    traceback_stderr = (
+        "Traceback (most recent call last):\n"
+        '  File "/home/user/.local/share/plasma/plasmoids/io.github.dlansama.tallybar/contents/code/backend.py", line 3520, in main\n'
+        "    res = query_cost_history(provider, mode, date)\n"
+        '  File "/home/user/.local/share/plasma/plasmoids/io.github.dlansama.tallybar/contents/code/cost_history.py", line 114, in query_cost_history\n'
+        "    raise RuntimeError('corrupt archive index')\n"
+        "RuntimeError: corrupt archive index\n"
+    )
+    cleaned = _run_js_fn("sanitizeStderr", traceback_stderr)
+    assert cleaned == "RuntimeError: corrupt archive index"
+    assert "Traceback" not in cleaned
+    assert "/home/user/" not in cleaned
+    assert "\n" not in cleaned
+
+    assert _run_js_fn("sanitizeStderr", "  single   line   error  \n") == "single line error"
+    assert _run_js_fn("sanitizeStderr", "\n   \n") == ""
+    assert _run_js_fn("sanitizeStderr", None) == ""
+
 
