@@ -141,6 +141,151 @@ def test_cli_set_manual_cookie_from_clipboard(monkeypatch, capsys):
     assert secret not in json.dumps(out)
 
 
+def test_cli_set_manual_cookie_from_clipboard_clears_clipboard_and_klipper_history(monkeypatch, capsys):
+    secret = "sk-ant-clipboard-clear-99"
+    cookie_text = f"Cookie: sessionKey={secret}"
+    klipper_history = [cookie_text, "unrelated-user-text"]
+    calls: list[tuple[list[str], str | None]] = []
+
+    tools = {"wl-paste", "wl-copy", "xclip", "xsel", "qdbus6"}
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}" if name in tools else None)
+
+    def fake_run(cmd, **kwargs):
+        calls.append((list(cmd), kwargs.get("input")))
+        if cmd[0] == "wl-paste":
+            return subprocess.CompletedProcess(cmd, 0, stdout=cookie_text, stderr="")
+        if cmd[:4] == ["qdbus6", "org.kde.klipper", "/klipper", "getClipboardHistoryItem"]:
+            idx = int(cmd[4])
+            if 0 <= idx < len(klipper_history):
+                return subprocess.CompletedProcess(cmd, 0, stdout=klipper_history[idx] + "\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if cmd[:4] == ["qdbus6", "org.kde.klipper", "/klipper", "removeClipboardHistoryItem"]:
+            idx = int(cmd[4])
+            if 0 <= idx < len(klipper_history):
+                klipper_history.pop(idx)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr("sys.argv", ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-clipboard"])
+    rc = backend.main()
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+    assert secret not in json.dumps(out)
+
+    cmds = [c for c, _ in calls]
+    assert ["wl-copy", "--clear"] in cmds
+    assert (["xclip", "-i", "-selection", "clipboard"], "") in calls
+    assert ["xsel", "--clipboard", "--clear"] in cmds
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "clearClipboardContents"] in cmds
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "removeClipboardHistoryItem", "0"] in cmds
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "saveClipboardHistory"] in cmds
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "clearClipboardHistory"] not in cmds
+    assert klipper_history == ["unrelated-user-text"]
+
+
+def test_cli_set_manual_cookie_from_clipboard_klipper_falls_back_to_clear_history(monkeypatch, capsys):
+    cookie_text = "sessionKey=sk-ant-klipper-fallback-11"
+    calls: list[list[str]] = []
+
+    tools = {"wl-paste", "qdbus6"}
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}" if name in tools else None)
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[0] == "wl-paste":
+            return subprocess.CompletedProcess(cmd, 0, stdout=cookie_text, stderr="")
+        if cmd[:4] == ["qdbus6", "org.kde.klipper", "/klipper", "getClipboardHistoryItem"]:
+            if cmd[4] == "0":
+                return subprocess.CompletedProcess(cmd, 0, stdout=cookie_text + "\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if cmd[:4] == ["qdbus6", "org.kde.klipper", "/klipper", "removeClipboardHistoryItem"]:
+            return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="Cannot find method")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr("sys.argv", ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-clipboard"])
+    assert backend.main() == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "clearClipboardHistory"] in calls
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "saveClipboardHistory"] in calls
+
+
+def test_cli_set_manual_cookie_from_clipboard_clears_on_validation_error(monkeypatch, capsys):
+    bad_cookie = "not_a_valid_cookie_secret_777"
+    calls: list[list[str]] = []
+
+    tools = {"wl-paste", "wl-copy", "qdbus6"}
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}" if name in tools else None)
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[0] == "wl-paste":
+            return subprocess.CompletedProcess(cmd, 0, stdout=bad_cookie, stderr="")
+        if cmd[:4] == ["qdbus6", "org.kde.klipper", "/klipper", "getClipboardHistoryItem"]:
+            if cmd[4] == "0":
+                return subprocess.CompletedProcess(cmd, 0, stdout=bad_cookie + "\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr("sys.argv", ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-clipboard"])
+    rc = backend.main()
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "Malformed cookie header" in err
+    assert "secret_777" not in err
+    assert ["wl-copy", "--clear"] in calls
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "clearClipboardContents"] in calls
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "removeClipboardHistoryItem", "0"] in calls
+
+
+def test_cli_set_manual_cookie_from_clipboard_skips_clear_when_clipboard_changed(monkeypatch, capsys):
+    cookie_text = "sessionKey=sk-ant-original-55"
+    reads = iter([cookie_text, "user-copied-something-else"])
+    calls: list[list[str]] = []
+
+    tools = {"wl-paste", "wl-copy", "xclip", "xsel", "qdbus6"}
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}" if name in tools else None)
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[0] == "wl-paste":
+            return subprocess.CompletedProcess(cmd, 0, stdout=next(reads), stderr="")
+        raise AssertionError(f"Unexpected clear helper invoked when clipboard changed: {cmd}")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr("sys.argv", ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-clipboard"])
+    rc = backend.main()
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert calls == [["wl-paste", "--no-newline"], ["wl-paste", "--no-newline"]]
+
+
+def test_cli_set_manual_cookie_from_clipboard_ignores_clear_helper_errors(monkeypatch, capsys):
+    cookie_text = "sessionKey=sk-ant-best-effort-33"
+    tools = {"wl-paste", "wl-copy", "xclip", "xsel", "qdbus6"}
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}" if name in tools else None)
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "wl-paste":
+            return subprocess.CompletedProcess(cmd, 0, stdout=cookie_text, stderr="")
+        if cmd[0] == "wl-copy":
+            raise subprocess.TimeoutExpired(cmd, 2.0)
+        if cmd[0] == "xclip":
+            raise OSError("xclip unavailable")
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="not running")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr("sys.argv", ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-clipboard"])
+    rc = backend.main()
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+    assert out["config"]["manualCookieStatus"]["claude"]["configured"] is True
+
+
 def test_cli_set_manual_cookie_rejects_invalid_provider_and_malformed_input(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["backend.py", "--set-manual-cookie", "--provider", "grok"])
     assert backend.main() == 2
