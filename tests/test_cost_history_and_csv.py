@@ -1350,3 +1350,36 @@ def test_query_cost_history_unsealed_claude_month_with_live_overlap_loads_store_
     assert res["totalTokens"] == 1500
 
 
+def test_claude_attributed_records_prunes_non_overlapping_shards(monkeypatch, tmp_path):
+    _build_claude_compacted_store(
+        tmp_path,
+        monkeypatch,
+        [
+            ("-home-alice-code-alpha/jan-sess.jsonl", [(dt.datetime(2026, 1, 15, 12, 0, tzinfo=dt.timezone.utc), "r-jan", 1000, 500)]),
+            ("-home-alice-code-beta/feb-sess.jsonl", [(dt.datetime(2026, 2, 15, 12, 0, tzinfo=dt.timezone.utc), "r-feb", 2000, 500)]),
+            ("-home-alice-code-alpha/mar-sess.jsonl", [(dt.datetime(2026, 3, 15, 12, 0, tzinfo=dt.timezone.utc), "r-mar", 3000, 500)]),
+        ],
+    )
+    monkeypatch.setattr(lpmod, "_claude_extra_roots", lambda _primary: (tmp_path / "projects",))
+
+    opened: list[str] = []
+    real_read = lpmod._ClaudeLogStore._read
+    monkeypatch.setattr(
+        lpmod._ClaudeLogStore,
+        "_read",
+        staticmethod(lambda path: (opened.append(Path(path).name), real_read(path))[1]),
+    )
+
+    rows = chmod._iter_claude_attributed_records(dt.date(2026, 2, 1), dt.date(2026, 2, 28))
+
+    shard_reads = {n for n in opened if n.startswith("claude_logs.m")}
+    assert shard_reads == {"claude_logs.m2026-02.json"}
+    assert len(rows) == 1
+    day_key, _hour, tokens, _cost, _model, project_name, _project_path, session_id = rows[0]
+    assert day_key == "2026-02-15"
+    assert tokens == 2500
+    assert project_name == "beta"
+    assert session_id == "feb-sess"
+
+
+
