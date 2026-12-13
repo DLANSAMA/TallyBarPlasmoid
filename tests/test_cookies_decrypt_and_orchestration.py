@@ -5,7 +5,7 @@ fixtures seed the `value` column non-empty/plaintext, so `read_chromium_cookies`
 `if not value and encrypted:` guard never fires and decrypt_chromium_value is never
 called even indirectly), plus the cookie-store discovery/collection orchestration
 (discover_cookie_stores, discover_firefox_cookie_stores, cookiejar_for_domains,
-_open_kwallet_and_collect_passwords, collect_browser_sessions) which previously had
+_collect_keyring_passwords, collect_browser_sessions) which previously had
 zero direct test coverage (test_backend.py only ever patches collect_browser_sessions
 wholesale).
 """
@@ -28,7 +28,7 @@ sys.path.insert(0, str(CODE_DIR))
 import cookies  # noqa: E402
 from cookies import (  # noqa: E402
     BrowserCookie,
-    _open_kwallet_and_collect_passwords,
+    _collect_keyring_passwords,
     collect_browser_sessions,
     cookiejar_for_domains,
     decrypt_chromium_value,
@@ -362,12 +362,12 @@ def test_cookiejar_for_domains_blocks_google_host_only_cookies_on_gemini(tmp_pat
     assert "INERT_GOOGLE_HOST_ONLY=google-host-val" in (google_exact_req.get_header("Cookie") or "")
 
 
-# --- _open_kwallet_and_collect_passwords --------------------------------------------
+# --- _collect_keyring_passwords -----------------------------------------------------
 
 class _FakeKWallet:
     """Minimal KWalletClient stand-in that records whether diagnostics() was called
-    before close() -- the ordering the real code depends on (see the comment above
-    _open_kwallet_and_collect_passwords in cookies.py)."""
+    before close() -- the ordering the real code depends on (see the comment in
+    _collect_keyring_passwords in cookies.py)."""
 
     def __init__(self, background: bool = False) -> None:
         self.background = background
@@ -387,10 +387,8 @@ class _FakeKWallet:
                 "keys": {k: len(v) for k, v in (passwords or {}).items()}}
 
 
-def test_open_kwallet_and_collect_passwords_diagnostics_before_close(monkeypatch):
-    monkeypatch.setattr(cookies, "KWalletClient", _FakeKWallet)
-
-    passwords, diagnostics = _open_kwallet_and_collect_passwords(background=True)
+def test_collect_keyring_passwords_diagnostics_before_close():
+    passwords, diagnostics = _collect_keyring_passwords(_FakeKWallet, background=True)
 
     assert passwords == {"chrome": [b"fake-password"]}
     # This is the load-bearing assertion: diagnostics() must see the wallet as still
@@ -581,8 +579,8 @@ def test_sqlite_like_filter_escapes_wildcards_and_handles_empty_domain(tmp_path)
     assert stats["matched"] == 2
 
     # An empty normalized domain (e.g. ".") must fall back to the unfiltered scan safely.
-    where_sql, where_params = cookies._build_host_like_where("host", cookies._normalize_domains((".",)))
-    assert where_sql == "" and where_params == ()
+    pred_sql, pred_params = cookies._build_host_like_predicate("host", cookies._normalize_domains((".",)))
+    assert pred_sql == "" and pred_params == ()
     empty_found, empty_stats = cookies.read_firefox_cookies(f_db, (".",))
     assert empty_found == []
     assert empty_stats["rows"] == 3
