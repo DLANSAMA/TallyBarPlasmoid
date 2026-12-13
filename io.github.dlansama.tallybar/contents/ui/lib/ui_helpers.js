@@ -1246,6 +1246,38 @@ function resolveCookieHintTarget(telemetry, providerKey) {
     };
 }
 
+function formatBrowserProfileId(profileId) {
+    const raw = String(profileId || "").trim();
+    if (raw.length === 0)
+        return "";
+    const sep = raw.indexOf(":");
+    if (sep > 0 && sep < raw.length - 1)
+        return raw.slice(0, sep) + " · " + raw.slice(sep + 1);
+    return raw;
+}
+
+// Resolve the effective cookie source for cookieHint() in strict precedence order:
+// 1. per-provider manual cookie
+// 2. per-provider cookieSources pin (via resolveCookieHintTarget)
+// 3. global browserProfile default
+// 4. most recently active Auto store (via resolveCookieHintTarget)
+// 5. none (no stores discovered)
+function resolveEffectiveCookieHintSource(telemetry, providerKey) {
+    const source = cookieSourceForProvider(telemetry, providerKey);
+    if (source === "manual")
+        return { "mode": "manual", "label": "" };
+    const target = resolveCookieHintTarget(telemetry, providerKey);
+    if (target && target.pinned)
+        return { "mode": "provider-pin", "label": String(target.label || "") };
+    const cfg = telemetry && telemetry.config ? telemetry.config : null;
+    const globalProfile = cfg && typeof cfg.browserProfile === "string" ? cfg.browserProfile.trim() : "";
+    if (globalProfile.length > 0)
+        return { "mode": "global-default", "label": formatBrowserProfileId(globalProfile) };
+    if (target)
+        return { "mode": "auto", "label": String(target.label || "") };
+    return { "mode": "none", "label": "" };
+}
+
 // Local calendar YYYY-MM-DD for a JS epoch ms (defaults to now), matching the backend's
 // local-date month buckets so midnight rollovers update without waiting for a fetch.
 function localIsoDate(nowMs) {
@@ -1635,6 +1667,8 @@ if (typeof module !== 'undefined') {
         formatBrowserChipLabel: formatBrowserChipLabel,
         mostRecentlyActiveStore: mostRecentlyActiveStore,
         resolveCookieHintTarget: resolveCookieHintTarget,
+        formatBrowserProfileId: formatBrowserProfileId,
+        resolveEffectiveCookieHintSource: resolveEffectiveCookieHintSource,
         localIsoDate: localIsoDate,
         isoDayNumber: isoDayNumber,
         monthCellTemporalState: monthCellTemporalState,
