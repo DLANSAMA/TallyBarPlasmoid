@@ -752,3 +752,79 @@ def test_keep_alive_session_uses_direct_connection_when_proxy_bypassed():
     assert len(created) == 1
     assert created[0].closed is True
 
+
+def test_keep_alive_session_enforces_custom_body_and_error_caps():
+    created = []
+    responses = [
+        _FakeHttpsResp(200, b"a" * 30),
+        _FakeHttpsResp(502, b"e" * 20),
+        _FakeHttpsResp(200, b"ok"),
+    ]
+
+    class _FakeConn:
+        def __init__(self, *args, **kwargs):
+            self.sock = None
+            self.closed = False
+            self._resp = None
+            created.append(self)
+
+        def request(self, *args, **kwargs):
+            self._resp = responses.pop(0)
+
+        def getresponse(self):
+            return self._resp
+
+        def close(self):
+            self.closed = True
+
+    with patch("http.client.HTTPSConnection", side_effect=_FakeConn), \
+            patch("urllib.request.getproxies", return_value={}):
+        with http_helpers.HttpsKeepAliveSession(max_body_bytes=16, max_error_bytes=8) as session:
+            s1, t1 = session.request_text("https://api.example/one", timeout=1.0)
+            assert (s1, t1) == (200, "a" * 16)
+            assert created[0].closed is True
+
+            s2, t2 = session.request_text("https://api.example/two", timeout=1.0)
+            assert (s2, t2) == (502, "e" * 8)
+            assert created[1].closed is True
+
+            s3, t3 = session.request_text("https://api.example/three", timeout=1.0)
+            assert (s3, t3) == (200, "ok")
+            assert created[2].closed is False
+        assert created[2].closed is True
+
+
+def test_keep_alive_session_delegates_to_custom_proxy_fallback():
+    seen = []
+
+    def custom_fallback(url, method, headers, body, timeout):
+        seen.append((url, method, headers, body, timeout))
+        return 200, "custom-proxy"
+
+    with patch("urllib.request.getproxies", return_value={"https": "http://proxy.corp:8080"}), \
+            patch("urllib.request.proxy_bypass", return_value=False), \
+            patch("http.client.HTTPSConnection", side_effect=AssertionError("must not bypass proxy")), \
+            patch.object(http_helpers, "http_text", side_effect=AssertionError("must use custom fallback")):
+        with http_helpers.HttpsKeepAliveSession(proxy_fallback=custom_fallback) as session:
+            status, text = session.request_text(
+                "https://api.example/rpc",
+                method="POST",
+                headers={"Authorization": "Bearer secret"},
+                body=b"{}",
+                timeout=2.5,
+            )
+    assert (status, text) == (200, "custom-proxy")
+    assert seen == [("https://api.example/rpc", "POST", {"Authorization": "Bearer secret"}, b"{}", 2.5)]
+
+
+def test_keep_alive_session_rejects_non_https_before_custom_proxy_fallback():
+    def fail_fallback(*args, **kwargs):
+        raise AssertionError("must not call custom proxy fallback for non-https URL")
+
+    with patch("urllib.request.getproxies", return_value={"https": "http://proxy.corp:8080"}), \
+            patch("urllib.request.proxy_bypass", return_value=False):
+        with http_helpers.HttpsKeepAliveSession(proxy_fallback=fail_fallback) as session:
+            with pytest.raises(ValueError, match="non-https"):
+                session.request_text("http://api.example/rpc", timeout=1.0)
+
+
