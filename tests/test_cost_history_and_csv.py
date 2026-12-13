@@ -1212,11 +1212,11 @@ def test_claude_cached_records_lane_aggregation_matches_per_request_usage_split(
 
     got_rows = chmod._iter_claude_cached_records(dt.date(2026, 3, 1), dt.date(2026, 3, 31))
 
-    # Reference: per-request usage_split via _iter_claude_priced_parts.
+    # Reference: per-request usage_split via _iter_claude_attributed_priced_parts.
     folded_records, _ = lpmod._fold_claude_states([state])
     expected_rows = [
         (day_key, hour, split.tokens, split.cost, str(part_model))
-        for _t, day_key, hour, part_model, split in lpmod._iter_claude_priced_parts(
+        for _t, day_key, hour, part_model, split, _proj, _ppath, _sid in lpmod._iter_claude_attributed_priced_parts(
             folded_records, start_iso="2026-03-01", end_iso="2026-03-31"
         )
         if split.tokens > 0 or split.cost > 0.0

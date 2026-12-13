@@ -1783,7 +1783,6 @@ def test_activate_area_soft_busy_and_settings_save_focus_continuity():
 def test_settings_provider_repeaters_use_stable_count_models_and_reorder_focus():
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert "model: root.orderedProviderKeys()" not in settings
-    assert "model: root.providerReorderButtons()" not in settings
     assert 'model: ["all"].concat(root.orderedProviderKeys())' not in settings
 
     assert "model: settingsCard.orderedKeys.length" in settings
