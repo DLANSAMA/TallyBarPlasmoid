@@ -1601,7 +1601,8 @@ def test_settings_popout_tabs_mute_scope_and_rest_scrollbar():
         assert label in alerts_sec, f"{label} missing from Alerts & Budget tab"
 
     mute_row = _qml_block(src, r"Flow\s*\{\s*id:\s*muteAlertsRow\b")
-    assert "model: root.providersValue()" in mute_row
+    assert "model: settingsCard.muteProviderKeys.length" in mute_row
+    assert "root.providersValue()" in src
     assert "model: root.allProviderKeys" not in mute_row
 
     mute_helper = _qml_block(src, r"Text\s*\{\s*id:\s*muteScopeHelper\b")
@@ -2542,7 +2543,7 @@ def test_settings_manual_cookie_editor_toggles_validates_and_never_passes_argv_s
     assert "settingsPopout.startManualCookieEdit()" in settings
 
     # Auto chip switches to "auto" without deleting saved manual cookies.
-    auto_branch = _qml_block(settings, r"else\s+if\s*\(\s*modelData\.auto\s*\)")
+    auto_branch = _qml_block(settings, r"else\s+if\s*\(\s*entry\.auto\s*\)")
     assert 'root.setCookieSource(settingsPopout.profileProvider, "auto")' in auto_branch
     assert "manualCookieClearRequested" not in auto_branch
 

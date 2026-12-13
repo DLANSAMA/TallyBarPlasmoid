@@ -909,10 +909,10 @@ def test_settings_popout_consolidates_browser_profiles_into_advanced_tab():
     # Advanced tab BROWSER PROFILES renders both default profile picker and per-provider override picker.
     assert 'i18n("BROWSER PROFILES")' in advanced_sec
     assert "id: defaultBrowserProfileGrid" in advanced_sec
-    assert "model: root.browserProfileOptions()" in advanced_sec
+    assert "model: settingsCard.defaultBrowserProfileOptions.length" in advanced_sec
     assert "id: defaultBpChipTip" in advanced_sec
     assert "id: browserProfileGrid" in advanced_sec
-    assert "model: settingsPopout.profileOptions()" in advanced_sec
+    assert "model: settingsCard.advancedProfileOptions.length" in advanced_sec
     assert "text: root.browserProfileCaption()" in advanced_sec
     assert 'i18n("Default (%1)"' in settings_qml
     assert "only from" not in full_qml
