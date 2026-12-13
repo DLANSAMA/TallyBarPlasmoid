@@ -867,13 +867,51 @@ function localizedMessageKey(providerKey, messageKey, plabel, i18n, options) {
     case "request-rejected":
         return i18n("%1 usage service rejected the request", label);
     case "wallet-locked":
+        if (providerKey === "grok") {
+            return secretService
+                ? i18n("Desktop keyring is locked — unlock it to read the Grok Bot sign-in")
+                : i18n("KWallet is locked — unlock it to read the Grok Bot sign-in");
+        }
         return secretService
-            ? i18n("Desktop keyring is locked — unlock it to read the Grok Bot sign-in")
-            : i18n("KWallet is locked — unlock it to read the Grok Bot sign-in");
+            ? i18n("Desktop keyring is locked — unlock it to read browser cookies")
+            : i18n("KWallet is locked — unlock it to read browser cookies");
     case "wallet-state-unknown":
+        if (providerKey === "grok") {
+            return secretService
+                ? i18n("Desktop keyring couldn't be checked, so the Grok Bot sign-in is unreadable")
+                : i18n("KWallet couldn't be checked, so the Grok Bot sign-in is unreadable");
+        }
         return secretService
-            ? i18n("Desktop keyring couldn't be checked, so the Grok Bot sign-in is unreadable")
-            : i18n("KWallet couldn't be checked, so the Grok Bot sign-in is unreadable");
+            ? i18n("Desktop keyring couldn't be checked, so browser cookies are unreadable")
+            : i18n("KWallet couldn't be checked, so browser cookies are unreadable");
+    case "missing-dependency":
+        if (providerKey === "grok")
+            return i18n("System keyring tools aren't installed, so TallyBar can't read your Grok Bot sign-in.");
+        return i18n("System keyring tools aren't installed, so TallyBar can't read your browser cookies.");
+    case "cookie-decrypt-failed":
+        return i18n("Browser cookies couldn't be decrypted — check your keyring and browser profile, then retry.");
+    case "cookie-collection-timeout":
+        return i18n("Browser cookie collection timed out — try again in a moment.");
+    case "cookie-collection-error":
+        return i18n("Browser cookies couldn't be read this refresh — try again in a moment.");
+    case "network-skipped":
+        return i18n("Network skipped (--no-network)");
+    case "grok-not-set-up":
+        return i18n("Grok Build isn't set up yet — install and sign in to Grok Build to see usage.");
+    case "grok-not-authenticated":
+        return i18n("Grok Build installed but not authenticated");
+    case "grok-cli-expired":
+        return i18n("Grok CLI sign-in expired — run grok in a terminal to renew it");
+    case "grok-live-billing-error":
+        return i18n("Couldn't read live Grok billing usage");
+    case "grok-no-recent-usage":
+        return i18n("No recent Grok Build usage yet.");
+    case "grok-signed-in-no-usage":
+        return i18n("Signed in to Grok Build, but no recent usage was found yet.");
+    case "grok-sign-in-required":
+        return i18n("Sign in to Grok Build to see your usage.");
+    case "grok-unreadable-usage":
+        return i18n("Couldn't read recent Grok Build usage — try again after your next session.");
     case "grok-bot-not-signed-in":
         return i18n("Open Grok Bot and sign in to see its weekly usage");
     case "grok-bot-sign-in-again":
