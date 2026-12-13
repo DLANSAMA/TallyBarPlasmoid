@@ -3859,7 +3859,7 @@ Item {
                 }
             }
 
-            // Expanded view: full untruncated message + Retry and Copy error actions
+            // Expanded view: full untruncated message + context-aware action, Copy error, and Collapse controls
             ColumnLayout {
                 id: degradedBannerContent
                 anchors.left: parent.left
@@ -3869,42 +3869,33 @@ Item {
                 visible: root.degradedBannerExpanded
                 spacing: 8
 
-                Item {
+                Text {
+                    id: degradedFullLabel
                     Layout.fillWidth: true
-                    Layout.preferredHeight: degradedFullLabel.implicitHeight
-
-                    Text {
-                        id: degradedFullLabel
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        color: Qt.rgba(1, 0.92, 0.78, 0.95)
-                        font.family: root.uiFont
-                        font.pixelSize: root.scaledPx(11)
-                        wrapMode: Text.Wrap
-                        textFormat: Text.PlainText
-                        text: root.degradedFullText()
-                    }
-
-                    ActivateArea {
-                        id: degradedBannerCollapse
-                        anchors.fill: parent
-                        keyNavHost: root
-                        focusFallback: degradedBannerToggle
-                        ringRadius: 4
-                        ringColor: root.accentColor()
-                        cursorShape: Qt.PointingHandCursor
-                        onActivated: root.degradedBannerExpanded = false
-                        Accessible.role: Accessible.Button
-                        Accessible.name: i18n("Collapse error details")
-                    }
+                    color: Qt.rgba(1, 0.92, 0.78, 0.95)
+                    font.family: root.uiFont
+                    font.pixelSize: root.scaledPx(11)
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: root.degradedFullText()
                 }
 
-                Row {
+                RowLayout {
+                    Layout.fillWidth: true
                     spacing: 6
 
                     Rectangle {
-                        width: bannerRetryLabel.implicitWidth + 20
-                        height: root.scaledPx(24)
+                        id: bannerActionButton
+                        readonly property string actionKind: root.degradedAction()
+                        readonly property string actionLabel: actionKind === "unlock"
+                            ? i18n("Unlock")
+                            : (actionKind === "dismiss-notify" ? i18n("Dismiss") : i18n("Retry"))
+
+                        Layout.alignment: Qt.AlignVCenter
+                        Layout.preferredHeight: root.scaledPx(root.minPointerTargetSize)
+                        Layout.preferredWidth: Math.max(root.scaledPx(root.minPointerTargetSize), Math.ceil(bannerRetryLabel.implicitWidth) + 20)
+                        Layout.minimumWidth: root.scaledPx(root.minPointerTargetSize)
+                        visible: actionKind.length > 0
                         radius: 12
                         opacity: root.loading ? 0.5 : 1.0
                         color: (!root.loading && bannerRetryMouse.containsMouse) ? Qt.rgba(0.96, 0.7, 0.3, 0.34) : Qt.rgba(0.96, 0.7, 0.3, 0.22)
@@ -3913,13 +3904,19 @@ Item {
 
                         Text {
                             id: bannerRetryLabel
-                            anchors.centerIn: parent
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
                             color: Qt.rgba(1, 0.92, 0.78, 0.98)
                             font.family: root.uiFont
                             font.pixelSize: root.scaledPx(11)
                             font.weight: Font.Medium
                             textFormat: Text.PlainText
-                            text: root.loading ? i18n("Refreshing…") : i18n("Retry")
+                            text: root.loading ? i18n("Refreshing…") : bannerActionButton.actionLabel
                         }
 
                         ActivateArea {
@@ -3927,19 +3924,40 @@ Item {
                             anchors.fill: parent
                             keyNavHost: root
                             busy: root.loading
-                            ringRadius: 12
-                            ringColor: root.accentColor()
+                            ringRadius: bannerActionButton.radius
                             hoverEnabled: true
                             stepWithArrows: false
-                            onActivated: root.refreshRequested()
+                            onActivated: root.triggerDegradedAction()
                             Accessible.role: Accessible.Button
-                            Accessible.name: root.loading ? i18n("Refreshing…") : i18n("Retry")
+                            Accessible.name: root.loading
+                                ? i18n("Refreshing…")
+                                : (bannerActionButton.actionKind === "unlock"
+                                    ? (root.isSecretServiceKeyring() ? i18n("Unlock keyring") : i18n("Unlock KWallet"))
+                                    : (bannerActionButton.actionKind === "retry-config"
+                                        ? i18n("Retry saving settings")
+                                        : (bannerActionButton.actionKind === "dismiss-notify"
+                                            ? i18n("Dismiss notification error")
+                                            : i18n("Retry refresh"))))
+                            Accessible.description: root.loading
+                                ? i18n("A refresh is already in progress")
+                                : (bannerActionButton.actionKind === "unlock"
+                                    ? (root.isSecretServiceKeyring()
+                                        ? i18n("Run a foreground refresh that prompts to unlock the desktop keyring")
+                                        : i18n("Run a foreground refresh that prompts for the KWallet password"))
+                                    : (bannerActionButton.actionKind === "retry-config"
+                                        ? i18n("Retry the last settings save")
+                                        : (bannerActionButton.actionKind === "dismiss-notify"
+                                            ? i18n("Clear the notification error banner")
+                                            : i18n("Refresh usage data now"))))
                         }
                     }
 
                     Rectangle {
-                        width: bannerCopyLabel.implicitWidth + 20
-                        height: root.scaledPx(24)
+                        id: bannerCopyButton
+                        Layout.alignment: Qt.AlignVCenter
+                        Layout.preferredHeight: root.scaledPx(root.minPointerTargetSize)
+                        Layout.preferredWidth: Math.max(root.scaledPx(root.minPointerTargetSize), Math.ceil(bannerCopyLabel.implicitWidth) + 20)
+                        Layout.minimumWidth: root.scaledPx(root.minPointerTargetSize)
                         radius: 12
                         color: bannerCopyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)
                         border.width: 1
@@ -3947,7 +3965,13 @@ Item {
 
                         Text {
                             id: bannerCopyLabel
-                            anchors.centerIn: parent
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
                             color: root.primaryTextColor(0.9)
                             font.family: root.uiFont
                             font.pixelSize: root.scaledPx(11)
@@ -3960,13 +3984,65 @@ Item {
                             id: bannerCopyMouse
                             anchors.fill: parent
                             keyNavHost: root
-                            ringRadius: 12
-                            ringColor: root.accentColor()
+                            ringRadius: bannerCopyButton.radius
                             cursorShape: Qt.PointingHandCursor
                             hoverEnabled: true
                             onActivated: root.copyToClipboard(root.degradedFullText(), "banner-error")
                             Accessible.role: Accessible.Button
                             Accessible.name: i18n("Copy error")
+                        }
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                    }
+
+                    Rectangle {
+                        id: bannerCollapseButton
+                        Layout.alignment: Qt.AlignVCenter
+                        Layout.preferredHeight: root.scaledPx(root.minPointerTargetSize)
+                        Layout.preferredWidth: Math.max(root.scaledPx(root.minPointerTargetSize), Math.ceil(bannerCollapseRow.implicitWidth) + 18)
+                        Layout.minimumWidth: Layout.preferredWidth
+                        radius: 12
+                        color: degradedBannerCollapse.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.18)
+
+                        Row {
+                            id: bannerCollapseRow
+                            anchors.centerIn: parent
+                            spacing: 4
+
+                            Text {
+                                text: "▴"
+                                color: root.primaryTextColor(0.85)
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(11)
+                                textFormat: Text.PlainText
+                            }
+
+                            Text {
+                                id: bannerCollapseLabel
+                                text: i18n("Collapse")
+                                color: root.primaryTextColor(0.9)
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(11)
+                                font.weight: Font.Medium
+                                textFormat: Text.PlainText
+                            }
+                        }
+
+                        ActivateArea {
+                            id: degradedBannerCollapse
+                            anchors.fill: parent
+                            keyNavHost: root
+                            focusFallback: degradedBannerToggle
+                            ringRadius: bannerCollapseButton.radius
+                            cursorShape: Qt.PointingHandCursor
+                            hoverEnabled: true
+                            onActivated: root.degradedBannerExpanded = false
+                            Accessible.role: Accessible.Button
+                            Accessible.name: i18n("Collapse error details")
                         }
                     }
                 }
