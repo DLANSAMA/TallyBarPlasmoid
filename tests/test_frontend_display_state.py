@@ -534,20 +534,21 @@ def test_first_run_hide_button_replaces_passive_hint_for_never_worked_providers(
     snap["diagnostics"] = {"neverWorked": ["gemini", "codex"]}
     msg, show_hide, tab_bad = _probe(
         tmp_path, snap,
-        ["item.emptyStateMessage()", "item.emptyStateShowsHide()", "item.tabStatusBad('gemini')"],
+        ["item.emptyStateMessage()", "item.emptyStateShowsHideTab()", "item.tabStatusBad('gemini')"],
         provider="gemini",
     )
     assert "SHOW PROVIDERS" not in msg
     assert show_hide is True and tab_bad is False
     # healthy tab, and a provider that has worked before: no hide button; worked-before bad tab keeps warning
-    assert _probe(tmp_path, snap, ["item.emptyStateShowsHide()"], provider="codex") == [False]
+    assert _probe(tmp_path, snap, ["item.emptyStateShowsHideTab()"], provider="codex") == [False]
     snap["diagnostics"] = {"neverWorked": []}
-    assert _probe(tmp_path, snap, ["item.emptyStateShowsHide()", "item.tabStatusBad('gemini')"],
+    assert _probe(tmp_path, snap, ["item.emptyStateShowsHideTab()", "item.tabStatusBad('gemini')"],
                   provider="gemini") == [False, True]
     # single visible tab: never offer hiding the last remaining tab
     snap["diagnostics"] = {"neverWorked": ["gemini"]}
+    snap["config"]["providers"] = ["gemini"]
     # the probe does not wire `tabs` from config the way main.qml does, so set it directly
-    assert _probe(tmp_path, snap, ["(item.tabs = ['gemini'], item.emptyStateShowsHide())",
+    assert _probe(tmp_path, snap, ["(item.tabs = ['gemini'], item.emptyStateShowsHideTab())",
                                    "item.switcherShowsAddButton()"],
                   provider="gemini") == [False, True]
     # four of five visible: the "All" tab is not a provider, so the + button still shows
@@ -560,7 +561,7 @@ def test_first_run_hide_button_also_shows_in_the_compact_strip_and_fits(tmp_path
     snap["diagnostics"] = {"neverWorked": ["claude"]}
     msg, show_hide, mode, mirror, scroller = _probe(
         tmp_path, snap,
-        ["item.emptyStateMessage()", "item.emptyStateShowsHide()", "item.emptyStateMode()",
+        ["item.emptyStateMessage()", "item.emptyStateShowsHideTab()", "item.emptyStateMode()",
          "item.metricsBodyHeight()", _SCROLLER],
         provider="claude",
     )
@@ -573,7 +574,7 @@ def test_first_run_hide_button_fits_the_full_empty_state(tmp_path):
     snap = _snapshot(gemini={"status": "missing-cookies", "limits": []})
     snap["diagnostics"] = {"neverWorked": ["gemini"]}
     show_hide, mirror, scroller = _probe(
-        tmp_path, snap, ["item.emptyStateShowsHide()", "item.metricsBodyHeight()", _SCROLLER],
+        tmp_path, snap, ["item.emptyStateShowsHideTab()", "item.metricsBodyHeight()", _SCROLLER],
         provider="gemini",
     )
     assert show_hide is True
@@ -605,12 +606,13 @@ def test_compact_panel_suppresses_bad_status_badge_for_never_worked(tmp_path):
 
 def test_missing_dependency_names_the_package_and_offers_no_sign_in(tmp_path):
     snap = _snapshot(claude={"status": "missing-dependency", "limits": []})
-    msg, sign_in, unlock, bad = _probe(
+    msg, sign_in, actions, bad = _probe(
         tmp_path, snap,
-        ["item.emptyStateMessage()", "item.emptyStateShowsSignIn()", "item.emptyStateShowsUnlock()",
+        ["item.emptyStateMessage()", "item.emptyStateShowsSignIn()", "item.emptyStateRecoveryActions()",
          "item.tabStatusBad('claude')"], provider="claude")
     assert "python-gobject" in msg and "python3-gi" in msg and "python3-gobject" in msg
-    assert (sign_in, unlock, bad) == (False, False, True)
+    assert (sign_in, bad) == (False, True)
+    assert "unlock" not in actions
 
 
 def test_status_message_and_action_show_beside_cost_data(tmp_path):
@@ -1104,7 +1106,7 @@ def test_empty_state_has_keyboard_accessible_retry_button_and_lockstep_height():
     assert "busy: actionButton.isBusy" in empty_qml
     assert "onActivated: root.triggerRecoveryAction(actionButton.modelData)" in empty_qml
     assert "Accessible.role: Accessible.Button" in empty_qml
-    assert "function emptyStateShowsRetry()" in full_qml
+    assert "function emptyStateRecoveryActions()" in full_qml
     assert "root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0" in full_qml
     assert "root.emptyStateShowsAction() ? root.scaledPx(174) : root.scaledPx(130)" in full_qml
     assert 'status === "cookie-decrypt-failed"' in full_qml
@@ -1114,20 +1116,22 @@ def test_degraded_banner_action_and_empty_state_retry_probe(tmp_path):
     snap = _snapshot(claude={"status": "unauthorized", "signInHint": "terminal", "limits": [],
                              "message": "Claude Code sign-in expired; open Claude Code to renew it"})
     snap["diagnostics"] = {"browser": {"kwallet": {"status": "wallet-locked"}}}
-    action, sign_in, retry, scroller = _probe(
+    action, sign_in, actions, scroller = _probe(
         tmp_path, snap,
-        ["item.degradedAction()", "item.emptyStateShowsSignIn()", "item.emptyStateShowsRetry()", _SCROLLER],
+        ["item.degradedAction()", "item.emptyStateShowsSignIn()", "item.emptyStateRecoveryActions()", _SCROLLER],
         provider="claude")
-    assert (action, sign_in, retry) == ("unlock", False, True)
+    assert (action, sign_in) == ("unlock", False)
+    assert "retry" in actions
     assert scroller[0] is False, scroller
 
     snap2 = _snapshot(claude={"status": "cookie-decrypt-failed", "limits": []})
     snap2["diagnostics"] = {"orchestrator_error": "boom"}
-    action2, msg2, retry2, sign_in2 = _probe(
+    action2, msg2, actions2, sign_in2 = _probe(
         tmp_path, snap2,
-        ["item.degradedAction()", "item.emptyStateMessage()", "item.emptyStateShowsRetry()", "item.emptyStateShowsSignIn()"],
+        ["item.degradedAction()", "item.emptyStateMessage()", "item.emptyStateRecoveryActions()", "item.emptyStateShowsSignIn()"],
         provider="claude")
-    assert (action2, retry2, sign_in2) == ("retry", True, False)
+    assert (action2, sign_in2) == ("retry", False)
+    assert "retry" in actions2
     assert "decrypt" in msg2.lower()
 
 
