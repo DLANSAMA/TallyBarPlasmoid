@@ -742,7 +742,7 @@ PlasmaCore.PopupPlasmaWindow {
         // Empty while the popout is hidden so background refreshes and config writes
         // instantiate no provider delegates.
         readonly property var orderedKeys: settingsPopout.visible ? root.orderedProviderKeys() : []
-        readonly property var openOnKeys: settingsPopout.visible ? ["all"].concat(root.orderedProviderKeys()) : []
+        readonly property var openOnKeys: settingsPopout.visible ? root.openOnProviderKeys() : []
 
         implicitWidth: root.settingsWidth
         // Content-sized (+ 14px top/bottom margins), CAPPED to the screen: a popout taller
@@ -1190,7 +1190,7 @@ PlasmaCore.PopupPlasmaWindow {
                         delegate: OptionChip {
                             id: panelProviderChip
                             required property int index
-                            readonly property string targetKey: String(settingsCard.openOnKeys[index] || "all")
+                            readonly property string targetKey: String(settingsCard.openOnKeys[index] || "")
 
                             // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
                             // wrapping cleanly when system font scaling grows chip labels.
@@ -1201,7 +1201,8 @@ PlasmaCore.PopupPlasmaWindow {
                             label: panelProviderChip.targetKey === "all"
                                 ? i18n("All")
                                 : root.providerShortLabel(panelProviderChip.targetKey)
-                            selected: root.panelProviderValue() === panelProviderChip.targetKey
+                            selected: panelProviderChip.targetKey.length > 0
+                                && root.panelProviderValue() === panelProviderChip.targetKey
                             accessibleRole: Accessible.RadioButton
                             accessibleName: i18n("Panel tracks %1", panelProviderChip.label)
                             onActivated: root.configChangeRequested({
@@ -1402,7 +1403,7 @@ PlasmaCore.PopupPlasmaWindow {
                         delegate: OptionChip {
                             id: openChip
                             required property int index
-                            readonly property string targetKey: String(settingsCard.openOnKeys[index] || "all")
+                            readonly property string targetKey: String(settingsCard.openOnKeys[index] || "")
 
                             // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
                             // wrapping cleanly when system font scaling grows chip labels.
@@ -1411,7 +1412,7 @@ PlasmaCore.PopupPlasmaWindow {
                             labelPixelSize: root.scaledPx(10)
                             elideLabel: true
                             label: openChip.targetKey === "all" ? i18n("All") : root.providerShortLabel(openChip.targetKey)
-                            selected: root.defaultProviderValue() === openChip.targetKey
+                            selected: openChip.targetKey.length > 0 && root.defaultProviderValue() === openChip.targetKey
                             accessibleRole: Accessible.RadioButton
                             accessibleName: openChip.targetKey === "all"
                                 ? i18n("Open on All")

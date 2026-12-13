@@ -531,10 +531,12 @@ def test_overview_provider_row_uses_provider_accent_and_emits_provider_requested
 
 def test_settings_has_reorder_controls_and_all_opens_on_chip():
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     assert "root.moveProvider(" in settings
     assert 'i18n("Move %1 left"' in settings
     assert 'i18n("Move %1 right"' in settings
-    assert '["all"].concat(' in settings
+    assert "root.openOnProviderKeys()" in settings
+    assert '["all"].concat(' in full
     assert 'i18n("Open on All")' in settings
 
 
@@ -1797,6 +1799,9 @@ def test_settings_provider_repeaters_use_stable_count_models_and_reorder_focus()
 
     assert "model: settingsCard.orderedKeys.length" in settings
     assert "model: settingsCard.openOnKeys.length" in settings
+    assert "readonly property var openOnKeys: settingsPopout.visible ? root.openOnProviderKeys() : []" in settings
+    assert 'String(settingsCard.openOnKeys[index] || "all")' not in settings
+    assert 'String(settingsCard.openOnKeys[index] || "")' in settings
     assert "function focusMovedProviderButton()" in settings
     assert "showProvidersRepeater.itemAt(i)" in settings
     assert "function onTelemetryChanged()" in settings
