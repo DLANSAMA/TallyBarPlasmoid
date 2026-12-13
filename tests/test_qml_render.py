@@ -2588,9 +2588,13 @@ def test_settings_manual_cookie_editor_toggles_validates_and_never_passes_argv_s
 
     # Popout close clears any typed secret and error state.
     vis_block = _qml_block(settings, r"onVisibleChanged\s*:")
-    assert "settingsPopout.manualCookieEditing = false" in vis_block
-    assert 'settingsPopout.manualCookieError = ""' in vis_block
-    assert 'manualCookieField.text = ""' in vis_block
+    assert "settingsPopout.resetManualCookieState(" in vis_block
+    reset_block = _qml_block(settings, r"function\s+resetManualCookieState\s*\(")
+    assert "settingsPopout.manualCookieEditing = false" in reset_block
+    assert 'settingsPopout.manualCookieError = ""' in reset_block
+    assert 'settingsPopout.lastManualCookieAction = ""' in reset_block
+    assert 'manualCookieField.text = ""' in reset_block
+    assert "root.clearManualCookieError()" in reset_block
 
     # main.qml uses private handoff for Save, --from-clipboard only for Import, and routes errors inline.
     assert "--prepare-manual-cookie-handoff" in main_qml

@@ -39,22 +39,9 @@ PlasmaCore.PopupPlasmaWindow {
         onTriggered: settingsPopout.copiedIntegrationKey = ""
     }
 
-    // QML has no direct clipboard API; route snippet copy through a hidden TextEdit.
-    TextEdit {
-        id: snippetClipboardHelper
-        visible: false
-        width: 0
-        height: 0
-    }
-
     function copyIntegrationSnippet(hookKey, text) {
-        const s = String(text || "");
-        if (s.length === 0)
+        if (!root || !root.copyToClipboard(text))
             return;
-        snippetClipboardHelper.text = s;
-        snippetClipboardHelper.selectAll();
-        snippetClipboardHelper.copy();
-        snippetClipboardHelper.deselect();
         settingsPopout.copiedIntegrationKey = hookKey;
         copiedIntegrationTimer.restart();
     }
@@ -88,13 +75,7 @@ PlasmaCore.PopupPlasmaWindow {
             : "~/.gemini/antigravity-cli/settings.json";
     }
 
-    function integrationSnippet(hookKey) {
-        const info = root.integrationInfo(hookKey);
-        if (info && typeof info.snippet === "string" && info.snippet.length > 0)
-            return info.snippet;
-        const cmd = hookKey === "claudeStatusline"
-            ? "/path/to/TallyBarPlasmoid/integrations/claude_code/statusline_capture.py"
-            : "/path/to/TallyBarPlasmoid/integrations/antigravity_cli/cli_statusline_capture.py";
+    function formatStatusLineJson(cmd) {
         return JSON.stringify({
             "statusLine": {
                 "type": "command",
@@ -103,19 +84,33 @@ PlasmaCore.PopupPlasmaWindow {
         }, null, 2);
     }
 
+    function integrationSnippet(hookKey) {
+        const info = root.integrationInfo(hookKey);
+        if (info && typeof info.snippet === "string" && info.snippet.length > 0)
+            return info.snippet;
+        const cmd = hookKey === "claudeStatusline"
+            ? "/path/to/TallyBarPlasmoid/integrations/claude_code/statusline_capture.py"
+            : "/path/to/TallyBarPlasmoid/integrations/antigravity_cli/cli_statusline_capture.py";
+        return settingsPopout.formatStatusLineJson(cmd);
+    }
+
     // Provider currently selected in the BROWSER PROFILES picker.
     property string profileProvider: "claude"
     property bool manualCookieEditing: false
     property string manualCookieError: ""
     property string lastManualCookieAction: ""
 
-    onProfileProviderChanged: {
+    function resetManualCookieState(clearRootError) {
         settingsPopout.manualCookieEditing = false;
         settingsPopout.manualCookieError = "";
         settingsPopout.lastManualCookieAction = "";
         manualCookieField.text = "";
-        if (root && root.clearManualCookieError)
+        if (clearRootError !== false && root && root.clearManualCookieError)
             root.clearManualCookieError();
+    }
+
+    onProfileProviderChanged: {
+        settingsPopout.resetManualCookieState(true);
     }
 
     function profileOptions() {
@@ -210,12 +205,7 @@ PlasmaCore.PopupPlasmaWindow {
     }
 
     function cancelManualCookieEdit(restoreFocus) {
-        settingsPopout.manualCookieEditing = false;
-        settingsPopout.manualCookieError = "";
-        settingsPopout.lastManualCookieAction = "";
-        manualCookieField.text = "";
-        if (root && root.clearManualCookieError)
-            root.clearManualCookieError();
+        settingsPopout.resetManualCookieState(true);
         if (restoreFocus === true)
             settingsPopout.focusManualCookieChip();
     }
@@ -323,10 +313,7 @@ PlasmaCore.PopupPlasmaWindow {
         }
 
         function onManualCookieSuccessSeqChanged() {
-            settingsPopout.manualCookieEditing = false;
-            settingsPopout.manualCookieError = "";
-            settingsPopout.lastManualCookieAction = "";
-            manualCookieField.text = "";
+            settingsPopout.resetManualCookieState(false);
         }
 
         function onSettingsTargetSectionChanged() {
@@ -379,12 +366,7 @@ PlasmaCore.PopupPlasmaWindow {
         } else {
             settingsPopout.budgetEditing = false;
             settingsPopout.budgetError = "";
-            settingsPopout.manualCookieEditing = false;
-            settingsPopout.manualCookieError = "";
-            settingsPopout.lastManualCookieAction = "";
-            manualCookieField.text = "";
-            if (root && root.clearManualCookieError)
-                root.clearManualCookieError();
+            settingsPopout.resetManualCookieState(true);
             settingsPopout.pendingReorderFocusKey = "";
             settingsPopout.pendingReorderFocusDelta = 0;
             if (root.configError.length === 0)
@@ -430,12 +412,7 @@ PlasmaCore.PopupPlasmaWindow {
         if (tabId !== "advanced") {
             settingsPopout.pendingScrollToBrowserProfiles = false;
             settingsPopout.statusLineConfirming = false;
-            settingsPopout.manualCookieEditing = false;
-            settingsPopout.manualCookieError = "";
-            settingsPopout.lastManualCookieAction = "";
-            manualCookieField.text = "";
-            if (root && root.clearManualCookieError)
-                root.clearManualCookieError();
+            settingsPopout.resetManualCookieState(true);
         }
         settingsPopout.activeTab = tabId;
         settingsScroller.contentY = 0;
@@ -480,12 +457,7 @@ PlasmaCore.PopupPlasmaWindow {
         const existing = settingsPopout.statusLineExistingCommand();
         if (settingsPopout.statusLineHasExistingCustom() && existing.length > 0)
             cmd += " --chain " + settingsPopout.shellQuote(existing);
-        return JSON.stringify({
-            "statusLine": {
-                "type": "command",
-                "command": cmd
-            }
-        }, null, 2);
+        return settingsPopout.formatStatusLineJson(cmd);
     }
 
     function copyStatusLineJson() {
