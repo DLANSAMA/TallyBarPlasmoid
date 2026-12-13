@@ -115,9 +115,9 @@ ColumnLayout {
                     text: root.allAiExpanded ? "▾" : "▸"
                 }
 
-                Item { Layout.fillWidth: true }
-
                 Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.alignment: Qt.AlignVCenter
                     color: allAiRow.isOverrun ? "#ff665d" : (allAiRow.isWarning ? "#e0a23c" : root.primaryTextColor(0.9))
                     elide: Text.ElideRight
@@ -297,13 +297,13 @@ ColumnLayout {
         readonly property var actionRows: root.quickActionRows()
 
         Layout.fillWidth: true
-        Layout.preferredHeight: 44
+        Layout.preferredHeight: root.quickActionStripHeight
 
         Row {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.verticalCenter: parent.verticalCenter
-            height: 34
-            spacing: 16
+            height: root.scaledPx(34)
+            spacing: root.scaledPx(16)
 
             Repeater {
                 model: quickActionStrip.actionRows.length
@@ -321,7 +321,7 @@ ColumnLayout {
                             ? i18n("%1 (%2)", quickAction.action.label || "", quickAction.shortcutText)
                             : (quickAction.action.label || ""))
 
-                    width: 38
+                    width: root.scaledPx(38)
                     height: parent.height
 
                     PlainToolTip {
@@ -350,8 +350,8 @@ ColumnLayout {
 
                     Kirigami.Icon {
                         anchors.centerIn: parent
-                        width: 16
-                        height: 16
+                        width: root.scaledPx(16)
+                        height: root.scaledPx(16)
                         opacity: quickAction.isBusy ? 0.4 : 1.0
                         source: quickAction.action.icon || ""
                         color: (!quickAction.isBusy && quickActionMouse.containsMouse) ? root.accentColor() : root.primaryTextColor(0.78)
@@ -427,8 +427,8 @@ ColumnLayout {
 
                 Kirigami.Icon {
                     visible: String(actionRow.modelData.icon || "").length > 0
-                    Layout.preferredWidth: visible ? 18 : 0
-                    Layout.preferredHeight: 18
+                    Layout.preferredWidth: visible ? root.scaledPx(18) : 0
+                    Layout.preferredHeight: root.scaledPx(18)
                     Layout.alignment: Qt.AlignVCenter
                     source: actionRow.modelData.icon
                     color: actionMouse.containsMouse ? root.accentColor() : root.primaryTextColor(0.84)

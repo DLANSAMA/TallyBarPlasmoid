@@ -180,7 +180,7 @@ def test_cost_popout_chart_tip_hover_escape_and_keyboard_buckets():
     src = (UI / "CostPopout.qml").read_text(encoding="utf-8")
     assert "TooltipCoordinator {" in src
     assert "readonly property alias tooltipCoordinator:" in src
-    assert src.count("coordinator: costPopout.tooltipCoordinator") == 5
+    assert src.count("coordinator: costPopout.tooltipCoordinator") == 6
     # Escape dismisses open chartTip and expandedKey before closing CostPopout.
     esc = re.search(r"Keys\.onEscapePressed:\s*\(event\)\s*=>\s*\{(.*?)\n        \}", src, re.S)
     assert esc, "CostPopout must handle Keys.onEscapePressed"
