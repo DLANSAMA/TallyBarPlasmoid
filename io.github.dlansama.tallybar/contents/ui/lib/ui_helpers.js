@@ -894,6 +894,34 @@ function localizedStatusLabel(status, options, i18n) {
     }
 }
 
+// Localized tooltip/tab status label mapped from statusLabelKey(status).
+// Parameter is named `i18n` so `make pot` (xgettext) extracts all status strings here.
+function statusLabel(status, i18n) {
+    i18n = resolveI18n(i18n);
+    switch (statusLabelKey(status)) {
+    case "sign-in":
+        return i18n("Sign-in needed");
+    case "cookie-error":
+        return i18n("Cookie decryption failed");
+    case "not-installed":
+        return i18n("Not installed");
+    case "missing-dependency":
+        return i18n("PyGObject missing");
+    case "wallet-locked":
+        return i18n("KWallet locked");
+    case "not-running":
+        return i18n("Not running");
+    case "timed-out":
+        return i18n("Timed out");
+    case "partial":
+        return i18n("Partial data");
+    case "unavailable":
+        return i18n("Unavailable");
+    default:
+        return "";
+    }
+}
+
 // Structured short duration parts matching parsers.short_duration for QML i18n() formatting.
 function durationParts(seconds) {
     const total = Math.max(0, Math.floor(Number(seconds || 0)));
@@ -1618,6 +1646,7 @@ if (typeof module !== 'undefined') {
         localizedLimitLabel: localizedLimitLabel,
         localizedMessageKey: localizedMessageKey,
         localizedStatusLabel: localizedStatusLabel,
+        statusLabel: statusLabel,
         durationParts: durationParts,
         resetText: resetText,
         staleAsOfMs: staleAsOfMs,

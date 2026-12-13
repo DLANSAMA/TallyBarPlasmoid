@@ -575,28 +575,7 @@ PlasmoidItem {
     }
 
     function statusLabel(status) {
-        switch (UIHelpers.statusLabelKey(status)) {
-        case "sign-in":
-            return i18n("Sign-in needed");
-        case "cookie-error":
-            return i18n("Cookie decryption failed");
-        case "not-installed":
-            return i18n("Not installed");
-        case "missing-dependency":
-            return i18n("PyGObject missing");
-        case "wallet-locked":
-            return i18n("KWallet locked");
-        case "not-running":
-            return i18n("Not running");
-        case "timed-out":
-            return i18n("Timed out");
-        case "partial":
-            return i18n("Partial data");
-        case "unavailable":
-            return i18n("Unavailable");
-        default:
-            return "";
-        }
+        return UIHelpers.statusLabel(status, i18n);
     }
 
     function tooltipText() {
