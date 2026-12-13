@@ -32,7 +32,9 @@ Item {
     function summaryText() {
         if (!row.hasLimit)
             return row.statusCue;
-        const label = String(row.primaryLimit.label || "").trim();
+        const label = (root && root.localizedLimitLabel)
+            ? String(root.localizedLimitLabel(row.primaryLimit) || "").trim()
+            : String(row.primaryLimit.label || "").trim();
         const pctText = UIHelpers.displayQuotaPercent(row.pct, row.showRemaining);
         const base = row.showRemaining
             ? (label.length > 0 ? i18n("%1 · %2% left", label, pctText) : i18n("%1% left", pctText))

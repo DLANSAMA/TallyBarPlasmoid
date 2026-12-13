@@ -8,6 +8,7 @@ import org.kde.plasma.core as PlasmaCore
 import "components"
 import "lib/format.js" as Fmt
 import "lib/ui_helpers.js" as UIHelpers
+import "lib/popout_helpers.js" as PopoutHelpers
 
 PlasmaCore.PopupPlasmaWindow {
     id: settingsPopout
@@ -358,8 +359,7 @@ PlasmaCore.PopupPlasmaWindow {
         if (visible) {
             if (root.cookieSourceProviderKeys.indexOf(root.selectedProvider) >= 0)
                 settingsPopout.profileProvider = root.selectedProvider;
-            settingsPopout.keyNavigating = root.settingsOpenedByKeyboard === true;
-            root.settingsOpenedByKeyboard = false;
+            PopoutHelpers.handoffPopoutOpen(settingsPopout, root, "settingsOpenedByKeyboard");
             const targetSection = root.settingsTargetSection;
             root.settingsTargetSection = "";
             if (root.settingsScrollToStatusLine) {
@@ -396,12 +396,7 @@ PlasmaCore.PopupPlasmaWindow {
             root.settingsTargetSection = "";
             // Hand focus back to the control that opened Settings (the footer button when
             // opened from the keyboard) or a visible fallback so the next Tab continues in order.
-            const opener = root.settingsOpener;
-            root.settingsOpener = null;
-            if (root && root.restoreFocusOrFallback)
-                root.restoreFocusOrFallback(opener);
-            else if (opener)
-                opener.forceActiveFocus(Qt.OtherFocusReason);
+            PopoutHelpers.restorePopoutOpener(root, "settingsOpener", Qt.OtherFocusReason);
         }
     }
 
@@ -527,8 +522,8 @@ PlasmaCore.PopupPlasmaWindow {
     }
 
     function focusFirstControl() {
-        const first = closeSettingsMouse.nextItemInFocusChain(true);
-        if (settingsPopout.visible && first && first !== closeSettingsMouse)
+        const first = closeSettingsButton.focusTarget.nextItemInFocusChain(true);
+        if (settingsPopout.visible && first && first !== closeSettingsButton.focusTarget)
             first.forceActiveFocus(Qt.TabFocusReason);
     }
 
@@ -590,25 +585,12 @@ PlasmaCore.PopupPlasmaWindow {
     }
 
     function inColumn(item) {
-        for (let it = item; it; it = it.parent) {
-            if (it === settingsColumn)
-                return true;
-        }
-        return false;
+        return PopoutHelpers.isDescendantOf(item, settingsColumn);
     }
 
     // Scroll the card so the focused control is on screen (the card is height-capped).
     function reveal(item) {
-        const view = settingsScroller;
-        // Focus lands on open before the window has sized the card; a 0-high view would
-        // scroll everything past the header.
-        if (view.height <= 0)
-            return;
-        const top = item.mapToItem(view.contentItem, 0, 0).y;
-        if (top < view.contentY)
-            view.contentY = Math.max(0, top - 8);
-        else if (top + item.height > view.contentY + view.height)
-            view.contentY = Math.min(Math.max(0, view.contentHeight - view.height), top + item.height - view.height + 8);
+        PopoutHelpers.revealItemInFlickable(settingsScroller, item, 0, 8);
     }
 
     onActiveFocusItemChanged: {
@@ -807,14 +789,13 @@ PlasmaCore.PopupPlasmaWindow {
         // Empty while the popout is hidden so background refreshes and config writes
         // instantiate no provider delegates.
         readonly property var orderedKeys: settingsPopout.visible ? root.orderedProviderKeys() : []
-        readonly property var openOnKeys: settingsPopout.visible ? ["all"].concat(root.orderedProviderKeys()) : []
+        readonly property var openOnKeys: settingsPopout.visible ? root.openOnProviderKeys() : []
 
         implicitWidth: root.settingsWidth
         // Content-sized (+ 14px top/bottom margins), CAPPED to the screen: a popout taller
         // than the screen makes PopupPlasmaWindow collapse to just the header (observed live
         // 2026-07-06 when the mute row pushed it over 1080p). Overflow scrolls instead.
-        implicitHeight: Math.min(settingsColumn.implicitHeight + 28,
-                                 (Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight : 1000) - 48)
+        implicitHeight: PopoutHelpers.cappedPopoutHeight(settingsColumn.implicitHeight + 28, Screen.desktopAvailableHeight)
         focus: true
 
         Keys.onEscapePressed: (event) => {
@@ -899,26 +880,11 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("Saving…")
                 }
 
-                Text {
-                    Layout.preferredWidth: root.scaledPx(24)
-                    Layout.preferredHeight: root.scaledPx(24)
-                    color: closeSettingsMouse.containsMouse ? root.primaryTextColor() : root.mutedTextColor(0.7)
-                    font.family: root.uiFont
-                    font.pixelSize: root.scaledPx(21)
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    text: "×"
-
-                    ActivateArea {
-                        id: closeSettingsMouse
-                        ringRadius: 5
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        hoverEnabled: true
-                        onActivated: root.settingsDrawerOpen = false
-                        Accessible.role: Accessible.Button
-                        Accessible.name: i18n("Close settings")
-                    }
+                PopoutCloseButton {
+                    id: closeSettingsButton
+                    root: settingsPopout.root
+                    accessibleName: i18n("Close settings")
+                    onActivated: root.settingsDrawerOpen = false
                 }
             }
 
@@ -1255,7 +1221,7 @@ PlasmaCore.PopupPlasmaWindow {
                         delegate: OptionChip {
                             id: panelProviderChip
                             required property int index
-                            readonly property string targetKey: String(settingsCard.openOnKeys[index] || "all")
+                            readonly property string targetKey: String(settingsCard.openOnKeys[index] || "")
 
                             // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
                             // wrapping cleanly when system font scaling grows chip labels.
@@ -1266,7 +1232,8 @@ PlasmaCore.PopupPlasmaWindow {
                             label: panelProviderChip.targetKey === "all"
                                 ? i18n("All")
                                 : root.providerShortLabel(panelProviderChip.targetKey)
-                            selected: root.panelProviderValue() === panelProviderChip.targetKey
+                            selected: panelProviderChip.targetKey.length > 0
+                                && root.panelProviderValue() === panelProviderChip.targetKey
                             accessibleRole: Accessible.RadioButton
                             accessibleName: i18n("Panel tracks %1", panelProviderChip.label)
                             onActivated: root.configChangeRequested({
@@ -1467,7 +1434,7 @@ PlasmaCore.PopupPlasmaWindow {
                         delegate: OptionChip {
                             id: openChip
                             required property int index
-                            readonly property string targetKey: String(settingsCard.openOnKeys[index] || "all")
+                            readonly property string targetKey: String(settingsCard.openOnKeys[index] || "")
 
                             // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
                             // wrapping cleanly when system font scaling grows chip labels.
@@ -1476,7 +1443,7 @@ PlasmaCore.PopupPlasmaWindow {
                             labelPixelSize: root.scaledPx(10)
                             elideLabel: true
                             label: openChip.targetKey === "all" ? i18n("All") : root.providerShortLabel(openChip.targetKey)
-                            selected: root.defaultProviderValue() === openChip.targetKey
+                            selected: openChip.targetKey.length > 0 && root.defaultProviderValue() === openChip.targetKey
                             accessibleRole: Accessible.RadioButton
                             accessibleName: openChip.targetKey === "all"
                                 ? i18n("Open on All")

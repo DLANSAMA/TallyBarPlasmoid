@@ -237,6 +237,8 @@ def discover_copilot_token(paths: tuple[Path, ...] | None = None) -> str | None:
 def _base_result(**overrides: Any) -> dict[str, Any]:
     result = {**default_provider(COPILOT_LABEL, COPILOT_SOURCE), "accentColor": COPILOT_ACCENT}
     result.update(overrides)
+    if result.get("status") == "ok" and "messageKey" not in overrides:
+        result.pop("messageKey", None)
     return result
 
 
@@ -245,16 +247,19 @@ def _result_from_copilot_response(status: int, payload: Any) -> dict[str, Any]:
         return _base_result(
             status="api-error",
             message="GitHub Copilot API rate limited (HTTP 429).",
+            messageKey="rate-limited",
         )
     if status < 200 or status >= 300:
         return _base_result(
             status="api-error",
             message=f"GitHub Copilot API returned HTTP {status}.",
+            messageKey="service-unavailable",
         )
     if not isinstance(payload, dict):
         return _base_result(
             status="api-error",
             message="GitHub Copilot returned an unexpected response.",
+            messageKey="parse-error",
         )
 
     parsed = parse_copilot_usage(payload)
@@ -264,6 +269,7 @@ def _result_from_copilot_response(status: int, payload: Any) -> dict[str, Any]:
         return _base_result(
             status="api-empty",
             message="GitHub Copilot returned no quota data.",
+            messageKey="no-usage-limits",
             tier=tier,
         )
 
@@ -328,8 +334,10 @@ def run_copilot_api(timeout: float) -> dict[str, Any]:
         return _base_result(
             status="unauthorized",
             message="GitHub Copilot sign-in was rejected — sign in again in your editor or run gh auth login.",
+            messageKey="copilot-unauthorized",
         )
     return _base_result(
         status="not-running",
         message="No local GitHub Copilot credentials found",
+        messageKey="no-local-credentials",
     )

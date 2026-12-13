@@ -3515,3 +3515,71 @@ def test_run_grok_local_messages_are_plain_language(tmp_path):
     _assert_plain_provider_message(unreadable["message"])
     assert "unparseable" not in unreadable["message"].lower()
     assert "billing event" not in unreadable["message"].lower()
+
+
+def test_non_gemini_providers_emit_structured_message_keys():
+    import asyncio
+    from providers import claude as claude_mod
+    from providers import codex as codex_mod
+    from providers import copilot as copilot_mod
+    from providers import cursor as cursor_mod
+    from providers import antigravity as agy_mod
+
+    # Claude statusLine states
+    assert claude_mod.read_claude_statusline_provider(None)["messageKey"] == "claude-statusline-missing"
+    assert claude_mod.read_claude_statusline_provider({"capturedAt": "bad"})["messageKey"] == "claude-statusline-invalid-timestamp"
+    assert claude_mod.read_claude_statusline_provider({"capturedAt": "2020-01-01T00:00:00+00:00"})["messageKey"] == "claude-statusline-expired"
+
+    # Codex RPC missing-cli
+    with patch("providers.codex.shutil.which", return_value=None):
+        codex_missing = asyncio.run(codex_mod.run_codex_rpc(timeout=1.0))
+    assert codex_missing["status"] == "missing-cli"
+    assert codex_missing["messageKey"] == "codex-not-installed"
+
+    # Copilot states & ok clears inherited messageKey
+    assert copilot_mod._result_from_copilot_response(429, {})["messageKey"] == "rate-limited"
+    assert copilot_mod._result_from_copilot_response(503, {})["messageKey"] == "service-unavailable"
+    assert copilot_mod._result_from_copilot_response(200, "not-a-dict")["messageKey"] == "parse-error"
+    assert copilot_mod._result_from_copilot_response(200, {})["messageKey"] == "no-usage-limits"
+    with patch("providers.copilot.discover_copilot_tokens", return_value=[]), \
+         patch("providers.copilot.discover_gh_tokens", return_value=[]):
+        copilot_missing = copilot_mod.run_copilot_api(timeout=1.0)
+    assert copilot_missing["messageKey"] == "no-local-credentials"
+    copilot_ok = copilot_mod._base_result(status="ok", message="Read GitHub Copilot quota", limits=[{"label": "Plan", "percent": 10}])
+    assert "messageKey" not in copilot_ok
+
+    # Cursor states & ok clears inherited messageKey
+    with patch("providers.cursor.discover_cursor_token", return_value=None):
+        cursor_missing = cursor_mod.run_cursor_api(timeout=1.0)
+    assert cursor_missing["messageKey"] == "no-local-credentials"
+    with patch("providers.cursor.discover_cursor_token", return_value="tok"), \
+         patch("providers.cursor.http_json", return_value=(401, {})):
+        cursor_unauth = cursor_mod.run_cursor_api(timeout=1.0)
+    assert cursor_unauth["messageKey"] == "cursor-unauthorized"
+    with patch("providers.cursor.discover_cursor_token", return_value="tok"), \
+         patch("providers.cursor.http_json", return_value=(429, {})):
+        cursor_rl = cursor_mod.run_cursor_api(timeout=1.0)
+    assert cursor_rl["messageKey"] == "rate-limited"
+    cursor_ok = cursor_mod._base_result(status="ok", message="Read Cursor usage", limits=[{"label": "Plan", "percent": 10}])
+    assert "messageKey" not in cursor_ok
+
+    # Antigravity local/remote messageKey & 5-hour sublabelKey
+    with patch("providers.antigravity.load_antigravity_oauth_credentials", return_value=[]):
+        agy_no_creds = agy_mod.run_antigravity_remote(timeout=1.0)
+    assert agy_no_creds["messageKey"] == "antigravity-no-saved-sign-in"
+    with patch("providers.antigravity.find_antigravity_process", return_value=None), \
+         patch("providers.antigravity.antigravity_installed", return_value=False):
+        agy_not_installed = agy_mod.run_antigravity_local(timeout=1.0)
+    assert agy_not_installed["messageKey"] == "antigravity-not-installed"
+    with patch("providers.antigravity.find_antigravity_process", return_value=None), \
+         patch("providers.antigravity.antigravity_installed", return_value=True):
+        agy_not_running = agy_mod.run_antigravity_local(timeout=1.0)
+    assert agy_not_running["messageKey"] == "antigravity-not-running"
+
+    summary_lanes = [{"label": "Claude · GPT", "percent": 20.0, "reset": "Resets in 2h", "unit": "%", "sublabel": "5-hour", "sublabelKey": "5-hour", "window": "5h"}]
+    fake_models = {"models": {"gemini-2.5-pro": {"displayName": "Gemini 2.5 Pro", "quotaInfo": {"remainingFraction": 0.6, "resetTime": (dt.datetime.now(dt.UTC) + dt.timedelta(hours=2)).isoformat()}}}}
+    with patch("providers.antigravity.antigravity_bearer_json", return_value=(200, fake_models)):
+        filled = agy_mod._fill_missing_gemini_lanes(summary_lanes, "https://example.invalid", "tok", 1.0, {})
+    assert filled[0]["label"] == "Gemini"
+    assert filled[0]["sublabel"] == "5-hour"
+    assert filled[0]["sublabelKey"] == "5-hour"
