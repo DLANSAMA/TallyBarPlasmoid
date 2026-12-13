@@ -1365,6 +1365,7 @@ def test_panel_provider_pinning_percent_label_and_vertical_text_wiring():
     assert "property bool verticalPanel: false" in full
     assert "verticalPanel: root.verticalPanel" in full
     assert 'function panelProviderValue()' in full
+    assert 'function openOnProviderKeys()' in full
     assert 'root.configValue("panelProvider", "")' in full
 
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
@@ -1373,6 +1374,7 @@ def test_panel_provider_pinning_percent_label_and_vertical_text_wiring():
     assert 'i18n("Vertical panels always show usage bars.")' in settings
     assert 'i18n("PANEL TRACKS")' in settings
     assert "model: settingsCard.openOnKeys.length" in settings
+    assert "root.openOnProviderKeys()" in settings
     assert "root.panelProviderValue()" in settings
     assert '"panelProvider": panelProviderChip.targetKey' in settings
 
@@ -2327,3 +2329,66 @@ def test_probe_pinned_source_remediation_messages_and_actions(tmp_path):
         assert got_msg == msg
         assert shows_signin is False
         assert got_actions == ["retry", "settings"]
+
+
+def test_settings_open_on_provider_keys_scoped_to_enabled_via_node():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+
+    def _extract_fn(name: str) -> str:
+        m = re.search(r"function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{", full)
+        assert m, f"function {name} not found"
+        depth, i = 1, m.end()
+        while depth:
+            depth += {"{": 1, "}": -1}.get(full[i], 0)
+            i += 1
+        return full[m.start():i]
+
+    js = "\n".join([
+        "const UIHelpers = require('./io.github.dlansama.tallybar/contents/ui/lib/ui_helpers.js');",
+        "let currentProviders = null;",
+        "const root = {",
+        "  allProviderKeys: UIHelpers.ALL_PROVIDER_KEYS,",
+        "  configValue(key, fallback) { return key === 'providers' && currentProviders !== null ? currentProviders : fallback; },",
+        "};",
+        _extract_fn("providersValue"),
+        _extract_fn("openOnProviderKeys"),
+        "root.providersValue = providersValue;",
+        "root.openOnProviderKeys = openOnProviderKeys;",
+        """
+        function run(providers) {
+          currentProviders = providers;
+          return root.openOnProviderKeys();
+        }
+        const out = {
+          threeEnabled: run(['codex', 'claude', 'gemini']),
+          twoReordered: run(['gemini', 'codex']),
+          singleEnabled: run(['claude']),
+          duplicateSingle: run(['claude', 'claude']),
+          unknownFiltered: run(['unknown', 'codex']),
+          emptyFallback: run([]),
+          missingFallback: run(null),
+        };
+        process.stdout.write(JSON.stringify(out));
+        """,
+    ])
+    proc = subprocess.run(
+        [node, "-e", js],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    res = json.loads(proc.stdout)
+    assert res["threeEnabled"] == ["all", "codex", "claude", "gemini"]
+    assert res["twoReordered"] == ["all", "gemini", "codex"]
+    assert res["singleEnabled"] == ["claude"]
+    assert res["duplicateSingle"] == ["claude"]
+    assert res["unknownFiltered"] == ["codex"]
+    assert res["emptyFallback"][0] == "all"
+    assert len(res["emptyFallback"]) > 2
+    assert res["missingFallback"] == res["emptyFallback"]
+

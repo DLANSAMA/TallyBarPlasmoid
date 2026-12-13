@@ -2764,6 +2764,17 @@ Item {
         }
         return out;
     }
+    function openOnProviderKeys() {
+        const enabled = root.providersValue();
+        const out = [];
+        for (let i = 0; i < enabled.length; ++i) {
+            const k = enabled[i];
+            if (root.allProviderKeys.indexOf(k) >= 0 && out.indexOf(k) < 0)
+                out.push(k);
+        }
+        const active = out.length > 0 ? out : root.allProviderKeys;
+        return active.length >= 2 ? ["all"].concat(active) : active;
+    }
     function providerReorderButtons() {
         const enabled = root.providersValue();
         const out = [];
