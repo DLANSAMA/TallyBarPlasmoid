@@ -110,6 +110,7 @@ async def run_openai_cookie_api(
             "status": "timeout" if is_timeout else "api-error",
             "source": "browser-api",
             "message": "Codex request timed out" if is_timeout else "Couldn't reach Codex",
+            "messageKey": "timeout" if is_timeout else "unreachable",
             "limits": [],
         }
     if status == 401 or status == 403:
@@ -118,6 +119,7 @@ async def run_openai_cookie_api(
             "status": "unauthorized",
             "source": "browser-api",
             "message": "ChatGPT session expired — sign in to chatgpt.com in your browser",
+            "messageKey": "unauthorized",
             "limits": [],
         }
     if status < 200 or status >= 300:
@@ -126,16 +128,20 @@ async def run_openai_cookie_api(
             "status": "api-error",
             "source": "browser-api",
             "message": "Codex usage service is temporarily unavailable",
+            "messageKey": "service-unavailable",
             "limits": [],
         }
     limits = extract_limits_from_json(data)
-    return {
+    out: dict[str, Any] = {
         "label": "Codex",
         "status": "ok" if limits else "api-empty",
         "source": "browser-api",
         "message": "Read Codex usage" if limits else "Codex didn't return any usage limits",
         "limits": limits,
     }
+    if not limits:
+        out["messageKey"] = "no-usage-limits"
+    return out
 
 
 
@@ -332,6 +338,7 @@ async def run_codex_rpc(timeout: float) -> dict[str, Any]:
         "status": "missing-cli",
         "source": "json-rpc",
         "message": CODEX_NOT_INSTALLED,
+        "messageKey": "codex-not-installed",
         "limits": [],
     }
     if not codex:
@@ -359,14 +366,25 @@ async def run_codex_rpc(timeout: float) -> dict[str, Any]:
         if rpc_error is not None:
             error_text = _codex_rpc_error_message(rpc_error)
             if _CODEX_RPC_NEEDS_CHATGPT in error_text.lower():
-                result.update(status="unauthorized", message=CODEX_API_KEY_SIGN_IN, signInHint="terminal")
+                result.update(
+                    status="unauthorized",
+                    message=CODEX_API_KEY_SIGN_IN,
+                    messageKey="codex-api-key-sign-in",
+                    signInHint="terminal",
+                )
                 return result
             if _codex_rpc_looks_unauthenticated(error_text):
-                result.update(status="unauthorized", message=CODEX_SIGNED_OUT, signInHint="terminal")
+                result.update(
+                    status="unauthorized",
+                    message=CODEX_SIGNED_OUT,
+                    messageKey="codex-signed-out",
+                    signInHint="terminal",
+                )
                 return result
             result.update(
                 status="api-error",
                 message="Couldn't read usage from Codex CLI",
+                messageKey="codex-cli-error",
             )
             return result
         account_result = as_dict(message.get("result"))
@@ -393,15 +411,17 @@ async def run_codex_rpc(timeout: float) -> dict[str, Any]:
             "limits": limits,
             "tier": tier,
         }
+        if not limits:
+            provider["messageKey"] = "no-usage-limits"
         credits = codex_credit_balance(rate_limits)
         if credits is not None:
             provider["creditBalance"] = credits
         return provider
     except TimeoutError:
-        result.update(status="timeout", message="Codex request timed out")
+        result.update(status="timeout", message="Codex request timed out", messageKey="timeout")
         return result
     except Exception:
-        result.update(status="api-error", message="Couldn't reach Codex CLI")
+        result.update(status="api-error", message="Couldn't reach Codex CLI", messageKey="codex-cli-unreachable")
         return result
     finally:
         if child is not None:

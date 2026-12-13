@@ -365,6 +365,10 @@ Item {
         return UIHelpers.localizedLimitLabel(limit, undefined, i18n);
     }
 
+    function localizedLimitSublabel(limit) {
+        return UIHelpers.localizedLimitSublabel(limit, undefined, i18n);
+    }
+
     function localizedMessageKey(providerKey, p) {
         return UIHelpers.localizedMessageKey(
             providerKey,
@@ -1504,20 +1508,20 @@ Item {
         if (status === "wallet-state-unknown")
             return i18n("%1 state couldn't be checked. Unlock it and refresh to read this provider's session cookies.", root.activeKeyringName());
         if (status === "missing-dependency" && root.selectedProvider === "grok")
-            return i18n("PyGObject and libsecret tools aren't installed, so TallyBar can't decrypt your Grok Bot sign-in. Install python-gobject (Arch), python3-gi (Debian/Ubuntu), python3-gobject (Fedora), or libsecret-tools, then refresh.");
+            return i18n("System keyring tools aren't installed, so TallyBar can't read your Grok Bot sign-in. Copy the install command below, then refresh.");
         if (status === "missing-dependency")
-            return i18n("PyGObject and libsecret tools aren't installed, so TallyBar can't decrypt your browser's cookies. Install python-gobject (Arch), python3-gi (Debian/Ubuntu), python3-gobject (Fedora), or libsecret-tools, then refresh.");
+            return i18n("System keyring tools aren't installed, so TallyBar can't read your browser cookies. Copy the install command below, then refresh.");
         if (status === "cookie-decrypt-failed")
             return i18n("TallyBar found your %1 session cookies, but couldn't decrypt them with %2. Check your keyring or browser profile (native, Flatpak, or Snap), then retry.", root.providerLoginSite(root.selectedProvider), root.activeKeyringName());
         if (status === "missing-cookies")
             return root.cookieHint();
         // "missing-cli" carries its own install advice; "not-running" is the generic per-provider hint.
         if (status === "missing-cli")
-            return String(p.message || "") || root.notRunningHint(root.selectedProvider);
+            return root.localizedMessageKey(root.selectedProvider, p) || String(p.message || "") || root.notRunningHint(root.selectedProvider);
         if (status === "not-running") {
             if ((source === "claude-statusline" || source === "grok-billing-api" || source === "grok-billing-live")
                     && rawMessage.trim().length > 0)
-                return rawMessage;
+                return root.localizedMessageKey(root.selectedProvider, p) || rawMessage;
             return root.notRunningHint(root.selectedProvider);
         }
         const keyMsg = root.localizedMessageKey(root.selectedProvider, p);
@@ -1553,10 +1557,6 @@ Item {
     }
     function statusIsBad(status) {
         return UIHelpers.statusIsBad(status);
-    }
-
-    function statusLabel(status) {
-        return UIHelpers.statusLabel(status, i18n);
     }
 
     function providerIncident(providerKey) {
@@ -1645,7 +1645,11 @@ Item {
         const statusBad = root.statusIsBad(String(p.status || ""));
         const keyMsg = statusBad && root.localizedMessageKey ? root.localizedMessageKey(providerKey, p) : "";
         const statusFallback = statusBad
-            ? (keyMsg || String(p.message || "").trim() || root.statusLabel(String(p.status || "")))
+            ? (keyMsg || String(p.message || "").trim() || UIHelpers.localizedStatusLabel(
+                String(p.status || ""),
+                { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
+                i18n
+            ))
             : "";
         if (incTitle.length > 0 && statusFallback.length > 0)
             return incTitle + " · " + statusFallback;

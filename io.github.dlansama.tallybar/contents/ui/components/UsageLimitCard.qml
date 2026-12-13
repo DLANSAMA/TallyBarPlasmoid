@@ -60,7 +60,9 @@ Item {
         font.pixelSize: row.sp(11)
         font.weight: Font.Normal
         textFormat: Text.PlainText
-        text: String(row.modelData && row.modelData.sublabel ? row.modelData.sublabel : "")
+        text: (root && root.localizedLimitSublabel)
+            ? root.localizedLimitSublabel(row.modelData)
+            : String(row.modelData && row.modelData.sublabel ? row.modelData.sublabel : "")
         width: Math.min(implicitWidth, Math.max(0, parent.width - label.width - 7))
     }
 

@@ -287,6 +287,7 @@ def read_claude_statusline_provider(
         "status": "not-running",
         "source": "claude-statusline",
         "message": "No Claude Code statusLine capture found — configure the hook in Settings and run Claude Code.",
+        "messageKey": "claude-statusline-missing",
         "limits": [],
         "accentColor": accent_color,
     }
@@ -301,6 +302,7 @@ def read_claude_statusline_provider(
         base.update(
             status="api-empty",
             message="Claude Code statusLine capture has no valid timestamp — run Claude Code to refresh it.",
+            messageKey="claude-statusline-invalid-timestamp",
         )
         return base
     age = (current - captured).total_seconds()
@@ -308,6 +310,7 @@ def read_claude_statusline_provider(
         base.update(
             status="api-empty",
             message="Claude Code statusLine capture has expired — run Claude Code to refresh it.",
+            messageKey="claude-statusline-expired",
         )
         return base
     rows = claude_statusline_limits(capture, current)
@@ -315,6 +318,7 @@ def read_claude_statusline_provider(
         base.update(
             status="api-empty",
             message="Claude Code statusLine windows have reset — run Claude Code to refresh them.",
+            messageKey="claude-statusline-reset",
         )
         return base
     result: dict[str, Any] = {
@@ -389,7 +393,7 @@ async def run_claude_oauth(timeout: float, prev: dict[str, Any] | None = None) -
         return result
     token = _access_token(oauth, dt.datetime.now(dt.UTC))
     if token is None:
-        result.update(status="unauthorized", message=_OAUTH_RENEW_MESSAGE)
+        result.update(status="unauthorized", message=_OAUTH_RENEW_MESSAGE, messageKey="claude-oauth-expired")
         return result
     try:
         status, data = await http_json_async(
@@ -400,25 +404,28 @@ async def run_claude_oauth(timeout: float, prev: dict[str, Any] | None = None) -
         import urllib.error
         reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
         if isinstance(reason, TimeoutError):
-            result.update(status="timeout", message="Claude usage API request timed out")
+            result.update(status="timeout", message="Claude usage API request timed out", messageKey="timeout")
         else:
-            result.update(status="api-error", message="Claude usage API request failed")
+            result.update(status="api-error", message="Claude usage API request failed", messageKey="unreachable")
         return result
     if status in (401, 403):
-        result.update(status="unauthorized", message=_OAUTH_RENEW_MESSAGE)
+        result.update(status="unauthorized", message=_OAUTH_RENEW_MESSAGE, messageKey="claude-oauth-expired")
     elif status == 429:
         until = _backoff_until(data)
         result.update(status="api-error", message=_rate_limited_message(until, "Claude usage API"),
                       **{OAUTH_RATE_LIMIT_KEY: until.isoformat(timespec="seconds")})
     elif status < 200 or status >= 300:
-        result.update(status="api-error", message="Claude usage service is temporarily unavailable")
+        result.update(status="api-error", message="Claude usage service is temporarily unavailable",
+                      messageKey="service-unavailable")
     else:
         limits = parse_claude_usage(data, tier not in CLAUDE_PLANS_WITHOUT_SESSION)
         if limits:
             result.update(status="ok", message="Read Claude Code sign-in quota", limits=limits,
                           fetchedAt=now_iso())
+            result.pop("messageKey", None)
         else:
-            result.update(status="api-empty", message="Claude usage API returned no recognizable limits")
+            result.update(status="api-empty", message="Claude usage API returned no recognizable limits",
+                          messageKey="no-usage-limits")
     return result
 
 
@@ -447,7 +454,12 @@ def apply_claude_oauth_fallback(provider: dict[str, Any], oauth: dict[str, Any])
                 result[key] = provider[key]
         return result
     if oauth.get("status") == "unauthorized" and provider.get("status") == "missing-cookies":
-        return {**provider, "status": "unauthorized", "message": oauth["message"], "signInHint": "terminal"}
+        merged = {**provider, "status": "unauthorized", "message": oauth["message"], "signInHint": "terminal"}
+        if oauth.get("messageKey"):
+            merged["messageKey"] = oauth["messageKey"]
+        else:
+            merged.pop("messageKey", None)
+        return merged
     if oauth.get(OAUTH_RATE_LIMIT_KEY):
         return {**provider, OAUTH_RATE_LIMIT_KEY: oauth[OAUTH_RATE_LIMIT_KEY]}
     return provider
@@ -522,14 +534,14 @@ async def run_claude_api(
         status, data = await http_json_async(CLAUDE_ORGANIZATIONS_URL, jar, timeout)
     except Exception as exc:
         if _is_timeout(exc):
-            result.update(status="timeout", message="Claude request timed out")
+            result.update(status="timeout", message="Claude request timed out", messageKey="timeout")
         else:
-            result.update(status="api-error", message="Couldn't reach Claude")
+            result.update(status="api-error", message="Couldn't reach Claude", messageKey="unreachable")
         return result
     if status == 401 or status == 403:
         # Surface a sign-in URL so the UI's error state is clickable.
         result.update(status="unauthorized", message="Claude session expired — sign in to claude.ai in your browser",
-                      actionUrl="https://claude.ai")
+                      messageKey="unauthorized", actionUrl="https://claude.ai")
         return result
     if status == 429:
         until = _backoff_until(data)
@@ -537,7 +549,8 @@ async def run_claude_api(
                       rateLimitedUntil=until.isoformat(timespec="seconds"))
         return result
     if status < 200 or status >= 300:
-        result.update(status="api-error", message="Claude usage service is temporarily unavailable")
+        result.update(status="api-error", message="Claude usage service is temporarily unavailable",
+                      messageKey="service-unavailable")
         return result
 
     tier = parse_claude_tier(data) or disk_tier
@@ -634,23 +647,30 @@ async def run_claude_api(
     if not limits and usage_failure is not None:
         code, body = usage_failure
         if code == _FAILED_TIMEOUT:
-            result.update(status="timeout", message="Claude request timed out")
+            result.update(status="timeout", message="Claude request timed out", messageKey="timeout")
         elif code == 429:
             until = _backoff_until(body)
             result.update(status="api-error", message=_rate_limited_message(until),
                           rateLimitedUntil=until.isoformat(timespec="seconds"))
         elif code in (401, 403):
             result.update(status="unauthorized", message="Claude session expired — sign in to claude.ai in your browser",
-                          actionUrl="https://claude.ai")
+                          messageKey="unauthorized", actionUrl="https://claude.ai")
         else:
-            result.update(status="api-error",
-                          message="Couldn't reach Claude" if code == _FAILED else "Claude usage service is temporarily unavailable")
+            result.update(
+                status="api-error",
+                message="Couldn't reach Claude" if code == _FAILED else "Claude usage service is temporarily unavailable",
+                messageKey="unreachable" if code == _FAILED else "service-unavailable",
+            )
         return result
     result.update(
         status="ok" if limits else "api-empty",
         message="Usage API returned data" if limits else "Claude didn't return any usage limits",
         limits=limits,
     )
+    if limits:
+        result.pop("messageKey", None)
+    else:
+        result["messageKey"] = "no-usage-limits"
     return result
 
 

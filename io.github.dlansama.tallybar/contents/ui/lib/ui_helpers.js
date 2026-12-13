@@ -802,6 +802,38 @@ function localizedLimitLabel(limitOrKey, fallbackLabel, i18n) {
     }
 }
 
+// Localized limit sublabel for canonical window sublabel keys, falling back to raw/custom sublabels.
+// Parameter is named `i18n` so `make pot` (xgettext) extracts all sublabel strings here.
+function localizedLimitSublabel(limitOrKey, fallbackSublabel, i18n) {
+    i18n = resolveI18n(i18n);
+    let key = "";
+    if (limitOrKey && typeof limitOrKey === "object") {
+        key = String(limitOrKey.sublabelKey || "").trim().toLowerCase();
+        if (key.length === 0) {
+            const raw = String(limitOrKey.sublabel || "").trim().toLowerCase();
+            if (raw === "5-hour" || raw === "weekly")
+                key = raw;
+        }
+    } else if (typeof limitOrKey === "string") {
+        key = limitOrKey.trim().toLowerCase();
+    }
+    if (key.length === 0 && typeof fallbackSublabel === "string") {
+        const rawFallback = fallbackSublabel.trim().toLowerCase();
+        if (rawFallback === "5-hour" || rawFallback === "weekly")
+            key = rawFallback;
+    }
+    switch (key) {
+    case "5-hour": return i18n("5-hour");
+    case "weekly": return i18n("Weekly");
+    default:
+        if (limitOrKey && typeof limitOrKey === "object")
+            return String(limitOrKey.sublabel || "").trim();
+        if (fallbackSublabel !== undefined && fallbackSublabel !== null)
+            return String(fallbackSublabel).trim();
+        return String(limitOrKey === undefined || limitOrKey === null ? "" : limitOrKey).trim();
+    }
+}
+
 // Localized provider message for backend-emitted structured messageKey values.
 // Parameter is named `i18n` so `make pot` (xgettext) extracts all message strings here.
 function localizedMessageKey(providerKey, messageKey, plabel, i18n, options) {
@@ -854,6 +886,54 @@ function localizedMessageKey(providerKey, messageKey, plabel, i18n, options) {
         return i18n("This account uses your team's pooled Grok Bot allowance");
     case "grok-bot-no-weekly":
         return i18n("Grok Bot reported no weekly usage figure for this account");
+    case "rate-limited":
+        return i18n("%1 API rate limited", label);
+    case "no-local-credentials":
+        return i18n("No local %1 credentials found", label);
+    case "claude-oauth-expired":
+        return i18n("Claude Code sign-in expired — open Claude Code to renew it");
+    case "claude-statusline-missing":
+        return i18n("No Claude Code statusLine capture found — configure the hook in Settings and run Claude Code.");
+    case "claude-statusline-invalid-timestamp":
+        return i18n("Claude Code statusLine capture has no valid timestamp — run Claude Code to refresh it.");
+    case "claude-statusline-expired":
+        return i18n("Claude Code statusLine capture has expired — run Claude Code to refresh it.");
+    case "claude-statusline-reset":
+        return i18n("Claude Code statusLine windows have reset — run Claude Code to refresh them.");
+    case "codex-not-installed":
+        return i18n("Codex CLI not installed — install it, then run codex login.");
+    case "codex-signed-out":
+        return i18n("Not signed in to Codex — run codex login in a terminal.");
+    case "codex-api-key-sign-in":
+        return i18n("Codex is signed in with an API key, which has no plan limits — run codex login in a terminal to sign in with ChatGPT.");
+    case "codex-cli-error":
+        return i18n("Couldn't read usage from Codex CLI");
+    case "codex-cli-unreachable":
+        return i18n("Couldn't reach Codex CLI");
+    case "copilot-unauthorized":
+        return i18n("GitHub Copilot sign-in was rejected — sign in again in your editor or run gh auth login.");
+    case "cursor-unauthorized":
+        return i18n("Cursor sign-in was rejected — open Cursor and sign in again.");
+    case "antigravity-no-saved-sign-in":
+        return i18n("No saved Antigravity sign-in found");
+    case "antigravity-sign-in-incomplete":
+        return i18n("Antigravity sign-in is incomplete — open Antigravity or sign in again.");
+    case "antigravity-sign-in-expired":
+        return i18n("Antigravity sign-in expired — open Antigravity or sign in again.");
+    case "antigravity-unauthorized":
+        return i18n("Antigravity sign-in was rejected — sign in again to restore usage.");
+    case "antigravity-sign-in-unavailable":
+        return i18n("Antigravity sign-in isn't available — sign in again to restore usage.");
+    case "antigravity-partial-unavailable":
+        return i18n("Full Antigravity session limits are temporarily unavailable — try again soon.");
+    case "antigravity-not-installed":
+        return i18n("Antigravity isn't installed — install the app or the agy CLI from antigravity.google.");
+    case "antigravity-not-running":
+        return i18n("Antigravity isn't running — open the app or run agy to read live usage.");
+    case "antigravity-connecting":
+        return i18n("Antigravity is running, but TallyBar couldn't connect to it yet. Wait a moment and retry.");
+    case "antigravity-no-response":
+        return i18n("Antigravity didn't respond with usage data. Try again in a moment.");
     default:
         return "";
     }
@@ -904,34 +984,6 @@ function localizedStatusLabel(status, options, i18n) {
         return lowercase ? i18n("no usage data") : i18n("No usage data");
     default:
         return lowercase ? i18n("unavailable") : "";
-    }
-}
-
-// Localized tooltip/tab status label mapped from statusLabelKey(status).
-// Parameter is named `i18n` so `make pot` (xgettext) extracts all status strings here.
-function statusLabel(status, i18n) {
-    i18n = resolveI18n(i18n);
-    switch (statusLabelKey(status)) {
-    case "sign-in":
-        return i18n("Sign-in needed");
-    case "cookie-error":
-        return i18n("Cookie decryption failed");
-    case "not-installed":
-        return i18n("Not installed");
-    case "missing-dependency":
-        return i18n("PyGObject missing");
-    case "wallet-locked":
-        return i18n("KWallet locked");
-    case "not-running":
-        return i18n("Not running");
-    case "timed-out":
-        return i18n("Timed out");
-    case "partial":
-        return i18n("Partial data");
-    case "unavailable":
-        return i18n("Unavailable");
-    default:
-        return "";
     }
 }
 
@@ -1690,9 +1742,9 @@ if (typeof module !== 'undefined') {
         resetParts: resetParts,
         formatResetText: formatResetText,
         localizedLimitLabel: localizedLimitLabel,
+        localizedLimitSublabel: localizedLimitSublabel,
         localizedMessageKey: localizedMessageKey,
         localizedStatusLabel: localizedStatusLabel,
-        statusLabel: statusLabel,
         durationParts: durationParts,
         resetText: resetText,
         staleAsOfMs: staleAsOfMs,
