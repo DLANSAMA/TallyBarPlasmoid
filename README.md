@@ -276,6 +276,7 @@ tallybar --offline                          # fetch live quotas without updating
 tallybar --cached --format statusline       # single-line summary for bars and prompts
 tallybar --cached --format waybar           # Waybar custom-module JSON (text, tooltip, class)
 tallybar --watch 60                         # refresh the table every 60s (minimum 10s; Ctrl+C exits cleanly)
+tallybar --blocks --watch 60                # live-refresh active 5-hour billing blocks every 60s
 tallybar --cost                             # per-provider pay-per-use cost summary (JSON or --format csv)
 tallybar --cost --offline                   # cost summary using local cache, custom_pricing.json, and built-in rates
 ```

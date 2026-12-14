@@ -52,17 +52,19 @@ def as_dict(value: Any, default: Any = None) -> dict[str, Any]:
     return {}
 
 
-def relative_reset(value: str) -> str:
+def relative_reset(value: str, now: dt.datetime | None = None) -> str:
     if not value:
         return ""
     try:
         reset = dt.datetime.fromisoformat(value)
     except Exception:
         return sanitize_terminal_text(value)
-    now = dt.datetime.now(dt.UTC)
+    ref_now = dt.datetime.now(dt.UTC) if now is None else now
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=dt.UTC)
     if reset.tzinfo is None:
         reset = reset.replace(tzinfo=dt.UTC)
-    seconds = int((reset - now).total_seconds())
+    seconds = int((reset - ref_now).total_seconds())
     if seconds <= 0:
         return "Reset due"
     days, rem = divmod(seconds, 86400)
