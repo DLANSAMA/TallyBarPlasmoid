@@ -690,7 +690,7 @@ _CATALOG_FIXTURE = {
         "output_cost_per_token_above_200k_tokens": 3e-05},
 }
 
-_CATALOG_PIN = (3, "a6119f95c10e49bc")
+_CATALOG_PIN = (4, "a6119f95c10e49bc")
 
 
 def test_pricing_cache_version_tracks_converter_output():
@@ -702,6 +702,89 @@ def test_pricing_cache_version_tracks_converter_output():
         f"_litellm_to_tallybar output (or PRICING_CACHE_VERSION) changed: now {got}, pinned "
         f"{_CATALOG_PIN}. If the output changed, bump PRICING_CACHE_VERSION in pricing_data.py, "
         f"then repin _CATALOG_PIN.")
+
+
+def test_openrouter_and_routed_upstream_models_do_not_shadow_direct_providers():
+    raw = {
+        "claude-sonnet-4": {
+            "litellm_provider": "anthropic",
+            "mode": "chat",
+            "input_cost_per_token": 3e-06,
+            "output_cost_per_token": 1.5e-05,
+        },
+        "gpt-5": {
+            "litellm_provider": "openai",
+            "mode": "chat",
+            "input_cost_per_token": 2.5e-06,
+            "output_cost_per_token": 1.5e-05,
+        },
+        "gemini/gemini-2.5-pro": {
+            "litellm_provider": "gemini",
+            "mode": "chat",
+            "input_cost_per_token": 1.25e-06,
+            "output_cost_per_token": 1e-05,
+        },
+        "xai/grok-4": {
+            "litellm_provider": "xai",
+            "mode": "chat",
+            "input_cost_per_token": 3e-06,
+            "output_cost_per_token": 1.5e-05,
+        },
+        "openrouter/anthropic/claude-sonnet-4": {
+            "litellm_provider": "openrouter",
+            "mode": "chat",
+            "input_cost_per_token": 3.3e-06,
+            "output_cost_per_token": 1.65e-05,
+        },
+        "openrouter/deepseek/deepseek-r1": {
+            "litellm_provider": "openrouter",
+            "mode": "chat",
+            "input_cost_per_token": 5.5e-07,
+            "output_cost_per_token": 2.19e-06,
+        },
+        "deepseek/deepseek-r1": {
+            "litellm_provider": "deepseek",
+            "mode": "chat",
+            "input_cost_per_token": 5e-07,
+            "output_cost_per_token": 2e-06,
+        },
+        "mistral/mistral-large-latest": {
+            "litellm_provider": "mistral",
+            "mode": "chat",
+            "input_cost_per_token": 2e-06,
+            "output_cost_per_token": 6e-06,
+        },
+        "dashscope/qwen-max": {
+            "litellm_provider": "dashscope",
+            "mode": "chat",
+            "input_cost_per_token": 1.6e-06,
+            "output_cost_per_token": 6.4e-06,
+        },
+    }
+    converted = pricing_data._litellm_to_tallybar(raw)
+    keys = [k for k, _ in converted]
+    assert "openrouter/anthropic/claude-sonnet-4" in keys
+    assert "anthropic/claude-sonnet-4" not in keys
+    assert "openrouter/deepseek/deepseek-r1" in keys
+    assert "deepseek-r1" in keys
+    assert "mistral-large-latest" in keys
+    assert "qwen-max" in keys
+
+    with patch.object(pricing_data, "_load_cache", return_value=converted), \
+            patch.object(pricing_data, "_load_cache_stale", return_value=None):
+        pricing_data.invalidate_cache()
+        assert pricing_data.get_pricing("claude-sonnet-4")["input"] == pytest.approx(3.0)
+        assert pricing_data.get_pricing("gpt-5")["input"] == pytest.approx(2.5)
+        assert pricing_data.get_pricing("gemini-2.5-pro")["input"] == pytest.approx(1.25)
+        assert pricing_data.get_pricing("grok-4")["input"] == pytest.approx(3.0)
+        assert pricing_data.get_pricing("openrouter/anthropic/claude-sonnet-4")["input"] == pytest.approx(3.3)
+        assert pricing_data.get_pricing("openrouter/deepseek/deepseek-r1")["input"] == pytest.approx(0.55)
+        assert pricing_data.get_pricing("deepseek-r1")["input"] == pytest.approx(0.50)
+        assert pricing_data.get_pricing("mistral-large-latest")["input"] == pytest.approx(2.0)
+        assert pricing_data.get_pricing("qwen-max")["input"] == pytest.approx(1.6)
+        # Non-openrouter queries must match direct provider pricing, never openrouter/* rows.
+        assert pricing_data.get_pricing("claude-sonnet-4-20250514")["input"] == pytest.approx(3.0)
+        assert pricing_data.get_pricing("anthropic/claude-sonnet-4")["input"] == pytest.approx(3.0)
 
 
 @pytest.mark.parametrize("model, inp, out, cached", [

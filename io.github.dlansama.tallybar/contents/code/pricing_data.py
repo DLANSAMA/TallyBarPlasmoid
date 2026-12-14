@@ -48,15 +48,32 @@ PRICING_STALE_AFTER_DAYS = 7
 # fallback) and build_snapshot refetches.
 # → tests/test_pricing_data.py::test_pricing_cache_version_tracks_converter_output,
 #   ::test_pre_tier_price_cache_is_never_served
-PRICING_CACHE_VERSION = 3
+PRICING_CACHE_VERSION = 4
 
-# Only ingest chat and responses-API models from these direct-API providers (skip Bedrock/Vertex
-# duplicates which carry the same prices but with provider-prefixed keys). NOTE:
-# these direct-API providers can ALSO ship provider-prefixed raw model_ids of their
-# own (e.g. "gemini/gemini-3.5-flash", "xai/grok-4" — only Anthropic/OpenAI keys are
-# reliably bare); _litellm_to_tallybar registers both the raw key and the
-# un-prefixed bare name so a query for either form resolves to the live price.
-_RELEVANT_PROVIDERS = frozenset(("anthropic", "openai", "gemini", "xai"))
+# Ingest chat and responses-API models from direct-API providers, OpenRouter, and major
+# routed upstream providers (skip Bedrock/Vertex duplicates which carry the same prices
+# with cloud-specific keys). Direct-API providers can ship provider-prefixed raw model_ids
+# (e.g. "gemini/gemini-3.5-flash", "xai/grok-4", "deepseek/deepseek-r1");
+# _litellm_to_tallybar registers both the raw key and the un-prefixed bare name for direct
+# providers while keeping openrouter/* keys strictly prefixed so they never shadow direct
+# provider rates.
+_RELEVANT_PROVIDERS = frozenset((
+    "anthropic",
+    "openai",
+    "gemini",
+    "xai",
+    "openrouter",
+    "deepseek",
+    "mistral",
+    "cohere",
+    "qwen",
+    "dashscope",
+    "perplexity",
+    "meta_llama",
+    "moonshot",
+    "minimax",
+    "zhipu",
+))
 # LiteLLM lists the OpenAI codex, codex-mini and pro models (and some xAI ones) as mode
 # "responses", not "chat"; they bill local-log usage like any chat model.
 # → tests/test_pricing_lookup.py::test_litellm_ingests_responses_mode_models
@@ -441,17 +458,12 @@ def _litellm_to_tallybar(raw: dict[str, Any]) -> list[tuple[str, dict[str, float
         prices.update(_long_context_tier(info, prices, provider))
 
         results.append((model_id, prices))
-        # LiteLLM keys some direct-API providers (gemini, xai) with a "provider/"
-        # prefix (e.g. "gemini/gemini-3.5-flash", "xai/grok-4") while others
-        # (anthropic, openai) are bare. get_pricing's exact-match rule is keyed on
-        # the exact queried name, which is always the bare form elsewhere in this
-        # codebase — without also registering the bare name, a prefixed live entry
-        # can NEVER win the exact-match check for "gemini-3.5-flash", so the
-        # embedded _FALLBACK_PRICING row (appended by _with_fallback_supplement,
-        # which only excludes fallback keys already present verbatim) wins instead
-        # and permanently shadows the live rate. Register both forms so a query for
-        # either the raw prefixed id or the bare name resolves to the same live price.
-        if "/" in model_id:
+        # LiteLLM keys some direct-API providers (gemini, xai, deepseek, mistral, …) with
+        # a "provider/" prefix (e.g. "gemini/gemini-3.5-flash", "xai/grok-4") while others
+        # (anthropic, openai) are bare. Register both forms for direct providers so a query
+        # for either resolves to the live price, but keep openrouter/* entries strictly
+        # prefixed so routed pricing never overrides direct provider bare keys.
+        if provider != "openrouter" and "/" in model_id:
             bare_name = model_id.split("/", 1)[1]
             if bare_name and bare_name != model_id:
                 results.append((bare_name, prices))
@@ -724,10 +736,14 @@ def _scan_catalog(catalog: list[tuple[str, dict[str, float]]],
     exact key; else, preferring rows of the same model, the longest ``pattern in name``,
     then the longest ``name in pattern``. None when nothing matches."""
     base = _model_base(name)
+    is_openrouter_query = name.startswith("openrouter/")
     best: tuple[tuple[bool, bool, int], str, dict[str, float]] | None = None
     for pattern, prices in catalog:
         if pattern == name:
             return pattern, prices, True
+        # Routed openrouter/* rows must never hijack non-OpenRouter queries via substring match.
+        if not is_openrouter_query and pattern.startswith("openrouter/"):
+            continue
         in_name = pattern in name
         if not in_name and name not in pattern:
             continue
