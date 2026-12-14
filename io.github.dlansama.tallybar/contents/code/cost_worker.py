@@ -35,7 +35,7 @@ _ALARM_GRACE_SECONDS = 30
 # Exit status of a worker whose filesystem cannot flock: the backend scans in-process instead.
 EXIT_CANNOT_LOCK = 3
 # Small histories first, so a cold scan publishes most providers before the large Claude walk.
-COST_SCAN_ORDER = ("codex", "gemini", "grok", "antigravity", "claude")
+COST_SCAN_ORDER = ("codex", "gemini", "grok", "opencode", "antigravity", "claude")
 COST_SCAN_LOCK_PATH = Path.home() / ".tallybar" / "cost_scan.lock"
 COST_SCAN_RESULT_PATH = Path.home() / ".tallybar" / "cost_scan_result.json"
 WORKER_PATH = Path(__file__).resolve()
