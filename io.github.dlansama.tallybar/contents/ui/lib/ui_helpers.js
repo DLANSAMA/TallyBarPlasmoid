@@ -3,7 +3,7 @@
 // Imported by FullRepresentation.qml (`import "lib/ui_helpers.js" as UIHelpers`).
 
 const CANONICAL_LABEL_KEYS = ["session", "weekly", "plan", "credits", "on-demand"];
-const ALL_PROVIDER_KEYS = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"];
+const ALL_PROVIDER_KEYS = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode"];
 
 function isRemainingUsageMode(telemetry) {
     const cfg = telemetry && telemetry.config;
@@ -66,6 +66,8 @@ function tabLabel(provider) {
     if (provider === "grok") return "Grok";
     if (provider === "copilot") return "Copilot";
     if (provider === "cursor") return "Cursor";
+    if (provider === "openrouter") return "OpenRouter";
+    if (provider === "opencode") return "OpenCode";
     return "Codex";
 }
 
@@ -78,6 +80,8 @@ function providerShortLabel(key) {
     if (key === "grok") return "Grok";
     if (key === "copilot") return "Copilot";
     if (key === "cursor") return "Cursor";
+    if (key === "openrouter") return "OpenRouter";
+    if (key === "opencode") return "OpenCode";
     return key;
 }
 
@@ -89,6 +93,8 @@ function providerLoginSite(providerKey) {
     case "antigravity": return "antigravity";
     case "copilot": return "github.com";
     case "cursor": return "cursor.com";
+    case "openrouter": return "openrouter.ai";
+    case "opencode": return "opencode.ai";
     default: return providerKey;
     }
 }
@@ -117,6 +123,10 @@ function dashboardUrl(providerKey) {
         return "https://github.com/settings/copilot";
     if (providerKey === "cursor")
         return "https://www.cursor.com/settings";
+    if (providerKey === "openrouter")
+        return "https://openrouter.ai/activity";
+    if (providerKey === "opencode")
+        return "https://opencode.ai/";
     return "https://chatgpt.com/codex/settings/usage";
 }
 
@@ -133,6 +143,10 @@ function statusUrl(providerKey) {
         return "https://www.githubstatus.com/";
     if (providerKey === "cursor")
         return "https://status.cursor.com/";
+    if (providerKey === "openrouter")
+        return "https://status.openrouter.ai/";
+    if (providerKey === "opencode")
+        return "https://opencode.ai/";
     return "https://status.openai.com/";
 }
 
@@ -149,6 +163,10 @@ function statusAllowedHosts(providerKey) {
         return ["www.githubstatus.com", "stspg.io"];
     if (providerKey === "cursor")
         return ["status.cursor.com", "stspg.io"];
+    if (providerKey === "openrouter")
+        return ["status.openrouter.ai", "openrouter.ai"];
+    if (providerKey === "opencode")
+        return ["opencode.ai"];
     return ["status.openai.com", "stspg.io"];
 }
 
@@ -1005,6 +1023,10 @@ function localizedMessageKey(providerKey, messageKey, plabel, i18n, options) {
         return i18n("GitHub Copilot sign-in was rejected — sign in again in your editor or run gh auth login.");
     case "cursor-unauthorized":
         return i18n("Cursor sign-in was rejected — open Cursor and sign in again.");
+    case "openrouter-missing-key":
+        return i18n("No OpenRouter API key configured — add one in Settings or set OPENROUTER_API_KEY.");
+    case "openrouter-unauthorized":
+        return i18n("OpenRouter API key was rejected — check or replace it in Settings.");
     case "antigravity-no-saved-sign-in":
         return i18n("No saved Antigravity sign-in found");
     case "antigravity-sign-in-incomplete":

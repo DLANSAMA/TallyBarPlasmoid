@@ -2120,7 +2120,7 @@ def test_public_config_pre_catalog_list_gains_a_provider_added_since_but_keeps_r
     # Saved before the catalog existed, with Grok switched off by the user.
     old = {"providers": ["codex", "claude", "gemini", "antigravity"]}
     assert backend.public_config(old)["providers"] == [
-        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "newprov",
+        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "openrouter", "opencode", "newprov",
     ]
 
 
@@ -2148,7 +2148,7 @@ def test_update_config_values_settles_the_old_list_before_stamping_the_catalog(t
     out = backend.update_config_values({"notificationsEnabled": False})
     assert out["providerCatalog"] == list(backend.PROVIDER_ORDER)
     assert out["providers"] == [
-        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "newprov",
+        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "openrouter", "opencode", "newprov",
     ]
     # Now the user turns it off: it stays off.
     out = backend.update_config_values({"providers": ["codex", "claude", "gemini", "antigravity"]})
@@ -3194,6 +3194,7 @@ async def test_cookie_timeout_isolates_non_cookie_providers():
         "_run_grok_bot",
         "run_copilot_api",
         "run_cursor_api",
+        "run_openrouter_api",
         "run_codex_rpc",
     }
     for name, elapsed in non_cookie_done_at.items():
