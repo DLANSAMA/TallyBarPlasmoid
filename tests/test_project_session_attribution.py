@@ -443,3 +443,73 @@ def test_cost_popout_has_tabbed_breakdown_switcher_and_preserves_height():
     assert 'onActivated: root.costBreakdownTab = "models"' in popout
     assert 'onActivated: root.costBreakdownTab = "projects"' in popout
     assert 'onActivated: root.costBreakdownTab = "sessions"' in popout
+
+
+def test_cli_cost_csv_neutralizes_formula_prefixes_in_project_and_session(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(lp, "_PARSE_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
+    snap_path = tmp_path / "last_snapshot.json"
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", snap_path)
+    monkeypatch.setattr(
+        backend,
+        "build_snapshot",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("build_snapshot must not run for CSV")),
+    )
+
+    snapshot = {
+        "timestamp": _NOW.isoformat(),
+        "providers": {
+            "codex": {
+                "costSummary": {
+                    "projectBreakdown": [
+                        {"project": "=1+1", "path": "@SUM(1,2)", "tokens": 5000, "cost": 0.5},
+                        {"project": "+2+2", "path": "-3+4", "tokens": 4000, "cost": 0.4},
+                        {"project": "\ttab-proj", "path": "\rcr-path", "tokens": 3000, "cost": 0.3},
+                        {"project": " =spaced", "path": " +spaced-path", "tokens": 2000, "cost": 0.2},
+                        {"project": "normal-repo", "path": "/work/normal-repo", "tokens": 1000, "cost": 0.1},
+                    ],
+                    "sessionBreakdown": [
+                        {"project": "=1+1", "path": "@SUM(1,2)", "session": "+2+2", "tokens": 5000, "cost": 0.5},
+                        {"project": "-neg", "path": "/work/neg", "session": "@CMD()", "tokens": 4000, "cost": 0.4},
+                        {"project": "\ttab-proj", "path": "/work/tab", "session": "\rcr-sess", "tokens": 3000, "cost": 0.3},
+                        {"project": " =spaced", "path": "/work/spaced", "session": " -spaced-sess", "tokens": 2000, "cost": 0.2},
+                        {"project": "normal-repo", "path": "/work/normal-repo", "session": "sess-normal-1", "tokens": 1000, "cost": 0.1},
+                    ],
+                }
+            }
+        },
+    }
+    snap_path.write_text(json.dumps(snapshot), encoding="utf-8")
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["backend.py", "--cost", "--format", "csv", "--group-by", "project", "--provider", "codex"],
+    )
+    assert backend.main() == 0
+    project_csv = list(csv.reader(io.StringIO(capsys.readouterr().out)))
+    assert project_csv == [
+        ["provider", "project", "path", "tokens", "cost_usd"],
+        ["codex", "'=1+1", "'@SUM(1,2)", "5000", "0.500000"],
+        ["codex", "'+2+2", "'-3+4", "4000", "0.400000"],
+        ["codex", "'\ttab-proj", "'\rcr-path", "3000", "0.300000"],
+        ["codex", "' =spaced", "' +spaced-path", "2000", "0.200000"],
+        ["codex", "normal-repo", "/work/normal-repo", "1000", "0.100000"],
+    ]
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["backend.py", "--cost", "--format", "csv", "--group-by", "session", "--provider", "codex"],
+    )
+    assert backend.main() == 0
+    session_csv = list(csv.reader(io.StringIO(capsys.readouterr().out)))
+    assert session_csv == [
+        ["provider", "project", "session", "tokens", "cost_usd"],
+        ["codex", "'=1+1", "'+2+2", "5000", "0.500000"],
+        ["codex", "'-neg", "'@CMD()", "4000", "0.400000"],
+        ["codex", "'\ttab-proj", "'\rcr-sess", "3000", "0.300000"],
+        ["codex", "' =spaced", "' -spaced-sess", "2000", "0.200000"],
+        ["codex", "normal-repo", "sess-normal-1", "1000", "0.100000"],
+    ]
+

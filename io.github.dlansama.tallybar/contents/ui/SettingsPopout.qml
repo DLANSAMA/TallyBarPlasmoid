@@ -70,6 +70,8 @@ PlasmaCore.PopupPlasmaWindow {
         const info = root.integrationInfo(hookKey);
         if (info && typeof info.settingsPath === "string" && info.settingsPath.length > 0)
             return info.settingsPath;
+        if (hookKey === "mcpServer")
+            return "~/.claude.json / ~/.cursor/mcp.json";
         return hookKey === "claudeStatusline"
             ? "~/.claude/settings.json"
             : "~/.gemini/antigravity-cli/settings.json";
@@ -88,6 +90,16 @@ PlasmaCore.PopupPlasmaWindow {
         const info = root.integrationInfo(hookKey);
         if (info && typeof info.snippet === "string" && info.snippet.length > 0)
             return info.snippet;
+        if (hookKey === "mcpServer") {
+            return JSON.stringify({
+                "mcpServers": {
+                    "tallybar": {
+                        "command": "tallybar",
+                        "args": ["--mcp"]
+                    }
+                }
+            }, null, 2);
+        }
         const cmd = hookKey === "claudeStatusline"
             ? "/path/to/TallyBarPlasmoid/integrations/claude_code/statusline_capture.py"
             : "/path/to/TallyBarPlasmoid/integrations/antigravity_cli/cli_statusline_capture.py";
@@ -164,6 +176,8 @@ PlasmaCore.PopupPlasmaWindow {
     }
 
     function isProfileOptionSelected(opt) {
+        if (!opt)
+            return false;
         const cur = root.cookieSourceFor(settingsPopout.profileProvider);
         if (opt.auto)
             return cur === "auto" && !settingsPopout.manualCookieEditing;
@@ -187,7 +201,7 @@ PlasmaCore.PopupPlasmaWindow {
             return;
         for (let i = 0; i < browserProfileRepeater.count; ++i) {
             const chip = browserProfileRepeater.itemAt(i);
-            if (chip && chip.modelData && chip.modelData.manual && chip.takeFocus) {
+            if (chip && chip.opt && chip.opt.manual && chip.takeFocus) {
                 chip.takeFocus();
                 return;
             }
@@ -639,6 +653,8 @@ PlasmaCore.PopupPlasmaWindow {
             idleCursorShape: chip.controlCursorShape
             gridColumns: chip.gridColumns
             hoverEnabled: chip.controlEnabled
+            toggleable: chip.accessibleCheckable
+            checked: chip.accessibleChecked
             onActivated: {
                 if (chip.controlEnabled && !settingsPopout.root.configSaving)
                     chip.activated();
@@ -758,10 +774,16 @@ PlasmaCore.PopupPlasmaWindow {
     mainItem: Item {
         id: settingsCard
 
-        // Empty while the popout is hidden so background refreshes and config writes
-        // instantiate no provider delegates.
+        // Empty while the popout is hidden (or on an inactive tab) so background refreshes
+        // and config writes instantiate no hidden delegates or tooltips.
         readonly property var orderedKeys: settingsPopout.visible ? root.orderedProviderKeys() : []
         readonly property var openOnKeys: settingsPopout.visible ? root.openOnProviderKeys() : []
+        readonly property var muteProviderKeys: (settingsPopout.visible && settingsPopout.activeTab === "alerts")
+            ? root.providersValue() : []
+        readonly property var defaultBrowserProfileOptions: (settingsPopout.visible && settingsPopout.activeTab === "advanced")
+            ? root.browserProfileOptions() : []
+        readonly property var advancedProfileOptions: (settingsPopout.visible && settingsPopout.activeTab === "advanced")
+            ? settingsPopout.profileOptions() : []
 
         implicitWidth: root.settingsWidth
         // Content-sized (+ 14px top/bottom margins), CAPPED to the screen: a popout taller
@@ -1604,25 +1626,31 @@ PlasmaCore.PopupPlasmaWindow {
                     spacing: 6
 
                     Repeater {
-                        model: root.providersValue()
+                        id: muteAlertsRepeater
+                        model: settingsCard.muteProviderKeys.length
 
                         delegate: OptionChip {
-                            required property var modelData
+                            id: muteChip
+                            required property int index
+                            readonly property string providerKey: String(settingsCard.muteProviderKeys[index] || "")
 
                             // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
                             // wrapping cleanly when system font scaling grows chip labels.
                             width: settingsPopout.chipWidth(4, 58, 6)
                             chipHeight: root.scaledPx(28)
                             elideLabel: true
-                            label: root.providerShortLabel(modelData)
+                            label: root.providerShortLabel(muteChip.providerKey)
                             // Muted reads as the "active" (highlighted) chip here.
-                            selected: root.providerMuted(modelData)
+                            selected: muteChip.providerKey.length > 0 && root.providerMuted(muteChip.providerKey)
                             activeColor: root.accentTintColor(0.24)
                             activeBorderColor: root.accentTintColor(0.45)
                             inactiveTextAlpha: 0.55
                             accessibleRole: Accessible.CheckBox
-                            accessibleName: i18n("Mute %1 alerts", root.providerShortLabel(modelData))
-                            onActivated: root.toggleMuted(modelData)
+                            accessibleName: i18n("Mute %1 alerts", root.providerShortLabel(muteChip.providerKey))
+                            onActivated: {
+                                if (muteChip.providerKey.length > 0)
+                                    root.toggleMuted(muteChip.providerKey);
+                            }
                         }
                     }
                 }
@@ -1854,7 +1882,8 @@ PlasmaCore.PopupPlasmaWindow {
                             font.family: root.uiFont
                             font.pixelSize: root.scaledPx(11)
                             textFormat: Text.PlainText
-                            text: root.claudeStatusLineStatusText()
+                            text: (settingsPopout.visible && settingsPopout.activeTab === "advanced")
+                                ? root.claudeStatusLineStatusText() : ""
                         }
 
                         Text {
@@ -1904,7 +1933,8 @@ PlasmaCore.PopupPlasmaWindow {
                             accessibleDescription: settingsPopout.statusLineConfigured()
                                                    ? i18n("Review and remove TallyBar's statusLine hook from ~/.claude/settings.json")
                                                    : i18n("Review and apply TallyBar's statusLine hook to ~/.claude/settings.json")
-                            accessibleChecked: false
+                            accessibleCheckable: true
+                            accessibleChecked: settingsPopout.statusLineConfirming
                             onActivated: {
                                 if (settingsPopout.statusLineConfirming)
                                     settingsPopout.cancelStatusLineConfirm();
@@ -2218,13 +2248,16 @@ PlasmaCore.PopupPlasmaWindow {
 
                     Repeater {
                         id: defaultBrowserProfileRepeater
-                        model: root.browserProfileOptions()
+                        model: settingsCard.defaultBrowserProfileOptions.length
 
                         delegate: Rectangle {
                             id: defaultBpChip
-                            required property var modelData
+                            required property int index
+                            readonly property var opt: settingsCard.defaultBrowserProfileOptions[index] || null
+                            readonly property string optId: opt ? String(opt.id || "") : ""
+                            readonly property string optLabel: opt ? String(opt.label || "") : ""
 
-                            property bool sel: root.browserProfileValue() === modelData.id
+                            property bool sel: opt !== null && root.browserProfileValue() === defaultBpChip.optId
 
                             width: (root.settingsWidth - 28 - 6) / 2
                             height: root.scaledPx(28)
@@ -2245,16 +2278,16 @@ PlasmaCore.PopupPlasmaWindow {
                                 font.family: root.uiFont
                                 font.pixelSize: root.scaledPx(11)
                                 textFormat: Text.PlainText
-                                text: modelData.label
+                                text: defaultBpChip.optLabel
                             }
 
                             PlainToolTip {
                                 id: defaultBpChipTip
                                 parent: defaultBpChip
                                 delay: 350
-                                text: modelData.label
+                                text: defaultBpChip.optLabel
                                 coordinator: settingsPopout.tooltipCoordinator
-                                enabledCondition: modelData.id.length > 0 || defaultBpChipLabel.truncated
+                                enabledCondition: defaultBpChip.optId.length > 0 || defaultBpChipLabel.truncated
                                 triggerHovered: defaultBpChipMouse.containsMouse
                                 triggerFocused: defaultBpChipMouse.activeFocus
                             }
@@ -2266,16 +2299,16 @@ PlasmaCore.PopupPlasmaWindow {
                                 hoverEnabled: true
                                 gridColumns: 2
                                 onActivated: {
-                                    if (root.browserProfileValue() !== modelData.id) {
+                                    if (defaultBpChip.opt && root.browserProfileValue() !== defaultBpChip.optId) {
                                         root.configChangeRequested({
-                                            "browserProfile": modelData.id
+                                            "browserProfile": defaultBpChip.optId
                                         });
                                     }
                                 }
                                 Accessible.role: Accessible.RadioButton
-                                Accessible.name: modelData.id === ""
+                                Accessible.name: defaultBpChip.optId === ""
                                     ? i18n("Default browser profile Auto")
-                                    : i18n("Default browser profile %1", modelData.label)
+                                    : i18n("Default browser profile %1", defaultBpChip.optLabel)
                                 Accessible.checked: parent.sel
                             }
                         }
@@ -2377,13 +2410,17 @@ PlasmaCore.PopupPlasmaWindow {
 
                     Repeater {
                         id: browserProfileRepeater
-                        model: settingsPopout.profileOptions()
+                        model: settingsCard.advancedProfileOptions.length
 
                         delegate: Rectangle {
                             id: bpChip
-                            required property var modelData
+                            required property int index
+                            readonly property var opt: settingsCard.advancedProfileOptions[index] || null
+                            readonly property string optLabel: opt ? String(opt.label || "") : ""
+                            readonly property bool isAuto: !!(opt && opt.auto)
+                            readonly property bool isManual: !!(opt && opt.manual)
 
-                            property bool sel: settingsPopout.isProfileOptionSelected(modelData)
+                            property bool sel: settingsPopout.isProfileOptionSelected(bpChip.opt)
 
                             function takeFocus() {
                                 bpChipMouse.forceActiveFocus(Qt.OtherFocusReason);
@@ -2408,16 +2445,16 @@ PlasmaCore.PopupPlasmaWindow {
                                 font.family: root.uiFont
                                 font.pixelSize: root.scaledPx(11)
                                 textFormat: Text.PlainText
-                                text: modelData.label
+                                text: bpChip.optLabel
                             }
 
                             PlainToolTip {
                                 id: bpChipTip
                                 parent: bpChip
                                 delay: 350
-                                text: modelData.label
+                                text: bpChip.optLabel
                                 coordinator: settingsPopout.tooltipCoordinator
-                                enabledCondition: !modelData.auto && !modelData.manual || bpChipLabel.truncated
+                                enabledCondition: (bpChip.opt !== null && !bpChip.isAuto && !bpChip.isManual) || bpChipLabel.truncated
                                 triggerHovered: bpChipMouse.containsMouse
                                 triggerFocused: bpChipMouse.activeFocus
                             }
@@ -2429,13 +2466,16 @@ PlasmaCore.PopupPlasmaWindow {
                                 hoverEnabled: true
                                 gridColumns: 2
                                 onActivated: {
-                                    if (modelData.manual) {
+                                    const entry = bpChip.opt;
+                                    if (!entry)
+                                        return;
+                                    if (entry.manual) {
                                         const curSrc = root.cookieSourceFor(settingsPopout.profileProvider);
                                         const st = root.manualCookieStatusFor(settingsPopout.profileProvider);
                                         if (curSrc !== "manual" && st && st.configured)
                                             root.setCookieSource(settingsPopout.profileProvider, "manual");
                                         settingsPopout.startManualCookieEdit();
-                                    } else if (modelData.auto) {
+                                    } else if (entry.auto) {
                                         settingsPopout.cancelManualCookieEdit(false);
                                         root.setCookieSource(settingsPopout.profileProvider, "auto");
                                     } else {
@@ -2443,20 +2483,20 @@ PlasmaCore.PopupPlasmaWindow {
                                         root.setCookieSource(
                                             settingsPopout.profileProvider,
                                             {
-                                                "browser": modelData.browser,
-                                                "profile": modelData.profile
+                                                "browser": entry.browser,
+                                                "profile": entry.profile
                                             }
                                         );
                                     }
                                 }
                                 Accessible.role: Accessible.RadioButton
-                                Accessible.name: modelData.auto
+                                Accessible.name: bpChip.isAuto
                                     ? (root.browserProfileValue().length > 0
                                         ? i18n("Default browser profile (%1) for %2", root.browserProfileDisplayLabel(root.browserProfileValue()), root.providerShortLabel(settingsPopout.profileProvider))
                                         : i18n("Auto browser profile for %1", root.providerShortLabel(settingsPopout.profileProvider)))
-                                    : (modelData.manual
+                                    : (bpChip.isManual
                                         ? i18n("Manual cookie header for %1", root.providerShortLabel(settingsPopout.profileProvider))
-                                        : i18n("Use %1 for %2", modelData.label, root.providerShortLabel(settingsPopout.profileProvider)))
+                                        : i18n("Use %1 for %2", bpChip.optLabel, root.providerShortLabel(settingsPopout.profileProvider)))
                                 Accessible.checked: parent.sel
                             }
                         }
@@ -2684,7 +2724,7 @@ PlasmaCore.PopupPlasmaWindow {
                     color: root.separatorColor(0.12)
                 }
 
-                // --- Read-only statusLine integrations --------------------------
+                // --- Read-only integrations -------------------------------------
                 SectionHeader {
                     text: i18n("INTEGRATIONS")
                 }
@@ -2697,7 +2737,8 @@ PlasmaCore.PopupPlasmaWindow {
                     Repeater {
                         model: [
                             { "key": "claudeStatusline", "title": i18n("Claude Code statusLine") },
-                            { "key": "antigravityCliStatusline", "title": i18n("Antigravity CLI statusLine") }
+                            { "key": "antigravityCliStatusline", "title": i18n("Antigravity CLI statusLine") },
+                            { "key": "mcpServer", "title": i18n("TallyBar MCP server") }
                         ]
 
                         delegate: Rectangle {

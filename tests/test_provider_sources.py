@@ -521,6 +521,56 @@ def test_probe_integrations_status_all_four_states_and_never_modifies_external_f
     assert before_agy == (agy_settings.read_bytes(), agy_settings.stat().st_mtime_ns)
 
 
+def test_probe_integrations_status_mcp_server_and_never_modifies_external_files():
+    now = dt.datetime.now(dt.UTC)
+    claude_mcp = integrations_status.CLAUDE_MCP_CONFIG_PATH
+    cursor_mcp = integrations_status.CURSOR_MCP_CONFIG_PATH
+    desktop_mcp = integrations_status.CLAUDE_DESKTOP_MCP_CONFIG_PATH
+
+    # 1. not-configured when no client MCP config exists
+    state = integrations_status.probe_integrations_status(now)
+    mcp = state["mcpServer"]
+    assert mcp["status"] == "not-configured"
+    assert mcp["configured"] is False
+    assert mcp["settingsPath"] == "~/.claude.json / ~/.cursor/mcp.json"
+    parsed_snippet = json.loads(mcp["snippet"])
+    assert "tallybar" in parsed_snippet["mcpServers"]
+    assert "--mcp" in parsed_snippet["mcpServers"]["tallybar"]["args"]
+    assert not claude_mcp.exists()
+    assert not cursor_mcp.exists()
+    assert not desktop_mcp.exists()
+
+    # 2. configured in Cursor (~/.cursor/mcp.json)
+    cursor_mcp.parent.mkdir(parents=True, exist_ok=True)
+    cursor_mcp.write_text(
+        json.dumps({"mcpServers": {"tallybar": {"command": "tallybar", "args": ["--mcp"]}}}),
+        encoding="utf-8",
+    )
+    before_cursor = (cursor_mcp.read_bytes(), cursor_mcp.stat().st_mtime_ns)
+    state_cursor = integrations_status.probe_integrations_status(now)
+    assert state_cursor["mcpServer"]["status"] == "active"
+    assert state_cursor["mcpServer"]["configured"] is True
+    assert state_cursor["mcpServer"]["settingsPath"] == "~/.cursor/mcp.json"
+    assert before_cursor == (cursor_mcp.read_bytes(), cursor_mcp.stat().st_mtime_ns)
+
+    # 3. configured in Claude Code (~/.claude.json) via custom server name + backend.py --mcp
+    cursor_mcp.unlink()
+    claude_mcp.write_text(
+        json.dumps({
+            "mcpServers": {
+                "my-usage": {"command": "python3", "args": ["/opt/tallybar/backend.py", "--mcp"]}
+            }
+        }),
+        encoding="utf-8",
+    )
+    before_claude = (claude_mcp.read_bytes(), claude_mcp.stat().st_mtime_ns)
+    state_claude = integrations_status.probe_integrations_status(now)
+    assert state_claude["mcpServer"]["status"] == "active"
+    assert state_claude["mcpServer"]["configured"] is True
+    assert state_claude["mcpServer"]["settingsPath"] == "~/.claude.json"
+    assert before_claude == (claude_mcp.read_bytes(), claude_mcp.stat().st_mtime_ns)
+
+
 # ---------------------------------------------------------------------------
 # QML static verification
 # ---------------------------------------------------------------------------
@@ -534,6 +584,8 @@ def test_settings_popout_has_data_sources_terms_notice_and_integrations_ui():
     assert "Anthropic's terms limit plan sign-in to its own apps" in src
     assert 'text: i18n("INTEGRATIONS")' in src
     assert "id: integrationsSection" in src
+    assert 'i18n("TallyBar MCP server")' in src
+    assert '"key": "mcpServer"' in src
     assert 'i18n("Copy snippet")' in src
     assert "snippetClipboardHelper" not in src
     copy_fn = re.search(r"function\s+copyIntegrationSnippet\s*\([^)]*\)\s*\{([^}]*)\}", src)
