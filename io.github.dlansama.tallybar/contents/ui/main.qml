@@ -59,6 +59,7 @@ PlasmoidItem {
     readonly property int popupRefreshDebounceMs: 20000
     property string lastError: ""
     property bool configSaving: false
+    property bool configRetrying: false
     property bool refreshAfterConfigSave: false
     property bool pendingConfigHadCookieSources: false
     // Provider key (or "all") queued for refresh when --set-config finishes while root.loading is true.
@@ -247,7 +248,8 @@ PlasmoidItem {
         root.lastConfigWrite = { "kind": "claudeStatusLine", "action": action };
         root.configSaving = true;
         root.pendingConfigHadCookieSources = false;
-        root.configError = "";
+        if (!root.configRetrying)
+            root.configError = "";
         configWatchdog.restart();
         configExecutable.exec(root.claudeStatusLineCommand(action));
     }
@@ -260,7 +262,8 @@ PlasmoidItem {
         root.configSaving = true;
         root.refreshAfterConfigSave = false;
         root.pendingConfigHadCookieSources = false;
-        root.configError = "";
+        if (!root.configRetrying)
+            root.configError = "";
         configWatchdog.restart();
         configExecutable.exec(root.configCommand(minutes));
     }
@@ -280,7 +283,8 @@ PlasmoidItem {
         root.configSaving = true;
         root.refreshAfterConfigSave = !!(obj && obj.browserProfile !== undefined);
         root.pendingConfigHadCookieSources = !!(obj && obj.cookieSources !== undefined);
-        root.configError = "";
+        if (!root.configRetrying)
+            root.configError = "";
         root.pendingManualRefreshProvider = "";
         configWatchdog.restart();
         configExecutable.exec(root.setConfigCommand(obj));
@@ -343,6 +347,7 @@ PlasmoidItem {
             } else {
                 configWatchdog.stop();
                 root.configSaving = false;
+                root.configRetrying = false;
                 root.pendingManualRefreshProvider = "";
                 root._pendingManualCookieProvider = "";
                 root.manualCookieErrorProvider = provider;
@@ -391,20 +396,24 @@ PlasmoidItem {
     function retryLastConfigWrite() {
         if (root.configSaving || !root.lastConfigWrite)
             return ;
-        if (root.lastConfigWrite.kind === "interval")
+        const kind = root.lastConfigWrite.kind;
+        if (kind === "interval" || kind === "config" || kind === "claudeStatusLine")
+            root.configRetrying = true;
+        if (kind === "interval")
             root.writeRefreshInterval(root.lastConfigWrite.minutes);
-        else if (root.lastConfigWrite.kind === "config")
+        else if (kind === "config")
             root.writeConfig(root.lastConfigWrite.payload);
-        else if (root.lastConfigWrite.kind === "manual-import")
+        else if (kind === "manual-import")
             root.importManualCookieFromClipboard(root.lastConfigWrite.provider);
-        else if (root.lastConfigWrite.kind === "manual-clear")
+        else if (kind === "manual-clear")
             root.clearManualCookie(root.lastConfigWrite.provider);
-        else if (root.lastConfigWrite.kind === "claudeStatusLine")
+        else if (kind === "claudeStatusLine")
             root.runClaudeStatusLineAction(root.lastConfigWrite.action);
     }
 
     function clearConfigError() {
         root.configError = "";
+        root.configRetrying = false;
     }
 
     function clearNotifyError() {
@@ -420,6 +429,18 @@ PlasmoidItem {
             + " --date " + root.shellQuote(dateIso);
     }
 
+    function cancelPendingCostHistory() {
+        historyDebounceTimer.stop();
+        root.costHistoryPendingProvider = "";
+        root.costHistoryPendingMode = "";
+        root.costHistoryPendingDate = "";
+        historyWatchdog.stop();
+        if (root.costHistoryActiveSource.length > 0) {
+            historyExecutable.disconnectSource(root.costHistoryActiveSource);
+            root.costHistoryActiveSource = "";
+        }
+    }
+
     function requestCostHistory(provider, mode, dateIso) {
         if (root.providerOrder.indexOf(provider) < 0)
             return;
@@ -430,15 +451,7 @@ PlasmoidItem {
         const today = UIHelpers.localIsoDate();
         const cached = UIHelpers.costHistoryCacheGet(root.costHistoryCache, provider, mode, dateIso, today);
         if (cached !== null) {
-            historyDebounceTimer.stop();
-            root.costHistoryPendingProvider = "";
-            root.costHistoryPendingMode = "";
-            root.costHistoryPendingDate = "";
-            historyWatchdog.stop();
-            if (root.costHistoryActiveSource.length > 0) {
-                historyExecutable.disconnectSource(root.costHistoryActiveSource);
-                root.costHistoryActiveSource = "";
-            }
+            root.cancelPendingCostHistory();
             ++root.costHistorySeq;
             root.costHistoryData = cached;
             root.costHistoryError = "";
@@ -455,15 +468,7 @@ PlasmoidItem {
 
     function clearCostHistory() {
         ++root.costHistorySeq;
-        historyDebounceTimer.stop();
-        root.costHistoryPendingProvider = "";
-        root.costHistoryPendingMode = "";
-        root.costHistoryPendingDate = "";
-        historyWatchdog.stop();
-        if (root.costHistoryActiveSource.length > 0) {
-            historyExecutable.disconnectSource(root.costHistoryActiveSource);
-            root.costHistoryActiveSource = "";
-        }
+        root.cancelPendingCostHistory();
         root.costHistoryLoading = false;
         root.costHistoryError = "";
         root.costHistoryData = null;
@@ -489,6 +494,23 @@ PlasmoidItem {
                 "parsed": null
             };
         }
+    }
+
+    function extractExitError(stdout, stderr, fallbackMessage) {
+        let errMsg = "";
+        const trimmedOut = String(stdout || "").trim();
+        if (trimmedOut.length > 0) {
+            try {
+                const parsedErr = JSON.parse(trimmedOut);
+                if (parsedErr && parsedErr.error !== undefined && parsedErr.error !== null)
+                    errMsg = String(parsedErr.error).trim();
+            } catch (e) {
+                // Fall back to sanitized stderr or exit-code message below.
+            }
+        }
+        if (errMsg.length === 0)
+            errMsg = UIHelpers.sanitizeStderr(stderr);
+        return errMsg.length > 0 ? errMsg : fallbackMessage;
     }
 
     // backend.py's main() has three fallback paths (BaseException from build_snapshot,
@@ -654,19 +676,21 @@ PlasmoidItem {
                 const key = tabs[i];
                 const p = root.providerData(key);
                 const primary = UIHelpers.providerPrimaryLimit(p);
-                const incTitle = UIHelpers.hasActiveIncident(p) ? String(p.incident.title || "").trim() : "";
+                const attention = UIHelpers.providerAttentionState(p, false, false);
                 if (!primary) {
                     const keyMsg = root.localizedStatusKey ? root.localizedStatusKey(key, p.messageKey, p.label) : "";
                     const msg = keyMsg || String(p.message || "").trim();
-                    const statusText = UIHelpers.localizedStatusLabel(
-                        String(p.status || ""),
-                        { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
+                    const attentionMsg = UIHelpers.formatAttentionMessage(
+                        p,
+                        {
+                            statusDetail: msg,
+                            secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring())
+                        },
                         i18n
                     );
-                    const extra = msg.length > 0 ? msg : statusText;
-                    const fallback = incTitle.length > 0
-                        ? (extra.length > 0 ? i18n("%1 · %2", incTitle, extra) : incTitle)
-                        : (extra.length > 0 ? extra : i18n("No usage data"));
+                    const fallback = attentionMsg.length > 0
+                        ? attentionMsg
+                        : (msg.length > 0 ? msg : i18n("No usage data"));
                     lines.push((p.label || key) + ": " + fallback);
                     continue;
                 }
@@ -681,8 +705,8 @@ PlasmoidItem {
                     line = i18n("%1 · %2", line, reset);
                 if (p.stale === true)
                     line = i18n("%1 (cached)", line);
-                if (incTitle.length > 0)
-                    line = i18n("%1 · %2", line, incTitle);
+                if (attention.hasIncident)
+                    line = i18n("%1 · %2", line, attention.incidentTitle);
                 lines.push(line);
             }
             if (root.loading) {
@@ -695,22 +719,24 @@ PlasmoidItem {
         const provider = root.providerData(target);
         const limits = provider.limits || [];
         const isRefreshing = root.loading && (root.refreshingProvider === "" || root.refreshingProvider === target);
-        const incTitle = UIHelpers.hasActiveIncident(provider) ? String(provider.incident.title || "").trim() : "";
+        const attention = UIHelpers.providerAttentionState(provider, false, false);
 
         if (limits.length === 0) {
             if (isRefreshing)
                 return i18n("Refreshing %1 usage", provider.label);
             const keyMsg = root.localizedStatusKey ? root.localizedStatusKey(target, provider.messageKey, provider.label) : "";
             const msg = keyMsg || String(provider.message || "").trim();
-            const statusText = UIHelpers.localizedStatusLabel(
-                String(provider.status || ""),
-                { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
+            const attentionMsg = UIHelpers.formatAttentionMessage(
+                provider,
+                {
+                    statusDetail: msg,
+                    secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring())
+                },
                 i18n
             );
-            const extra = msg.length > 0 ? msg : statusText;
-            const detail = incTitle.length > 0
-                ? (extra.length > 0 ? i18n("%1 · %2", incTitle, extra) : incTitle)
-                : (extra.length > 0 ? extra : i18n("No usage data"));
+            const detail = attentionMsg.length > 0
+                ? attentionMsg
+                : (msg.length > 0 ? msg : i18n("No usage data"));
             return provider.label + ": " + detail;
         }
 
@@ -733,8 +759,8 @@ PlasmoidItem {
                 line += " · " + reset;
             lines.push(line);
         }
-        if (incTitle.length > 0)
-            lines.push(incTitle);
+        if (attention.hasIncident)
+            lines.push(attention.incidentTitle);
         // A carried-forward / logged reading says how old it really is.
         if (provider.stale === true) {
             const age = UIHelpers.readingAgeSeconds(provider, root.telemetry ? root.telemetry.timestamp : "", Date.now());
@@ -897,7 +923,9 @@ PlasmoidItem {
                 }
                 root._pendingManualCookieHeader = "";
                 root._pendingManualCookieProvider = "";
+                const wasRetrying = root.configRetrying;
                 root.configSaving = false;
+                root.configRetrying = false;
                 root.refreshAfterConfigSave = false;
                 root.pendingConfigHadCookieSources = false;
                 root.pendingManualRefreshProvider = "";
@@ -909,7 +937,7 @@ PlasmoidItem {
                     root.manualCookieErrorProvider = String(root.lastConfigWrite.provider || "");
                     if (root.manualCookieError === "")
                         root.manualCookieError = i18n("Backend did not respond in time");
-                } else if (root.configError === "") {
+                } else if (root.configError === "" || wasRetrying) {
                     root.configError = i18n("Backend did not respond in time");
                 }
                 // Same as refreshWatchdog: onNewData never fired, so drop the hung
@@ -1173,22 +1201,11 @@ PlasmoidItem {
             chartWatchdog.stop();
             root.chartHistoryActiveSource = "";
             if (exitCode !== 0) {
-                let errMsg = "";
-                const trimmedOut = stdout.trim();
-                if (trimmedOut.length > 0) {
-                    try {
-                        const parsedErr = JSON.parse(trimmedOut);
-                        if (parsedErr && parsedErr.error !== undefined && parsedErr.error !== null)
-                            errMsg = String(parsedErr.error).trim();
-                    } catch (e) {
-                        // Fall back to sanitized stderr or exit-code message below.
-                    }
-                }
-                if (errMsg.length === 0)
-                    errMsg = UIHelpers.sanitizeStderr(stderr);
-                root.chartHistoryError = errMsg.length > 0
-                    ? errMsg
-                    : i18n("Chart loader failed (exit %1)", exitCode);
+                root.chartHistoryError = root.extractExitError(
+                    stdout,
+                    stderr,
+                    i18n("Chart loader failed (exit %1)", exitCode)
+                );
                 root.chartHistoryLoading = false;
                 return;
             }
@@ -1408,22 +1425,11 @@ PlasmoidItem {
                 return;
             }
             if (exitCode !== 0) {
-                let errMsg = "";
-                const trimmedOut = stdout.trim();
-                if (trimmedOut.length > 0) {
-                    try {
-                        const parsedErr = JSON.parse(trimmedOut);
-                        if (parsedErr && parsedErr.error !== undefined && parsedErr.error !== null)
-                            errMsg = String(parsedErr.error).trim();
-                    } catch (e) {
-                        // Fall back to stderr or exit-code message below.
-                    }
-                }
-                if (errMsg.length === 0)
-                    errMsg = UIHelpers.sanitizeStderr(stderr);
-                root.costHistoryError = errMsg.length > 0
-                    ? errMsg
-                    : i18n("History query failed (exit %1)", exitCode);
+                root.costHistoryError = root.extractExitError(
+                    stdout,
+                    stderr,
+                    i18n("History query failed (exit %1)", exitCode)
+                );
                 root.costHistoryLoading = false;
                 return;
             }
@@ -1492,6 +1498,7 @@ PlasmoidItem {
             const shouldRefresh = root.refreshAfterConfigSave;
             root.refreshAfterConfigSave = false;
             root.configSaving = false;
+            root.configRetrying = false;
             root.pendingConfigHadCookieSources = false;
             root._pendingManualCookieHeader = "";
             root._pendingManualCookieProvider = "";
@@ -1529,18 +1536,7 @@ PlasmoidItem {
                         // selectedProvider to a visible tab so the body/tab/popout/icon
                         // follow immediately instead of orphaning until the next refresh.
                         root.syncActiveProviders();
-                        if (prevSources !== nextSources) {
-                            if (root.loading) {
-                                root.pendingRefreshAfterLoad = true;
-                            } else {
-                                Qt.callLater(function() {
-                                    if (root.loading)
-                                        root.pendingRefreshAfterLoad = true;
-                                    else
-                                        root.refresh();
-                                });
-                            }
-                        } else if (shouldRefresh) {
+                        if (prevSources !== nextSources || shouldRefresh) {
                             if (root.loading) {
                                 root.pendingRefreshAfterLoad = true;
                             } else {
@@ -1591,6 +1587,7 @@ PlasmoidItem {
 
     compactRepresentation: CompactRepresentation {
         vertical: Plasmoid.formFactor === PlasmaCore.Types.Vertical
+        expanded: root.expanded
         selectedProvider: root.panelProvider
         activeProviders: root.activeProviders
         telemetry: root.telemetry
@@ -1648,6 +1645,7 @@ PlasmoidItem {
             root.settingsRequested = false;
         }
         configSaving: root.configSaving
+        configRetrying: root.configRetrying
         configError: root.configError
         manualCookieError: root.manualCookieError
         manualCookieErrorProvider: root.manualCookieErrorProvider

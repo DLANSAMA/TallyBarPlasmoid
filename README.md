@@ -268,8 +268,20 @@ tallybar --provider claude --no-network     # inspect one provider offline
 tallybar --cached --format statusline       # single-line summary for bars and prompts
 tallybar --cached --format waybar           # Waybar custom-module JSON (text, tooltip, class)
 tallybar --watch 60                         # refresh the table every 60s (minimum 10s; Ctrl+C exits cleanly)
+tallybar --blocks --watch 60                # live-refresh active 5-hour billing blocks every 60s
 tallybar --cost                             # per-provider pay-per-use cost summary (JSON or --format csv)
+tallybar --mcp                              # stdio JSON-RPC 2.0 MCP server for AI coding agents
 ```
+
+### MCP server (Claude Code, Cursor, Claude Desktop)
+
+Run `tallybar --mcp` (or `python3 .../contents/code/backend.py --mcp`) as a read-only
+stdio MCP server to let AI coding agents query cached quotas (`tallybar_snapshot`),
+spend summaries (`tallybar_cost`), active 5-hour billing blocks (`tallybar_blocks`), and
+offline cost history (`tallybar_cost_history`) across all seven providers. Copy the
+ready-to-paste `mcpServers` JSON snippet from **Settings → INTEGRATIONS → TallyBar MCP
+server**, or see [`integrations/README.md`](integrations/README.md#tallybar-mcp-server---mcp)
+for client paths and full tool schemas.
 
 ### Status bar and prompt snippets
 
