@@ -245,10 +245,14 @@ Each provider fails on its own, and its tab says why:
 | `Price list update failed — costs use cached rates` | The price catalog could not be downloaded | Nothing; the cached prices are used |
 
 To see what the widget sees from a terminal, run `tallybar` (installed to `~/.local/bin/tallybar`
-by `make install` or `make install-cli`), or pass `--format json --pretty` for the raw snapshot:
+by `make install` or `make install-cli`), run `tallybar --doctor` for a read-only health check
+(system tools, keyrings, browser profiles, providers, hooks, and pricing), or pass
+`--format json --pretty` for raw JSON:
 
 ```bash
 tallybar                            # aligned provider summary table (skips GUI KWallet prompts)
+tallybar --doctor                   # read-only diagnostic health check with remediation hints
+tallybar --doctor --format json --pretty  # structured diagnostic report as JSON
 tallybar --format json --pretty     # raw JSON snapshot, matching the widget's payload
 ```
 
@@ -265,6 +269,8 @@ automatically when stdout is piped, `--no-color` is passed, or `NO_COLOR` is set
 
 ```bash
 tallybar                                    # live table of enabled providers
+tallybar --doctor                           # read-only health check (tools, keyring, browsers, providers, hooks, pricing)
+tallybar --doctor --format json --pretty    # structured diagnostic report in JSON
 tallybar --cached                           # instant table from the last cached snapshot
 tallybar --provider claude --no-network     # inspect one provider offline
 tallybar --cached --format statusline       # single-line summary for bars and prompts

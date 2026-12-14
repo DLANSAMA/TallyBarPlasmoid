@@ -1521,6 +1521,7 @@ def test_tools_tallybar_help_shows_prog_and_interactive(tmp_path):
     assert "--breakdown" in proc.stdout
     assert "--order" in proc.stdout
     assert "--timezone" in proc.stdout
+    assert "--doctor" in proc.stdout
 
 
 def test_format_cost_table_breakdown_and_order():
@@ -1822,6 +1823,322 @@ def test_backend_cli_breakdown_order_timezone_and_invalid_tz(monkeypatch, capsys
     for row in default_payload["history"]:
         assert set(row.keys()) == {"date", "provider", "tokens", "cost_usd"}
 
+
+# ---------------------------------------------------------------------------
+# --doctor diagnostic mode tests
+# ---------------------------------------------------------------------------
+
+
+def test_format_doctor_table_sections_alignment_and_sanitization():
+    report = {
+        "ok": False,
+        "timestamp": "2026-03-15T14:22:08-04:00",
+        "version": "TallyBar 0.2.1 (commit abc1234)",
+        "systemTools": [
+            {"name": "python", "label": "Python", "status": "pass", "detail": "3.12.16", "hint": ""},
+            {
+                "name": "gi",
+                "label": "PyGObject (gi)",
+                "status": "warn",
+                "detail": "not installed",
+                "hint": "Install python3-gi",
+            },
+        ],
+        "keyringAndBrowsers": [
+            {
+                "name": "keyring",
+                "label": "Keyring",
+                "status": "warn",
+                "detail": "KWallet is locked",
+                "hint": "Unlock KWallet or rerun with --interactive.",
+            },
+            {
+                "name": "browsers",
+                "label": "Browser profiles",
+                "status": "pass",
+                "detail": "1 profile(s), 2 matched cookie(s)",
+                "hint": "",
+            },
+        ],
+        "providers": [
+            {
+                "name": "claude",
+                "label": "Claude",
+                "status": "pass",
+                "detail": "ok (Max)",
+                "hint": "",
+            },
+            {
+                "name": "codex",
+                "label": "Codex",
+                "status": "fail",
+                "detail": "\x1b]0;evil\x07cookie decrypt failed\x08",
+                "hint": "\x1b[31mUnlock keyring\x1b[0m",
+            },
+        ],
+        "integrations": [
+            {
+                "name": "claudeStatusline",
+                "label": "Claude Code statusLine",
+                "status": "pass",
+                "detail": "active",
+                "hint": "",
+            },
+        ],
+        "pricing": [
+            {
+                "name": "pricing_catalog",
+                "label": "Pricing catalog",
+                "status": "warn",
+                "detail": "cached (10d old)",
+                "hint": "Run an online refresh.",
+            },
+        ],
+        "summary": {"pass": 3, "warn": 3, "fail": 1},
+        "fatal": "\x1b]0;pwn\x07RuntimeError: boom\r\n",
+    }
+
+    plain = cli_format.format_doctor_table(report, color=False)
+    colored = cli_format.format_doctor_table(report, color=True)
+
+    _assert_no_terminal_controls(plain, allow_newlines=True)
+    assert ANSI_RE.search(colored)
+    assert ANSI_RE.sub("", colored) == plain
+
+    assert plain.splitlines()[0].startswith("TallyBar Doctor — 2026-03-15 ")
+    assert "(blocking issues found)" in plain.splitlines()[0]
+    for heading in (
+        "System Tools",
+        "Keyring and Browsers",
+        "Providers",
+        "Integrations",
+        "Pricing",
+        "[PASS]",
+        "[WARN]",
+        "[FAIL]",
+        "Unlock KWallet or rerun with --interactive.",
+        "cookie decrypt failed — Unlock keyring",
+        "Summary: 3 pass, 3 warn, 1 fail",
+        "Fatal: RuntimeError: boom",
+    ):
+        assert heading in plain
+
+    assert cli_format.format_doctor_table({}, color=False) == "No diagnostic report available."
+
+
+def test_backend_doctor_json_table_and_provider_filter(monkeypatch, capsys):
+    async def _fake_build_snapshot(args):
+        providers = {
+            "claude": {"label": "Claude", "status": "ok", "tier": "Max", "source": "browser-api", "message": ""},
+            "codex": {"label": "Codex", "status": "missing-cli", "source": "json-rpc", "message": "Codex CLI not installed"},
+        }
+        return {
+            "ok": True,
+            "timestamp": "2026-03-15T14:22:08-04:00",
+            "providers": providers,
+            "diagnostics": {
+                "browser": {
+                    "activeKeyring": "KWallet",
+                    "keyring": {"status": "ok", "message": ""},
+                    "kwallet": {"status": "ok", "message": ""},
+                    "availableProfiles": [{"id": "chrome:Default"}],
+                    "selectedProfile": "",
+                    "matchedCookies": 2,
+                    "stores": [],
+                },
+                "integrations": {
+                    "claudeStatusline": {"status": "active", "configured": True},
+                    "antigravityCliStatusline": {"status": "not-configured", "configured": False},
+                },
+                "pricing_catalog": "built-in",
+            },
+            "config": {"providers": ["claude", "codex"]},
+        }
+
+    monkeypatch.setattr(backend, "build_snapshot", _fake_build_snapshot)
+
+    # JSON output with --no-network
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--doctor", "--no-network", "--format", "json"])
+    rc = backend.main()
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["options"]["noNetwork"] is True
+    assert {item["name"] for item in payload["systemTools"]} >= {
+        "python", "gi", "libcrypto", "notify-send", "busctl", "secret-tool", "lsof", "codex", "agy", "antigravity"
+    }
+    assert [p["name"] for p in payload["providers"]] == ["claude", "codex"]
+
+    # --provider filtering restricts providers section
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["backend.py", "--doctor", "--no-network", "--provider", "claude", "--format", "json"],
+    )
+    rc = backend.main()
+    assert rc == 0
+    filtered = json.loads(capsys.readouterr().out)
+    assert filtered["options"]["provider"] == "claude"
+    assert [p["name"] for p in filtered["providers"]] == ["claude"]
+
+    # Table output
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--doctor", "--no-network", "--format", "table", "--no-color"])
+    rc = backend.main()
+    assert rc == 0
+    table_out = capsys.readouterr().out
+    assert "System Tools" in table_out
+    assert "Keyring and Browsers" in table_out
+    assert "Providers" in table_out
+    assert "Integrations" in table_out
+    assert "Pricing" in table_out
+    assert "Summary:" in table_out
+
+
+def test_backend_doctor_rejects_unsupported_formats_and_conflicting_modes(monkeypatch, capsys):
+    for bad_fmt in ("csv", "statusline", "waybar"):
+        monkeypatch.setattr(sys, "argv", ["backend.py", "--doctor", "--format", bad_fmt])
+        rc = backend.main()
+        assert rc == 2
+        assert "--doctor supports only --format json or table" in capsys.readouterr().err
+
+    for conflict in (
+        ["--doctor", "--once"],
+        ["--doctor", "--cached"],
+        ["--doctor", "--cost"],
+        ["--doctor", "--blocks"],
+        ["--doctor", "--watch"],
+        ["--doctor", "--cost-history"],
+    ):
+        monkeypatch.setattr(sys, "argv", ["backend.py", *conflict])
+        rc = backend.main()
+        assert rc == 2
+        err = capsys.readouterr().err
+        assert "conflicting mode flags" in err
+        assert "--doctor" in err
+
+
+def test_backend_doctor_preserves_snapshot_and_notify_state(tmp_path, monkeypatch, capsys):
+    tb_dir = tmp_path / ".tallybar"
+    tb_dir.mkdir(parents=True, exist_ok=True)
+    snap_path = tb_dir / "last_snapshot.json"
+    notify_path = tb_dir / "notify_state.json"
+
+    original_snap = json.dumps({"ok": True, "timestamp": "2026-01-01T00:00:00Z", "providers": {}})
+    original_notify = json.dumps({"claude": {"80": "2026-01-01T00:00:00Z"}})
+    snap_path.write_text(original_snap, encoding="utf-8")
+    notify_path.write_text(original_notify, encoding="utf-8")
+
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", snap_path)
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", notify_path)
+
+    async def _fake_build_snapshot(args):
+        return {
+            "ok": True,
+            "timestamp": "2026-03-15T14:22:08-04:00",
+            "providers": {
+                "claude": {"label": "Claude", "status": "ok", "tier": "Max", "limits": [{"label": "Session", "percent": 95}]},
+            },
+            "diagnostics": {"pricing_catalog": "built-in"},
+            "config": {"providers": ["claude"]},
+        }
+
+    monkeypatch.setattr(backend, "build_snapshot", _fake_build_snapshot)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--doctor", "--no-network", "--format", "json"])
+    rc = backend.main()
+    assert rc == 0
+    _ = json.loads(capsys.readouterr().out)
+
+    # Read-only guarantee: neither cache file is modified
+    assert snap_path.read_text(encoding="utf-8") == original_snap
+    assert notify_path.read_text(encoding="utf-8") == original_notify
+
+
+def test_backend_doctor_locked_keyring_background_and_fatal_scrubbing(monkeypatch, capsys):
+    # Locked keyring in --background mode reports warn with unlock hint, exit 0
+    async def _locked_snapshot(args):
+        assert args.background is True
+        return {
+            "ok": True,
+            "timestamp": "2026-03-15T14:22:08-04:00",
+            "providers": {
+                "claude": {"label": "Claude", "status": "wallet-locked", "message": "KWallet is locked"},
+            },
+            "diagnostics": {
+                "browser": {
+                    "activeKeyring": "",
+                    "kwallet": {"status": "wallet-locked", "locked": True, "message": "KWallet locked"},
+                    "secretService": {"status": "unavailable", "locked": False, "message": ""},
+                    "keyring": {"status": "wallet-locked", "locked": True, "message": "KWallet locked"},
+                    "availableProfiles": [{"id": "chrome:Default"}],
+                    "selectedProfile": "",
+                    "matchedCookies": 0,
+                    "stores": [],
+                },
+                "pricing_catalog": "built-in",
+            },
+            "config": {"providers": ["claude"]},
+        }
+
+    monkeypatch.setattr(backend, "build_snapshot", _locked_snapshot)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--doctor", "--background", "--no-network", "--format", "json"])
+    rc = backend.main()
+    assert rc == 0
+    locked_report = json.loads(capsys.readouterr().out)
+    kr_item = next(item for item in locked_report["keyringAndBrowsers"] if item["name"] == "keyring")
+    assert kr_item["status"] == "warn"
+    assert "unlock" in kr_item["hint"].lower()
+
+    # Fatal snapshot error scrubs credentials and returns exit code 3
+    async def _exploding_snapshot(args):
+        raise RuntimeError("boom Authorization: Bearer sk-ant-secret1234567890")
+
+    monkeypatch.setattr(backend, "build_snapshot", _exploding_snapshot)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--doctor", "--no-network", "--format", "json"])
+    rc = backend.main()
+    assert rc == 3
+    fatal_report = json.loads(capsys.readouterr().out)
+    assert fatal_report["ok"] is False
+    assert "fatal" in fatal_report
+    assert "sk-ant-secret1234567890" not in fatal_report["fatal"]
+
+
+def test_tools_tallybar_doctor_defaults_to_table_and_background(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    env = _isolated_env(home)
+
+    proc = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--doctor", "--no-network"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert not ANSI_RE.search(proc.stdout)
+    assert "TallyBar Doctor" in proc.stdout
+    assert "System Tools" in proc.stdout
+    assert "Keyring and Browsers" in proc.stdout
+    assert "Providers" in proc.stdout
+    assert "Integrations" in proc.stdout
+    assert "Pricing" in proc.stdout
+    # Must not create last_snapshot.json or notify_state.json
+    assert not (home / ".tallybar" / "last_snapshot.json").exists()
+    assert not (home / ".tallybar" / "notify_state.json").exists()
+
+    # Explicit --format json works through tools/tallybar and enables --background by default
+    proc_json = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--doctor", "--no-network", "--format", "json"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+    assert proc_json.returncode == 0, proc_json.stderr
+    data = json.loads(proc_json.stdout)
+    assert data["ok"] is True
+    assert data["options"]["background"] is True
+    assert data["options"]["noNetwork"] is True
 
 
 # ---------------------------------------------------------------------------
