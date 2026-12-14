@@ -510,7 +510,7 @@ def antigravity_ports(pid: int) -> tuple[list[int], str]:
             proc = psutil.Process(pid)
             # psutil deprecated Process.connections() in favour of net_connections();
             # prefer the new name and fall back, and catch AttributeError so a future
-            # psutil that removes connections() degrades to lsof instead of erroring.
+            # psutil that removes connections() degrades to /proc or lsof instead of erroring.
             get_conns = getattr(proc, "net_connections", None) or proc.connections
             for conn in get_conns(kind='tcp'):
                 if conn.status == psutil.CONN_LISTEN:
@@ -521,6 +521,10 @@ def antigravity_ports(pid: int) -> tuple[list[int], str]:
             pass
     except ImportError:
         pass
+
+    ports = antigravity_ports_from_proc(pid)
+    if ports:
+        return sorted(list(set(ports))), ""
 
     lsof_error = ""
     lsof = shutil.which("lsof")
@@ -540,9 +544,7 @@ def antigravity_ports(pid: int) -> tuple[list[int], str]:
             lsof_error = "timeout"
         except Exception:
             lsof_error = "failed"
-            
-    if not ports:
-        ports = antigravity_ports_from_proc(pid)
+
     return sorted(list(set(ports))), lsof_error
 
 

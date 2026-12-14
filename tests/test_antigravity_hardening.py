@@ -900,6 +900,83 @@ def test_collect_antigravity_rpc_usage_port_fallback_skips_tried_daemon_pairs(mo
     agmod._reset_process_scan_cache()
 
 
+def test_antigravity_ports_prefers_proc_over_lsof_without_psutil(monkeypatch):
+    """When psutil is absent and /proc finds listening ports, lsof is never spawned."""
+    monkeypatch.setitem(sys.modules, "psutil", None)
+
+    proc_calls: list[int] = []
+
+    def fake_proc(pid: int) -> list[int]:
+        proc_calls.append(pid)
+        return [45183, 34663, 45183]
+
+    def fail_check_output(*args, **kwargs):
+        raise AssertionError("subprocess.check_output must not be called when /proc returns ports")
+
+    monkeypatch.setattr(agmod, "antigravity_ports_from_proc", fake_proc)
+    monkeypatch.setattr(agmod.shutil, "which", lambda name: "/usr/bin/lsof")
+    monkeypatch.setattr(agmod.subprocess, "check_output", fail_check_output)
+
+    ports, lsof_error = agmod.antigravity_ports(4242)
+    assert ports == [34663, 45183]
+    assert lsof_error == ""
+    assert proc_calls == [4242]
+
+
+def test_antigravity_ports_falls_back_to_lsof_when_proc_empty(monkeypatch):
+    """When psutil is absent and /proc returns [], lsof runs and parses listening ports."""
+    monkeypatch.setitem(sys.modules, "psutil", None)
+
+    call_order: list[str] = []
+
+    def fake_proc(pid: int) -> list[int]:
+        call_order.append("proc")
+        return []
+
+    def fake_check_output(cmd, **kwargs):
+        call_order.append("lsof")
+        assert cmd[:6] == ["/usr/bin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-a", "-p"]
+        assert cmd[6] == "4242"
+        return (
+            "COMMAND  PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n"
+            "ls      4242 user   10u  IPv4  12345      0t0  TCP 127.0.0.1:45183 (LISTEN)\n"
+            "ls      4242 user   11u  IPv6  12346      0t0  TCP [::1]:34663 (LISTEN)\n"
+            "ls      4242 user   12u  IPv4  12347      0t0  TCP 127.0.0.1:45183 (LISTEN)\n"
+        )
+
+    monkeypatch.setattr(agmod, "antigravity_ports_from_proc", fake_proc)
+    monkeypatch.setattr(agmod.shutil, "which", lambda name: "/usr/bin/lsof")
+    monkeypatch.setattr(agmod.subprocess, "check_output", fake_check_output)
+
+    ports, lsof_error = agmod.antigravity_ports(4242)
+    assert ports == [34663, 45183]
+    assert lsof_error == ""
+    assert call_order == ["proc", "lsof"]
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_error"),
+    [
+        (subprocess.TimeoutExpired(cmd=["lsof"], timeout=2), "timeout"),
+        (subprocess.CalledProcessError(1, ["lsof"]), "failed"),
+    ],
+)
+def test_antigravity_ports_reports_lsof_error_when_proc_empty(monkeypatch, exc, expected_error):
+    """When /proc returns [] and lsof fails or times out, lsof_error preserves the contract."""
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    monkeypatch.setattr(agmod, "antigravity_ports_from_proc", lambda pid: [])
+    monkeypatch.setattr(agmod.shutil, "which", lambda name: "/usr/bin/lsof")
+
+    def raising_check_output(*args, **kwargs):
+        raise exc
+
+    monkeypatch.setattr(agmod.subprocess, "check_output", raising_check_output)
+
+    ports, lsof_error = agmod.antigravity_ports(4242)
+    assert ports == []
+    assert lsof_error == expected_error
+
+
 def test_loopback_http_skips_default_ca_load_and_reuses_keepalive_session(monkeypatch):
     """Plain HTTP local RPCs never call ssl.create_default_context, and run_antigravity_local
     reuses one keep-alive TCP connection across GetUserStatus and RetrieveUserQuotaSummary."""
