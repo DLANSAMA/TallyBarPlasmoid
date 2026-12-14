@@ -8,6 +8,11 @@ Notable changes to TallyBar. Format follows
 
 ### Added
 - Per-provider labeled account switcher with parallel tracking (`accounts` and `activeAccountId` in `config.json`, up to 5 accounts per provider): configure multiple labeled accounts per cookie-backed provider (`Claude`, `Gemini`, `Codex`) under **ACCOUNTS** in Settings with per-account browser profile pinning or independent manual cookie imports (`<provider>:<account_id>` in `0600` `~/.tallybar/manual_cookies.json`, automatically migrating legacy flat entries to `<provider>:default`). All configured accounts refresh in parallel during `build_snapshot`, emit an `accounts` array alongside top-level mirrored active-account fields, and track status, depletion/reset, and threshold desktop notifications independently with account labels in multi-account alert titles. When a provider has 2+ accounts, an inline accent-tinted account switcher pill and dropdown menu in `ProviderHeader` / `FullRepresentation` switches instantly from the cached snapshot without triggering a network refresh.
+- Stdlib-only stdio JSON-RPC 2.0 **MCP server** mode (`tallybar --mcp` / `backend.py --mcp`)
+  exposing four read-only tools (`tallybar_snapshot`, `tallybar_cost`, `tallybar_blocks`,
+  and `tallybar_cost_history`) for AI coding agents (Claude Code, Cursor, Claude Desktop)
+  with credential scrubbing and non-interactive background refreshes, plus a read-only
+  **TallyBar MCP server** status card and `Copy snippet` action in **Settings → INTEGRATIONS**.
 - Global **Browser profile** pinning in Settings (`browserProfile` in `config.json`): pin
   TallyBar to a single discovered browser profile so Gemini, Google One, Claude, and Codex
   cookies are read only from that profile (skipping all other browser stores during refresh

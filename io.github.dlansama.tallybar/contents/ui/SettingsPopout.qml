@@ -83,6 +83,8 @@ PlasmaCore.PopupPlasmaWindow {
         const info = root.integrationInfo(hookKey);
         if (info && typeof info.settingsPath === "string" && info.settingsPath.length > 0)
             return info.settingsPath;
+        if (hookKey === "mcpServer")
+            return "~/.claude.json / ~/.cursor/mcp.json";
         return hookKey === "claudeStatusline"
             ? "~/.claude/settings.json"
             : "~/.gemini/antigravity-cli/settings.json";
@@ -92,6 +94,16 @@ PlasmaCore.PopupPlasmaWindow {
         const info = root.integrationInfo(hookKey);
         if (info && typeof info.snippet === "string" && info.snippet.length > 0)
             return info.snippet;
+        if (hookKey === "mcpServer") {
+            return JSON.stringify({
+                "mcpServers": {
+                    "tallybar": {
+                        "command": "tallybar",
+                        "args": ["--mcp"]
+                    }
+                }
+            }, null, 2);
+        }
         const cmd = hookKey === "claudeStatusline"
             ? "/path/to/TallyBarPlasmoid/integrations/claude_code/statusline_capture.py"
             : "/path/to/TallyBarPlasmoid/integrations/antigravity_cli/cli_statusline_capture.py";
@@ -840,6 +852,8 @@ PlasmaCore.PopupPlasmaWindow {
             idleCursorShape: chip.controlCursorShape
             gridColumns: chip.gridColumns
             hoverEnabled: chip.controlEnabled
+            toggleable: chip.accessibleCheckable
+            checked: chip.accessibleChecked
             onActivated: {
                 if (chip.controlEnabled && !settingsPopout.root.configSaving)
                     chip.activated();
@@ -2118,7 +2132,8 @@ PlasmaCore.PopupPlasmaWindow {
                             accessibleDescription: settingsPopout.statusLineConfigured()
                                                    ? i18n("Review and remove TallyBar's statusLine hook from ~/.claude/settings.json")
                                                    : i18n("Review and apply TallyBar's statusLine hook to ~/.claude/settings.json")
-                            accessibleChecked: false
+                            accessibleCheckable: true
+                            accessibleChecked: settingsPopout.statusLineConfirming
                             onActivated: {
                                 if (settingsPopout.statusLineConfirming)
                                     settingsPopout.cancelStatusLineConfirm();
@@ -3108,7 +3123,7 @@ PlasmaCore.PopupPlasmaWindow {
                     color: root.separatorColor(0.12)
                 }
 
-                // --- Read-only statusLine integrations --------------------------
+                // --- Read-only integrations -------------------------------------
                 SectionHeader {
                     text: i18n("INTEGRATIONS")
                 }
@@ -3121,7 +3136,8 @@ PlasmaCore.PopupPlasmaWindow {
                     Repeater {
                         model: [
                             { "key": "claudeStatusline", "title": i18n("Claude Code statusLine") },
-                            { "key": "antigravityCliStatusline", "title": i18n("Antigravity CLI statusLine") }
+                            { "key": "antigravityCliStatusline", "title": i18n("Antigravity CLI statusLine") },
+                            { "key": "mcpServer", "title": i18n("TallyBar MCP server") }
                         ]
 
                         delegate: Rectangle {
