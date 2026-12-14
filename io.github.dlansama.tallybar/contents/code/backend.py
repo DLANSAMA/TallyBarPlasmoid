@@ -14,6 +14,7 @@ import os
 import stat
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +26,7 @@ from io_helpers import (
     to_daemon_thread,
 )
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     import argparse
     import asyncio
     import calendar
@@ -469,6 +471,32 @@ def _open_lock_0600(lock_path: Path):
     return os.fdopen(fd, "a")
 
 
+@contextmanager
+def _exclusive_state_lock(
+    lock_path: Path,
+    timeout: float,
+    timeout_message: str,
+    *,
+    ensure_parent: bool = True,
+) -> Iterator[None]:
+    """Acquire an exclusive flock on ``lock_path`` (0600) with a bounded wait and release on exit."""
+    import fcntl
+    if ensure_parent:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            lock_path.parent.chmod(0o700)
+        except OSError:
+            pass
+    with _open_lock_0600(lock_path) as lock_fh:
+        lock_fd = lock_fh.fileno()
+        if not flock_with_timeout(lock_fd, timeout):
+            raise TimeoutError(timeout_message)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+
+
 def _hidden_providers(providers: dict[str, Any], config: dict[str, Any] | None) -> set[str]:
     """Provider keys hidden from the enabled provider list (excluded from alerts and
     scoped All-AI budget totals)."""
@@ -774,6 +802,14 @@ def manual_cookie_status(store_data: dict[str, dict[str, Any]] | None = None) ->
     return status
 
 
+def _save_manual_cookies(data: dict[str, dict[str, Any]]) -> None:
+    _atomic_write_text(
+        MANUAL_COOKIES_PATH,
+        json.dumps(data, indent=2, sort_keys=True) + "\n",
+        mode=0o600,
+    )
+
+
 def set_manual_cookie(provider: str, raw_header: str) -> dict[str, Any]:
     """Validate and save a manual Cookie header for ``provider`` at 0600, then select manual mode."""
     if provider not in COOKIE_SOURCE_PROVIDERS:
@@ -781,31 +817,15 @@ def set_manual_cookie(provider: str, raw_header: str) -> dict[str, Any]:
     _load_lazy_symbol("now_iso")
     pairs = parse_manual_cookie_header(raw_header)
     canonical_header = "; ".join(f"{name}={value}" for name, value in pairs)
-    import fcntl
-    MANUAL_COOKIES_PATH.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        MANUAL_COOKIES_PATH.parent.chmod(0o700)
-    except OSError:
-        pass
     lock_path = MANUAL_COOKIES_PATH.with_name(".manual_cookies.lock")
-    with _open_lock_0600(lock_path) as lock_fh:
-        lock_fd = lock_fh.fileno()
-        if not flock_with_timeout(lock_fd, 2.0):
-            raise TimeoutError("Timed out waiting for manual cookie lock")
-        try:
-            data = load_manual_cookies()
-            data[provider] = {
-                "header": canonical_header,
-                "cookieCount": len(pairs),
-                "updatedAt": now_iso(),
-            }
-            _atomic_write_text(
-                MANUAL_COOKIES_PATH,
-                json.dumps(data, indent=2, sort_keys=True) + "\n",
-                mode=0o600,
-            )
-        finally:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    with _exclusive_state_lock(lock_path, 2.0, "Timed out waiting for manual cookie lock"):
+        data = load_manual_cookies()
+        data[provider] = {
+            "header": canonical_header,
+            "cookieCount": len(pairs),
+            "updatedAt": now_iso(),
+        }
+        _save_manual_cookies(data)
     return update_config_values({"cookieSources": {provider: "manual"}})
 
 
@@ -813,24 +833,18 @@ def clear_manual_cookie(provider: str) -> dict[str, Any]:
     """Delete the saved manual Cookie header for ``provider`` and resume Auto if it was manual."""
     if provider not in COOKIE_SOURCE_PROVIDERS:
         raise ValueError(f"Unsupported manual cookie provider: {provider}")
-    import fcntl
     if MANUAL_COOKIES_PATH.parent.exists():
         lock_path = MANUAL_COOKIES_PATH.with_name(".manual_cookies.lock")
-        with _open_lock_0600(lock_path) as lock_fh:
-            lock_fd = lock_fh.fileno()
-            if not flock_with_timeout(lock_fd, 2.0):
-                raise TimeoutError("Timed out waiting for manual cookie lock")
-            try:
-                data = load_manual_cookies()
-                if provider in data:
-                    del data[provider]
-                    _atomic_write_text(
-                        MANUAL_COOKIES_PATH,
-                        json.dumps(data, indent=2, sort_keys=True) + "\n",
-                        mode=0o600,
-                    )
-            finally:
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        with _exclusive_state_lock(
+            lock_path,
+            2.0,
+            "Timed out waiting for manual cookie lock",
+            ensure_parent=False,
+        ):
+            data = load_manual_cookies()
+            if provider in data:
+                del data[provider]
+                _save_manual_cookies(data)
     config = load_config()
     sources = _normalize_cookie_sources(config.get("cookieSources"))
     if sources.get(provider) == "manual":
@@ -902,6 +916,134 @@ def _read_clipboard_text() -> str:
     if not any_tool:
         raise ValueError("No clipboard helper found (install wl-clipboard, xclip, or xsel).")
     raise ValueError("Clipboard is empty or unreadable.")
+
+
+def _clipboard_text_matches(observed: str, expected: str) -> bool:
+    if observed == expected:
+        return True
+    expected_stripped = expected.rstrip("\r\n")
+    return bool(expected_stripped) and observed.rstrip("\r\n") == expected_stripped
+
+
+def _clear_klipper_if_matches(expected_text: str) -> None:
+    """Best-effort clear of active Klipper clipboard and matching history entry."""
+    try:
+        clear_proc = subprocess.run(
+            ["qdbus6", "org.kde.klipper", "/klipper", "clearClipboardContents"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return
+    if clear_proc.returncode != 0:
+        return
+
+    history_changed = False
+    idx = 0
+    for _ in range(5):
+        try:
+            item_proc = subprocess.run(
+                ["qdbus6", "org.kde.klipper", "/klipper", "getClipboardHistoryItem", str(idx)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+            )
+        except (OSError, subprocess.SubprocessError):
+            break
+        if item_proc.returncode != 0 or not item_proc.stdout:
+            break
+        if not _clipboard_text_matches(item_proc.stdout, expected_text):
+            idx += 1
+            continue
+        try:
+            rm_proc: subprocess.CompletedProcess[bytes] | None = subprocess.run(
+                ["qdbus6", "org.kde.klipper", "/klipper", "removeClipboardHistoryItem", str(idx)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+            )
+        except (OSError, subprocess.SubprocessError):
+            rm_proc = None
+        if rm_proc is not None and rm_proc.returncode == 0:
+            history_changed = True
+            continue
+        # Plasma Klipper versions without per-item D-Bus removal require clearing history to avoid persisting secrets in history2.lst.
+        try:
+            clr_hist = subprocess.run(
+                ["qdbus6", "org.kde.klipper", "/klipper", "clearClipboardHistory"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+            )
+            if clr_hist.returncode == 0:
+                history_changed = True
+        except (OSError, subprocess.SubprocessError):
+            pass
+        break
+
+    if history_changed:
+        try:
+            subprocess.run(
+                ["qdbus6", "org.kde.klipper", "/klipper", "saveClipboardHistory"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def _clear_clipboard_if_matches(expected_text: str) -> None:
+    """Clear the desktop clipboard and KDE Klipper history only if it still holds expected_text."""
+    if not expected_text:
+        return
+    _load_lazy_symbol("shutil")
+    _load_lazy_symbol("subprocess")
+    try:
+        current = _read_clipboard_text()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return
+    if not _clipboard_text_matches(current, expected_text):
+        return
+
+    # DEVNULL stdout/stderr prevents xclip's background selection holder from keeping pipes open until timeout.
+    clear_commands: list[tuple[list[str], str | None]] = [
+        (["wl-copy", "--clear"], None),
+        (["xclip", "-i", "-selection", "clipboard"], ""),
+        (["xsel", "--clipboard", "--clear"], None),
+    ]
+    for cmd, stdin_data in clear_commands:
+        if shutil.which(cmd[0]) is None:
+            continue
+        try:
+            if stdin_data is None:
+                subprocess.run(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2.0,
+                )
+            else:
+                subprocess.run(
+                    cmd,
+                    input=stdin_data,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=2.0,
+                )
+        except (OSError, subprocess.SubprocessError):
+            continue
+
+    if shutil.which("qdbus6") is not None:
+        _clear_klipper_if_matches(expected_text)
 
 
 MANUAL_COOKIE_HANDOFF_DIRNAME = "tallybar-handoff"
@@ -1461,234 +1603,231 @@ def compute_notifications(providers: dict[str, Any], config: dict[str, Any],
         # (before the main() tail guard) kill the whole refresh's stdout.
         raw_thresholds = list(DEFAULT_NOTIFY_THRESHOLDS)
     thresholds = sorted({int(t) for t in raw_thresholds if isinstance(t, (int, float)) and 0 < t <= 100})
-    import fcntl
-    NOTIFY_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
     lock_path = NOTIFY_STATE_PATH.parent / ".notify.lock"
     # Bounded wait so two concurrent --once invocations can't lost-update the armed-set
     # (the loser raises, caught by main()'s post-snapshot tail guard: notifications=[]).
-    with _open_lock_0600(lock_path) as lock_fd:
-        if not flock_with_timeout(lock_fd, 5.0):
-            raise TimeoutError("could not acquire notify-state lock (another write in progress)")
-        try:
-            previously_fired, ever_ok_saved = _load_notify_state()
-            ever_ok: set[str] = (_ever_ok_seed(previously_fired, prior_providers) if ever_ok_saved is None
-                                 else set(ever_ok_saved))
-            if not thresholds:
-                # No alerts to raise, but the ever-worked set still has to be kept for the hint.
-                ever_ok |= {k for k, p in providers.items() if _has_live_reading(p)}
-                if ever_ok != ever_ok_saved:
-                    _save_notify_state(previously_fired, ever_ok)
-                return []
-            # Seed from the persisted armed-set: a timed-out provider returns limits:[] and must
-            # not re-arm its crossings.
-            # → tests/test_features.py::test_compute_notifications_no_rearm_on_transient_provider_failure
-            now_fired: set[str] = set(previously_fired)
-            notifications: list[dict[str, Any]] = []
-            # Muted or hidden providers raise no per-provider usage/status notifications;
-            # their armed-set keys are left untouched (like a transient failure), so
-            # unmuting doesn't replay old crossings. Monthly budget checks below exclude
-            # only hidden providers so muted visible providers still count toward totals.
-            muted = _excluded_providers(providers, config)
-            budget_providers = scoped_providers(providers, config)
-            # Armed keys written before lanes carried their window in the key: a lane that was
-            # armed under the old key stays armed under its new one on the first run.
-            migrated: set[str] = set()
-            for pkey, provider in providers.items():
-                if not isinstance(provider, dict):
+    with _exclusive_state_lock(
+        lock_path,
+        5.0,
+        "could not acquire notify-state lock (another write in progress)",
+    ):
+        previously_fired, ever_ok_saved = _load_notify_state()
+        ever_ok: set[str] = (_ever_ok_seed(previously_fired, prior_providers) if ever_ok_saved is None
+                             else set(ever_ok_saved))
+        if not thresholds:
+            # No alerts to raise, but the ever-worked set still has to be kept for the hint.
+            ever_ok |= {k for k, p in providers.items() if _has_live_reading(p)}
+            if ever_ok != ever_ok_saved:
+                _save_notify_state(previously_fired, ever_ok)
+            return []
+        # Seed from the persisted armed-set: a timed-out provider returns limits:[] and must
+        # not re-arm its crossings.
+        # → tests/test_features.py::test_compute_notifications_no_rearm_on_transient_provider_failure
+        now_fired: set[str] = set(previously_fired)
+        notifications: list[dict[str, Any]] = []
+        # Muted or hidden providers raise no per-provider usage/status notifications;
+        # their armed-set keys are left untouched (like a transient failure), so
+        # unmuting doesn't replay old crossings. Monthly budget checks below exclude
+        # only hidden providers so muted visible providers still count toward totals.
+        muted = _excluded_providers(providers, config)
+        budget_providers = scoped_providers(providers, config)
+        # Armed keys written before lanes carried their window in the key: a lane that was
+        # armed under the old key stays armed under its new one on the first run.
+        migrated: set[str] = set()
+        for pkey, provider in providers.items():
+            if not isinstance(provider, dict):
+                continue
+            if _has_live_reading(provider):
+                ever_ok.add(pkey)
+            if pkey in muted:
+                continue
+            plabel = str(provider.get("label") or pkey.title())
+            # Status-transition alerts: fire ONCE when a provider first enters an
+            # actionable-bad status (sign-in / unlock / timeout / api-error), re-armed only
+            # when it returns to a healthy status. Same armed-set + de-dup as the usage
+            # crossings; keys are namespaced "status|<provider>", disjoint from the usage
+            # ("<provider>|<label>|<pct>") and budget ("budget|all|...") keys. An ambiguous
+            # status (loading / not-running / no-port / …) HOLDS the armed state — it must
+            # not re-arm, or a provider that flaps error→not-running→error would refire.
+            status = str(provider.get("status") or "")
+            skey = f"status|{pkey}"
+            # A provider that has never worked here is not alerted about: a fresh install
+            # would otherwise open with a sign-in notification for every provider.
+            # → tests/test_features.py::test_status_alert_waits_for_a_first_good_reading
+            if status in _ACTIONABLE_BAD_STATUSES and pkey in ever_ok:
+                if skey not in previously_fired and enabled:
+                    notifications.append(_status_notification(pkey, plabel, status, provider))
+                now_fired.add(skey)
+            elif status in _LIVE_PROVIDER_STATUSES:
+                now_fired.discard(skey)  # recovered -> re-arm for the next outage
+            provider_live = (not status or status in _LIVE_PROVIDER_STATUSES) and not provider.get("stale")
+            for limit in provider.get("limits", []) or []:
+                if not isinstance(limit, dict) or limit.get("isExtraUsage"):
                     continue
-                if _has_live_reading(provider):
-                    ever_ok.add(pkey)
-                if pkey in muted:
+                label = str(limit.get("label") or "").strip() or "Usage"
+                try:
+                    pct = float(limit.get("percent") or 0.0)
+                except (TypeError, ValueError):
                     continue
-                plabel = str(provider.get("label") or pkey.title())
-                # Status-transition alerts: fire ONCE when a provider first enters an
-                # actionable-bad status (sign-in / unlock / timeout / api-error), re-armed only
-                # when it returns to a healthy status. Same armed-set + de-dup as the usage
-                # crossings; keys are namespaced "status|<provider>", disjoint from the usage
-                # ("<provider>|<label>|<pct>") and budget ("budget|all|...") keys. An ambiguous
-                # status (loading / not-running / no-port / …) HOLDS the armed state — it must
-                # not re-arm, or a provider that flaps error→not-running→error would refire.
-                status = str(provider.get("status") or "")
-                skey = f"status|{pkey}"
-                # A provider that has never worked here is not alerted about: a fresh install
-                # would otherwise open with a sign-in notification for every provider.
-                # → tests/test_features.py::test_status_alert_waits_for_a_first_good_reading
-                if status in _ACTIONABLE_BAD_STATUSES and pkey in ever_ok:
-                    if skey not in previously_fired and enabled:
-                        notifications.append(_status_notification(pkey, plabel, status, provider))
-                    now_fired.add(skey)
-                elif status in _LIVE_PROVIDER_STATUSES:
-                    now_fired.discard(skey)  # recovered -> re-arm for the next outage
-                provider_live = (not status or status in _LIVE_PROVIDER_STATUSES) and not provider.get("stale")
-                for limit in provider.get("limits", []) or []:
-                    if not isinstance(limit, dict) or limit.get("isExtraUsage"):
-                        continue
-                    label = str(limit.get("label") or "").strip() or "Usage"
-                    try:
-                        pct = float(limit.get("percent") or 0.0)
-                    except (TypeError, ValueError):
-                        continue
-                    # Antigravity's 5-hour and weekly lanes share a label and differ in window,
-                    # so the window is part of every armed key.
-                    window = str(limit.get("window") or "").strip().lower()
-                    lane = f"{label}|{window}" if window else label
-                    if provider_live and not limit.get("stale"):
-                        depleted_key = f"depleted|{pkey}|{lane}"
-                        if pct >= 100.0:
-                            now_fired.add(depleted_key)
-                        elif pct <= _RESET_RECOVERY_MAX_PCT and depleted_key in previously_fired:
-                            now_fired.discard(depleted_key)
-                            if enabled and reset_alerts_enabled:
-                                notifications.append({
-                                    "kind": "quota-reset",
-                                    "provider": pkey,
-                                    "providerLabel": plabel,
-                                    "label": label,
-                                    "percent": round(pct, 1),
-                                    "urgency": "normal",
-                                    "title": f"{plabel}: {label} quota reset",
-                                    "body": f"{label} usage reset ({pct:.0f}% used) — ready to resume.",
-                                })
-                    if _is_weekly_limit(limit):
-                        legacy_weekly_keys = [f"weekly80|{pkey}|{lane}"]
-                        if window:
-                            legacy_weekly_keys.append(f"weekly80|{pkey}|{label}")
-                        if 80 in thresholds and pct >= 80 - _THRESHOLD_REARM_GAP:
-                            key80 = f"{pkey}|{lane}|80"
-                            if (key80 not in previously_fired
-                                    and any(lk in previously_fired for lk in legacy_weekly_keys)):
-                                migrated.add(key80)
-                                now_fired.add(key80)
-                        for lk in legacy_weekly_keys:
-                            now_fired.discard(lk)
-                        for stale in [k for k in now_fired
-                                      if k.startswith(f"weekly80|{pkey}|")
-                                      and _reset_timestamp_re().match(k.rsplit("|", 1)[-1])]:
-                            now_fired.discard(stale)
-                    # Arm each threshold this limit currently exceeds; re-arm only below
-                    # t - _THRESHOLD_REARM_GAP, holding the armed state in the gap band.
-                    for t in thresholds:
-                        key = f"{pkey}|{lane}|{t}"
-                        if window:
-                            legacy_key = f"{pkey}|{label}|{t}"
-                            if (pct >= t - _THRESHOLD_REARM_GAP and legacy_key in previously_fired
-                                    and key not in previously_fired):
-                                migrated.add(key)
-                                now_fired.add(key)
-                            now_fired.discard(legacy_key)
-                        if pct >= t:
+                # Antigravity's 5-hour and weekly lanes share a label and differ in window,
+                # so the window is part of every armed key.
+                window = str(limit.get("window") or "").strip().lower()
+                lane = f"{label}|{window}" if window else label
+                if provider_live and not limit.get("stale"):
+                    depleted_key = f"depleted|{pkey}|{lane}"
+                    if pct >= 100.0:
+                        now_fired.add(depleted_key)
+                    elif pct <= _RESET_RECOVERY_MAX_PCT and depleted_key in previously_fired:
+                        now_fired.discard(depleted_key)
+                        if enabled and reset_alerts_enabled:
+                            notifications.append({
+                                "kind": "quota-reset",
+                                "provider": pkey,
+                                "providerLabel": plabel,
+                                "label": label,
+                                "percent": round(pct, 1),
+                                "urgency": "normal",
+                                "title": f"{plabel}: {label} quota reset",
+                                "body": f"{label} usage reset ({pct:.0f}% used) — ready to resume.",
+                            })
+                if _is_weekly_limit(limit):
+                    legacy_weekly_keys = [f"weekly80|{pkey}|{lane}"]
+                    if window:
+                        legacy_weekly_keys.append(f"weekly80|{pkey}|{label}")
+                    if 80 in thresholds and pct >= 80 - _THRESHOLD_REARM_GAP:
+                        key80 = f"{pkey}|{lane}|80"
+                        if (key80 not in previously_fired
+                                and any(lk in previously_fired for lk in legacy_weekly_keys)):
+                            migrated.add(key80)
+                            now_fired.add(key80)
+                    for lk in legacy_weekly_keys:
+                        now_fired.discard(lk)
+                    for stale in [k for k in now_fired
+                                  if k.startswith(f"weekly80|{pkey}|")
+                                  and _reset_timestamp_re().match(k.rsplit("|", 1)[-1])]:
+                        now_fired.discard(stale)
+                # Arm each threshold this limit currently exceeds; re-arm only below
+                # t - _THRESHOLD_REARM_GAP, holding the armed state in the gap band.
+                for t in thresholds:
+                    key = f"{pkey}|{lane}|{t}"
+                    if window:
+                        legacy_key = f"{pkey}|{label}|{t}"
+                        if (pct >= t - _THRESHOLD_REARM_GAP and legacy_key in previously_fired
+                                and key not in previously_fired):
+                            migrated.add(key)
                             now_fired.add(key)
-                        elif pct < t - _THRESHOLD_REARM_GAP:
-                            now_fired.discard(key)
-                    # Notify on the HIGHEST threshold this limit currently exceeds, so a jump
-                    # straight past 90→100 alerts once at 100, not twice.
-                    crossed = [t for t in thresholds if pct >= t]
-                    if not crossed:
-                        continue
-                    top = max(crossed)
-                    key = f"{pkey}|{lane}|{top}"
-                    if key in previously_fired or key in migrated:
-                        continue
-                    if not enabled:
-                        continue  # state still tracks the crossing
-                    at_limit = top >= 100
-                    notif_item: dict[str, Any] = {
-                        "kind": "usage-threshold",
-                        "provider": pkey,
-                        "providerLabel": plabel,
-                        "label": label,
-                        "percent": round(pct, 1),
-                        "threshold": top,
-                        "urgency": "critical" if at_limit else "normal",
-                        "title": f"{plabel}: {label} {'limit reached' if at_limit else f'{top}% used'}",
-                        "body": (f"{label} is at {pct:.0f}% — limit reached." if at_limit
-                                 else f"{label} usage has passed {top}% ({pct:.0f}%)."),
-                    }
-                    label_key = str(limit.get("labelKey") or "").strip()
-                    if label_key:
-                        notif_item["labelKey"] = label_key
-                    notifications.append(notif_item)
-            # Monthly-budget crossings: total month-to-date spend vs the user's optional budget.
-            # Shares the same armed-set + de-dup as the usage crossings above — its keys are
-            # namespaced "budget|all|<pct>", disjoint from the "<provider>|<label>|<pct>" usage
-            # keys, so a single state write covers both and neither re-fires the other. As with
-            # usage, the armed-set tracks the crossing even while notifications are disabled (so a
-            # later enable doesn't replay it), and only EMITS while enabled.
-            try:
-                budget = float(config.get("monthlyBudget") or 0.0)
-            except (TypeError, ValueError):
-                budget = 0.0
-            # No cost data this run -> hold (don't evaluate against a phantom $0). Also holds
-            # when no in-scope provider carries a costSummary at all (nothing to compare against).
-            has_cost = cost_available and any(
-                isinstance(p, dict) and isinstance(p.get("costSummary"), dict) for p in budget_providers.values())
-            if budget > 0.0 and has_cost:
-                mtd = all_ai_month_to_date_cost(budget_providers)
-                pct = (mtd / budget) * 100.0
-                for t in _BUDGET_THRESHOLDS:
-                    key = f"budget|all|{t}"
+                        now_fired.discard(legacy_key)
                     if pct >= t:
                         now_fired.add(key)
-                    elif pct < t - _BUDGET_REARM_GAP:
+                    elif pct < t - _THRESHOLD_REARM_GAP:
                         now_fired.discard(key)
-                crossed = [t for t in _BUDGET_THRESHOLDS if pct >= t]
-                if crossed:
-                    top = max(crossed)
-                    key = f"budget|all|{top}"
-                    if key not in previously_fired and enabled:
-                        at_limit = top >= 100
-                        notifications.append({
-                            "kind": "budget-threshold",
-                            "provider": "all",
-                            "providerLabel": "All AI",
-                            "label": "Monthly budget",
-                            "percent": round(pct, 1),
-                            "threshold": top,
-                            "mtd": round(mtd, 2),
-                            "budget": round(budget, 2),
-                            "urgency": "critical" if at_limit else "normal",
-                            "title": ("All AI: monthly budget reached" if at_limit
-                                      else f"All AI: {top}% of monthly budget"),
-                            "body": f"${mtd:,.2f} of ${budget:,.0f} this month ({pct:.0f}%).",
-                        })
-                # Predictive crossing: warn ONCE when projected full-month spend first
-                # crosses the budget while actual spend is still under it — the real-spend 100%
-                # alert above owns the crossing once mtd reaches budget. Calendar-pace projection
-                # (all_ai_projected_month_cost). Hysteresis: arm at projected >= budget, re-arm
-                # (discard) only once projected falls back below _PROJECTED_REARM_RATIO of budget, so a projection
-                # hovering at the boundary doesn't flap. Day-of-month < 3 → projection == mtd, so
-                # the arm condition (projected >= budget while mtd < budget) can't trip early.
-                proj_key = "budget|all|projected"
-                lt = now or time.localtime()
-                projected = all_ai_projected_month_cost(budget_providers, lt)
-                if mtd < budget and projected >= budget:
-                    if proj_key not in previously_fired and enabled:
-                        _load_lazy_symbol("calendar")
-                        dim = calendar.monthrange(lt.tm_year, lt.tm_mon)[1]
-                        elapsed_pct = lt.tm_mday / dim * 100.0
-                        notifications.append({
-                            "kind": "budget-projected",
-                            "provider": "all",
-                            "providerLabel": "All AI",
-                            "label": "Monthly budget",
-                            "percent": round((projected / budget) * 100.0, 1),
-                            "threshold": 100,
-                            "projected": round(projected, 2),
-                            "budget": round(budget, 2),
-                            "elapsedPct": round(elapsed_pct, 1),
-                            "urgency": "normal",
-                            "title": "All AI: on pace to exceed monthly budget",
-                            "body": (f"Projected ${projected:,.2f} vs ${budget:,.0f} budget "
-                                     f"({elapsed_pct:.0f}% of month elapsed)."),
-                        })
-                    now_fired.add(proj_key)
-                elif projected < budget * _PROJECTED_REARM_RATIO:
-                    now_fired.discard(proj_key)
-                # else (between the re-arm ratio and 100% of budget, or mtd >= budget): hold the current armed state.
-            if now_fired != previously_fired or ever_ok != ever_ok_saved:
-                _save_notify_state(now_fired, ever_ok)
-        finally:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                # Notify on the HIGHEST threshold this limit currently exceeds, so a jump
+                # straight past 90→100 alerts once at 100, not twice.
+                crossed = [t for t in thresholds if pct >= t]
+                if not crossed:
+                    continue
+                top = max(crossed)
+                key = f"{pkey}|{lane}|{top}"
+                if key in previously_fired or key in migrated:
+                    continue
+                if not enabled:
+                    continue  # state still tracks the crossing
+                at_limit = top >= 100
+                notif_item: dict[str, Any] = {
+                    "kind": "usage-threshold",
+                    "provider": pkey,
+                    "providerLabel": plabel,
+                    "label": label,
+                    "percent": round(pct, 1),
+                    "threshold": top,
+                    "urgency": "critical" if at_limit else "normal",
+                    "title": f"{plabel}: {label} {'limit reached' if at_limit else f'{top}% used'}",
+                    "body": (f"{label} is at {pct:.0f}% — limit reached." if at_limit
+                             else f"{label} usage has passed {top}% ({pct:.0f}%)."),
+                }
+                label_key = str(limit.get("labelKey") or "").strip()
+                if label_key:
+                    notif_item["labelKey"] = label_key
+                notifications.append(notif_item)
+        # Monthly-budget crossings: total month-to-date spend vs the user's optional budget.
+        # Shares the same armed-set + de-dup as the usage crossings above — its keys are
+        # namespaced "budget|all|<pct>", disjoint from the "<provider>|<label>|<pct>" usage
+        # keys, so a single state write covers both and neither re-fires the other. As with
+        # usage, the armed-set tracks the crossing even while notifications are disabled (so a
+        # later enable doesn't replay it), and only EMITS while enabled.
+        try:
+            budget = float(config.get("monthlyBudget") or 0.0)
+        except (TypeError, ValueError):
+            budget = 0.0
+        # No cost data this run -> hold (don't evaluate against a phantom $0). Also holds
+        # when no in-scope provider carries a costSummary at all (nothing to compare against).
+        has_cost = cost_available and any(
+            isinstance(p, dict) and isinstance(p.get("costSummary"), dict) for p in budget_providers.values())
+        if budget > 0.0 and has_cost:
+            mtd = all_ai_month_to_date_cost(budget_providers)
+            pct = (mtd / budget) * 100.0
+            for t in _BUDGET_THRESHOLDS:
+                key = f"budget|all|{t}"
+                if pct >= t:
+                    now_fired.add(key)
+                elif pct < t - _BUDGET_REARM_GAP:
+                    now_fired.discard(key)
+            crossed = [t for t in _BUDGET_THRESHOLDS if pct >= t]
+            if crossed:
+                top = max(crossed)
+                key = f"budget|all|{top}"
+                if key not in previously_fired and enabled:
+                    at_limit = top >= 100
+                    notifications.append({
+                        "kind": "budget-threshold",
+                        "provider": "all",
+                        "providerLabel": "All AI",
+                        "label": "Monthly budget",
+                        "percent": round(pct, 1),
+                        "threshold": top,
+                        "mtd": round(mtd, 2),
+                        "budget": round(budget, 2),
+                        "urgency": "critical" if at_limit else "normal",
+                        "title": ("All AI: monthly budget reached" if at_limit
+                                  else f"All AI: {top}% of monthly budget"),
+                        "body": f"${mtd:,.2f} of ${budget:,.0f} this month ({pct:.0f}%).",
+                    })
+            # Predictive crossing: warn ONCE when projected full-month spend first
+            # crosses the budget while actual spend is still under it — the real-spend 100%
+            # alert above owns the crossing once mtd reaches budget. Calendar-pace projection
+            # (all_ai_projected_month_cost). Hysteresis: arm at projected >= budget, re-arm
+            # (discard) only once projected falls back below _PROJECTED_REARM_RATIO of budget, so a projection
+            # hovering at the boundary doesn't flap. Day-of-month < 3 → projection == mtd, so
+            # the arm condition (projected >= budget while mtd < budget) can't trip early.
+            proj_key = "budget|all|projected"
+            lt = now or time.localtime()
+            projected = all_ai_projected_month_cost(budget_providers, lt)
+            if mtd < budget and projected >= budget:
+                if proj_key not in previously_fired and enabled:
+                    _load_lazy_symbol("calendar")
+                    dim = calendar.monthrange(lt.tm_year, lt.tm_mon)[1]
+                    elapsed_pct = lt.tm_mday / dim * 100.0
+                    notifications.append({
+                        "kind": "budget-projected",
+                        "provider": "all",
+                        "providerLabel": "All AI",
+                        "label": "Monthly budget",
+                        "percent": round((projected / budget) * 100.0, 1),
+                        "threshold": 100,
+                        "projected": round(projected, 2),
+                        "budget": round(budget, 2),
+                        "elapsedPct": round(elapsed_pct, 1),
+                        "urgency": "normal",
+                        "title": "All AI: on pace to exceed monthly budget",
+                        "body": (f"Projected ${projected:,.2f} vs ${budget:,.0f} budget "
+                                 f"({elapsed_pct:.0f}% of month elapsed)."),
+                    })
+                now_fired.add(proj_key)
+            elif projected < budget * _PROJECTED_REARM_RATIO:
+                now_fired.discard(proj_key)
+            # else (between the re-arm ratio and 100% of budget, or mtd >= budget): hold the current armed state.
+        if now_fired != previously_fired or ever_ok != ever_ok_saved:
+            _save_notify_state(now_fired, ever_ok)
     return notifications
 
 
@@ -2195,25 +2334,21 @@ def cost_export(
 
 
 def update_refresh_interval(minutes: float) -> dict[str, Any]:
-    import fcntl
     value = float(minutes)
     allowed = (1.0, 2.0, 5.0, 15.0, 30.0)
     if value not in allowed:
         raise ValueError("refresh interval must be one of 1, 2, 5, 15, or 30 minutes")
 
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.parent.chmod(0o700)
     lock_path = CONFIG_PATH.parent / ".config.lock"
     # Bounded wait so a stuck holder can't hang this one-shot config-write process.
-    with _open_lock_0600(lock_path) as lock_fd:
-        if not flock_with_timeout(lock_fd, 5.0):
-            raise TimeoutError("could not acquire config lock (another write in progress)")
-        try:
-            config = load_config()
-            config["refreshIntervalMinutes"] = int(value) if value.is_integer() else value
-            return save_config(config)
-        finally:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    with _exclusive_state_lock(
+        lock_path,
+        5.0,
+        "could not acquire config lock (another write in progress)",
+    ):
+        config = load_config()
+        config["refreshIntervalMinutes"] = int(value) if value.is_integer() else value
+        return save_config(config)
 
 
 _PANEL_DISPLAY_MODES = ("percent", "reset", "cost", "pace")
@@ -2226,121 +2361,117 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
     defaultProvider, panelProvider, claudeSignInFallback, browserProfile, refreshIntervalMinutes), under the same exclusive flock as
     update_refresh_interval so concurrent writes can't lost-update config.json.
     Unknown/invalid keys are ignored rather than raising."""
-    import fcntl
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.parent.chmod(0o700)
     lock_path = CONFIG_PATH.parent / ".config.lock"
-    with _open_lock_0600(lock_path) as lock_fd:
-        if not flock_with_timeout(lock_fd, 5.0):
-            raise TimeoutError("could not acquire config lock (another write in progress)")
-        try:
-            config = load_config()
-            # Settle a saved enabled-list against the catalog it was written under BEFORE
-            # this save stamps the current catalog below — otherwise any unrelated save would
-            # turn a provider added since (absent from the old list) into "switched off".
-            if isinstance(config.get("providers"), list):
-                config["providers"] = _enabled_providers(config)
-            if "notificationsEnabled" in updates:
-                config["notificationsEnabled"] = bool(updates["notificationsEnabled"])
-            if "resetAlertsEnabled" in updates:
-                config["resetAlertsEnabled"] = bool(updates["resetAlertsEnabled"])
-            if "warningPulseEnabled" in updates:
-                config["warningPulseEnabled"] = bool(updates["warningPulseEnabled"])
-            if "panelDisplayMode" in updates:
-                mode = str(updates["panelDisplayMode"])
-                if mode in _PANEL_DISPLAY_MODES:
-                    config["panelDisplayMode"] = mode
-            if "usageDisplayMode" in updates:
-                mode = str(updates["usageDisplayMode"])
-                if mode in _USAGE_DISPLAY_MODES:
-                    config["usageDisplayMode"] = mode
-            if "notificationThresholds" in updates:
-                raw = updates["notificationThresholds"]
-                if isinstance(raw, list):
-                    vals = sorted({int(x) for x in raw if isinstance(x, (int, float)) and 0 < x <= 100})
-                    if vals:
-                        config["notificationThresholds"] = vals
-            if "refreshIntervalMinutes" in updates:
-                try:
-                    mv = float(updates["refreshIntervalMinutes"])
-                    if mv in (1.0, 2.0, 5.0, 15.0, 30.0):
-                        config["refreshIntervalMinutes"] = int(mv) if mv.is_integer() else mv
-                except (TypeError, ValueError):
-                    pass
-            if "providers" in updates:
-                raw = updates["providers"]
-                if isinstance(raw, list):
-                    # Preserve user order, unknowns/dupes dropped; non-empty (else no tabs).
-                    known = set(PROVIDER_ORDER)
-                    seen: set[str] = set()
-                    chosen: list[str] = []
-                    for p in raw:
-                        if isinstance(p, str) and p in known and p not in seen:
-                            seen.add(p)
-                            chosen.append(p)
-                    if chosen:
-                        config["providers"] = chosen
-            if "mutedProviders" in updates:
-                raw = updates["mutedProviders"]
-                if isinstance(raw, list):
-                    config["mutedProviders"] = [p for p in PROVIDER_ORDER if p in raw]
-            if "defaultProvider" in updates:
-                # "" clears it (the widget then opens on Claude); "all" opens on the merged overview.
-                key = updates["defaultProvider"]
-                if key == "" or key == "all" or key in PROVIDER_ORDER:
-                    config["defaultProvider"] = key
-            if "panelProvider" in updates:
-                # "" follows the active popup tab; "all" pins the merged overview; a provider key pins that provider.
-                key = updates["panelProvider"]
-                if isinstance(key, str) and (key == "" or key == "all" or key in PROVIDER_ORDER):
-                    config["panelProvider"] = key
-            if "claudeSignInFallback" in updates:
-                config["claudeSignInFallback"] = updates["claudeSignInFallback"] is True
-            if "browserProfile" in updates:
-                raw_bp = updates["browserProfile"]
-                if isinstance(raw_bp, str):
-                    cleaned_bp = raw_bp.strip()
-                    if cleaned_bp == "":
-                        config["browserProfile"] = ""
-                    else:
-                        normalized_bp = _normalize_browser_profile(cleaned_bp)
-                        if normalized_bp:
-                            config["browserProfile"] = normalized_bp
-            if "providerSources" in updates:
-                raw = updates["providerSources"]
-                if isinstance(raw, dict):
-                    merged = _provider_sources(config)
-                    for provider, allowed in PROVIDER_SOURCE_OPTIONS.items():
-                        val = raw.get(provider)
-                        if isinstance(val, str) and val in allowed:
-                            merged[provider] = val
-                    config["providerSources"] = merged
-            if "cookieSources" in updates and isinstance(updates["cookieSources"], dict):
-                current_sources = _normalize_cookie_sources(config.get("cookieSources"))
-                for provider, raw_source in updates["cookieSources"].items():
-                    if provider not in COOKIE_SOURCE_PROVIDERS:
-                        continue
-                    if raw_source in ("auto", "manual"):
-                        current_sources[provider] = raw_source
-                    elif isinstance(raw_source, dict):
-                        norm = _normalize_cookie_source_entry(raw_source)
-                        if isinstance(norm, dict):
-                            current_sources[provider] = norm
-                config["cookieSources"] = current_sources
-            if "monthlyBudget" in updates:
-                # 0 (or absent) disables the budget alert.
-                try:
-                    budget = float(updates["monthlyBudget"])
-                    if 0.0 <= budget <= 1_000_000.0:
-                        config["monthlyBudget"] = budget
-                except (TypeError, ValueError):
-                    pass
-            # The saved `providers` list is now relative to today's catalog: a provider added
-            # in a later release shows up as new; one the user turns off here stays off.
-            config["providerCatalog"] = list(PROVIDER_ORDER)
-            return save_config(config)
-        finally:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    with _exclusive_state_lock(
+        lock_path,
+        5.0,
+        "could not acquire config lock (another write in progress)",
+    ):
+        config = load_config()
+        # Settle a saved enabled-list against the catalog it was written under BEFORE
+        # this save stamps the current catalog below — otherwise any unrelated save would
+        # turn a provider added since (absent from the old list) into "switched off".
+        if isinstance(config.get("providers"), list):
+            config["providers"] = _enabled_providers(config)
+        if "notificationsEnabled" in updates:
+            config["notificationsEnabled"] = bool(updates["notificationsEnabled"])
+        if "resetAlertsEnabled" in updates:
+            config["resetAlertsEnabled"] = bool(updates["resetAlertsEnabled"])
+        if "warningPulseEnabled" in updates:
+            config["warningPulseEnabled"] = bool(updates["warningPulseEnabled"])
+        if "panelDisplayMode" in updates:
+            mode = str(updates["panelDisplayMode"])
+            if mode in _PANEL_DISPLAY_MODES:
+                config["panelDisplayMode"] = mode
+        if "usageDisplayMode" in updates:
+            mode = str(updates["usageDisplayMode"])
+            if mode in _USAGE_DISPLAY_MODES:
+                config["usageDisplayMode"] = mode
+        if "notificationThresholds" in updates:
+            raw = updates["notificationThresholds"]
+            if isinstance(raw, list):
+                vals = sorted({int(x) for x in raw if isinstance(x, (int, float)) and 0 < x <= 100})
+                if vals:
+                    config["notificationThresholds"] = vals
+        if "refreshIntervalMinutes" in updates:
+            try:
+                mv = float(updates["refreshIntervalMinutes"])
+                if mv in (1.0, 2.0, 5.0, 15.0, 30.0):
+                    config["refreshIntervalMinutes"] = int(mv) if mv.is_integer() else mv
+            except (TypeError, ValueError):
+                pass
+        if "providers" in updates:
+            raw = updates["providers"]
+            if isinstance(raw, list):
+                # Preserve user order, unknowns/dupes dropped; non-empty (else no tabs).
+                known = set(PROVIDER_ORDER)
+                seen: set[str] = set()
+                chosen: list[str] = []
+                for p in raw:
+                    if isinstance(p, str) and p in known and p not in seen:
+                        seen.add(p)
+                        chosen.append(p)
+                if chosen:
+                    config["providers"] = chosen
+        if "mutedProviders" in updates:
+            raw = updates["mutedProviders"]
+            if isinstance(raw, list):
+                config["mutedProviders"] = [p for p in PROVIDER_ORDER if p in raw]
+        if "defaultProvider" in updates:
+            # "" clears it (the widget then opens on Claude); "all" opens on the merged overview.
+            key = updates["defaultProvider"]
+            if key == "" or key == "all" or key in PROVIDER_ORDER:
+                config["defaultProvider"] = key
+        if "panelProvider" in updates:
+            # "" follows the active popup tab; "all" pins the merged overview; a provider key pins that provider.
+            key = updates["panelProvider"]
+            if isinstance(key, str) and (key == "" or key == "all" or key in PROVIDER_ORDER):
+                config["panelProvider"] = key
+        if "claudeSignInFallback" in updates:
+            config["claudeSignInFallback"] = updates["claudeSignInFallback"] is True
+        if "browserProfile" in updates:
+            raw_bp = updates["browserProfile"]
+            if isinstance(raw_bp, str):
+                cleaned_bp = raw_bp.strip()
+                if cleaned_bp == "":
+                    config["browserProfile"] = ""
+                else:
+                    normalized_bp = _normalize_browser_profile(cleaned_bp)
+                    if normalized_bp:
+                        config["browserProfile"] = normalized_bp
+        if "providerSources" in updates:
+            raw = updates["providerSources"]
+            if isinstance(raw, dict):
+                merged = _provider_sources(config)
+                for provider, allowed in PROVIDER_SOURCE_OPTIONS.items():
+                    val = raw.get(provider)
+                    if isinstance(val, str) and val in allowed:
+                        merged[provider] = val
+                config["providerSources"] = merged
+        if "cookieSources" in updates and isinstance(updates["cookieSources"], dict):
+            current_sources = _normalize_cookie_sources(config.get("cookieSources"))
+            for provider, raw_source in updates["cookieSources"].items():
+                if provider not in COOKIE_SOURCE_PROVIDERS:
+                    continue
+                if raw_source in ("auto", "manual"):
+                    current_sources[provider] = raw_source
+                elif isinstance(raw_source, dict):
+                    norm = _normalize_cookie_source_entry(raw_source)
+                    if isinstance(norm, dict):
+                        current_sources[provider] = norm
+            config["cookieSources"] = current_sources
+        if "monthlyBudget" in updates:
+            # 0 (or absent) disables the budget alert.
+            try:
+                budget = float(updates["monthlyBudget"])
+                if 0.0 <= budget <= 1_000_000.0:
+                    config["monthlyBudget"] = budget
+            except (TypeError, ValueError):
+                pass
+        # The saved `providers` list is now relative to today's catalog: a provider added
+        # in a later release shows up as new; one the user turns off here stays off.
+        config["providerCatalog"] = list(PROVIDER_ORDER)
+        return save_config(config)
 
 
 # ---------------------------------------------------------------------------
@@ -3621,6 +3752,24 @@ def _render_snapshot(snapshot: dict[str, Any], args: argparse.Namespace) -> str:
     return format_snapshot(snapshot, fmt, provider=args.provider, color=use_color)
 
 
+def _render_blocks(
+    snapshot: dict[str, Any],
+    args: argparse.Namespace,
+    *,
+    export: dict[str, Any] | None = None,
+) -> str:
+    fmt = getattr(args, "format", "json") or "json"
+    if fmt == "json":
+        payload = export if export is not None else blocks_export(snapshot, provider=args.provider)
+        return _dump_json(payload, bool(getattr(args, "pretty", False)))
+    from cli_format import format_blocks, format_blocks_statusline, should_use_color
+
+    use_color = should_use_color(no_color=bool(getattr(args, "no_color", False)))
+    if fmt == "statusline":
+        return format_blocks_statusline(snapshot, provider=args.provider, color=use_color)
+    return format_blocks(snapshot, provider=args.provider, color=use_color)
+
+
 def _collect_once_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     # Background refreshes skip while the screen is locked (foreground ones, including the
     # KWallet unlock path, always run): re-paint the cache, no save_snapshot, no notifications.
@@ -3686,10 +3835,11 @@ def _collect_once_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         diags_raw = snapshot.get("diagnostics")
         diags = diags_raw if isinstance(diags_raw, dict) else {}
         cost_ok = not (diags.get("cost_summary_timeout") or diags.get("cost_summary_error"))
-        # Non-JSON CLI/Waybar runs never deliver desktop notifications, so they must not
-        # consume one-shot alerts in notify_state.json out from under the Plasma widget.
+        # Non-JSON CLI/Waybar runs and --blocks runs never deliver desktop notifications,
+        # so they must not consume one-shot alerts in notify_state.json out from under
+        # the Plasma widget.
         # → tests/test_cli_modes.py::test_non_json_formats_do_not_mutate_notify_state
-        if getattr(args, "format", "json") == "json":
+        if getattr(args, "format", "json") == "json" and not getattr(args, "blocks", False):
             snapshot["notifications"] = compute_notifications(
                 snapshot.get("providers") or {},
                 snapshot.get("config") or {},
@@ -3727,8 +3877,12 @@ def _run_watch(args: argparse.Namespace, interval: float) -> int:
     try:
         while not stop:
             snapshot = _collect_once_snapshot(args)
-            rendered = _render_snapshot(snapshot, args)
-            if sys.stdout.isatty():
+            rendered = (
+                _render_blocks(snapshot, args)
+                if getattr(args, "blocks", False)
+                else _render_snapshot(snapshot, args)
+            )
+            if sys.stdout.isatty() and getattr(args, "format", "json") == "table":
                 sys.stdout.write("\x1b[2J\x1b[H")
             print(rendered, flush=True)
             if stop:
@@ -3781,7 +3935,7 @@ def main() -> int:
     )
     parser.add_argument("--version", action="store_true", help="print the widget version and build commit, then exit")
     parser.add_argument("--once", action="store_true", help="print one telemetry snapshot")
-    parser.add_argument("--watch", nargs="?", const=60.0, default=None, type=float, metavar="SECONDS", help="refresh snapshots in a loop (default 60s, minimum 10s)")
+    parser.add_argument("--watch", nargs="?", const=60.0, default=None, type=float, metavar="SECONDS", help="refresh snapshots or --blocks summaries in a loop (default 60s, minimum 10s)")
     parser.add_argument("--provider", choices=PROVIDER_ORDER, default=None, help="refresh only one provider (skips other providers and the local cost scan)")
     parser.add_argument("--timeout", type=float, default=12.0, help="per-provider timeout in seconds")
     parser.add_argument("--no-network", action="store_true", help="skip remote dashboard API calls")
@@ -3802,7 +3956,7 @@ def main() -> int:
     parser.add_argument("--set-refresh-interval", type=float, help="write the refresh interval to the TallyBar config")
     parser.add_argument("--last-snapshot", "--cached", dest="last_snapshot", action="store_true", help="print the cached last snapshot (no network) and exit")
     parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON, CSV, or table) and exit")
-    parser.add_argument("--blocks", action="store_true", help="print active 5-hour billing-block summary and exit")
+    parser.add_argument("--blocks", action="store_true", help="print active 5-hour billing-block summary (combinable with --cached or --watch)")
     parser.add_argument("--cost-history", action="store_true", help="query local historical cost/token buckets for a provider and period (no network) and exit")
     parser.add_argument("--mode", choices=("day", "week", "month"), default="week", help="period mode for --cost-history (day, week, or month)")
     parser.add_argument("--date", type=str, default=None, help="anchor date (YYYY-MM-DD) for --cost-history")
@@ -3826,7 +3980,7 @@ def main() -> int:
         args.background = False
 
     selected_modes: list[str] = []
-    if args.last_snapshot and not args.blocks:
+    if args.last_snapshot and (not args.blocks or args.watch is not None):
         selected_modes.append("--cached/--last-snapshot")
     if args.blocks:
         selected_modes.append("--blocks")
@@ -3834,7 +3988,7 @@ def main() -> int:
         selected_modes.append("--cost")
     if args.cost_history:
         selected_modes.append("--cost-history")
-    if args.watch is not None:
+    if args.watch is not None and (not args.blocks or args.last_snapshot):
         selected_modes.append("--watch")
     if args.once:
         selected_modes.append("--once")
@@ -3898,11 +4052,13 @@ def main() -> int:
         if args.from_clipboard and args.from_file:
             print("--from-clipboard and --from-file cannot be combined", file=sys.stderr)
             return 2
+        clipboard_cookie: str | None = None
         try:
             if args.from_file is not None:
                 raw_cookie = read_and_unlink_manual_cookie_handoff(args.from_file)
             elif args.from_clipboard:
                 raw_cookie = _read_clipboard_text()
+                clipboard_cookie = raw_cookie
             else:
                 raw_cookie = sys.stdin.read(MANUAL_COOKIE_MAX_BYTES + 64)
             config = set_manual_cookie(args.provider, raw_cookie.rstrip("\r\n"))
@@ -3910,6 +4066,9 @@ def main() -> int:
             _load_lazy_symbol("scrub_credentials")
             print(scrub_credentials(str(exc)), file=sys.stderr)
             return 2
+        finally:
+            if clipboard_cookie is not None:
+                _clear_clipboard_if_matches(clipboard_cookie)
         cached_providers = load_snapshot().get("providers")
         print(json.dumps(
             {"ok": True, "config": public_config(config, cached_providers if isinstance(cached_providers, dict) else None)},
@@ -3941,6 +4100,13 @@ def main() -> int:
         if args.format not in ("json", "table", "statusline"):
             print("--blocks supports only --format json, table, or statusline", file=sys.stderr)
             return 2
+        if args.watch is not None:
+            _load_lazy_symbol("math")
+            if not math.isfinite(args.watch) or args.watch < 10.0:
+                parser.error("--watch interval must be at least 10 seconds")
+            _load_lazy_symbol("signal")
+            signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+            return _run_watch(args, float(args.watch))
         _load_lazy_symbol("signal")
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         fatal = False
@@ -3957,15 +4123,9 @@ def main() -> int:
                 fatal = True
         if args.format == "json":
             export = blocks_export(snapshot, provider=args.provider)
-            print(_dump_json(export, args.pretty))
+            print(_render_blocks(snapshot, args, export=export))
             return 3 if (fatal or export.get("degraded")) else 0
-        from cli_format import format_blocks, format_blocks_statusline, should_use_color
-
-        use_color = should_use_color(no_color=bool(getattr(args, "no_color", False)))
-        if args.format == "statusline":
-            print(format_blocks_statusline(snapshot, provider=args.provider, color=use_color))
-        else:
-            print(format_blocks(snapshot, provider=args.provider, color=use_color))
+        print(_render_blocks(snapshot, args))
         return 3 if fatal else 0
 
     if args.last_snapshot:
