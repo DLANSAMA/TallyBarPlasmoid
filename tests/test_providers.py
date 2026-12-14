@@ -856,17 +856,21 @@ def test_google_one_credits_zero_balance_accepted_on_fast_path_and_full_scrape(m
 @pytest.mark.parametrize("code", [401, 403])
 def test_batchexecute_auth_action_url_parity(code):
     # Gemini attaches actionUrl on 401/403 (HTML and RPC) and signed-out shells;
-    # Google One never attaches actionUrl.
+    # Google One never attaches actionUrl and uses distinct HTML vs RPC fallback labels.
     with patch("providers.gemini._load_gemini_tokens", return_value=None), \
          patch("providers.gemini.http_text", return_value=(code, "")):
         gem_html = providers.gemini.run_gemini_web([_cookie("gemini.google.com")], timeout=1.0)
     assert gem_html["status"] == "unauthorized"
+    assert gem_html["messageKey"] == "unauthorized"
+    assert gem_html["message"] == "Gemini session expired — sign in to gemini.google.com in your browser"
     assert gem_html["actionUrl"] == providers.gemini.GEMINI_SIGNIN_FALLBACK
 
     with patch("providers.gemini._load_google_one_tokens", return_value=None), \
          patch("providers.gemini.http_text", return_value=(code, "")):
         g1_html = providers.gemini.run_google_one_credits([_cookie("one.google.com")], timeout=1.0)
     assert g1_html["status"] == "unauthorized"
+    assert g1_html["messageKey"] == "unauthorized"
+    assert g1_html["message"] == f"Google One rejected session cookies ({code})"
     assert "actionUrl" not in g1_html
 
     tokens = lambda h, key: {"SNlM0e": "A", "cfb2h": "B", "FdrFJe": "S"}[key]
@@ -876,6 +880,8 @@ def test_batchexecute_auth_action_url_parity(code):
          patch("providers.gemini.post_gemini_batchexecute", return_value=(code, "")):
         gem_rpc = providers.gemini.run_gemini_web([_cookie("gemini.google.com")], timeout=1.0)
     assert gem_rpc["status"] == "unauthorized"
+    assert gem_rpc["messageKey"] == "unauthorized"
+    assert gem_rpc["message"] == "Gemini session expired — sign in to gemini.google.com in your browser"
     assert gem_rpc["actionUrl"] == providers.gemini.GEMINI_SIGNIN_FALLBACK
 
     with patch("providers.gemini._load_google_one_tokens", return_value=None), \
@@ -884,6 +890,8 @@ def test_batchexecute_auth_action_url_parity(code):
          patch("providers.gemini.post_google_one_batchexecute", return_value=(code, "")):
         g1_rpc = providers.gemini.run_google_one_credits([_cookie("one.google.com")], timeout=1.0)
     assert g1_rpc["status"] == "unauthorized"
+    assert g1_rpc["messageKey"] == "unauthorized"
+    assert g1_rpc["message"] == f"Google One credits RPC rejected session cookies ({code})"
     assert "actionUrl" not in g1_rpc
 
 
@@ -902,7 +910,7 @@ def test_batchexecute_signed_out_action_url_parity():
 
 
 @pytest.mark.parametrize(
-    "runner,cookie_domain,load_attr,post_attr,service_name,page_http_msg,rpc_http_msg,parse_msg",
+    "runner,cookie_domain,load_attr,post_attr,service_name,unreachable_msg,page_http_msg,rpc_http_msg,parse_msg",
     [
         (
             providers.gemini.run_gemini_web,
@@ -910,6 +918,7 @@ def test_batchexecute_signed_out_action_url_parity():
             "_load_gemini_tokens",
             "post_gemini_batchexecute",
             "Gemini",
+            "Couldn't reach Gemini",
             "Gemini usage service is temporarily unavailable",
             "Gemini usage service is temporarily unavailable",
             "Couldn't read Gemini usage response",
@@ -920,6 +929,7 @@ def test_batchexecute_signed_out_action_url_parity():
             "_load_google_one_tokens",
             "post_google_one_batchexecute",
             "Google One",
+            "connection refused",
             "Google One activity page returned HTTP 503",
             "Google One credits RPC returned HTTP 502",
             "Google One credits parse failed: malformed",
@@ -928,7 +938,7 @@ def test_batchexecute_signed_out_action_url_parity():
     ids=["gemini", "google-one"],
 )
 def test_batchexecute_timeout_and_http_error_mapping(
-    runner, cookie_domain, load_attr, post_attr, service_name, page_http_msg, rpc_http_msg, parse_msg
+    runner, cookie_domain, load_attr, post_attr, service_name, unreachable_msg, page_http_msg, rpc_http_msg, parse_msg
 ):
     import urllib.error
 
@@ -940,14 +950,31 @@ def test_batchexecute_timeout_and_http_error_mapping(
          patch("providers.gemini.http_text", side_effect=TimeoutError("slow")):
         res = runner(cookies, timeout=1.0)
     assert res["status"] == "timeout"
+    assert res["messageKey"] == "timeout"
     assert res["message"] == f"{service_name} request timed out"
+
+    # HTML GET non-timeout exception -> unreachable api-error
+    with patch(f"providers.gemini.{load_attr}", return_value=None), \
+         patch("providers.gemini.http_text", side_effect=OSError("connection refused")):
+        res = runner(cookies, timeout=1.0)
+    assert res["status"] == "api-error"
+    assert res["messageKey"] == "unreachable"
+    assert res["message"] == unreachable_msg
 
     # HTML GET non-2xx -> api-error
     with patch(f"providers.gemini.{load_attr}", return_value=None), \
          patch("providers.gemini.http_text", return_value=(503, "")):
         res = runner(cookies, timeout=1.0)
     assert res["status"] == "api-error"
+    assert res["messageKey"] == "service-unavailable"
     assert res["message"] == page_http_msg
+
+    # HTML GET 200 with empty body still proceeds to token extraction -> page-empty
+    with patch(f"providers.gemini.{load_attr}", return_value=None), \
+         patch("providers.gemini.http_text", return_value=(200, "")):
+        res = runner(cookies, timeout=1.0)
+    assert res["status"] == "api-empty"
+    assert res["messageKey"] == "page-empty"
 
     # RPC POST wrapped TimeoutError -> timeout
     with patch(f"providers.gemini.{load_attr}", return_value=None), \
@@ -956,7 +983,18 @@ def test_batchexecute_timeout_and_http_error_mapping(
          patch(f"providers.gemini.{post_attr}", side_effect=urllib.error.URLError(TimeoutError())):
         res = runner(cookies, timeout=1.0)
     assert res["status"] == "timeout"
+    assert res["messageKey"] == "timeout"
     assert res["message"] == f"{service_name} request timed out"
+
+    # RPC POST non-timeout exception -> unreachable api-error
+    with patch(f"providers.gemini.{load_attr}", return_value=None), \
+         patch("providers.gemini.http_text", return_value=(200, "<html></html>")), \
+         patch("providers.gemini.extract_embedded_config_value", side_effect=tokens), \
+         patch(f"providers.gemini.{post_attr}", side_effect=OSError("connection refused")):
+        res = runner(cookies, timeout=1.0)
+    assert res["status"] == "api-error"
+    assert res["messageKey"] == "unreachable"
+    assert res["message"] == unreachable_msg
 
     # RPC POST non-2xx -> api-error
     with patch(f"providers.gemini.{load_attr}", return_value=None), \
@@ -965,6 +1003,7 @@ def test_batchexecute_timeout_and_http_error_mapping(
          patch(f"providers.gemini.{post_attr}", return_value=(502, "")):
         res = runner(cookies, timeout=1.0)
     assert res["status"] == "api-error"
+    assert res["messageKey"] == "service-unavailable"
     assert res["message"] == rpc_http_msg
 
     # Parse failure -> api-error with service-specific prefix
@@ -975,7 +1014,37 @@ def test_batchexecute_timeout_and_http_error_mapping(
          patch("providers.gemini.parse_batchexecute_payload", side_effect=ValueError("malformed")):
         res = runner(cookies, timeout=1.0)
     assert res["status"] == "api-error"
+    assert res["messageKey"] == "parse-error"
     assert res["message"] == parse_msg
+
+
+@pytest.mark.parametrize(
+    "runner,cookie_domain",
+    [
+        (providers.gemini.run_gemini_web, "gemini.google.com"),
+        (providers.gemini.run_google_one_credits, "one.google.com"),
+    ],
+    ids=["gemini", "google-one"],
+)
+def test_batchexecute_string_pinned_store_forwarded_as_preferred_profile(runner, cookie_domain):
+    cookies = [_cookie(cookie_domain)]
+    seen: list[tuple[tuple[str, str] | None, str | None]] = []
+
+    def fake_has_session_cookies(
+        _cookies,
+        _domains,
+        *,
+        pinned_store=None,
+        preferred_profile=None,
+        primary_domains=None,
+    ):
+        seen.append((pinned_store, preferred_profile))
+        return False
+
+    with patch("providers.gemini.has_session_cookies", side_effect=fake_has_session_cookies):
+        res = runner(cookies, timeout=1.0, pinned_store="Chrome:Profile 1")
+    assert res["status"] == "missing-cookies"
+    assert seen == [(None, "Chrome:Profile 1")]
 
 
 def test_post_batchexecute_wrappers_build_expected_requests():

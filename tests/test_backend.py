@@ -1546,6 +1546,51 @@ def test_compute_notifications_lock_contention_raises_timeout(tmp_path, monkeypa
         backend.compute_notifications(providers, {"notificationThresholds": [90]})
 
 
+def test_update_config_values_lock_contention_raises_timeout_and_passes_int_fd(tmp_path, monkeypatch):
+    cfg_path = tmp_path / ".tallybar" / "config.json"
+    monkeypatch.setattr(backend, "CONFIG_PATH", cfg_path)
+    backend.update_config_values({"notificationsEnabled": False})
+
+    seen: list[tuple[object, float]] = []
+
+    def _contended(fd, budget):
+        seen.append((fd, budget))
+        return False
+
+    monkeypatch.setattr(backend, "flock_with_timeout", _contended)
+    with pytest.raises(TimeoutError, match="could not acquire config lock"):
+        backend.update_config_values({"notificationsEnabled": True})
+    assert len(seen) == 1
+    assert isinstance(seen[0][0], int)
+    assert seen[0][1] == 5.0
+    assert backend.load_config()["notificationsEnabled"] is False
+
+
+def test_compute_notifications_tightens_parent_dir_and_passes_int_fd(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    notify_dir = tmp_path / "notify_dir"
+    notify_dir.mkdir(mode=0o755)
+    os.chmod(notify_dir, 0o755)
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", notify_dir / "notify_state.json")
+
+    real_flock = backend.flock_with_timeout
+    seen: list[tuple[object, float]] = []
+
+    def _spy(fd, budget):
+        seen.append((fd, budget))
+        return real_flock(fd, budget)
+
+    monkeypatch.setattr(backend, "flock_with_timeout", _spy)
+    providers = {"codex": {"label": "Codex", "limits": [{"label": "Session", "percent": 95.0}]}}
+    backend.compute_notifications(providers, {"notificationThresholds": [90]})
+    assert len(seen) == 1
+    assert isinstance(seen[0][0], int)
+    assert seen[0][1] == 5.0
+    assert stat.S_IMODE(notify_dir.stat().st_mode) == 0o700
+
+
 # ---------------------------------------------------------------------------
 # carry_forward_partial_antigravity_lanes (main-tree unique)
 # ---------------------------------------------------------------------------
