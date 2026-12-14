@@ -88,7 +88,7 @@ Item {
         color: root.separatorColor(0.14)
     }
 
-    Text {
+    AccessibleHeading {
         id: costTitle
 
         anchors.left: parent.left
@@ -99,7 +99,6 @@ Item {
         font.family: root.uiFont
         font.pixelSize: root.scaledPx(13)
         font.weight: Font.DemiBold
-        textFormat: Text.PlainText
         text: root.costTitleText(costSection.cost)
         width: Math.min(implicitWidth, Math.max(0, costArrow.x - 8 - (costScope.visible ? costScope.implicitWidth + 7 : 0)))
     }
