@@ -49,16 +49,20 @@ def test_copilot_token_discovery_across_candidate_paths(tmp_path):
     hosts = tmp_path / "hosts.json"
     cfg = tmp_path / "config.json"
 
-    assert copilot.discover_copilot_token((apps, hosts, cfg)) is None
+    assert copilot.discover_copilot_tokens((apps, hosts, cfg)) == []
 
     cfg.write_text(json.dumps({"token": "gho_from_config"}), encoding="utf-8")
-    assert copilot.discover_copilot_token((apps, hosts, cfg)) == "gho_from_config"
+    assert copilot.discover_copilot_tokens((apps, hosts, cfg)) == ["gho_from_config"]
 
     hosts.write_text(json.dumps({"github.com": {"oauth_token": "ghu_from_hosts"}}), encoding="utf-8")
-    assert copilot.discover_copilot_token((apps, hosts, cfg)) == "ghu_from_hosts"
+    assert copilot.discover_copilot_tokens((apps, hosts, cfg)) == ["ghu_from_hosts", "gho_from_config"]
 
     apps.write_text(json.dumps({"github.com:Iv1.abc": {"oauth_token": "gho_from_apps"}}), encoding="utf-8")
-    assert copilot.discover_copilot_token((apps, hosts, cfg)) == "gho_from_apps"
+    assert copilot.discover_copilot_tokens((apps, hosts, cfg)) == [
+        "gho_from_apps",
+        "ghu_from_hosts",
+        "gho_from_config",
+    ]
 
 
 def test_parse_copilot_usage_quota_snapshots():
@@ -510,6 +514,8 @@ def test_copilot_tokens_prioritize_github_com_and_deduplicate_fifo(tmp_path):
         "ghe.corp.com:Iv1.aaa": {"oauth_token": "ghu_enterprise"},
         "github.com:Iv1.bbb": {"oauth_token": "ghu_github_primary"},
         "github.com:Iv1.ccc": {"oauth_token": "ghu_github_second"},
+        "https://github.com": {"oauth_token": "ghu_github_https"},
+        "github.com.evil.com:Iv1.ddd": {"oauth_token": "ghu_spoof"},
     }), encoding="utf-8")
     hosts.write_text(json.dumps({
         "github.com": {"oauth_token": "ghu_github_primary"},  # duplicate
@@ -521,11 +527,9 @@ def test_copilot_tokens_prioritize_github_com_and_deduplicate_fifo(tmp_path):
     assert tokens == [
         "ghu_github_primary",
         "ghu_github_second",
+        "ghu_github_https",
         "gho_flat_config",
-        "ghu_enterprise",
-        "ghu_other",
     ]
-    assert copilot.discover_copilot_token((apps, hosts, cfg)) == "ghu_github_primary"
 
 
 def test_copilot_tokens_respect_xdg_config_home(tmp_path, monkeypatch):
@@ -574,19 +578,58 @@ def test_copilot_gh_cli_and_hosts_yml_fallback(tmp_path, monkeypatch):
 
     monkeypatch.setattr(copilot.subprocess, "run", fake_run)
     tokens = copilot.discover_copilot_tokens()
-    assert tokens == ["gho_from_gh_cli", "gho_from_hosts_yml", "gho_from_ghe_yml"]
-    assert seen_kwargs["cmd"] == ["gh", "auth", "token"]
+    assert tokens == ["gho_from_gh_cli", "gho_from_hosts_yml"]
+    assert seen_kwargs["cmd"] == ["gh", "auth", "token", "--hostname", "github.com"]
     assert seen_kwargs["stdin"] is subprocess.DEVNULL
     assert seen_kwargs["stderr"] is subprocess.DEVNULL
     assert seen_kwargs["env"]["GH_PROMPT_DISABLED"] == "1"
     assert seen_kwargs["timeout"] <= copilot.GH_CLI_TIMEOUT
 
-    # Subprocess timeout still falls back cleanly to hosts.yml
+    # Subprocess timeout still falls back cleanly to hosts.yml (github.com only)
     def raise_timeout(*a, **kw):
-        raise subprocess.TimeoutExpired(cmd=["gh", "auth", "token"], timeout=2.0)
+        raise subprocess.TimeoutExpired(cmd=["gh", "auth", "token", "--hostname", "github.com"], timeout=2.0)
 
     monkeypatch.setattr(copilot.subprocess, "run", raise_timeout)
-    assert copilot.discover_gh_tokens(timeout=1.5) == ["gho_from_hosts_yml", "gho_from_ghe_yml"]
+    assert copilot.discover_gh_tokens(timeout=1.5) == ["gho_from_hosts_yml"]
+
+
+def test_run_copilot_api_skips_non_github_com_tokens_with_zero_requests(tmp_path, monkeypatch):
+    apps = copilot.COPILOT_CREDENTIAL_PATHS[0]
+    hosts = copilot.COPILOT_CREDENTIAL_PATHS[1]
+    cfg = copilot.COPILOT_CREDENTIAL_PATHS[2]
+    apps.parent.mkdir(parents=True, exist_ok=True)
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    apps.write_text(json.dumps({
+        "ghe.corp.com:Iv1.aaa": {"oauth_token": "ghu_enterprise_apps"},
+    }), encoding="utf-8")
+    hosts.write_text(json.dumps({
+        "other.example.com": {"oauth_token": "ghu_other_hosts"},
+    }), encoding="utf-8")
+    cfg.write_text(json.dumps({
+        "host": "https://ghe.corp.com",
+        "token": "gho_enterprise_cfg",
+    }), encoding="utf-8")
+
+    gh_hosts = Path.home() / ".config" / "gh" / "hosts.yml"
+    gh_hosts.parent.mkdir(parents=True, exist_ok=True)
+    gh_hosts.write_text(
+        "ghe.corp.com:\n"
+        "    oauth_token: gho_enterprise_yml\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(copilot, "GH_CLI_BINARY", None)
+    sent: list[tuple[str, str]] = []
+
+    def fake_http_json(url, jar, timeout, method="GET", body=None, headers=None):
+        sent.append((url, (headers or {}).get("Authorization", "")))
+        return 401, {}
+
+    monkeypatch.setattr(copilot, "http_json", fake_http_json)
+    assert copilot.discover_copilot_tokens() == []
+    res = copilot.run_copilot_api(5.0)
+    assert sent == []
+    assert res["status"] == "not-running"
 
 
 def test_run_copilot_api_retries_401_403_and_falls_back_to_gh(monkeypatch):

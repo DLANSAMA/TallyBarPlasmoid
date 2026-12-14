@@ -263,11 +263,38 @@ function statusLabelKey(status) {
     }
 }
 
+// Non-empty trimmed incident title for a provider, or "" when no active incident is present.
+function activeIncidentTitle(provider) {
+    if (!provider || !provider.incident || typeof provider.incident !== "object")
+        return "";
+    return String(provider.incident.title || "").trim();
+}
+
 // True when a provider has an active service incident (a non-empty incident.title).
 function hasActiveIncident(provider) {
-    if (!provider || !provider.incident || typeof provider.incident !== "object")
-        return false;
-    return String(provider.incident.title || "").trim().length > 0;
+    return activeIncidentTitle(provider).length > 0;
+}
+
+// Single-provider attention classification separating unreachable status from active incidents
+// while honoring muted and never-worked suppression.
+function providerAttentionState(provider, muted, neverWorked) {
+    if (!provider || typeof provider !== "object" || muted || neverWorked) {
+        return {
+            unreachable: false,
+            hasIncident: false,
+            incidentTitle: "",
+            needsAttention: false
+        };
+    }
+    const unreachable = statusIsBad(String(provider.status || ""));
+    const incidentTitle = activeIncidentTitle(provider);
+    const hasIncident = incidentTitle.length > 0;
+    return {
+        unreachable: unreachable,
+        hasIncident: hasIncident,
+        incidentTitle: incidentTitle,
+        needsAttention: unreachable || hasIncident
+    };
 }
 
 // Shell command copied by the "Copy install command" inline recovery action.
@@ -496,23 +523,49 @@ function anyNeedsAttention(providers, enabledKeys, mutedKeys, isBudgetOverrun, n
     return false;
 }
 
+// Shared attention classifier for pinned ("claude", ...) and combined ("all") surfaces.
+// Keeps unreachable provider status separate from active service incidents while honoring
+// mutedProviders and neverWorkedProviders.
+function panelAttentionState(providers, selectedProvider, enabledKeys, mutedKeys, neverWorkedKeys) {
+    const map = providers || {};
+    const muted = mutedKeys || [];
+    const never = neverWorkedKeys || [];
+    const unreachableKeys = [];
+    const incidentKeys = [];
+    const attentionKeys = [];
+    const keys = selectedProvider === "all"
+        ? (enabledKeys || [])
+        : (selectedProvider ? [selectedProvider] : []);
+    for (let i = 0; i < keys.length; ++i) {
+        const key = keys[i];
+        if (!key)
+            continue;
+        const state = providerAttentionState(
+            map[key],
+            muted.indexOf(key) >= 0,
+            never.indexOf(key) >= 0
+        );
+        if (state.unreachable)
+            unreachableKeys.push(key);
+        if (state.hasIncident)
+            incidentKeys.push(key);
+        if (state.needsAttention)
+            attentionKeys.push(key);
+    }
+    return {
+        unreachableKeys: unreachableKeys,
+        incidentKeys: incidentKeys,
+        attentionKeys: attentionKeys,
+        unreachable: unreachableKeys.length > 0,
+        hasIncident: incidentKeys.length > 0,
+        needsAttention: attentionKeys.length > 0
+    };
+}
+
 // Enabled, non-muted providers that have ever worked and are currently in a bad status
 // or have an active service incident, preserving enabledKeys order.
 function badStatusProviderKeys(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
-    const map = providers || {};
-    const keys = enabledKeys || [];
-    const muted = mutedKeys || [];
-    const never = neverWorkedKeys || [];
-    const out = [];
-    for (let i = 0; i < keys.length; ++i) {
-        const key = keys[i];
-        if (!key || muted.indexOf(key) >= 0 || never.indexOf(key) >= 0)
-            continue;
-        const p = map[key];
-        if (p && (statusIsBad(String(p.status || "")) || hasActiveIncident(p)))
-            out.push(key);
-    }
-    return out;
+    return panelAttentionState(providers, "all", enabledKeys, mutedKeys, neverWorkedKeys).attentionKeys;
 }
 
 // True when any enabled, non-muted provider that has ever worked is in a bad status
@@ -1007,6 +1060,29 @@ function localizedStatusLabel(status, options, i18n) {
     default:
         return lowercase ? i18n("unavailable") : "";
     }
+}
+
+// Shared attention message formatter for panel, tooltip, and popup surfaces.
+// Returns the active incident title, the localized bad-status label (or caller-provided
+// statusDetail), or both joined with a middle dot. Never falls back to "unavailable" for
+// healthy statuses. Parameter is named `i18n` so `make pot` (xgettext) extracts strings here.
+function formatAttentionMessage(provider, options, i18n) {
+    i18n = resolveI18n(i18n);
+    if (!provider || typeof provider !== "object")
+        return "";
+    const opts = options && typeof options === "object" ? options : {};
+    const incTitle = activeIncidentTitle(provider);
+    const status = String(provider.status || "");
+    let statusText = "";
+    if (statusIsBad(status)) {
+        const detail = typeof opts.statusDetail === "string" ? opts.statusDetail.trim() : "";
+        statusText = detail.length > 0 ? detail : localizedStatusLabel(status, opts, i18n);
+    }
+    if (incTitle.length > 0 && statusText.length > 0)
+        return i18n("%1 · %2", incTitle, statusText);
+    if (incTitle.length > 0)
+        return incTitle;
+    return statusText;
 }
 
 // Structured short duration parts matching parsers.short_duration for QML i18n() formatting.
@@ -1734,7 +1810,10 @@ if (typeof module !== 'undefined') {
         safeIncidentUrl: safeIncidentUrl,
         statusIsBad: statusIsBad,
         statusLabelKey: statusLabelKey,
+        activeIncidentTitle: activeIncidentTitle,
         hasActiveIncident: hasActiveIncident,
+        providerAttentionState: providerAttentionState,
+        panelAttentionState: panelAttentionState,
         installCommandFor: installCommandFor,
         recoveryActionsFor: recoveryActionsFor,
         buildDiagnosticsPayload: buildDiagnosticsPayload,
@@ -1767,6 +1846,7 @@ if (typeof module !== 'undefined') {
         localizedLimitSublabel: localizedLimitSublabel,
         localizedMessageKey: localizedMessageKey,
         localizedStatusLabel: localizedStatusLabel,
+        formatAttentionMessage: formatAttentionMessage,
         durationParts: durationParts,
         resetText: resetText,
         staleAsOfMs: staleAsOfMs,

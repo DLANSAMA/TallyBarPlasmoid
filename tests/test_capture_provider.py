@@ -53,6 +53,29 @@ def test_copilot_token_absent_reports_every_location(monkeypatch, tmp_path):
     assert "apps.json" in where and "hosts.json" in where
 
 
+def test_copilot_token_skips_non_github_com_hosts(monkeypatch, tmp_path):
+    cfg = tmp_path / ".config" / "github-copilot"
+    cfg.mkdir(parents=True)
+    (cfg / "apps.json").write_text(json.dumps({
+        "ghe.corp.com:Iv1.aaa": {"user": "octocat", "oauth_token": "ghu_enterprise_apps"},
+    }))
+    (cfg / "hosts.json").write_text(json.dumps({
+        "other.example.com": {"oauth_token": "ghu_other_hosts"},
+    }))
+    mod = _load(monkeypatch, tmp_path)
+    token, where = mod._copilot_token()
+    assert token is None
+    assert "apps.json" in where and "hosts.json" in where
+
+    (cfg / "hosts.json").write_text(json.dumps({
+        "other.example.com": {"oauth_token": "ghu_other_hosts"},
+        "github.com": {"oauth_token": "ghu_github_hosts"},
+    }))
+    token, where = mod._copilot_token()
+    assert token == "ghu_github_hosts"
+    assert "hosts.json" in where
+
+
 def test_cursor_token_read_from_a_real_sqlite_db(monkeypatch, tmp_path):
     """Cursor stores a JWT in its VS Code-style globalStorage DB."""
     gs = tmp_path / ".config" / "Cursor" / "User" / "globalStorage"

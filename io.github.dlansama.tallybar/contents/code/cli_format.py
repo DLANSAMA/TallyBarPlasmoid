@@ -15,6 +15,15 @@ from collections.abc import Sequence
 from typing import Any, TextIO
 
 from accounting.formatting import compact_token_count, compact_usd, numeric_value, parse_timestamp
+from display_projection import (
+    display_percent,
+    display_quota_percent,
+    has_active_incident,
+    is_remaining_usage_mode,
+    provider_primary_limit,
+    reset_text,
+    usage_limits,
+)
 from parsers import _TERMINAL_ESCAPE_RE, sanitize_terminal_text
 
 _DEFAULT_PROVIDER_ORDER = ("codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode")
@@ -124,17 +133,20 @@ def _select_providers(
 
 
 def _primary_limits(pdata: dict[str, Any]) -> list[dict[str, Any]]:
-    raw_limits = pdata.get("limits")
-    if not isinstance(raw_limits, list):
-        return []
-    valid = [lim for lim in raw_limits if isinstance(lim, dict) and _finite_float(lim.get("percent")) is not None]
-    non_extra = [lim for lim in valid if not lim.get("isExtraUsage")]
-    return non_extra or valid
+    return [lim for lim in usage_limits(pdata.get("limits")) if _finite_float(lim.get("percent")) is not None]
 
 
-def _percent_text(value: float) -> str:
-    rounded = round(max(0.0, value))
-    return f"{rounded}%"
+def _percent_text(value: float, *, show_remaining: bool = False) -> str:
+    return f"{display_quota_percent(max(0.0, value), show_remaining)}%"
+
+
+def _incident_title(pdata: dict[str, Any]) -> str:
+    if not has_active_incident(pdata):
+        return ""
+    incident = pdata.get("incident")
+    if not isinstance(incident, dict):
+        return ""
+    return _sanitize_terminal_text(str(incident.get("title") or ""))
 
 
 def _color_percent(text: str, percent: float, *, color: bool) -> str:
@@ -158,7 +170,13 @@ def _format_reset(reset_raw: Any) -> str:
     return text
 
 
-def _extract_limit_cells(pdata: dict[str, Any], *, color: bool) -> tuple[str, str, str, float | None]:
+def _extract_limit_cells(
+    pdata: dict[str, Any],
+    *,
+    color: bool,
+    show_remaining: bool = False,
+    now: dt.datetime | None = None,
+) -> tuple[str, str, str, float | None]:
     """Return ``(session_cell, weekly_cell, reset_cell, max_percent)`` for a provider."""
     limits = _primary_limits(pdata)
     if not limits:
@@ -190,7 +208,7 @@ def _extract_limit_cells(pdata: dict[str, Any], *, color: bool) -> tuple[str, st
         if pct is None:
             return "-"
         label = _sanitize_terminal_text(str(lim.get("label") or ""))
-        pct_str = _percent_text(pct)
+        pct_str = _percent_text(pct, show_remaining=show_remaining)
         if label and label.lower() not in default_labels:
             display = f"{label} {pct_str}"
         else:
@@ -200,8 +218,8 @@ def _extract_limit_cells(pdata: dict[str, Any], *, color: bool) -> tuple[str, st
     session_cell = _render_limit(session_lim, default_labels=("session",))
     weekly_cell = _render_limit(weekly_lim, default_labels=("weekly",))
 
-    primary_for_reset = session_lim or weekly_lim or limits[0]
-    reset_cell = _format_reset(primary_for_reset.get("reset"))
+    primary_for_reset = provider_primary_limit(pdata) or session_lim or weekly_lim or limits[0]
+    reset_cell = _format_reset(reset_text(primary_for_reset, now=now))
 
     percents = [p for lim in limits if (p := _finite_float(lim.get("percent"))) is not None]
     max_pct = max(percents) if percents else None
@@ -312,14 +330,24 @@ def _truncate(text: str, limit: int = 52) -> str:
 
 def _format_status_cell(pdata: dict[str, Any], *, color: bool) -> str:
     status = _sanitize_terminal_text(str(pdata.get("status") or "unknown")) or "unknown"
+    has_incident = has_active_incident(pdata)
+    inc_title = _incident_title(pdata) if has_incident else ""
+    inc_text = f"incident: {_truncate(inc_title)}" if inc_title else ("incident" if has_incident else "")
+
     if status == "ok":
         if pdata.get("stale"):
-            return _style("ok (stale)", _ANSI_YELLOW, color=color)
+            label = f"ok (stale; {inc_text})" if inc_text else "ok (stale)"
+            return _style(label, _ANSI_YELLOW, color=color)
+        if inc_text:
+            label = f"ok (cached; {inc_text})" if pdata.get("cached") else f"ok ({inc_text})"
+            return _style(label, _ANSI_YELLOW, color=color)
         label = "ok (cached)" if pdata.get("cached") else "ok"
         return _style(label, _ANSI_GREEN, color=color)
 
     msg = _sanitize_terminal_text(str(pdata.get("message") or ""))
     detail = f"{status}: {_truncate(msg)}" if msg else status
+    if inc_text:
+        detail = f"{detail}; {inc_text}"
     tone = _ANSI_YELLOW if status in ("not-running", "api-empty", "partial") else _ANSI_RED
     return _style(detail, tone, color=color)
 
@@ -363,6 +391,7 @@ def format_table(
         return "No providers available in snapshot."
 
     ref_now = _resolve_now(now)
+    show_remaining = is_remaining_usage_mode(snapshot)
     blocks_by_key = {key: _provider_active_block(pdata, now=ref_now) for key, pdata in selected}
     any_block = any(block is not None for block in blocks_by_key.values())
     headers: tuple[str, ...] = (
@@ -377,7 +406,9 @@ def format_table(
     for key, pdata in selected:
         label = _sanitize_terminal_text(str(pdata.get("label") or "")) or _sanitize_terminal_text(key.title()) or "-"
         tier = _sanitize_terminal_text(str(pdata.get("tier") or "")) or "-"
-        session_cell, weekly_cell, reset_cell, _ = _extract_limit_cells(pdata, color=color)
+        session_cell, weekly_cell, reset_cell, _ = _extract_limit_cells(
+            pdata, color=color, show_remaining=show_remaining, now=ref_now
+        )
         cost_today, _, today_cell = _provider_today_cost(pdata)
         if cost_today is not None:
             total_today += max(0.0, cost_today)
@@ -444,6 +475,7 @@ def format_statusline(
         return f"tallybar: no data ({safe_provider})" if safe_provider else "tallybar: no data"
 
     ref_now = _resolve_now(now)
+    show_remaining = is_remaining_usage_mode(snapshot)
     segments: list[str] = []
     total_today = 0.0
     any_cost = False
@@ -466,27 +498,38 @@ def format_statusline(
             total_block_burn += max(0.0, _finite_float(block.get("burnRatePerHour")) or 0.0)
             total_block_tokens += max(0, int(_finite_float(block.get("tokens")) or 0))
 
-        limits = _primary_limits(pdata)
+        primary_lim = provider_primary_limit(pdata)
+        primary_pct = _finite_float(primary_lim.get("percent")) if primary_lim is not None else None
         is_stale = bool(pdata.get("stale"))
+        has_incident = has_active_incident(pdata)
         if status == "ok":
-            if limits:
-                primary_pct = _finite_float(limits[0].get("percent"))
-                if primary_pct is not None:
-                    if is_stale:
-                        pct_txt = _style(f"{_percent_text(primary_pct)} (stale)", _ANSI_YELLOW, color=color)
-                    else:
-                        pct_txt = _color_percent(_percent_text(primary_pct), primary_pct, color=color)
-                    segments.append(f"{label} {pct_txt}")
+            if primary_pct is not None:
+                pct_str = _percent_text(primary_pct, show_remaining=show_remaining)
+                if is_stale and has_incident:
+                    pct_txt = _style(f"{pct_str} (stale, incident)", _ANSI_YELLOW, color=color)
+                elif is_stale:
+                    pct_txt = _style(f"{pct_str} (stale)", _ANSI_YELLOW, color=color)
+                elif has_incident:
+                    tone = _ANSI_RED if primary_pct >= 90.0 else _ANSI_YELLOW
+                    pct_txt = _style(f"{pct_str} (incident)", tone, color=color)
                 else:
-                    ok_txt = _style("ok (stale)", _ANSI_YELLOW, color=color) if is_stale else "ok"
-                    segments.append(f"{label} {ok_txt}")
+                    pct_txt = _color_percent(pct_str, primary_pct, color=color)
+                segments.append(f"{label} {pct_txt}")
             else:
-                ok_txt = _style("ok (stale)", _ANSI_YELLOW, color=color) if is_stale else "ok"
+                if is_stale and has_incident:
+                    ok_txt = _style("ok (stale, incident)", _ANSI_YELLOW, color=color)
+                elif is_stale:
+                    ok_txt = _style("ok (stale)", _ANSI_YELLOW, color=color)
+                elif has_incident:
+                    ok_txt = _style("ok (incident)", _ANSI_YELLOW, color=color)
+                else:
+                    ok_txt = "ok"
                 segments.append(f"{label} {ok_txt}")
         else:
             short = _short_status(status)
+            short_txt = f"{short} (incident)" if has_incident else short
             tone = _ANSI_YELLOW if status in ("not-running", "api-empty", "partial") else _ANSI_RED
-            segments.append(f"{label} {_style(short, tone, color=color)}")
+            segments.append(f"{label} {_style(short_txt, tone, color=color)}")
 
     if any_block:
         if total_block_cost > 0.0:
@@ -664,12 +707,15 @@ def format_waybar(
     max_pct: float | None = None
     has_error = False
     has_stale = False
+    has_incident = False
     for _, pdata in selected:
         status = _sanitize_terminal_text(str(pdata.get("status") or "unknown"))
         if status != "ok":
             has_error = True
         elif pdata.get("stale"):
             has_stale = True
+        if has_active_incident(pdata):
+            has_incident = True
         for lim in _primary_limits(pdata):
             pct = _finite_float(lim.get("percent"))
             if pct is not None and (max_pct is None or pct > max_pct):
@@ -680,7 +726,7 @@ def format_waybar(
 
     if has_fatal or (max_pct is not None and max_pct >= 90.0):
         css_class = "critical"
-    elif has_error or has_stale or (max_pct is not None and max_pct >= 75.0):
+    elif has_error or has_stale or has_incident or (max_pct is not None and max_pct >= 75.0):
         css_class = "warning"
     else:
         css_class = "ok"
@@ -691,7 +737,7 @@ def format_waybar(
         "class": css_class,
     }
     if max_pct is not None:
-        payload["percentage"] = int(round(max(0.0, min(100.0, max_pct))))
+        payload["percentage"] = display_percent(max(0.0, min(100.0, max_pct)))
 
     return json.dumps(payload, separators=(",", ":"), allow_nan=False)
 

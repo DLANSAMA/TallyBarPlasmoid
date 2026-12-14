@@ -4,7 +4,7 @@ decrypt_chromium_value's CBC/GCM decrypt-and-retry logic (test_cookies_schema.py
 fixtures seed the `value` column non-empty/plaintext, so `read_chromium_cookies`'s
 `if not value and encrypted:` guard never fires and decrypt_chromium_value is never
 called even indirectly), plus the cookie-store discovery/collection orchestration
-(discover_cookie_stores, discover_firefox_cookie_stores, cookiejar_for_domains,
+(discover_cookie_stores, discover_gecko_cookie_stores, cookiejar_for_domains,
 _collect_keyring_passwords, collect_browser_sessions) which previously had
 zero direct test coverage (test_backend.py only ever patches collect_browser_sessions
 wholesale).
@@ -33,7 +33,7 @@ from cookies import (  # noqa: E402
     cookiejar_for_domains,
     decrypt_chromium_value,
     discover_cookie_stores,
-    discover_firefox_cookie_stores,
+    discover_gecko_cookie_stores,
 )
 from crypto import LINUX_IV, SALT, OpenSslEvp  # noqa: E402
 
@@ -104,7 +104,7 @@ def test_decrypt_chromium_value_no_matching_password_returns_none():
     assert result is None
 
 
-# --- discover_cookie_stores / discover_firefox_cookie_stores -----------------------
+# --- discover_cookie_stores / discover_gecko_cookie_stores -------------------------
 
 def test_discover_cookie_stores_finds_and_dedupes(tmp_path):
     home = tmp_path
@@ -151,7 +151,7 @@ def test_discover_cookie_stores_finds_and_dedupes(tmp_path):
     assert len(paths) == len(set(paths))
 
 
-def test_discover_firefox_cookie_stores_finds_profiles(tmp_path):
+def test_discover_gecko_cookie_stores_finds_profiles(tmp_path):
     home = tmp_path
     profile = home / ".mozilla" / "firefox" / "abc123.default-release"
     profile.mkdir(parents=True)
@@ -162,12 +162,12 @@ def test_discover_firefox_cookie_stores_finds_profiles(tmp_path):
     decoy.mkdir(parents=True)
     (decoy / "cookies.sqlite").mkdir()
 
-    paths = discover_firefox_cookie_stores(home)
-    assert paths == [profile / "cookies.sqlite"]
+    stores = discover_gecko_cookie_stores(home)
+    assert [store.path for store in stores] == [profile / "cookies.sqlite"]
 
 
 def test_discover_sandboxed_and_additional_linux_browsers(tmp_path):
-    from cookies import chromium_key_candidates, discover_gecko_cookie_stores
+    from cookies import chromium_key_candidates
 
     home = tmp_path
     expected_chromium = [
@@ -701,7 +701,7 @@ def test_discover_cookie_stores_finds_native_flatpak_and_snap_without_duplicates
     assert len(paths) == len(set(paths))
 
 
-def test_discover_firefox_cookie_stores_finds_native_flatpak_and_snap(tmp_path):
+def test_discover_gecko_cookie_stores_finds_native_flatpak_and_snap(tmp_path):
     home = tmp_path
     native = home / ".mozilla" / "firefox" / "p1.default-release" / "cookies.sqlite"
     flatpak = home / ".var" / "app" / "org.mozilla.firefox" / ".mozilla" / "firefox" / "p2.default-release" / "cookies.sqlite"
@@ -710,7 +710,8 @@ def test_discover_firefox_cookie_stores_finds_native_flatpak_and_snap(tmp_path):
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(b"sqlite-stub")
 
-    paths = discover_firefox_cookie_stores(home)
+    stores = discover_gecko_cookie_stores(home)
+    paths = [store.path for store in stores]
     assert set(paths) == {native, flatpak, snap}
     assert len(paths) == len(set(paths))
 
@@ -1297,20 +1298,41 @@ def test_single_pass_explain_query_plan_and_exact_stats_parity(tmp_path):
         ],
     )
 
-    # Confirm EXPLAIN QUERY PLAN performs exactly ONE table scan per store.
+    # Confirm EXPLAIN QUERY PLAN avoids USE TEMP B-TREE on both aggregate and rowid
+    # queries, and uses USING COVERING INDEX on realistic indexed browser schemas.
     norm_domains = cookies._normalize_domains(("claude.ai", "google.com"))
 
     c_pred, c_params = cookies._build_host_like_predicate("host_key", norm_domains)
     with sqlite3.connect(str(c_db)) as con:
+        con.execute("CREATE UNIQUE INDEX cookies_unique_index ON cookies(host_key, name, path)")
         c_cols = {r[1] for r in con.execute("pragma table_info(cookies)")}
-        c_plan = [r[3] for r in con.execute("EXPLAIN QUERY PLAN " + cookies._build_chromium_query(c_cols, c_pred), c_params)]
-    assert sum(1 for step in c_plan if "SCAN cookies" in step) == 1
+        c_agg_plan = [r[3] for r in con.execute("EXPLAIN QUERY PLAN " + cookies._build_chromium_aggregate_query(c_cols))]
+        c_row_plan = [
+            r[3]
+            for r in con.execute(
+                "EXPLAIN QUERY PLAN " + cookies._build_chromium_query(c_cols, c_pred, use_rowid_subquery=True),
+                c_params,
+            )
+        ]
+    assert not any("USE TEMP B-TREE" in step for step in c_agg_plan)
+    assert not any("USE TEMP B-TREE" in step for step in c_row_plan)
+    assert any("USING COVERING INDEX" in step for step in c_row_plan)
 
     f_pred, f_params = cookies._build_host_like_predicate("host", norm_domains)
     with sqlite3.connect(str(f_db)) as con:
+        con.execute("CREATE UNIQUE INDEX moz_uniqueid ON moz_cookies(name, host, path)")
         f_cols = {r[1] for r in con.execute("pragma table_info(moz_cookies)")}
-        f_plan = [r[3] for r in con.execute("EXPLAIN QUERY PLAN " + cookies._build_firefox_query(f_cols, f_pred), f_params)]
-    assert sum(1 for step in f_plan if "SCAN moz_cookies" in step) == 1
+        f_agg_plan = [r[3] for r in con.execute("EXPLAIN QUERY PLAN " + cookies._build_firefox_aggregate_query(f_cols))]
+        f_row_plan = [
+            r[3]
+            for r in con.execute(
+                "EXPLAIN QUERY PLAN " + cookies._build_firefox_query(f_cols, f_pred, use_rowid_subquery=True),
+                f_params,
+            )
+        ]
+    assert not any("USE TEMP B-TREE" in step for step in f_agg_plan)
+    assert not any("USE TEMP B-TREE" in step for step in f_row_plan)
+    assert any("USING COVERING INDEX" in step for step in f_row_plan)
 
     # Confirm exact stats parity (rows, lastUsedUnix, matched, decrypted, errors, undecryptedHosts).
     mock_crypto = MagicMock()
@@ -1341,7 +1363,17 @@ def test_single_pass_explain_query_plan_and_exact_stats_parity(tmp_path):
     assert f_none_stats["matched"] == 0
     assert f_none_stats["lastUsedUnix"] == pytest.approx(cookies._unix_time_any_unit(f_t_noise))
 
-    # Empty table returns rows=0, lastUsedUnix=0.0.
+    # Empty tables return rows=0, lastUsedUnix=0.0 without error.
+    empty_c_db = tmp_path / "empty_Cookies"
+    _make_chromium_db_with_times(empty_c_db, [])
+    ec_found, ec_stats = cookies.read_chromium_cookies(
+        cookies.CookieStore("Chrome", "chrome", "Default", empty_c_db), mock_crypto, {}, ("claude.ai",)
+    )
+    assert ec_found == []
+    assert ec_stats["rows"] == 0
+    assert ec_stats["lastUsedUnix"] == 0.0
+    assert ec_stats["errors"] == 0
+
     empty_db = tmp_path / "empty_cookies.sqlite"
     _make_firefox_db_with_times(empty_db, [])
     e_found, e_stats = cookies.read_firefox_cookies(empty_db, ("claude.ai",))
@@ -1349,6 +1381,33 @@ def test_single_pass_explain_query_plan_and_exact_stats_parity(tmp_path):
     assert e_stats["rows"] == 0
     assert e_stats["lastUsedUnix"] == 0.0
     assert e_stats["errors"] == 0
+
+    # Older schemas without last_access_utc / lastAccessed substitute 0 in both aggregate and row queries.
+    old_c_db = tmp_path / "old_Cookies"
+    with sqlite3.connect(str(old_c_db)) as con:
+        con.execute("create table cookies (host_key text, name text, path text, value text, encrypted_value blob)")
+        con.execute("insert into cookies values ('.claude.ai', 's1', '/', 'old-c', x'')")
+        con.execute("insert into cookies values ('unrelated.example.org', 'u1', '/', 'noise', x'')")
+    oc_found, oc_stats = cookies.read_chromium_cookies(
+        cookies.CookieStore("Chrome", "chrome", "Default", old_c_db), mock_crypto, {}, ("claude.ai",)
+    )
+    assert [c.value for c in oc_found] == ["old-c"]
+    assert oc_stats["rows"] == 2
+    assert oc_stats["matched"] == 1
+    assert oc_stats["lastUsedUnix"] == 0.0
+    assert oc_stats["errors"] == 0
+
+    old_f_db = tmp_path / "old_cookies.sqlite"
+    with sqlite3.connect(str(old_f_db)) as con:
+        con.execute("create table moz_cookies (host text, name text, path text, value text, isSecure integer, expiry integer)")
+        con.execute("insert into moz_cookies values ('.claude.ai', 's1', '/', 'old-f', 1, 0)")
+        con.execute("insert into moz_cookies values ('unrelated.example.org', 'u1', '/', 'noise', 1, 0)")
+    of_found, of_stats = cookies.read_firefox_cookies(old_f_db, ("claude.ai",))
+    assert [c.value for c in of_found] == ["old-f"]
+    assert of_stats["rows"] == 2
+    assert of_stats["matched"] == 1
+    assert of_stats["lastUsedUnix"] == 0.0
+    assert of_stats["errors"] == 0
 
 
 def test_without_rowid_table_falls_back_to_unfiltered_single_pass(tmp_path):
