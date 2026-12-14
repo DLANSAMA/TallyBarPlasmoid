@@ -1506,7 +1506,7 @@ def test_antigravity_keep_alive_session_reconnects_once_on_stale_socket(stale_ex
         return _FakeHTTPResponse(200, {"call": call_idx})
 
     with _patch_antigravity_transport(fake, connections=conns):
-        with providers.antigravity._AntigravityHttpsSession() as session:
+        with providers.antigravity._antigravity_https_session() as session:
             s1, d1 = providers.antigravity.antigravity_bearer_json(
                 "/v1internal:loadCodeAssist", "tok", {}, 1.0, session=session)
             s2, d2 = providers.antigravity.antigravity_bearer_json(
