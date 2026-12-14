@@ -10,6 +10,7 @@ import time
 import urllib.parse
 import zlib
 from collections.abc import Callable, Iterable, Iterator
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -254,12 +255,20 @@ def _cached_log_records(root: Path, pattern: str, cache_path: Path | None,
 _HEX_HASH_RE = re.compile(r"^[0-9a-fA-F]{16,}$")
 
 
+@lru_cache(maxsize=4096)
 def _project_display_name(raw_path: str) -> str:
     """Short readable leaf directory name for a project path or hash."""
-    cleaned = str(raw_path or "").strip().rstrip("/\\")
+    if not raw_path:
+        return ""
+    cleaned = raw_path.strip().rstrip("/\\") if type(raw_path) is str else str(raw_path).strip().rstrip("/\\")
     if not cleaned:
         return ""
-    leaf = Path(cleaned).name or cleaned
+    slash = cleaned.rfind("/")
+    leaf = cleaned[slash + 1:] if slash >= 0 else cleaned
+    if leaf == "." and slash >= 0:
+        leaf = Path(cleaned).name or cleaned
+    elif not leaf:
+        leaf = cleaned
     if _HEX_HASH_RE.match(leaf):
         return leaf[:12]
     return leaf
@@ -2193,22 +2202,30 @@ def _parse_codex_file(path: Path, start: int = 0, end: int | None = None,
     return out
 
 
+_GROK_COMPOSER_VER_RE = re.compile(r"composer-?(\d+(?:\.\d+)*)")
+_GROK_COMPOSER_SPACE_VER_RE = re.compile(r"composer\s+(\d+(?:\.\d+)*)")
+_GROK_VER_PREFIX_RE = re.compile(r"grok-?(\d+(?:\.\d+)*)")
+_GROK_CLI_SIMPLE_MODEL_RE = re.compile(r"grok-\d+(?:\.\d+)*")
+_GROK_VER_SEARCH_RE = re.compile(r"(?:grok[-\s]?)(\d+(?:\.\d+)*)")
+
+
+@lru_cache(maxsize=1024)
 def _display_grok_model(model: str | None) -> str:
     if not model or not str(model).strip():
         return "Grok Build"
-    m = str(model).strip()
+    m = model.strip() if type(model) is str else str(model).strip()
     if " " in m:
         return m
     low = m.lower().replace("_", "-")
 
     if "composer" in low:
-        ver = re.search(r"composer-?(\d+(?:\.\d+)*)", low)
+        ver = _GROK_COMPOSER_VER_RE.search(low)
         return f"Composer {ver.group(1)}" if ver else "Composer"
 
     if "build" in low:
         return "Grok Build"
 
-    ver = re.match(r"grok-?(\d+(?:\.\d+)*)", low)
+    ver = _GROK_VER_PREFIX_RE.match(low)
     if ver:
         return f"Grok {ver.group(1)}"
 
@@ -2217,29 +2234,29 @@ def _display_grok_model(model: str | None) -> str:
     return m
 
 
+@lru_cache(maxsize=1024)
 def _grok_cli_pricing_model(model: str | None) -> str:
     key = _grok_pricing_model(model)
-    if re.fullmatch(r"grok-\d+(?:\.\d+)*", key):
+    if _GROK_CLI_SIMPLE_MODEL_RE.fullmatch(key):
         return "grok-build-0.1"
     return key
 
 
+@lru_cache(maxsize=1024)
 def _grok_pricing_model(model: str | None) -> str:
     if not model or not str(model).strip():
         return DEFAULT_MODEL_FOR_PROVIDER["grok"]
-    raw = str(model).strip()
+    raw = model.strip() if type(model) is str else str(model).strip()
     low = raw.lower().replace("_", "-")
 
     if "composer" in low:
-        ver = re.search(r"composer-?(\d+(?:\.\d+)*)", low) or re.search(
-            r"composer\s+(\d+(?:\.\d+)*)", low
-        )
+        ver = _GROK_COMPOSER_VER_RE.search(low) or _GROK_COMPOSER_SPACE_VER_RE.search(low)
         if ver:
             return f"grok-composer-{ver.group(1)}-fast"
         return "grok-composer-2.5-fast"
     if "build" in low:
         return "grok-build-0.1"
-    ver = re.search(r"(?:grok[-\s]?)(\d+(?:\.\d+)*)", low)
+    ver = _GROK_VER_SEARCH_RE.search(low)
     if ver:
         return f"grok-{ver.group(1)}"
     if low.startswith("grok-"):
@@ -2791,53 +2808,98 @@ def _iter_claude_attributed_priced_parts(
             yield t, day_key, hour, part_model, usage_split(part_usage, part_model, day_key), project_name, project_path, session_id
 
 
-def _accumulate_claude_records(
-    acc: _SummaryAccumulator,
-    records: Any,
-) -> None:
-    """Price and accumulate deduplicated Claude records ``(usage, model, t, _out[, project, project_path, session])``.
+class _LaneGroupAccumulator:
+    """Shared lane-grouped pricing accumulator for local provider summaries.
 
-    Resolves per-MTok model rates once per distinct ``(model, day_key)`` pair for this
-    refresh, classifies each request's (and advisor sub-inference's) prompt tier
-    individually, and sums integer token lanes per bucket-and-rate group before pricing
-    and calling ``acc.add_split``."""
-    # Local day and hour per epoch MINUTE: every zone's offset is a whole number of
-    # minutes, so all seconds of a minute share them.
-    local_slots: dict[int, tuple[str, int, bool, int]] = {}
-    rate_cache: dict[tuple[Any, str], _ResolvedRates] = {}
-    groups: dict[tuple[str, bool, int, Any, bool, bool, str, str, str, int, bool], list[int]] = {}
+    Resolves per-MTok model rates once per distinct ``(pricing_model, day_key)`` pair,
+    classifies each record's prompt-length tier individually via ``_usage_counts``,
+    and sums integer token lanes per bucket-and-rate group before pricing each group
+    once with ``_split_from_lanes``."""
 
-    def _accum_part(
-        part_usage: Any,
-        part_model: Any,
-        day_key: str,
-        hour: int,
-        in_30d: bool,
-        is_today: bool,
-        hour_key: int,
-        project_name: str,
-        project_path: str,
-        session_id: str,
+    __slots__ = (
+        "_acc",
+        "_skip_zero_tokens",
+        "_today",
+        "_month_window_start",
+        "_recent_block_start",
+        "_quota_window",
+        "_active_hours_add",
+        "_date_cache",
+        "_local_slots",
+        "_rate_cache",
+        "_groups",
+        "_fallbacks",
+    )
+
+    def __init__(self, acc: _SummaryAccumulator, *, skip_zero_tokens: bool = True) -> None:
+        self._acc = acc
+        self._skip_zero_tokens = skip_zero_tokens
+        self._today = acc.today
+        self._month_window_start = acc.month_window_start
+        self._recent_block_start = acc.recent_block_start
+        self._quota_window = acc._quota_window
+        self._active_hours_add = acc._active_hours.add
+        self._date_cache: dict[dt.date, tuple[str, bool]] = {}
+        # Local day and hour per epoch MINUTE: every zone's offset is a whole number of
+        # minutes, so all seconds of a minute share them.
+        self._local_slots: dict[int, tuple[str, int, bool, int]] = {}
+        self._rate_cache: dict[tuple[Any, str], _ResolvedRates] = {}
+        self._groups: dict[
+            tuple[str, bool, int, Any, Any, bool, bool, str, str, str, int, bool, bool],
+            list[int],
+        ] = {}
+        self._fallbacks: list[
+            tuple[UsageSplit, Any, Any, str, int, bool, bool, str, str, str, int, bool, bool]
+        ] = []
+
+    def add(
+        self,
+        usage: Any,
+        pricing_model: Any,
         t: int,
-        block_minute: int,
-        in_quota: bool,
+        project_name: str = "",
+        project_path: str = "",
+        session_id: str = "",
+        display_model: Any = None,
+        in_billing_week: bool = False,
     ) -> None:
-        if not isinstance(part_usage, dict):
-            split = usage_split(part_usage, part_model, day_key)
-            acc.add_split(
-                split,
-                part_model,
-                day_key,
-                hour,
-                in_30d=in_30d,
-                is_today=is_today,
-                project=project_name,
-                project_path=project_path,
-                session=session_id,
-                timestamp=t,
-            )
+        if display_model is None:
+            display_model = pricing_model
+        minute = t // 60
+        slot = self._local_slots.get(minute)
+        if slot is None:
+            local = dt.datetime.fromtimestamp(minute * 60)
+            local_date = local.date()
+            dinfo = self._date_cache.get(local_date)
+            if dinfo is None:
+                dinfo = self._date_cache[local_date] = (
+                    local_date.isoformat(),
+                    local_date == self._today,
+                )
+            day_key, is_today = dinfo
+            hour = local.hour
+            hour_key = hour if is_today else -1
+            slot = self._local_slots[minute] = (day_key, hour, is_today, hour_key)
+        else:
+            day_key, hour, is_today, hour_key = slot
+        in_30d = t >= self._month_window_start
+        block_minute = minute if t >= self._recent_block_start else -1
+        qw = self._quota_window
+        in_quota = qw is not None and qw[0] <= t < qw[1]
+
+        if type(usage) is not dict and not isinstance(usage, dict):
+            split = usage_split(usage, pricing_model, day_key)
+            if self._skip_zero_tokens and split.tokens <= 0:
+                return
+            self._active_hours_add(t // 3600)
+            self._fallbacks.append((
+                split, pricing_model, display_model, day_key, hour,
+                in_30d, is_today, project_name, project_path, session_id,
+                block_minute, in_quota, in_billing_week,
+            ))
             return
-        n = _usage_counts(part_usage)
+
+        n = _usage_counts(usage)
         typed_total = (
             n.uncached_input + n.tool + n.output
             + n.cache_read_separate + n.cached_within_input
@@ -2846,34 +2908,39 @@ def _accumulate_claude_records(
         if n.explicit_total is not None:
             unsplit = n.explicit_total - typed_total
             if unsplit < 0:
-                split = usage_split(part_usage, part_model, day_key)
-                acc.add_split(
-                    split,
-                    part_model,
-                    day_key,
-                    hour,
-                    in_30d=in_30d,
-                    is_today=is_today,
-                    project=project_name,
-                    project_path=project_path,
-                    session=session_id,
-                    timestamp=t,
-                )
+                split = usage_split(usage, pricing_model, day_key)
+                if self._skip_zero_tokens and split.tokens <= 0:
+                    return
+                self._active_hours_add(t // 3600)
+                self._fallbacks.append((
+                    split, pricing_model, display_model, day_key, hour,
+                    in_30d, is_today, project_name, project_path, session_id,
+                    block_minute, in_quota, in_billing_week,
+                ))
                 return
+            record_tokens = n.explicit_total
         else:
             unsplit = 0
-        rate_key = (part_model, day_key)
-        rates = rate_cache.get(rate_key)
+            record_tokens = typed_total
+
+        if self._skip_zero_tokens and record_tokens <= 0:
+            return
+        self._active_hours_add(t // 3600)
+
+        rate_key = (pricing_model, day_key)
+        rates = self._rate_cache.get(rate_key)
         if rates is None:
-            rates = rate_cache[rate_key] = _resolve_rates(part_model, day_key)
-        prompt = n.input + n.tool + n.cache_create + n.cache_read_separate
-        is_long = bool(rates.threshold and prompt > rates.threshold)
+            rates = self._rate_cache[rate_key] = _resolve_rates(pricing_model, day_key)
+        threshold = rates.threshold
+        is_long = bool(threshold and (n.input + n.tool + n.cache_create + n.cache_read_separate) > threshold)
         is_fast = n.fast and rates.is_claude
+
         group_key = (
             day_key,
             in_30d,
             hour_key,
-            part_model,
+            pricing_model,
+            display_model,
             is_long,
             is_fast,
             project_name,
@@ -2881,10 +2948,11 @@ def _accumulate_claude_records(
             session_id,
             block_minute,
             in_quota,
+            in_billing_week,
         )
-        lanes = groups.get(group_key)
+        lanes = self._groups.get(group_key)
         if lanes is None:
-            groups[group_key] = [
+            self._groups[group_key] = [
                 n.uncached_input,
                 n.output,
                 n.tool,
@@ -2906,6 +2974,110 @@ def _accumulate_claude_records(
             lanes[7] += n.cache_create_tokens
             lanes[8] += unsplit
 
+    def iter_priced(
+        self,
+    ) -> Iterator[
+        tuple[UsageSplit, Any, Any, str, int, bool, bool, str, str, str, int, bool, bool]
+    ]:
+        rate_cache = self._rate_cache
+        for (
+            day_key,
+            in_30d,
+            hour_key,
+            pricing_model,
+            display_model,
+            is_long,
+            is_fast,
+            project_name,
+            project_path,
+            session_id,
+            block_minute,
+            in_quota,
+            in_billing_week,
+        ), lanes in self._groups.items():
+            rates = rate_cache[(pricing_model, day_key)]
+            split = _split_from_lanes(
+                rates,
+                is_long=is_long,
+                is_fast=is_fast,
+                uncached_input=lanes[0],
+                output=lanes[1],
+                tool=lanes[2],
+                cache_create_1h=lanes[3],
+                cache_create_5m=lanes[4],
+                cache_read_separate=lanes[5],
+                cached_within_input=lanes[6],
+                cache_create_tokens=lanes[7],
+                unsplit_tokens=lanes[8],
+            )
+            is_today = hour_key >= 0
+            yield (
+                split,
+                pricing_model,
+                display_model,
+                day_key,
+                hour_key if is_today else 0,
+                in_30d,
+                is_today,
+                project_name,
+                project_path,
+                session_id,
+                block_minute,
+                in_quota,
+                in_billing_week,
+            )
+        yield from self._fallbacks
+
+    def flush(self) -> None:
+        acc = self._acc
+        for (
+            split,
+            _pricing_model,
+            display_model,
+            day_key,
+            hour,
+            in_30d,
+            is_today,
+            project_name,
+            project_path,
+            session_id,
+            block_minute,
+            in_quota,
+            _in_billing_week,
+        ) in self.iter_priced():
+            acc.add_split(
+                split,
+                display_model,
+                day_key,
+                hour,
+                in_30d=in_30d,
+                is_today=is_today,
+                project=project_name,
+                project_path=project_path,
+                session=session_id,
+            )
+            if block_minute >= 0 or in_quota:
+                acc.add_block_split(
+                    block_minute * 60 + 59 if block_minute >= 0 else 0,
+                    split,
+                    display_model,
+                    in_quota_block=in_quota,
+                    record_hour=False,
+                )
+
+
+def _accumulate_claude_records(
+    acc: _SummaryAccumulator,
+    records: Any,
+) -> None:
+    """Price and accumulate deduplicated Claude records ``(usage, model, t, _out[, project, project_path, session])``.
+
+    Resolves per-MTok model rates once per distinct ``(model, day_key)`` pair for this
+    refresh, classifies each request's (and advisor sub-inference's) prompt tier
+    individually, and sums integer token lanes per bucket-and-rate group before pricing
+    and calling ``acc.add_split``."""
+    lane_acc = _LaneGroupAccumulator(acc, skip_zero_tokens=False)
+    add_lanes = lane_acc.add
     today = acc.today
     month_window_start = acc.month_window_start
     recent_block_start = acc.recent_block_start
@@ -2917,8 +3089,13 @@ def _accumulate_claude_records(
     else:
         quota_start = quota_end = 0
         has_quota = False
+    local_slots = lane_acc._local_slots
     local_slots_get = local_slots.get
+    date_cache = lane_acc._date_cache
+    date_cache_get = date_cache.get
+    rate_cache = lane_acc._rate_cache
     rate_cache_get = rate_cache.get
+    groups = lane_acc._groups
     groups_get = groups.get
     fromtimestamp = dt.datetime.fromtimestamp
     claude_lanes = _claude_usage_lanes
@@ -2934,28 +3111,32 @@ def _accumulate_claude_records(
             session_id = rec[6]
         else:
             project_name = project_path = session_id = ""
-        minute = t // 60
-        slot = local_slots_get(minute)
-        if slot is None:
-            local = fromtimestamp(minute * 60)
-            local_date = local.date()
-            is_today = local_date == today
-            slot = local_slots[minute] = (
-                local_date.isoformat(),
-                local.hour,
-                is_today,
-                local.hour if is_today else -1,
-            )
-        day_key, hour, is_today, hour_key = slot
-        in_30d = t >= month_window_start
-        active_hours_add(t // 3600)
-        block_minute = minute if t >= recent_block_start else -1
-        in_quota = has_quota and quota_start <= t < quota_end
         # The request itself, then each advisor sub-inference it carried: every part is
         # one inference, priced alone (its own prompt picks its own tier) under its own
         # model. → tests/test_claude_advisor.py
         parsed = claude_lanes(usage)
         if parsed is not None:
+            minute = t // 60
+            slot = local_slots_get(minute)
+            if slot is None:
+                local = fromtimestamp(minute * 60)
+                local_date = local.date()
+                dinfo = date_cache_get(local_date)
+                if dinfo is None:
+                    dinfo = date_cache[local_date] = (
+                        local_date.isoformat(),
+                        local_date == today,
+                    )
+                day_key, is_today = dinfo
+                hour = local.hour
+                hour_key = hour if is_today else -1
+                slot = local_slots[minute] = (day_key, hour, is_today, hour_key)
+            else:
+                day_key, hour, is_today, hour_key = slot
+            in_30d = t >= month_window_start
+            active_hours_add(t // 3600)
+            block_minute = minute if t >= recent_block_start else -1
+            in_quota = has_quota and quota_start <= t < quota_end
             in_tok, out_tok, cc_1h, cc_5m, cr_tok, cc_tok, fast = parsed
             rate_key = (model, day_key)
             rates = rate_cache_get(rate_key)
@@ -2969,6 +3150,7 @@ def _accumulate_claude_records(
                 in_30d,
                 hour_key,
                 model,
+                model,
                 is_long,
                 is_fast,
                 project_name,
@@ -2976,6 +3158,7 @@ def _accumulate_claude_records(
                 session_id,
                 block_minute,
                 in_quota,
+                False,
             )
             lanes = groups_get(group_key)
             if lanes is None:
@@ -2998,47 +3181,11 @@ def _accumulate_claude_records(
                 lanes[5] += cr_tok
                 lanes[7] += cc_tok
         else:
-            _accum_part(usage, model, day_key, hour, in_30d, is_today, hour_key, project_name, project_path, session_id, t, block_minute, in_quota)
+            add_lanes(usage, model, t, project_name, project_path, session_id)
         if type(usage) is dict and "advisor" in usage:
             for part_usage, part_model in _advisor_parts(usage, model):
-                _accum_part(part_usage, part_model, day_key, hour, in_30d, is_today, hour_key, project_name, project_path, session_id, t, block_minute, in_quota)
-
-    for (day_key, in_30d, hour_key, part_model, is_long, is_fast, project_name, project_path, session_id, block_minute, in_quota), lanes in groups.items():
-        rates = rate_cache[(part_model, day_key)]
-        split = _split_from_lanes(
-            rates,
-            is_long=is_long,
-            is_fast=is_fast,
-            uncached_input=lanes[0],
-            output=lanes[1],
-            tool=lanes[2],
-            cache_create_1h=lanes[3],
-            cache_create_5m=lanes[4],
-            cache_read_separate=lanes[5],
-            cached_within_input=lanes[6],
-            cache_create_tokens=lanes[7],
-            unsplit_tokens=lanes[8],
-        )
-        is_today = hour_key >= 0
-        acc.add_split(
-            split,
-            part_model,
-            day_key,
-            hour_key if is_today else 0,
-            in_30d=in_30d,
-            is_today=is_today,
-            project=project_name,
-            project_path=project_path,
-            session=session_id,
-        )
-        if block_minute >= 0 or in_quota:
-            acc.add_block_split(
-                block_minute * 60 if block_minute >= 0 else 0,
-                split,
-                part_model,
-                in_quota_block=in_quota,
-                record_hour=False,
-            )
+                add_lanes(part_usage, part_model, t, project_name, project_path, session_id)
+    lane_acc.flush()
 
 
 def local_claude_token_summary(
@@ -3101,41 +3248,33 @@ def local_codex_token_summary(
         valid_ps=_valid_codex_ps,
     )
 
+    lane_acc = _LaneGroupAccumulator(acc, skip_zero_tokens=True)
+    add_lanes = lane_acc.add
+    window_start = acc.window_start
+
     for path, _off, state in _cached_sharded_states(
         root.rglob("*.jsonl"), store, _parse_codex_file,
         _codex_state, _merge_list_state, _EMPTY_RECORD_STATE,
         root_name=root.name or str(root),
-        deadline=deadline, window_start=acc.window_start,
+        deadline=deadline, window_start=window_start,
         stateful=True, valid_ps=_valid_codex_ps, copy_ps=_copy_codex_ps,
     ):
-        if state["hi"] is None or state["hi"] < acc.window_start:
+        if state["hi"] is None or state["hi"] < window_start:
             continue
         fallback_sid = path.stem
         for row in state["r"]:
             t, raw_model, usage = row[0], row[1], row[2]
-            if t < acc.window_start:
+            if t < window_start:
                 continue
             model = raw_model or default_model
-            day_key, hour, is_today = acc.local_slot(t)
-            split = usage_split(usage, model, day_key)
-            if split.tokens <= 0:
-                continue
-            project_path = str(row[3] or "") if len(row) > 3 else ""
+            raw_proj = row[3] if len(row) > 3 else ""
+            project_path = raw_proj if type(raw_proj) is str else str(raw_proj or "")
             project_name = _project_display_name(project_path)
-            session_id = (str(row[4] or "") if len(row) > 4 else "") or fallback_sid
-            acc.add_split(
-                split,
-                model,
-                day_key,
-                hour,
-                in_30d=t >= acc.month_window_start,
-                is_today=is_today,
-                project=project_name,
-                project_path=project_path,
-                session=session_id,
-                timestamp=t,
-            )
+            raw_sid = row[4] if len(row) > 4 else ""
+            session_id = (raw_sid if type(raw_sid) is str else str(raw_sid or "")) or fallback_sid
+            add_lanes(usage, model, t, project_name, project_path, session_id)
 
+    lane_acc.flush()
     return acc.build("local-codex-logs")
 
 
@@ -3261,19 +3400,21 @@ def local_grok_token_summary(
         valid_ps=_valid_grok_ps,
     )
 
-    rows: list[tuple[int, str, int, bool, Any, str, str, str, str, str]] = []
+    lane_acc = _LaneGroupAccumulator(acc, skip_zero_tokens=True)
+    add_lanes = lane_acc.add
+    window_start = acc.window_start
     live_week: dict[str, list[Any]] = {}
     for _path, _off, state in _cached_sharded_states(
         root.rglob("unified.jsonl*"), store, _parse_grok_file,
         _grok_state, _merge_list_state, _EMPTY_RECORD_STATE,
         root_name=root.name or str(root),
-        deadline=deadline, window_start=acc.window_start,
+        deadline=deadline, window_start=window_start,
         stateful=True, valid_ps=_valid_grok_ps, copy_ps=_copy_grok_ps,
     ):
-        if state["hi"] is None or state["hi"] < acc.window_start:
+        if state["hi"] is None or state["hi"] < window_start:
             continue
         for t, raw_model, usage, request_key in state["r"]:
-            if t < acc.window_start:
+            if t < window_start:
                 continue
             if request_key:
                 if request_key in seen:
@@ -3292,44 +3433,68 @@ def local_grok_token_summary(
                 project_path = ""
             project_name = _project_display_name(project_path)
             display_model = _display_grok_model(raw_model)
-            day_key, hour, is_today = acc.local_slot(t)
             pricing_model = _grok_cli_pricing_model(raw_model or display_model)
-            split = usage_split(usage, pricing_model, day_key)
-            if split.tokens <= 0:
-                continue
-            tokens, cost = split.tokens, split.cost
-            rows.append((
-                t, day_key, hour, is_today, split, display_model, pricing_model,
-                project_name, project_path, sid,
-            ))
-            lrec = live_days.get(day_key)
-            if lrec is None:
-                lrec = {"tokens": 0, "cost": 0.0, "in": 0, "out": 0,
-                        "cached": 0, "types": empty_type_split(), "models": {}}
-                live_days[day_key] = lrec
-            lrec["tokens"] += tokens
-            lrec["cost"] += cost
-            lrec["in"] += split.type_tokens[0]
-            lrec["out"] += split.type_tokens[1]
-            lrec["cached"] += split.type_tokens[2] + split.type_tokens[3]
-            type_split_add(lrec["types"], split)
-            lmodels = lrec["models"]
-            dm_key = display_model if type(display_model) is str else str(display_model)
-            lslot = lmodels.get(dm_key)
-            if lslot is None:
-                lmodels[dm_key] = {"cost": 0.0 + cost, "tokens": tokens}
+            in_billing_week = (
+                week_start_ts is not None
+                and t >= week_start_ts
+                and (week_end_ts is None or t < week_end_ts)
+            )
+            add_lanes(
+                usage,
+                pricing_model,
+                t,
+                project_name,
+                project_path,
+                sid,
+                display_model,
+                in_billing_week,
+            )
+
+    priced_groups = list(lane_acc.iter_priced())
+    for (
+        split,
+        _pricing_model,
+        display_model,
+        day_key,
+        _hour,
+        _in_30d,
+        _is_today,
+        _project_name,
+        _project_path,
+        _sid,
+        _block_minute,
+        _in_quota,
+        in_billing_week,
+    ) in priced_groups:
+        tokens, cost = split.tokens, split.cost
+        lrec = live_days.get(day_key)
+        if lrec is None:
+            lrec = {"tokens": 0, "cost": 0.0, "in": 0, "out": 0,
+                    "cached": 0, "types": empty_type_split(), "models": {}}
+            live_days[day_key] = lrec
+        lrec["tokens"] += tokens
+        lrec["cost"] += cost
+        lrec["in"] += split.type_tokens[0]
+        lrec["out"] += split.type_tokens[1]
+        lrec["cached"] += split.type_tokens[2] + split.type_tokens[3]
+        type_split_add(lrec["types"], split)
+        lmodels = lrec["models"]
+        dm_key = display_model if type(display_model) is str else str(display_model)
+        lslot = lmodels.get(dm_key)
+        if lslot is None:
+            lmodels[dm_key] = {"cost": 0.0 + cost, "tokens": tokens}
+        else:
+            lslot["cost"] += cost
+            lslot["tokens"] += tokens
+        if in_billing_week:
+            week_tokens_billing += tokens
+            week_cost_billing += cost
+            wk = live_week.get(day_key)
+            if wk is None:
+                live_week[day_key] = [tokens, 0.0 + cost]
             else:
-                lslot["cost"] += cost
-                lslot["tokens"] += tokens
-            if week_start_ts is not None and t >= week_start_ts and (week_end_ts is None or t < week_end_ts):
-                week_tokens_billing += tokens
-                week_cost_billing += cost
-                wk = live_week.get(day_key)
-                if wk is None:
-                    live_week[day_key] = [tokens, 0.0 + cost]
-                else:
-                    wk[0] += tokens
-                    wk[1] += cost
+                wk[0] += tokens
+                wk[1] += cost
 
     # unified.jsonl rotates, so a day can sit in both the log and the archive with the
     # log holding only its tail. Per day the larger figure wins, tokens and cost together
@@ -3348,13 +3513,33 @@ def local_grok_token_summary(
             archived = {}
     archive_wins = {day for day in archived if day in live_days}
 
-    for t, day_key, hour, is_today, split, display_model, pricing_model, project_name, project_path, sid in rows:
+    for (
+        split,
+        pricing_model,
+        display_model,
+        day_key,
+        hour,
+        in_30d,
+        is_today,
+        project_name,
+        project_path,
+        sid,
+        block_minute,
+        in_quota,
+        _in_billing_week,
+    ) in priced_groups:
         if is_today:
             acc.add_hourly(hour, split, display_model)
         if day_key in archive_wins:
-            acc.add_block_split(t, split, display_model)
+            if block_minute >= 0 or in_quota:
+                acc.add_block_split(
+                    block_minute * 60 + 59 if block_minute >= 0 else 0,
+                    split,
+                    display_model,
+                    in_quota_block=in_quota,
+                    record_hour=False,
+                )
             continue
-        in_30d = t >= acc.month_window_start
         if in_30d:
             grok_priced.add(pricing_model)
         acc.add_split(
@@ -3368,8 +3553,15 @@ def local_grok_token_summary(
             project=project_name,
             project_path=project_path,
             session=sid,
-            timestamp=t,
         )
+        if block_minute >= 0 or in_quota:
+            acc.add_block_split(
+                block_minute * 60 + 59 if block_minute >= 0 else 0,
+                split,
+                display_model,
+                in_quota_block=in_quota,
+                record_hour=False,
+            )
 
     try:
         for day, rec in archived.items():
@@ -3593,19 +3785,22 @@ def local_gemini_token_summary(
         _valid_record_state, _merge_gemini_state, _gemini_state,
     )
 
+    lane_acc = _LaneGroupAccumulator(acc, skip_zero_tokens=True)
+    add_lanes = lane_acc.add
+    window_start = acc.window_start
     seen_ids: set[str] = set()
     for path, _off, state in _cached_sharded_states(
         _gemini_session_files(root), store, _parse_gemini_file,
         _gemini_state, _merge_gemini_state, _EMPTY_RECORD_STATE,
         root_name=root.name or str(root),
-        deadline=deadline, window_start=acc.window_start,
+        deadline=deadline, window_start=window_start,
         can_tail=lambda p: p.suffix == ".jsonl",
     ):
-        if state["hi"] is None or state["hi"] < acc.window_start:
+        if state["hi"] is None or state["hi"] < window_start:
             continue
         project_name, project_path, session_id = _gemini_path_attribution(path, root)
         for t, raw_model, tokens_data, msg_id in state["r"]:
-            if t is None or t < acc.window_start:
+            if t is None or t < window_start:
                 continue
             if msg_id:
                 if msg_id in seen_ids:
@@ -3614,21 +3809,7 @@ def local_gemini_token_summary(
             if not isinstance(tokens_data, dict):
                 continue
             model = raw_model or default_model
-            day_key, hour, is_today = acc.local_slot(t)
-            split = usage_split(tokens_data, model, day_key)
-            if split.tokens <= 0:
-                continue
-            acc.add_split(
-                split,
-                model,
-                day_key,
-                hour,
-                in_30d=t >= acc.month_window_start,
-                is_today=is_today,
-                project=project_name,
-                project_path=project_path,
-                session=session_id,
-                timestamp=t,
-            )
+            add_lanes(tokens_data, model, t, project_name, project_path, session_id)
 
+    lane_acc.flush()
     return acc.build("local-gemini-logs")
