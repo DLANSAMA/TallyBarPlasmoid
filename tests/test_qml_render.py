@@ -1271,6 +1271,24 @@ def test_empty_state_section_uses_activate_area_for_link_and_buttons():
     assert "Qt.openUrlExternally" not in src
 
 
+def test_empty_state_link_is_always_underlined_at_rest():
+    """WCAG 2.2 SC 1.4.1 / F73 / G182: sign-in links must be underlined at rest, not only on hover/focus."""
+    src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    text_block = _qml_block(src, r"Text\s*\{\s*id:\s*emptyStateText\b")
+    underline_lines = [
+        line.strip()
+        for line in text_block.splitlines()
+        if "font.underline:" in line.split("//", 1)[0]
+    ]
+    assert underline_lines == ["font.underline: isLink"], underline_lines
+    assert "containsMouse" not in underline_lines[0]
+    assert "keyboardFocused" not in underline_lines[0]
+    assert (
+        "font.weight: isLink && (emptyStateLinkArea.containsMouse || emptyStateLinkArea.keyboardFocused)"
+        " ? Font.Medium : Font.Normal"
+    ) in text_block
+
+
 def test_action_footer_uses_activate_area_for_all_controls():
     src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", src)
@@ -1892,12 +1910,14 @@ def test_busy_triggers_use_activate_area_without_dropping_focus():
     assert "activeFocusOnTab: !quickAction.isBusy" not in qa_block
 
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    for mouse_id in ("degradedActionMouse", "bannerRetryMouse"):
+    for mouse_id, btn_id in (("degradedActionMouse", "degradedActionButton"), ("bannerRetryMouse", "bannerActionButton")):
         deg_block = _object_block_for_id(full, mouse_id)
-        assert "busy: root.loading" in deg_block
-        assert 'i18n("Refreshing…")' in deg_block
+        assert f"busy: {btn_id}.actionBusy" in deg_block
+        assert f"root.degradedActionBusyLabel({btn_id}.actionKind)" in deg_block
         assert "enabled: !root.loading" not in deg_block
         assert "activeFocusOnTab: !root.loading" not in deg_block
+        assert f"enabled: !{btn_id}.actionBusy" not in deg_block
+        assert f"activeFocusOnTab: !{btn_id}.actionBusy" not in deg_block
 
 
 def test_activate_area_soft_busy_and_modality_qml_probe(tmp_path):

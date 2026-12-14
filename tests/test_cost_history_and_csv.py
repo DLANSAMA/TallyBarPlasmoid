@@ -1633,5 +1633,49 @@ def test_collect_cost_history_rows_timezone_order_and_breakdown(monkeypatch, tmp
     assert "models" not in proj_desc[0]
 
 
+def test_format_cost_csv_neutralizes_spreadsheet_formula_prefixes():
+    project_rows = [
+        {"provider": "=codex", "project": "=1+1", "path": "@SUM(1,2)", "tokens": 1200, "cost_usd": 0.125},
+        {"provider": "codex", "project": "+2+2", "path": "-3+4", "tokens": 500, "cost_usd": 0.05},
+        {"provider": "codex", "project": "\tcmd", "path": "\r/tmp/cr", "tokens": 100, "cost_usd": 0.01},
+        {"provider": "codex", "project": " =1+1", "path": "\n@SUM(1,2)", "tokens": 250, "cost_usd": 0.025},
+        {"provider": "claude", "project": "alpha-repo", "path": "/work/a+b@v1", "tokens": 3000, "cost_usd": 1.5},
+        {"provider": "", "project": "", "path": "", "tokens": 0, "cost_usd": 0.0},
+    ]
+    parsed_project = list(csv.reader(io.StringIO(chmod.format_cost_csv(project_rows, group_by="project"))))
+    assert parsed_project == [
+        ["provider", "project", "path", "tokens", "cost_usd"],
+        ["'=codex", "'=1+1", "'@SUM(1,2)", "1200", "0.125000"],
+        ["codex", "'+2+2", "'-3+4", "500", "0.050000"],
+        ["codex", "'\tcmd", "'\r/tmp/cr", "100", "0.010000"],
+        ["codex", "' =1+1", "'\n@SUM(1,2)", "250", "0.025000"],
+        ["claude", "alpha-repo", "/work/a+b@v1", "3000", "1.500000"],
+        ["", "", "", "0", "0.000000"],
+    ]
+
+    session_rows = [
+        {"provider": "codex", "project": "=proj", "session": "+2+2", "tokens": 900, "cost_usd": 0.09},
+        {"provider": "codex", "project": " -proj", "session": "\t@sess", "tokens": 400, "cost_usd": 0.04},
+        {"provider": "claude", "project": "normal-repo", "session": "sess-123", "tokens": 700, "cost_usd": 0.07},
+    ]
+    parsed_session = list(csv.reader(io.StringIO(chmod.format_cost_csv(session_rows, group_by="session"))))
+    assert parsed_session == [
+        ["provider", "project", "session", "tokens", "cost_usd"],
+        ["codex", "'=proj", "'+2+2", "900", "0.090000"],
+        ["codex", "' -proj", "'\t@sess", "400", "0.040000"],
+        ["claude", "normal-repo", "sess-123", "700", "0.070000"],
+    ]
+
+    provider_rows = [
+        {"date": "=2026-01-15", "provider": " @codex", "tokens": 1000, "cost_usd": 0.25},
+        {"date": "2026-01-16", "provider": "claude", "tokens": 2000, "cost_usd": 0.5},
+    ]
+    parsed_provider = list(csv.reader(io.StringIO(chmod.format_cost_csv(provider_rows, group_by="provider"))))
+    assert parsed_provider == [
+        ["date", "provider", "tokens", "cost_usd"],
+        ["'=2026-01-15", "' @codex", "1000", "0.250000"],
+        ["2026-01-16", "claude", "2000", "0.500000"],
+    ]
+
 
 
