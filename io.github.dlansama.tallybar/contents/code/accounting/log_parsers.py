@@ -10,6 +10,7 @@ import time
 import urllib.parse
 import zlib
 from collections.abc import Callable, Iterable, Iterator
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -59,6 +60,8 @@ _CLAUDE_PARSE_VERSION = 7
 _CODEX_PARSE_VERSION = 4
 _GROK_PARSE_VERSION = 3
 _GEMINI_PARSE_VERSION = 4
+_OPENCODE_PARSE_VERSION = 1
+OPENCODE_STORAGE_DIR = Path.home() / ".local" / "share" / "opencode" / "storage"
 # The shape of a Claude file's folded state (_claude_state) in the Claude store; bump it
 # on any change to that shape. → tests/test_claude_log_store.py::test_state_shape_is_pinned
 _CLAUDE_STATE_VERSION = 1
@@ -254,12 +257,20 @@ def _cached_log_records(root: Path, pattern: str, cache_path: Path | None,
 _HEX_HASH_RE = re.compile(r"^[0-9a-fA-F]{16,}$")
 
 
+@lru_cache(maxsize=4096)
 def _project_display_name(raw_path: str) -> str:
     """Short readable leaf directory name for a project path or hash."""
-    cleaned = str(raw_path or "").strip().rstrip("/\\")
+    if not raw_path:
+        return ""
+    cleaned = raw_path.strip().rstrip("/\\") if type(raw_path) is str else str(raw_path).strip().rstrip("/\\")
     if not cleaned:
         return ""
-    leaf = Path(cleaned).name or cleaned
+    slash = cleaned.rfind("/")
+    leaf = cleaned[slash + 1:] if slash >= 0 else cleaned
+    if leaf == "." and slash >= 0:
+        leaf = Path(cleaned).name or cleaned
+    elif not leaf:
+        leaf = cleaned
     if _HEX_HASH_RE.match(leaf):
         return leaf[:12]
     return leaf
@@ -1342,6 +1353,193 @@ _CLAUDE_FALLBACK = object()
 _CLAUDE_READ_BUFFER = 256 * 1024
 _CLAUDE_KEY_BOUNDARY = frozenset((44, 32, 9, 10, 13, 123))  # , \s {
 
+# Linear-time byte regexes (no nested quantifiers) for framing guards and field extraction.
+# Pure character classes use CPython's fast charset bitmap scan; any backslash falls back to
+# full json.loads (covering \u escapes and escaped quotes in one pass).
+_CLAUDE_BRACES_BS_RE = re.compile(rb"[{}\\]")
+_CLAUDE_BRACES_BRACKET_BS_RE = re.compile(rb"[{}\]\\]")
+
+# Single-pass framing-guard + field-capture regexes for standard compact Claude JSONL slices.
+_CLAUDE_TH_FAST_RE = re.compile(rb'(?:[^{}\\]*,)?"type":"assistant",[^{}\\]*')
+_CLAUDE_MH_FAST_RE = re.compile(rb'"model":"([^"\\\x00-\x1f]*)","id":"([^"\\\x00-\x1f]*)"[^{}\\]*')
+_CLAUDE_TT_FAST_RE = re.compile(rb'[^{}\]\\]*,"timestamp":"([^"\\\x00-\x1f]*)"[^{}\]\\]*')
+
+_CLAUDE_TYPE_ASSISTANT_RE = re.compile(rb'"type": ?"assistant"')
+_CLAUDE_MODEL_RE = re.compile(rb'"model": ?"([^"\\\x00-\x1f]*)"')
+_CLAUDE_ID_RE = re.compile(rb'"id": ?"([^"\\\x00-\x1f]*)"')
+_CLAUDE_TIMESTAMP_RE = re.compile(rb'"timestamp": ?"([^"\\\x00-\x1f]*)"')
+
+# Single-pass canonical Anthropic compact usage layout: bounds u_end and extracts all token
+# counts + cache_creation + speed in one C call (zero nested quantifiers, linear time).
+_CLAUDE_USAGE_CANONICAL_RE = re.compile(
+    rb'\{"input_tokens":([0-9]+)'
+    rb'(?:,"cache_creation_input_tokens":([0-9]+))?'
+    rb'(?:,"cache_read_input_tokens":([0-9]+))?'
+    rb'(?:,"cache_creation":\{'
+    rb'(?:"ephemeral_5m_input_tokens":([0-9]+)(?:,"ephemeral_1h_input_tokens":([0-9]+))?'
+    rb'|"ephemeral_1h_input_tokens":([0-9]+)(?:,"ephemeral_5m_input_tokens":([0-9]+))?)'
+    rb'\})?'
+    rb'(?:,"output_tokens":([0-9]+))?'
+    rb'(?:,"service_tier":"[a-z_]+")?'
+    rb'(?:,"speed":"(fast|standard)")?'
+    rb'\}'
+)
+
+# General compact-JSON bytes usage parser for non-canonical key orders or extra metadata fields.
+# Rejects spaces/control chars/non-ASCII/escapes/arrays (such as "iterations":[...]) so those
+# fall back to json.loads.
+_CLAUDE_USAGE_BAD_CHAR_RE = re.compile(rb"[\x00-\x20\x7f-\xff\\\[\]]")
+_CLAUDE_USAGE_KV_RE = re.compile(
+    rb'[{,]"([^",:{}]+)":(0|[1-9][0-9]*|"[^",:{}]*"|true|false|null|\{[^{}]*\})'
+)
+_CLAUDE_USAGE_FLAT_KV_RE = re.compile(
+    rb'[{,]"([^",:{}]+)":(0|[1-9][0-9]*|"[^",:{}]*"|true|false|null)'
+)
+_CLAUDE_USAGE_FALLBACK_KEYS: frozenset[bytes] = (
+    frozenset(k.encode("ascii") for k in _pricing._NON_CLAUDE_USAGE_SCALAR_FIELDS)
+    | {b"iterations"}
+)
+
+
+def _parse_claude_usage_bytes_general(
+    line: bytes,
+    u_start: int,
+    u_end: int,
+) -> dict[str, Any] | object | None:
+    """General bytes-level parser for arbitrary-order compact Claude ``"usage":{...}`` slices.
+
+    Returns a slim usage dict, ``_CLAUDE_SKIP`` when no scalar token field is >= 1, or
+    ``None`` when any fallback trigger is encountered (``iterations``, non-Claude scalar
+    aliases, floats, negatives, escapes, non-ASCII, duplicate keys, whitespace, or malformed
+    syntax)."""
+    raw = line[u_start:u_end]
+    raw_len = len(raw)
+    if raw_len == 2:
+        return _CLAUDE_SKIP if raw == b"{}" else None
+    if _CLAUDE_USAGE_BAD_CHAR_RE.search(raw) is not None:
+        return None
+
+    pairs = _CLAUDE_USAGE_KV_RE.findall(raw)
+    n_pairs = len(pairs)
+    if n_pairs == 0:
+        return None
+    total = 4 * n_pairs + 1
+    for k, v in pairs:
+        total += len(k) + len(v)
+    if total != raw_len:
+        return None
+
+    d = dict(pairs)
+    if len(d) != n_pairs or not _CLAUDE_USAGE_FALLBACK_KEYS.isdisjoint(d):
+        return None
+
+    slim: dict[str, Any] = {}
+    v = d.get(b"input_tokens")
+    if v is not None:
+        if not v.isdigit():
+            return None
+        iv = int(v)
+        if iv > 0:
+            slim["input_tokens"] = iv
+    v = d.get(b"output_tokens")
+    if v is not None:
+        if not v.isdigit():
+            return None
+        iv = int(v)
+        if iv > 0:
+            slim["output_tokens"] = iv
+    v = d.get(b"cache_creation_input_tokens")
+    if v is not None:
+        if not v.isdigit():
+            return None
+        iv = int(v)
+        if iv > 0:
+            slim["cache_creation_input_tokens"] = iv
+    v = d.get(b"cache_read_input_tokens")
+    if v is not None:
+        if not v.isdigit():
+            return None
+        iv = int(v)
+        if iv > 0:
+            slim["cache_read_input_tokens"] = iv
+
+    cc_kept: dict[str, Any] | None = None
+    cc_raw = d.get(b"cache_creation")
+    if cc_raw is not None:
+        if cc_raw[0] != 123:
+            return None
+        if len(cc_raw) > 2:
+            cc_pairs = _CLAUDE_USAGE_FLAT_KV_RE.findall(cc_raw)
+            cn = len(cc_pairs)
+            if cn == 0:
+                return None
+            ctotal = 4 * cn + 1
+            for ck, cv in cc_pairs:
+                ctotal += len(ck) + len(cv)
+            if ctotal != len(cc_raw):
+                return None
+            cd = dict(cc_pairs)
+            if len(cd) != cn:
+                return None
+            kept: dict[str, Any] = {}
+            e1 = cd.get(b"ephemeral_1h_input_tokens")
+            if e1 is not None:
+                if not e1.isdigit():
+                    return None
+                iv = int(e1)
+                if iv > 0:
+                    kept["ephemeral_1h_input_tokens"] = iv
+            e5 = cd.get(b"ephemeral_5m_input_tokens")
+            if e5 is not None:
+                if not e5.isdigit():
+                    return None
+                iv = int(e5)
+                if iv > 0:
+                    kept["ephemeral_5m_input_tokens"] = iv
+            if kept:
+                cc_kept = kept
+
+    # Validate any other nested objects (e.g. server_tool_use, output_tokens_details)
+    # so malformed JSON inside ignored nested dicts still falls back to json.loads.
+    if raw.count(b"{") > (2 if cc_raw is not None else 1):
+        for k, v in pairs:
+            if k != b"cache_creation" and v[0] == 123 and len(v) > 2:
+                op = _CLAUDE_USAGE_FLAT_KV_RE.findall(v)
+                on = len(op)
+                if on == 0:
+                    return None
+                ot = 4 * on + 1
+                for ok, ov in op:
+                    ot += len(ok) + len(ov)
+                if ot != len(v) or len(dict(op)) != on:
+                    return None
+
+    if not slim:
+        return _CLAUDE_SKIP
+    if cc_kept is not None:
+        slim["cache_creation"] = cc_kept
+    if d.get(b"speed") == b'"fast"':
+        slim["speed"] = "fast"
+    return slim
+
+
+def _bound_claude_usage_end(line: bytes, u_start: int, end_idx: int) -> int:
+    """Find the byte index immediately after the closing ``}`` of ``"usage":{...}``."""
+    depth = 1
+    pos = u_start + 1
+    while depth:
+        nxt_close = line.find(b"}", pos, end_idx)
+        if nxt_close == -1:
+            return -1
+        nxt_open = line.find(b"{", pos, nxt_close)
+        if nxt_open != -1:
+            depth += 1
+            pos = nxt_open + 1
+        else:
+            depth -= 1
+            pos = nxt_close + 1
+    return pos
+
 
 def _extract_claude_plain_str(
     key_token: bytes,
@@ -1396,14 +1594,22 @@ def _extract_claude_main_bytes(
     line: bytes,
     u_pos: int,
     loads: Callable[[str], Any] = json.loads,
+    *,
+    _th_fast_match: Callable[..., re.Match[bytes] | None] = _CLAUDE_TH_FAST_RE.match,
+    _mh_fast_match: Callable[..., re.Match[bytes] | None] = _CLAUDE_MH_FAST_RE.match,
+    _tt_fast_match: Callable[..., re.Match[bytes] | None] = _CLAUDE_TT_FAST_RE.match,
+    _canon_match: Callable[..., re.Match[bytes] | None] = _CLAUDE_USAGE_CANONICAL_RE.match,
+    _braces_search: Callable[..., re.Match[bytes] | None] = _CLAUDE_BRACES_BS_RE.search,
+    _braces_bracket_search: Callable[..., re.Match[bytes] | None] = _CLAUDE_BRACES_BRACKET_BS_RE.search,
 ) -> tuple[Any, Any, dict[str, Any], str] | object:
     """Fast bytes-level metadata extractor for main-session Claude assistant lines.
 
-    Extracts ``(timestamp, model, slim_usage, request_key)`` by parsing only the bounded
-    ``"usage":{...}`` JSON slice without decoding or scanning ``message.content``. Returns
-    ``_CLAUDE_SKIP`` when the line is definitively not a kept assistant usage record, or
-    ``_CLAUDE_FALLBACK`` whenever escapes, ambiguous nested ``"usage"`` keys, top-level
-    ``usage``/``model`` layouts, or unexpected framing require full-line ``json.loads``."""
+    Extracts ``(timestamp, model, slim_usage, request_key)`` directly from bytes without
+    decoding or scanning ``message.content`` and without ``json.loads`` on standard compact
+    usage payloads. Returns ``_CLAUDE_SKIP`` when the line is definitively not a kept
+    assistant usage record, or ``_CLAUDE_FALLBACK`` whenever escapes, ambiguous nested
+    ``"usage"`` keys, top-level ``usage``/``model`` layouts, or unexpected framing require
+    full-line ``json.loads``."""
     if u_pos > 0 and line[u_pos - 1] == 92:
         return _CLAUDE_FALLBACK
 
@@ -1449,21 +1655,101 @@ def _extract_claude_main_bytes(
         else:
             return _CLAUDE_FALLBACK
 
-    # Bound the "usage":{...} JSON object via C-speed brace search.
-    depth = 1
-    pos = u_start + 1
-    while depth:
-        nxt_close = line.find(b"}", pos, end_idx)
-        if nxt_close == -1:
+    th_lo = start_idx + 1
+    mh_lo = m_open + 1
+    c_pos = line.find(b'"content":', mh_lo, u_pos)
+    if c_pos != -1:
+        mh_end = c_pos
+        has_content = True
+    else:
+        mh_end = u_pos
+        has_content = False
+
+    if line.find(b'"usage"', th_lo, m_pos) != -1:
+        return _CLAUDE_FALLBACK
+
+    # Single-pass framing guard + "type":"assistant" check on top-level head.
+    thm = _th_fast_match(line, th_lo, m_pos)
+    if thm is not None and thm.end() == m_pos:
+        type_ok = True
+    else:
+        if _braces_search(line, th_lo, m_pos) is not None:
             return _CLAUDE_FALLBACK
-        nxt_open = line.find(b"{", pos, nxt_close)
-        if nxt_open != -1:
-            depth += 1
-            pos = nxt_open + 1
-        else:
-            depth -= 1
-            pos = nxt_close + 1
-    u_end = pos
+        type_ok = False
+
+    # Single-pass framing guard + "model"/"id" capture on message head.
+    mhm = _mh_fast_match(line, mh_lo, mh_end)
+    if mhm is not None and mhm.end() == mh_end:
+        try:
+            msg_model: str | None = mhm.group(1).decode("utf-8")
+            msg_id: str | None = mhm.group(2).decode("utf-8")
+        except UnicodeDecodeError:
+            return _CLAUDE_FALLBACK
+        mh_parsed = True
+    else:
+        if _braces_search(line, mh_lo, mh_end) is not None:
+            return _CLAUDE_FALLBACK
+        msg_model = None
+        msg_id = None
+        mh_parsed = False
+
+    # Parse "usage":{...} directly from bytes without json.loads.
+    # Canonical single-pass regex simultaneously bounds u_end; non-canonical layouts bound
+    # u_end and use the general bytes parser before falling back to json.loads.
+    parsed_usage: dict[str, Any] | object | None = None
+    cm = _canon_match(line, u_start, end_idx)
+    if cm is not None:
+        g1, g2, g3, g4, g5, g6, g7, g8, g9 = cm.groups()
+        u_end = cm.end()
+        slim_fast: dict[str, Any] = {}
+        valid_canon = True
+        if g1 != b"0":
+            if g1[0] == 48:
+                valid_canon = False
+            else:
+                slim_fast["input_tokens"] = int(g1)
+        if g8 is not None and g8 != b"0":
+            if g8[0] == 48:
+                valid_canon = False
+            else:
+                slim_fast["output_tokens"] = int(g8)
+        if g2 is not None and g2 != b"0":
+            if g2[0] == 48:
+                valid_canon = False
+            else:
+                slim_fast["cache_creation_input_tokens"] = int(g2)
+        if g3 is not None and g3 != b"0":
+            if g3[0] == 48:
+                valid_canon = False
+            else:
+                slim_fast["cache_read_input_tokens"] = int(g3)
+        e5 = g4 if g4 is not None else g7
+        e1 = g5 if g5 is not None else g6
+        if valid_canon and (
+            (e1 is not None and e1 != b"0" and e1[0] == 48)
+            or (e5 is not None and e5 != b"0" and e5[0] == 48)
+        ):
+            valid_canon = False
+        if valid_canon:
+            if not slim_fast:
+                parsed_usage = _CLAUDE_SKIP
+            else:
+                if (e1 is not None and e1 != b"0") or (e5 is not None and e5 != b"0"):
+                    cc: dict[str, Any] = {}
+                    if e1 is not None and e1 != b"0":
+                        cc["ephemeral_1h_input_tokens"] = int(e1)
+                    if e5 is not None and e5 != b"0":
+                        cc["ephemeral_5m_input_tokens"] = int(e5)
+                    slim_fast["cache_creation"] = cc
+                if g9 == b"fast":
+                    slim_fast["speed"] = "fast"
+                parsed_usage = slim_fast
+    else:
+        u_end = _bound_claude_usage_end(line, u_start, end_idx)
+        if u_end == -1:
+            return _CLAUDE_FALLBACK
+        parsed_usage = _parse_claude_usage_bytes_general(line, u_start, u_end)
+
     if u_end >= end_idx - 1:
         return _CLAUDE_FALLBACK
 
@@ -1476,96 +1762,75 @@ def _extract_claude_main_bytes(
         if m_close == -1:
             return _CLAUDE_FALLBACK
 
-    th_lo = start_idx + 1
-    mh_lo = m_open + 1
-    c_pos = line.find(b'"content":', mh_lo, u_pos)
-    if c_pos != -1:
-        mh_end = c_pos
-        has_content = True
-    else:
-        mh_end = u_pos
-        has_content = False
     tt_lo = m_close + 1
 
-    # Reject nested objects, closing array brackets after usage (indicating a fake
-    # "usage" inside message.content), duplicate top-level "usage", or Unicode escapes.
-    if (
-        line.find(b"{", th_lo, m_pos) != -1
-        or line.find(b"}", th_lo, m_pos) != -1
-        or line.find(b"\\u", th_lo, m_pos) != -1
-        or line.find(b'"usage"', th_lo, m_pos) != -1
-        or line.find(b"{", mh_lo, mh_end) != -1
-        or line.find(b"}", mh_lo, mh_end) != -1
-        or line.find(b"\\u", mh_lo, mh_end) != -1
-        or line.find(b"{", tt_lo, tt_hi) != -1
-        or line.find(b"}", tt_lo, tt_hi) != -1
-        or line.find(b"]", tt_lo, tt_hi) != -1
-        or line.find(b"\\u", tt_lo, tt_hi) != -1
-    ):
-        return _CLAUDE_FALLBACK
+    # Reject trailing message fields containing braces, brackets, escapes, or "content".
     if u_end != m_close and (
-        line.find(b"{", u_end, m_close) != -1
-        or line.find(b"}", u_end, m_close) != -1
-        or line.find(b"]", u_end, m_close) != -1
-        or line.find(b"\\u", u_end, m_close) != -1
+        _braces_bracket_search(line, u_end, m_close) is not None
         or line.find(b'"content"', u_end, m_close) != -1
     ):
         return _CLAUDE_FALLBACK
 
-    # Verify top-level "type" == "assistant" without allocating slices on the common path.
-    if (
-        line.find(b'"type":"assistant"', th_lo, m_pos) == -1
-        and line.find(b'"type":"assistant"', tt_lo, tt_hi) == -1
-        and line.find(b'"type": "assistant"', th_lo, m_pos) == -1
-        and line.find(b'"type": "assistant"', tt_lo, tt_hi) == -1
-    ):
-        ok, rec_type = _extract_claude_plain_str(
-            b'"type"', b'"type":"', b'"type": "', b'"type":null', b'"type": null',
-            line[th_lo:m_pos], line[tt_lo:tt_hi],
-        )
-        if not ok:
-            return _CLAUDE_FALLBACK
-        if rec_type != "assistant":
-            return _CLAUDE_SKIP
-
-    # Fast inline extraction for compact JSON ("key":"val"), falling back to spaced/null helper.
-    i = line.find(b'"model":"', mh_lo, mh_end)
-    if i != -1 and (i == mh_lo or line[i - 1] in _CLAUDE_KEY_BOUNDARY):
-        j = line.find(b'"', i + 9, mh_end)
-        if j == -1:
-            return _CLAUDE_FALLBACK
-        if line.find(b"\\", i + 9, j) != -1:
-            return _CLAUDE_FALLBACK
+    # Single-pass framing guard + "timestamp" capture on top-level tail.
+    ttm = _tt_fast_match(line, tt_lo, tt_hi)
+    if ttm is not None and ttm.end() == tt_hi:
         try:
-            msg_model: str | None = line[i + 9 : j].decode("utf-8")
+            ts: str | None = ttm.group(1).decode("utf-8")
         except UnicodeDecodeError:
             return _CLAUDE_FALLBACK
+        tt_parsed = True
     else:
-        ok, msg_model = _extract_claude_plain_str(
-            b'"model"', b'"model":"', b'"model": "', b'"model":null', b'"model": null',
-            line[mh_lo:mh_end], line[u_end:m_close] if u_end != m_close else b"",
-        )
-        if not ok:
+        if _braces_bracket_search(line, tt_lo, tt_hi) is not None:
             return _CLAUDE_FALLBACK
+        ts = None
+        tt_parsed = False
 
-    i = line.find(b'"id":"', mh_lo, mh_end)
-    if i != -1 and (i == mh_lo or line[i - 1] in _CLAUDE_KEY_BOUNDARY):
-        j = line.find(b'"', i + 6, mh_end)
-        if j == -1:
-            return _CLAUDE_FALLBACK
-        if line.find(b"\\", i + 6, j) != -1:
-            return _CLAUDE_FALLBACK
-        try:
-            msg_id: str | None = line[i + 6 : j].decode("utf-8")
-        except UnicodeDecodeError:
-            return _CLAUDE_FALLBACK
-    else:
-        ok, msg_id = _extract_claude_plain_str(
-            b'"id"', b'"id":"', b'"id": "', b'"id":null', b'"id": null',
-            line[mh_lo:mh_end], line[u_end:m_close] if u_end != m_close else b"",
-        )
-        if not ok:
-            return _CLAUDE_FALLBACK
+    if parsed_usage is _CLAUDE_SKIP:
+        return _CLAUDE_SKIP
+
+    # Verify top-level "type" == "assistant" when not already matched in th_fast.
+    if not type_ok:
+        tm = _CLAUDE_TYPE_ASSISTANT_RE.search(line, th_lo, m_pos)
+        if tm is None or (tm.start() != th_lo and line[tm.start() - 1] not in _CLAUDE_KEY_BOUNDARY):
+            tm = _CLAUDE_TYPE_ASSISTANT_RE.search(line, tt_lo, tt_hi)
+            if tm is None or (tm.start() != tt_lo and line[tm.start() - 1] not in _CLAUDE_KEY_BOUNDARY):
+                ok, rec_type = _extract_claude_plain_str(
+                    b'"type"', b'"type":"', b'"type": "', b'"type":null', b'"type": null',
+                    line[th_lo:m_pos], line[tt_lo:tt_hi],
+                )
+                if not ok:
+                    return _CLAUDE_FALLBACK
+                if rec_type != "assistant":
+                    return _CLAUDE_SKIP
+
+    if not mh_parsed:
+        mm = _CLAUDE_MODEL_RE.search(line, mh_lo, mh_end)
+        if mm is not None and (mm.start() == mh_lo or line[mm.start() - 1] in _CLAUDE_KEY_BOUNDARY):
+            try:
+                msg_model = mm.group(1).decode("utf-8")
+            except UnicodeDecodeError:
+                return _CLAUDE_FALLBACK
+        else:
+            ok, msg_model = _extract_claude_plain_str(
+                b'"model"', b'"model":"', b'"model": "', b'"model":null', b'"model": null',
+                line[mh_lo:mh_end], line[u_end:m_close] if u_end != m_close else b"",
+            )
+            if not ok:
+                return _CLAUDE_FALLBACK
+
+        im = _CLAUDE_ID_RE.search(line, mh_lo, mh_end)
+        if im is not None and (im.start() == mh_lo or line[im.start() - 1] in _CLAUDE_KEY_BOUNDARY):
+            try:
+                msg_id = im.group(1).decode("utf-8")
+            except UnicodeDecodeError:
+                return _CLAUDE_FALLBACK
+        else:
+            ok, msg_id = _extract_claude_plain_str(
+                b'"id"', b'"id":"', b'"id": "', b'"id":null', b'"id": null',
+                line[mh_lo:mh_end], line[u_end:m_close] if u_end != m_close else b"",
+            )
+            if not ok:
+                return _CLAUDE_FALLBACK
 
     if has_content and (msg_id is None or msg_model is None):
         return _CLAUDE_FALLBACK
@@ -1581,25 +1846,21 @@ def _extract_claude_main_bytes(
             return _CLAUDE_FALLBACK
         model = top_model
 
-    i = line.find(b'"timestamp":"', tt_lo, tt_hi)
-    if i != -1 and (i == tt_lo or line[i - 1] in _CLAUDE_KEY_BOUNDARY):
-        j = line.find(b'"', i + 13, tt_hi)
-        if j == -1:
-            return _CLAUDE_FALLBACK
-        if line.find(b"\\", i + 13, j) != -1:
-            return _CLAUDE_FALLBACK
-        try:
-            ts: str | None = line[i + 13 : j].decode("utf-8")
-        except UnicodeDecodeError:
-            return _CLAUDE_FALLBACK
-    else:
-        ok, ts = _extract_claude_plain_str(
-            b'"timestamp"', b'"timestamp":"', b'"timestamp": "',
-            b'"timestamp":null', b'"timestamp": null',
-            line[tt_lo:tt_hi], line[th_lo:m_pos],
-        )
-        if not ok:
-            return _CLAUDE_FALLBACK
+    if not tt_parsed:
+        tsm = _CLAUDE_TIMESTAMP_RE.search(line, tt_lo, tt_hi)
+        if tsm is not None and (tsm.start() == tt_lo or line[tsm.start() - 1] in _CLAUDE_KEY_BOUNDARY):
+            try:
+                ts = tsm.group(1).decode("utf-8")
+            except UnicodeDecodeError:
+                return _CLAUDE_FALLBACK
+        else:
+            ok, ts = _extract_claude_plain_str(
+                b'"timestamp"', b'"timestamp":"', b'"timestamp": "',
+                b'"timestamp":null', b'"timestamp": null',
+                line[tt_lo:tt_hi], line[th_lo:m_pos],
+            )
+            if not ok:
+                return _CLAUDE_FALLBACK
 
     if msg_id:
         req_key = msg_id
@@ -1624,6 +1885,9 @@ def _extract_claude_main_bytes(
             if not ok:
                 return _CLAUDE_FALLBACK
             req_key = line_uuid or ""
+
+    if isinstance(parsed_usage, dict):
+        return (ts, model, parsed_usage, req_key)
 
     if line.find(b"\\u", u_start, u_end) != -1:
         return _CLAUDE_FALLBACK
@@ -1944,22 +2208,30 @@ def _parse_codex_file(path: Path, start: int = 0, end: int | None = None,
     return out
 
 
+_GROK_COMPOSER_VER_RE = re.compile(r"composer-?(\d+(?:\.\d+)*)")
+_GROK_COMPOSER_SPACE_VER_RE = re.compile(r"composer\s+(\d+(?:\.\d+)*)")
+_GROK_VER_PREFIX_RE = re.compile(r"grok-?(\d+(?:\.\d+)*)")
+_GROK_CLI_SIMPLE_MODEL_RE = re.compile(r"grok-\d+(?:\.\d+)*")
+_GROK_VER_SEARCH_RE = re.compile(r"(?:grok[-\s]?)(\d+(?:\.\d+)*)")
+
+
+@lru_cache(maxsize=1024)
 def _display_grok_model(model: str | None) -> str:
     if not model or not str(model).strip():
         return "Grok Build"
-    m = str(model).strip()
+    m = model.strip() if type(model) is str else str(model).strip()
     if " " in m:
         return m
     low = m.lower().replace("_", "-")
 
     if "composer" in low:
-        ver = re.search(r"composer-?(\d+(?:\.\d+)*)", low)
+        ver = _GROK_COMPOSER_VER_RE.search(low)
         return f"Composer {ver.group(1)}" if ver else "Composer"
 
     if "build" in low:
         return "Grok Build"
 
-    ver = re.match(r"grok-?(\d+(?:\.\d+)*)", low)
+    ver = _GROK_VER_PREFIX_RE.match(low)
     if ver:
         return f"Grok {ver.group(1)}"
 
@@ -1968,29 +2240,29 @@ def _display_grok_model(model: str | None) -> str:
     return m
 
 
+@lru_cache(maxsize=1024)
 def _grok_cli_pricing_model(model: str | None) -> str:
     key = _grok_pricing_model(model)
-    if re.fullmatch(r"grok-\d+(?:\.\d+)*", key):
+    if _GROK_CLI_SIMPLE_MODEL_RE.fullmatch(key):
         return "grok-build-0.1"
     return key
 
 
+@lru_cache(maxsize=1024)
 def _grok_pricing_model(model: str | None) -> str:
     if not model or not str(model).strip():
         return DEFAULT_MODEL_FOR_PROVIDER["grok"]
-    raw = str(model).strip()
+    raw = model.strip() if type(model) is str else str(model).strip()
     low = raw.lower().replace("_", "-")
 
     if "composer" in low:
-        ver = re.search(r"composer-?(\d+(?:\.\d+)*)", low) or re.search(
-            r"composer\s+(\d+(?:\.\d+)*)", low
-        )
+        ver = _GROK_COMPOSER_VER_RE.search(low) or _GROK_COMPOSER_SPACE_VER_RE.search(low)
         if ver:
             return f"grok-composer-{ver.group(1)}-fast"
         return "grok-composer-2.5-fast"
     if "build" in low:
         return "grok-build-0.1"
-    ver = re.search(r"(?:grok[-\s]?)(\d+(?:\.\d+)*)", low)
+    ver = _GROK_VER_SEARCH_RE.search(low)
     if ver:
         return f"grok-{ver.group(1)}"
     if low.startswith("grok-"):
@@ -2542,53 +2814,98 @@ def _iter_claude_attributed_priced_parts(
             yield t, day_key, hour, part_model, usage_split(part_usage, part_model, day_key), project_name, project_path, session_id
 
 
-def _accumulate_claude_records(
-    acc: _SummaryAccumulator,
-    records: Any,
-) -> None:
-    """Price and accumulate deduplicated Claude records ``(usage, model, t, _out[, project, project_path, session])``.
+class _LaneGroupAccumulator:
+    """Shared lane-grouped pricing accumulator for local provider summaries.
 
-    Resolves per-MTok model rates once per distinct ``(model, day_key)`` pair for this
-    refresh, classifies each request's (and advisor sub-inference's) prompt tier
-    individually, and sums integer token lanes per bucket-and-rate group before pricing
-    and calling ``acc.add_split``."""
-    # Local day and hour per epoch MINUTE: every zone's offset is a whole number of
-    # minutes, so all seconds of a minute share them.
-    local_slots: dict[int, tuple[str, int, bool, int]] = {}
-    rate_cache: dict[tuple[Any, str], _ResolvedRates] = {}
-    groups: dict[tuple[str, bool, int, Any, bool, bool, str, str, str, int, bool], list[int]] = {}
+    Resolves per-MTok model rates once per distinct ``(pricing_model, day_key)`` pair,
+    classifies each record's prompt-length tier individually via ``_usage_counts``,
+    and sums integer token lanes per bucket-and-rate group before pricing each group
+    once with ``_split_from_lanes``."""
 
-    def _accum_part(
-        part_usage: Any,
-        part_model: Any,
-        day_key: str,
-        hour: int,
-        in_30d: bool,
-        is_today: bool,
-        hour_key: int,
-        project_name: str,
-        project_path: str,
-        session_id: str,
+    __slots__ = (
+        "_acc",
+        "_skip_zero_tokens",
+        "_today",
+        "_month_window_start",
+        "_recent_block_start",
+        "_quota_window",
+        "_active_hours_add",
+        "_date_cache",
+        "_local_slots",
+        "_rate_cache",
+        "_groups",
+        "_fallbacks",
+    )
+
+    def __init__(self, acc: _SummaryAccumulator, *, skip_zero_tokens: bool = True) -> None:
+        self._acc = acc
+        self._skip_zero_tokens = skip_zero_tokens
+        self._today = acc.today
+        self._month_window_start = acc.month_window_start
+        self._recent_block_start = acc.recent_block_start
+        self._quota_window = acc._quota_window
+        self._active_hours_add = acc._active_hours.add
+        self._date_cache: dict[dt.date, tuple[str, bool]] = {}
+        # Local day and hour per epoch MINUTE: every zone's offset is a whole number of
+        # minutes, so all seconds of a minute share them.
+        self._local_slots: dict[int, tuple[str, int, bool, int]] = {}
+        self._rate_cache: dict[tuple[Any, str], _ResolvedRates] = {}
+        self._groups: dict[
+            tuple[str, bool, int, Any, Any, bool, bool, str, str, str, int, bool, bool],
+            list[int],
+        ] = {}
+        self._fallbacks: list[
+            tuple[UsageSplit, Any, Any, str, int, bool, bool, str, str, str, int, bool, bool]
+        ] = []
+
+    def add(
+        self,
+        usage: Any,
+        pricing_model: Any,
         t: int,
-        block_minute: int,
-        in_quota: bool,
+        project_name: str = "",
+        project_path: str = "",
+        session_id: str = "",
+        display_model: Any = None,
+        in_billing_week: bool = False,
     ) -> None:
-        if not isinstance(part_usage, dict):
-            split = usage_split(part_usage, part_model, day_key)
-            acc.add_split(
-                split,
-                part_model,
-                day_key,
-                hour,
-                in_30d=in_30d,
-                is_today=is_today,
-                project=project_name,
-                project_path=project_path,
-                session=session_id,
-                timestamp=t,
-            )
+        if display_model is None:
+            display_model = pricing_model
+        minute = t // 60
+        slot = self._local_slots.get(minute)
+        if slot is None:
+            local = dt.datetime.fromtimestamp(minute * 60)
+            local_date = local.date()
+            dinfo = self._date_cache.get(local_date)
+            if dinfo is None:
+                dinfo = self._date_cache[local_date] = (
+                    local_date.isoformat(),
+                    local_date == self._today,
+                )
+            day_key, is_today = dinfo
+            hour = local.hour
+            hour_key = hour if is_today else -1
+            slot = self._local_slots[minute] = (day_key, hour, is_today, hour_key)
+        else:
+            day_key, hour, is_today, hour_key = slot
+        in_30d = t >= self._month_window_start
+        block_minute = minute if t >= self._recent_block_start else -1
+        qw = self._quota_window
+        in_quota = qw is not None and qw[0] <= t < qw[1]
+
+        if type(usage) is not dict and not isinstance(usage, dict):
+            split = usage_split(usage, pricing_model, day_key)
+            if self._skip_zero_tokens and split.tokens <= 0:
+                return
+            self._active_hours_add(t // 3600)
+            self._fallbacks.append((
+                split, pricing_model, display_model, day_key, hour,
+                in_30d, is_today, project_name, project_path, session_id,
+                block_minute, in_quota, in_billing_week,
+            ))
             return
-        n = _usage_counts(part_usage)
+
+        n = _usage_counts(usage)
         typed_total = (
             n.uncached_input + n.tool + n.output
             + n.cache_read_separate + n.cached_within_input
@@ -2597,34 +2914,39 @@ def _accumulate_claude_records(
         if n.explicit_total is not None:
             unsplit = n.explicit_total - typed_total
             if unsplit < 0:
-                split = usage_split(part_usage, part_model, day_key)
-                acc.add_split(
-                    split,
-                    part_model,
-                    day_key,
-                    hour,
-                    in_30d=in_30d,
-                    is_today=is_today,
-                    project=project_name,
-                    project_path=project_path,
-                    session=session_id,
-                    timestamp=t,
-                )
+                split = usage_split(usage, pricing_model, day_key)
+                if self._skip_zero_tokens and split.tokens <= 0:
+                    return
+                self._active_hours_add(t // 3600)
+                self._fallbacks.append((
+                    split, pricing_model, display_model, day_key, hour,
+                    in_30d, is_today, project_name, project_path, session_id,
+                    block_minute, in_quota, in_billing_week,
+                ))
                 return
+            record_tokens = n.explicit_total
         else:
             unsplit = 0
-        rate_key = (part_model, day_key)
-        rates = rate_cache.get(rate_key)
+            record_tokens = typed_total
+
+        if self._skip_zero_tokens and record_tokens <= 0:
+            return
+        self._active_hours_add(t // 3600)
+
+        rate_key = (pricing_model, day_key)
+        rates = self._rate_cache.get(rate_key)
         if rates is None:
-            rates = rate_cache[rate_key] = _resolve_rates(part_model, day_key)
-        prompt = n.input + n.tool + n.cache_create + n.cache_read_separate
-        is_long = bool(rates.threshold and prompt > rates.threshold)
+            rates = self._rate_cache[rate_key] = _resolve_rates(pricing_model, day_key)
+        threshold = rates.threshold
+        is_long = bool(threshold and (n.input + n.tool + n.cache_create + n.cache_read_separate) > threshold)
         is_fast = n.fast and rates.is_claude
+
         group_key = (
             day_key,
             in_30d,
             hour_key,
-            part_model,
+            pricing_model,
+            display_model,
             is_long,
             is_fast,
             project_name,
@@ -2632,10 +2954,11 @@ def _accumulate_claude_records(
             session_id,
             block_minute,
             in_quota,
+            in_billing_week,
         )
-        lanes = groups.get(group_key)
+        lanes = self._groups.get(group_key)
         if lanes is None:
-            groups[group_key] = [
+            self._groups[group_key] = [
                 n.uncached_input,
                 n.output,
                 n.tool,
@@ -2657,6 +2980,110 @@ def _accumulate_claude_records(
             lanes[7] += n.cache_create_tokens
             lanes[8] += unsplit
 
+    def iter_priced(
+        self,
+    ) -> Iterator[
+        tuple[UsageSplit, Any, Any, str, int, bool, bool, str, str, str, int, bool, bool]
+    ]:
+        rate_cache = self._rate_cache
+        for (
+            day_key,
+            in_30d,
+            hour_key,
+            pricing_model,
+            display_model,
+            is_long,
+            is_fast,
+            project_name,
+            project_path,
+            session_id,
+            block_minute,
+            in_quota,
+            in_billing_week,
+        ), lanes in self._groups.items():
+            rates = rate_cache[(pricing_model, day_key)]
+            split = _split_from_lanes(
+                rates,
+                is_long=is_long,
+                is_fast=is_fast,
+                uncached_input=lanes[0],
+                output=lanes[1],
+                tool=lanes[2],
+                cache_create_1h=lanes[3],
+                cache_create_5m=lanes[4],
+                cache_read_separate=lanes[5],
+                cached_within_input=lanes[6],
+                cache_create_tokens=lanes[7],
+                unsplit_tokens=lanes[8],
+            )
+            is_today = hour_key >= 0
+            yield (
+                split,
+                pricing_model,
+                display_model,
+                day_key,
+                hour_key if is_today else 0,
+                in_30d,
+                is_today,
+                project_name,
+                project_path,
+                session_id,
+                block_minute,
+                in_quota,
+                in_billing_week,
+            )
+        yield from self._fallbacks
+
+    def flush(self) -> None:
+        acc = self._acc
+        for (
+            split,
+            _pricing_model,
+            display_model,
+            day_key,
+            hour,
+            in_30d,
+            is_today,
+            project_name,
+            project_path,
+            session_id,
+            block_minute,
+            in_quota,
+            _in_billing_week,
+        ) in self.iter_priced():
+            acc.add_split(
+                split,
+                display_model,
+                day_key,
+                hour,
+                in_30d=in_30d,
+                is_today=is_today,
+                project=project_name,
+                project_path=project_path,
+                session=session_id,
+            )
+            if block_minute >= 0 or in_quota:
+                acc.add_block_split(
+                    block_minute * 60 + 59 if block_minute >= 0 else 0,
+                    split,
+                    display_model,
+                    in_quota_block=in_quota,
+                    record_hour=False,
+                )
+
+
+def _accumulate_claude_records(
+    acc: _SummaryAccumulator,
+    records: Any,
+) -> None:
+    """Price and accumulate deduplicated Claude records ``(usage, model, t, _out[, project, project_path, session])``.
+
+    Resolves per-MTok model rates once per distinct ``(model, day_key)`` pair for this
+    refresh, classifies each request's (and advisor sub-inference's) prompt tier
+    individually, and sums integer token lanes per bucket-and-rate group before pricing
+    and calling ``acc.add_split``."""
+    lane_acc = _LaneGroupAccumulator(acc, skip_zero_tokens=False)
+    add_lanes = lane_acc.add
     today = acc.today
     month_window_start = acc.month_window_start
     recent_block_start = acc.recent_block_start
@@ -2668,8 +3095,13 @@ def _accumulate_claude_records(
     else:
         quota_start = quota_end = 0
         has_quota = False
+    local_slots = lane_acc._local_slots
     local_slots_get = local_slots.get
+    date_cache = lane_acc._date_cache
+    date_cache_get = date_cache.get
+    rate_cache = lane_acc._rate_cache
     rate_cache_get = rate_cache.get
+    groups = lane_acc._groups
     groups_get = groups.get
     fromtimestamp = dt.datetime.fromtimestamp
     claude_lanes = _claude_usage_lanes
@@ -2685,28 +3117,32 @@ def _accumulate_claude_records(
             session_id = rec[6]
         else:
             project_name = project_path = session_id = ""
-        minute = t // 60
-        slot = local_slots_get(minute)
-        if slot is None:
-            local = fromtimestamp(minute * 60)
-            local_date = local.date()
-            is_today = local_date == today
-            slot = local_slots[minute] = (
-                local_date.isoformat(),
-                local.hour,
-                is_today,
-                local.hour if is_today else -1,
-            )
-        day_key, hour, is_today, hour_key = slot
-        in_30d = t >= month_window_start
-        active_hours_add(t // 3600)
-        block_minute = minute if t >= recent_block_start else -1
-        in_quota = has_quota and quota_start <= t < quota_end
         # The request itself, then each advisor sub-inference it carried: every part is
         # one inference, priced alone (its own prompt picks its own tier) under its own
         # model. → tests/test_claude_advisor.py
         parsed = claude_lanes(usage)
         if parsed is not None:
+            minute = t // 60
+            slot = local_slots_get(minute)
+            if slot is None:
+                local = fromtimestamp(minute * 60)
+                local_date = local.date()
+                dinfo = date_cache_get(local_date)
+                if dinfo is None:
+                    dinfo = date_cache[local_date] = (
+                        local_date.isoformat(),
+                        local_date == today,
+                    )
+                day_key, is_today = dinfo
+                hour = local.hour
+                hour_key = hour if is_today else -1
+                slot = local_slots[minute] = (day_key, hour, is_today, hour_key)
+            else:
+                day_key, hour, is_today, hour_key = slot
+            in_30d = t >= month_window_start
+            active_hours_add(t // 3600)
+            block_minute = minute if t >= recent_block_start else -1
+            in_quota = has_quota and quota_start <= t < quota_end
             in_tok, out_tok, cc_1h, cc_5m, cr_tok, cc_tok, fast = parsed
             rate_key = (model, day_key)
             rates = rate_cache_get(rate_key)
@@ -2720,6 +3156,7 @@ def _accumulate_claude_records(
                 in_30d,
                 hour_key,
                 model,
+                model,
                 is_long,
                 is_fast,
                 project_name,
@@ -2727,6 +3164,7 @@ def _accumulate_claude_records(
                 session_id,
                 block_minute,
                 in_quota,
+                False,
             )
             lanes = groups_get(group_key)
             if lanes is None:
@@ -2749,47 +3187,11 @@ def _accumulate_claude_records(
                 lanes[5] += cr_tok
                 lanes[7] += cc_tok
         else:
-            _accum_part(usage, model, day_key, hour, in_30d, is_today, hour_key, project_name, project_path, session_id, t, block_minute, in_quota)
+            add_lanes(usage, model, t, project_name, project_path, session_id)
         if type(usage) is dict and "advisor" in usage:
             for part_usage, part_model in _advisor_parts(usage, model):
-                _accum_part(part_usage, part_model, day_key, hour, in_30d, is_today, hour_key, project_name, project_path, session_id, t, block_minute, in_quota)
-
-    for (day_key, in_30d, hour_key, part_model, is_long, is_fast, project_name, project_path, session_id, block_minute, in_quota), lanes in groups.items():
-        rates = rate_cache[(part_model, day_key)]
-        split = _split_from_lanes(
-            rates,
-            is_long=is_long,
-            is_fast=is_fast,
-            uncached_input=lanes[0],
-            output=lanes[1],
-            tool=lanes[2],
-            cache_create_1h=lanes[3],
-            cache_create_5m=lanes[4],
-            cache_read_separate=lanes[5],
-            cached_within_input=lanes[6],
-            cache_create_tokens=lanes[7],
-            unsplit_tokens=lanes[8],
-        )
-        is_today = hour_key >= 0
-        acc.add_split(
-            split,
-            part_model,
-            day_key,
-            hour_key if is_today else 0,
-            in_30d=in_30d,
-            is_today=is_today,
-            project=project_name,
-            project_path=project_path,
-            session=session_id,
-        )
-        if block_minute >= 0 or in_quota:
-            acc.add_block_split(
-                block_minute * 60 if block_minute >= 0 else 0,
-                split,
-                part_model,
-                in_quota_block=in_quota,
-                record_hour=False,
-            )
+                add_lanes(part_usage, part_model, t, project_name, project_path, session_id)
+    lane_acc.flush()
 
 
 def local_claude_token_summary(
@@ -2852,41 +3254,33 @@ def local_codex_token_summary(
         valid_ps=_valid_codex_ps,
     )
 
+    lane_acc = _LaneGroupAccumulator(acc, skip_zero_tokens=True)
+    add_lanes = lane_acc.add
+    window_start = acc.window_start
+
     for path, _off, state in _cached_sharded_states(
         root.rglob("*.jsonl"), store, _parse_codex_file,
         _codex_state, _merge_list_state, _EMPTY_RECORD_STATE,
         root_name=root.name or str(root),
-        deadline=deadline, window_start=acc.window_start,
+        deadline=deadline, window_start=window_start,
         stateful=True, valid_ps=_valid_codex_ps, copy_ps=_copy_codex_ps,
     ):
-        if state["hi"] is None or state["hi"] < acc.window_start:
+        if state["hi"] is None or state["hi"] < window_start:
             continue
         fallback_sid = path.stem
         for row in state["r"]:
             t, raw_model, usage = row[0], row[1], row[2]
-            if t < acc.window_start:
+            if t < window_start:
                 continue
             model = raw_model or default_model
-            day_key, hour, is_today = acc.local_slot(t)
-            split = usage_split(usage, model, day_key)
-            if split.tokens <= 0:
-                continue
-            project_path = str(row[3] or "") if len(row) > 3 else ""
+            raw_proj = row[3] if len(row) > 3 else ""
+            project_path = raw_proj if type(raw_proj) is str else str(raw_proj or "")
             project_name = _project_display_name(project_path)
-            session_id = (str(row[4] or "") if len(row) > 4 else "") or fallback_sid
-            acc.add_split(
-                split,
-                model,
-                day_key,
-                hour,
-                in_30d=t >= acc.month_window_start,
-                is_today=is_today,
-                project=project_name,
-                project_path=project_path,
-                session=session_id,
-                timestamp=t,
-            )
+            raw_sid = row[4] if len(row) > 4 else ""
+            session_id = (raw_sid if type(raw_sid) is str else str(raw_sid or "")) or fallback_sid
+            add_lanes(usage, model, t, project_name, project_path, session_id)
 
+    lane_acc.flush()
     return acc.build("local-codex-logs")
 
 
@@ -3012,19 +3406,21 @@ def local_grok_token_summary(
         valid_ps=_valid_grok_ps,
     )
 
-    rows: list[tuple[int, str, int, bool, Any, str, str, str, str, str]] = []
+    lane_acc = _LaneGroupAccumulator(acc, skip_zero_tokens=True)
+    add_lanes = lane_acc.add
+    window_start = acc.window_start
     live_week: dict[str, list[Any]] = {}
     for _path, _off, state in _cached_sharded_states(
         root.rglob("unified.jsonl*"), store, _parse_grok_file,
         _grok_state, _merge_list_state, _EMPTY_RECORD_STATE,
         root_name=root.name or str(root),
-        deadline=deadline, window_start=acc.window_start,
+        deadline=deadline, window_start=window_start,
         stateful=True, valid_ps=_valid_grok_ps, copy_ps=_copy_grok_ps,
     ):
-        if state["hi"] is None or state["hi"] < acc.window_start:
+        if state["hi"] is None or state["hi"] < window_start:
             continue
         for t, raw_model, usage, request_key in state["r"]:
-            if t < acc.window_start:
+            if t < window_start:
                 continue
             if request_key:
                 if request_key in seen:
@@ -3043,44 +3439,68 @@ def local_grok_token_summary(
                 project_path = ""
             project_name = _project_display_name(project_path)
             display_model = _display_grok_model(raw_model)
-            day_key, hour, is_today = acc.local_slot(t)
             pricing_model = _grok_cli_pricing_model(raw_model or display_model)
-            split = usage_split(usage, pricing_model, day_key)
-            if split.tokens <= 0:
-                continue
-            tokens, cost = split.tokens, split.cost
-            rows.append((
-                t, day_key, hour, is_today, split, display_model, pricing_model,
-                project_name, project_path, sid,
-            ))
-            lrec = live_days.get(day_key)
-            if lrec is None:
-                lrec = {"tokens": 0, "cost": 0.0, "in": 0, "out": 0,
-                        "cached": 0, "types": empty_type_split(), "models": {}}
-                live_days[day_key] = lrec
-            lrec["tokens"] += tokens
-            lrec["cost"] += cost
-            lrec["in"] += split.type_tokens[0]
-            lrec["out"] += split.type_tokens[1]
-            lrec["cached"] += split.type_tokens[2] + split.type_tokens[3]
-            type_split_add(lrec["types"], split)
-            lmodels = lrec["models"]
-            dm_key = display_model if type(display_model) is str else str(display_model)
-            lslot = lmodels.get(dm_key)
-            if lslot is None:
-                lmodels[dm_key] = {"cost": 0.0 + cost, "tokens": tokens}
+            in_billing_week = (
+                week_start_ts is not None
+                and t >= week_start_ts
+                and (week_end_ts is None or t < week_end_ts)
+            )
+            add_lanes(
+                usage,
+                pricing_model,
+                t,
+                project_name,
+                project_path,
+                sid,
+                display_model,
+                in_billing_week,
+            )
+
+    priced_groups = list(lane_acc.iter_priced())
+    for (
+        split,
+        _pricing_model,
+        display_model,
+        day_key,
+        _hour,
+        _in_30d,
+        _is_today,
+        _project_name,
+        _project_path,
+        _sid,
+        _block_minute,
+        _in_quota,
+        in_billing_week,
+    ) in priced_groups:
+        tokens, cost = split.tokens, split.cost
+        lrec = live_days.get(day_key)
+        if lrec is None:
+            lrec = {"tokens": 0, "cost": 0.0, "in": 0, "out": 0,
+                    "cached": 0, "types": empty_type_split(), "models": {}}
+            live_days[day_key] = lrec
+        lrec["tokens"] += tokens
+        lrec["cost"] += cost
+        lrec["in"] += split.type_tokens[0]
+        lrec["out"] += split.type_tokens[1]
+        lrec["cached"] += split.type_tokens[2] + split.type_tokens[3]
+        type_split_add(lrec["types"], split)
+        lmodels = lrec["models"]
+        dm_key = display_model if type(display_model) is str else str(display_model)
+        lslot = lmodels.get(dm_key)
+        if lslot is None:
+            lmodels[dm_key] = {"cost": 0.0 + cost, "tokens": tokens}
+        else:
+            lslot["cost"] += cost
+            lslot["tokens"] += tokens
+        if in_billing_week:
+            week_tokens_billing += tokens
+            week_cost_billing += cost
+            wk = live_week.get(day_key)
+            if wk is None:
+                live_week[day_key] = [tokens, 0.0 + cost]
             else:
-                lslot["cost"] += cost
-                lslot["tokens"] += tokens
-            if week_start_ts is not None and t >= week_start_ts and (week_end_ts is None or t < week_end_ts):
-                week_tokens_billing += tokens
-                week_cost_billing += cost
-                wk = live_week.get(day_key)
-                if wk is None:
-                    live_week[day_key] = [tokens, 0.0 + cost]
-                else:
-                    wk[0] += tokens
-                    wk[1] += cost
+                wk[0] += tokens
+                wk[1] += cost
 
     # unified.jsonl rotates, so a day can sit in both the log and the archive with the
     # log holding only its tail. Per day the larger figure wins, tokens and cost together
@@ -3099,13 +3519,33 @@ def local_grok_token_summary(
             archived = {}
     archive_wins = {day for day in archived if day in live_days}
 
-    for t, day_key, hour, is_today, split, display_model, pricing_model, project_name, project_path, sid in rows:
+    for (
+        split,
+        pricing_model,
+        display_model,
+        day_key,
+        hour,
+        in_30d,
+        is_today,
+        project_name,
+        project_path,
+        sid,
+        block_minute,
+        in_quota,
+        _in_billing_week,
+    ) in priced_groups:
         if is_today:
             acc.add_hourly(hour, split, display_model)
         if day_key in archive_wins:
-            acc.add_block_split(t, split, display_model)
+            if block_minute >= 0 or in_quota:
+                acc.add_block_split(
+                    block_minute * 60 + 59 if block_minute >= 0 else 0,
+                    split,
+                    display_model,
+                    in_quota_block=in_quota,
+                    record_hour=False,
+                )
             continue
-        in_30d = t >= acc.month_window_start
         if in_30d:
             grok_priced.add(pricing_model)
         acc.add_split(
@@ -3119,8 +3559,15 @@ def local_grok_token_summary(
             project=project_name,
             project_path=project_path,
             session=sid,
-            timestamp=t,
         )
+        if block_minute >= 0 or in_quota:
+            acc.add_block_split(
+                block_minute * 60 + 59 if block_minute >= 0 else 0,
+                split,
+                display_model,
+                in_quota_block=in_quota,
+                record_hour=False,
+            )
 
     try:
         for day, rec in archived.items():
@@ -3344,9 +3791,259 @@ def local_gemini_token_summary(
         _valid_record_state, _merge_gemini_state, _gemini_state,
     )
 
+    lane_acc = _LaneGroupAccumulator(acc, skip_zero_tokens=True)
+    add_lanes = lane_acc.add
+    window_start = acc.window_start
     seen_ids: set[str] = set()
     for path, _off, state in _cached_sharded_states(
         _gemini_session_files(root), store, _parse_gemini_file,
+        _gemini_state, _merge_gemini_state, _EMPTY_RECORD_STATE,
+        root_name=root.name or str(root),
+        deadline=deadline, window_start=window_start,
+        can_tail=lambda p: p.suffix == ".jsonl",
+    ):
+        if state["hi"] is None or state["hi"] < window_start:
+            continue
+        project_name, project_path, session_id = _gemini_path_attribution(path, root)
+        for t, raw_model, tokens_data, msg_id in state["r"]:
+            if t is None or t < window_start:
+                continue
+            if msg_id:
+                if msg_id in seen_ids:
+                    continue
+                seen_ids.add(msg_id)
+            if not isinstance(tokens_data, dict):
+                continue
+            model = raw_model or default_model
+            add_lanes(tokens_data, model, t, project_name, project_path, session_id)
+
+    lane_acc.flush()
+    return acc.build("local-gemini-logs")
+
+
+def _opencode_data_root(opencode_dir: Path | None = None) -> Path:
+    if opencode_dir is not None:
+        return opencode_dir
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg_data:
+        candidate = Path(xdg_data).expanduser() / "opencode" / "storage"
+        if candidate.is_dir():
+            return candidate
+    return OPENCODE_STORAGE_DIR
+
+
+def _opencode_session_files(base: Path):
+    """Yield OpenCode session/message JSON and JSONL files under ``base`` without following symlinks."""
+    msg_dir = base / "message"
+    walk_roots = [msg_dir] if msg_dir.is_dir() else [base]
+    seen: set[Path] = set()
+    for walk_root in walk_roots:
+        for dirpath, dirnames, filenames in os.walk(walk_root, followlinks=False):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            dp = Path(dirpath)
+            for fname in sorted(filenames):
+                if not (fname.endswith(".json") or fname.endswith(".jsonl")):
+                    continue
+                p = dp / fname
+                if p not in seen:
+                    seen.add(p)
+                    yield p
+
+
+def _opencode_path_attribution(path: Path, root: Path) -> tuple[str, str, str]:
+    """Return ``(project_name, project_path, session_id)`` from an OpenCode message path."""
+    try:
+        rel = path.relative_to(root)
+    except ValueError:
+        rel = path
+    parts = rel.parts
+    session_id = ""
+    if len(parts) >= 3 and parts[0] == "message":
+        session_id = parts[1]
+    elif len(parts) >= 2:
+        session_id = parts[-2]
+    else:
+        session_id = path.stem
+    return "", "", session_id
+
+
+def _opencode_timestamp_iso(msg: dict[str, Any]) -> str | None:
+    raw: Any = None
+    time_obj = msg.get("time")
+    if isinstance(time_obj, dict):
+        raw = time_obj.get("completed") or time_obj.get("created")
+    if raw is None:
+        for key in ("timestamp", "completedAt", "createdAt", "time"):
+            val = msg.get(key)
+            if isinstance(val, (str, int, float)) and not isinstance(val, bool):
+                raw = val
+                break
+    if isinstance(raw, str):
+        text = raw.strip()
+        return text or None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        sec = float(raw) / 1000.0 if raw > 1e11 else float(raw)
+        if sec > 0:
+            try:
+                return dt.datetime.fromtimestamp(sec, tz=dt.UTC).isoformat()
+            except (OverflowError, OSError, ValueError):
+                return None
+    return None
+
+
+def _opencode_model_name(msg: dict[str, Any]) -> str | None:
+    model_raw = msg.get("modelID") or msg.get("model")
+    if isinstance(model_raw, dict):
+        model_raw = model_raw.get("modelID") or model_raw.get("id")
+    if not isinstance(model_raw, str) or not model_raw.strip():
+        return None
+    model = model_raw.strip()
+    provider_raw = msg.get("providerID") or msg.get("provider")
+    if isinstance(provider_raw, str):
+        provider = provider_raw.strip().lower()
+        if provider == "openrouter" and not model.lower().startswith("openrouter/"):
+            return f"openrouter/{model}"
+    return model
+
+
+def _opencode_normalize_tokens(raw_tokens: dict[str, Any]) -> dict[str, Any]:
+    norm: dict[str, Any] = {}
+    for key in (
+        "input_tokens", "inputTokens", "promptTokenCount", "input",
+        "output_tokens", "outputTokens", "candidatesTokenCount", "output",
+        "cache_read_input_tokens", "cacheReadInputTokens",
+        "cache_creation_input_tokens", "cacheCreationInputTokens",
+        "cached_input_tokens", "cachedInputTokens", "cached",
+        "thoughtsTokenCount", "thoughts",
+        "total_tokens", "totalTokens",
+    ):
+        val = raw_tokens.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+            norm[key] = int(val)
+    reasoning = raw_tokens.get("reasoning")
+    if reasoning is None:
+        reasoning = raw_tokens.get("reasoning_tokens")
+    if isinstance(reasoning, (int, float)) and not isinstance(reasoning, bool) and reasoning > 0:
+        norm.setdefault("thoughts", int(reasoning))
+    cache = raw_tokens.get("cache")
+    if isinstance(cache, dict):
+        c_read = cache.get("read")
+        if isinstance(c_read, (int, float)) and not isinstance(c_read, bool) and c_read > 0:
+            norm.setdefault("cache_read_input_tokens", int(c_read))
+        c_write = cache.get("write")
+        if isinstance(c_write, (int, float)) and not isinstance(c_write, bool) and c_write > 0:
+            norm.setdefault("cache_creation_input_tokens", int(c_write))
+    return slim_usage(norm)
+
+
+def _opencode_messages(path: Path, start: int = 0,
+                       end: int | None = None) -> list[Any] | None:
+    if path.suffix == ".jsonl":
+        messages: list[Any] = []
+        try:
+            fh = path.open("rb")
+        except OSError:
+            return None
+        with fh:
+            if start:
+                fh.seek(start)
+            while True:
+                if end is not None and fh.tell() >= end:
+                    break
+                line = fh.readline()
+                if not line:
+                    break
+                if end is not None and fh.tell() > end:
+                    line = line[:len(line) - (fh.tell() - end)]
+                    if not line:
+                        break
+                try:
+                    obj = json.loads(line.decode("utf-8", "replace"))
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict):
+                    messages.append(obj)
+        return messages
+    try:
+        text_handle = path.open("r", encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    with text_handle:
+        try:
+            doc = json.load(text_handle)
+        except json.JSONDecodeError:
+            return []
+    if isinstance(doc, list):
+        return doc
+    if isinstance(doc, dict):
+        if isinstance(doc.get("messages"), list):
+            return doc["messages"]
+        return [doc]
+    return []
+
+
+def _parse_opencode_file(path: Path, start: int = 0,
+                         end: int | None = None) -> list[dict[str, Any]] | None:
+    """Per-message usage records for OpenCode JSON/JSONL session files."""
+    messages = _opencode_messages(path, start, end)
+    if messages is None:
+        return None
+    out: list[dict[str, Any]] = []
+    by_id: dict[str, int] = {}
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if isinstance(role, str) and role.lower() != "assistant":
+            continue
+        raw_tokens = msg.get("tokens")
+        if not isinstance(raw_tokens, dict):
+            raw_tokens = msg.get("usage")
+        if not isinstance(raw_tokens, dict):
+            continue
+        usage = _opencode_normalize_tokens(raw_tokens)
+        if usage_token_total(usage) <= 0:
+            continue
+        ts = _opencode_timestamp_iso(msg)
+        if not ts:
+            continue
+        rec: dict[str, Any] = {"t": ts, "m": _opencode_model_name(msg), "u": usage}
+        msg_id = msg.get("id")
+        if isinstance(msg_id, str) and msg_id:
+            rec["r"] = msg_id
+            at = by_id.get(msg_id)
+            if at is not None:
+                if usage_token_total(rec["u"]) > usage_token_total(out[at]["u"]):
+                    out[at] = rec
+                continue
+            by_id[msg_id] = len(out)
+        out.append(rec)
+    return out
+
+
+def local_opencode_token_summary(
+    opencode_dir: Path | None = None,
+    now: dt.datetime | None = None,
+    cache_dir: Any = _UNSET,
+    deadline: float | None = None,
+    quota_reset_at: dt.datetime | str | None = None,
+    include_block_samples: bool = False,
+) -> dict[str, Any] | None:
+    root = _opencode_data_root(opencode_dir)
+    if not root.is_dir():
+        return None
+    cache_path = _resolve_cache_path(cache_dir, opencode_dir, "opencode_logs.json")
+
+    acc = _SummaryAccumulator(now, quota_reset_at=quota_reset_at, include_block_samples=include_block_samples)
+    default_model = DEFAULT_MODEL_FOR_PROVIDER["opencode"]
+    store = _ShardedLogStore(
+        cache_path, _OPENCODE_PARSE_VERSION, _RECORD_STATE_VERSION,
+        _valid_record_state, _merge_gemini_state, _gemini_state,
+    )
+
+    seen_ids: set[str] = set()
+    for path, _off, state in _cached_sharded_states(
+        _opencode_session_files(root), store, _parse_opencode_file,
         _gemini_state, _merge_gemini_state, _EMPTY_RECORD_STATE,
         root_name=root.name or str(root),
         deadline=deadline, window_start=acc.window_start,
@@ -3354,7 +4051,7 @@ def local_gemini_token_summary(
     ):
         if state["hi"] is None or state["hi"] < acc.window_start:
             continue
-        project_name, project_path, session_id = _gemini_path_attribution(path, root)
+        project_name, project_path, session_id = _opencode_path_attribution(path, root)
         for t, raw_model, tokens_data, msg_id in state["r"]:
             if t is None or t < acc.window_start:
                 continue
@@ -3382,4 +4079,4 @@ def local_gemini_token_summary(
                 timestamp=t,
             )
 
-    return acc.build("local-gemini-logs")
+    return acc.build("local-opencode-logs")

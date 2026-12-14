@@ -492,14 +492,14 @@ def test_missing_copilot_and_cursor_emit_zero_notifications():
 def test_legacy_five_provider_config_auto_enables_copilot_and_cursor():
     legacy_no_catalog = {"providers": ["codex", "claude"]}
     assert backend.public_config(legacy_no_catalog)["providers"] == [
-        "codex", "claude", "copilot", "cursor",
+        "codex", "claude", "copilot", "cursor", "openrouter", "opencode",
     ]
     legacy_five_catalog = {
         "providers": ["codex", "claude", "gemini"],
         "providerCatalog": ["codex", "claude", "gemini", "antigravity", "grok"],
     }
     assert backend.public_config(legacy_five_catalog)["providers"] == [
-        "codex", "claude", "gemini", "copilot", "cursor",
+        "codex", "claude", "gemini", "copilot", "cursor", "openrouter", "opencode",
     ]
 
 

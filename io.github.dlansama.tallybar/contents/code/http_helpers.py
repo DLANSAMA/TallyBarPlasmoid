@@ -48,6 +48,8 @@ def scrub_credentials(text: str) -> str:
     text = re.sub(r"(?i)\bBearer\s+[a-zA-Z0-9_\-\.~+/=]+", "Bearer [REDACTED]", text)
     text = re.sub(r"(?i)(authorization\s*[:=]\s*token\s+)[a-zA-Z0-9_\-\.~+/=]+", r"\1[REDACTED]", text)
     text = re.sub(r"\b(gh[oup]_|github_pat_)[A-Za-z0-9_]+", r"\1[REDACTED]", text)
+    text = re.sub(r"(?<![a-zA-Z0-9_\-])sk-or-[a-zA-Z0-9_\-]+", "sk-or-[REDACTED]", text)
+    text = re.sub(r"(?i)\b(OPENROUTER_API_KEY\s*[=:]\s*[\"']?)[^\s\"',}\]]+", r"\1[REDACTED]", text)
     text = re.sub(r"(?<![a-zA-Z0-9_\-])sk-[a-zA-Z0-9_\-]{8,}", "sk-[REDACTED]", text)
     text = re.sub(r"ya29\.[a-zA-Z0-9_\-]+(?:\.[a-zA-Z0-9_\-]+)*", "ya29.[REDACTED]", text)
     text = re.sub(r"GOCSPX-[a-zA-Z0-9_\-]+", "GOCSPX-[REDACTED]", text)

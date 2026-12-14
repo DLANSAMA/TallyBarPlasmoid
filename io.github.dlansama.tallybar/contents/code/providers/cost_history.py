@@ -88,7 +88,7 @@ def _project_matches(project_name: str, project_path: str, query: str | None) ->
     return q in (project_name or "").lower() or q in (project_path or "").lower()
 
 
-_SHARDED_PROVIDERS = frozenset({"claude", "codex", "gemini", "grok"})
+_SHARDED_PROVIDERS = frozenset({"claude", "codex", "gemini", "grok", "opencode"})
 
 
 def _window_bounds(
@@ -193,6 +193,19 @@ def _load_grok_store() -> _lp._ShardedLogStore:
     return store
 
 
+def _load_opencode_store() -> _lp._ShardedLogStore:
+    store = _lp._ShardedLogStore(
+        _lp._PARSE_CACHE_DIR / "opencode_logs.json",
+        _lp._OPENCODE_PARSE_VERSION,
+        _lp._RECORD_STATE_VERSION,
+        _lp._valid_record_state,
+        _lp._merge_gemini_state,
+        _lp._gemini_state,
+    )
+    store.load()
+    return store
+
+
 def _load_sharded_store(provider: str) -> _lp._ShardedLogStore | None:
     if provider == "claude":
         return _load_claude_store()
@@ -202,6 +215,8 @@ def _load_sharded_store(provider: str) -> _lp._ShardedLogStore | None:
         return _load_gemini_store()
     if provider == "grok":
         return _load_grok_store()
+    if provider == "opencode":
+        return _load_opencode_store()
     return None
 
 
@@ -784,6 +799,131 @@ def _iter_gemini_cached_records(
     ]
 
 
+def _iter_opencode_attributed_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+) -> list[tuple[str, int, int, float, str, str, str, str]]:
+    """Read-only scan of OpenCode's sharded parse cache store with per-file attribution and lane aggregation."""
+    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(start_date, end_date)
+    if store is None:
+        store = _load_opencode_store()
+
+    opencode_root = _lp._opencode_data_root()
+    default_model = DEFAULT_MODEL_FOR_PROVIDER["opencode"]
+    start_iso, end_iso = gap_iso_ranges[0]
+    epoch_lo = min_start - 3600 if min_start is not None else None
+    epoch_hi = max_end_excl + 3600 if max_end_excl is not None else None
+
+    seen_ids: set[str] = set()
+    local_slots: dict[int, tuple[str, int]] = {}
+    acc: _LaneAccumulator[tuple[str, int, str, str, str, str]] = _LaneAccumulator()
+
+    for file_key, state in _iter_store_states(store, gap_windows):
+        attribution: tuple[str, str, str] | None = None
+        for row in state["r"]:
+            t, raw_model, tokens_data, msg_id = row[0], row[1], row[2], row[3]
+            if t is None:
+                continue
+            if msg_id:
+                if msg_id in seen_ids:
+                    continue
+                seen_ids.add(msg_id)
+            if epoch_lo is not None and t < epoch_lo:
+                continue
+            if epoch_hi is not None and t >= epoch_hi:
+                continue
+            minute = t // 60
+            slot = local_slots.get(minute)
+            if slot is None:
+                local = dt.datetime.fromtimestamp(minute * 60)
+                slot = local_slots[minute] = (local.date().isoformat(), local.hour)
+            day_key, hour = slot
+            if start_iso is not None and day_key < start_iso:
+                continue
+            if end_iso is not None and day_key > end_iso:
+                continue
+            if not isinstance(tokens_data, dict):
+                continue
+            if attribution is None:
+                attribution = _lp._opencode_path_attribution(Path(file_key), opencode_root)
+            project_name, project_path, session_id = attribution
+            model = raw_model or default_model
+            acc.add((day_key, hour, str(model), project_name, project_path, session_id), tokens_data, model, day_key)
+
+    return [
+        (day_key, hour, tokens, cost, model, project_name, project_path, session_id)
+        for (day_key, hour, model, project_name, project_path, session_id), tokens, cost in acc.iter_priced()
+    ]
+
+
+def _iter_opencode_cached_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+    gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
+) -> list[tuple[str, int, int, float, str]]:
+    """Read-only unattributed scan of OpenCode's sharded parse cache store with lane aggregation."""
+    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(
+        start_date, end_date, gaps
+    )
+    if not gap_windows:
+        return []
+    if store is None:
+        store = _load_opencode_store()
+
+    default_model = DEFAULT_MODEL_FOR_PROVIDER["opencode"]
+    single_gap = len(gap_iso_ranges) == 1
+    single_start_iso, single_end_iso = gap_iso_ranges[0]
+    epoch_lo = min_start - 3600 if min_start is not None else None
+    epoch_hi = max_end_excl + 3600 if max_end_excl is not None else None
+
+    seen_ids: set[str] = set()
+    local_slots: dict[int, tuple[str, int]] = {}
+    acc: _LaneAccumulator[tuple[str, int, str]] = _LaneAccumulator()
+
+    for _file_key, state in _iter_store_states(store, gap_windows):
+        for row in state["r"]:
+            t, raw_model, tokens_data, msg_id = row[0], row[1], row[2], row[3]
+            if t is None:
+                continue
+            if msg_id:
+                if msg_id in seen_ids:
+                    continue
+                seen_ids.add(msg_id)
+            if epoch_lo is not None and t < epoch_lo:
+                continue
+            if epoch_hi is not None and t >= epoch_hi:
+                continue
+            minute = t // 60
+            slot = local_slots.get(minute)
+            if slot is None:
+                local = dt.datetime.fromtimestamp(minute * 60)
+                slot = local_slots[minute] = (local.date().isoformat(), local.hour)
+            day_key, hour = slot
+            if single_gap:
+                if single_start_iso is not None and day_key < single_start_iso:
+                    continue
+                if single_end_iso is not None and day_key > single_end_iso:
+                    continue
+            elif not any(
+                (s is None or day_key >= s) and (e is None or day_key <= e)
+                for s, e in gap_iso_ranges
+            ):
+                continue
+            if not isinstance(tokens_data, dict):
+                continue
+            model = raw_model or default_model
+            acc.add((day_key, hour, str(model)), tokens_data, model, day_key)
+
+    return [
+        (day_key, hour, tokens, cost, model)
+        for (day_key, hour, model), tokens, cost in acc.iter_priced()
+    ]
+
+
 def _iter_grok_attributed_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
@@ -1044,6 +1184,8 @@ def _iter_sharded_provider_cached_records(
         return _iter_gemini_cached_records(start_date, end_date, store=store, gaps=gaps)
     if provider == "grok":
         return _iter_grok_cached_records(start_date, end_date, store=store, gaps=gaps)
+    if provider == "opencode":
+        return _iter_opencode_cached_records(start_date, end_date, store=store, gaps=gaps)
     return []
 
 
@@ -1088,6 +1230,8 @@ def _iter_provider_attributed_records(
         return _iter_gemini_attributed_records(start_date, end_date)
     if provider == "grok":
         return _iter_grok_attributed_records(start_date, end_date)
+    if provider == "opencode":
+        return _iter_opencode_attributed_records(start_date, end_date)
     if provider == "antigravity":
         return [
             (d, h, tok, c, m, "", "", "")
@@ -1109,6 +1253,8 @@ def _iter_provider_cached_records(
         return _iter_gemini_cached_records(start_date, end_date)
     if provider == "grok":
         return _iter_grok_cached_records(start_date, end_date)
+    if provider == "opencode":
+        return _iter_opencode_cached_records(start_date, end_date)
     if provider == "antigravity":
         return _iter_antigravity_cached_records(start_date, end_date)
     return []
