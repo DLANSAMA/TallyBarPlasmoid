@@ -120,6 +120,7 @@ PlasmaCore.PopupPlasmaWindow {
     property string selectedAccountId: ""
     property bool manualCookieEditing: false
     property string manualCookieError: ""
+    property string openrouterKeyError: ""
     property string lastManualCookieAction: ""
 
     function providerAccounts(providerKey) {
@@ -450,6 +451,40 @@ PlasmaCore.PopupPlasmaWindow {
         );
     }
 
+    function openrouterKeyStatusLabel() {
+        const st = root && root.openrouterKeyStatus ? root.openrouterKeyStatus() : null;
+        if (st && st.configured) {
+            if (st.source === "env")
+                return i18n("Status: Configured via OPENROUTER_API_KEY");
+            return i18n("Status: Saved locally (0600)");
+        }
+        return i18n("Status: Not configured");
+    }
+
+    function saveOpenRouterKey() {
+        if (root.configSaving)
+            return;
+        const raw = String(openrouterKeyField.text || "").trim();
+        if (raw.length === 0) {
+            settingsPopout.openrouterKeyError = i18n("Paste an OpenRouter API key to save.");
+            return;
+        }
+        settingsPopout.openrouterKeyError = "";
+        if (root && root.clearOpenRouterKeyError)
+            root.clearOpenRouterKeyError();
+        root.openRouterKeySaveRequested(raw);
+    }
+
+    function clearOpenRouterKey() {
+        if (root.configSaving)
+            return;
+        settingsPopout.openrouterKeyError = "";
+        openrouterKeyField.text = "";
+        if (root && root.clearOpenRouterKeyError)
+            root.clearOpenRouterKeyError();
+        root.openRouterKeyClearRequested();
+    }
+
     function retryManualCookieAction() {
         if (root.configSaving)
             return;
@@ -512,6 +547,16 @@ PlasmaCore.PopupPlasmaWindow {
             settingsPopout.manualCookieError = "";
             settingsPopout.lastManualCookieAction = "";
             manualCookieField.text = "";
+        }
+
+        function onOpenrouterKeyErrorChanged() {
+            if (root.openrouterKeyError.length > 0)
+                settingsPopout.openrouterKeyError = root.openrouterKeyError;
+        }
+
+        function onOpenrouterKeySuccessSeqChanged() {
+            settingsPopout.openrouterKeyError = "";
+            openrouterKeyField.text = "";
         }
 
         function onSettingsTargetSectionChanged() {
@@ -3122,6 +3167,106 @@ PlasmaCore.PopupPlasmaWindow {
                     wrapMode: Text.WordWrap
                     textFormat: Text.PlainText
                     text: root.browserProfileCaption()
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.12)
+                }
+
+                // --- OpenRouter API key (stored at mode 0600) ------------------
+                ColumnLayout {
+                    id: openrouterKeySection
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.primaryTextColor()
+                        font.family: root.uiFont
+                        font.pixelSize: root.scaledPx(11)
+                        font.weight: Font.Medium
+                        text: i18n("OpenRouter API key")
+                    }
+
+                    Text {
+                        id: openrouterKeyStatusText
+                        Layout.fillWidth: true
+                        color: root.mutedTextColor(0.65)
+                        font.family: root.uiFont
+                        font.pixelSize: root.scaledPx(10)
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        text: settingsPopout.openrouterKeyStatusLabel()
+                    }
+
+                    AccessibleTextField {
+                        id: openrouterKeyField
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.scaledPx(30)
+                        textScale: root.textScale
+                        echoMode: TextInput.Password
+                        textColor: root.primaryTextColor()
+                        fontFamily: root.uiFont
+                        fontPixelSize: root.scaledPx(12)
+                        placeholderText: i18n("Paste OpenRouter API key (sk-or-…)")
+                        placeholderColor: root.mutedTextColor(0.55)
+                        borderColor: settingsPopout.openrouterKeyError.length > 0 ? "#ff665d" : Qt.rgba(1, 1, 1, 0.14)
+                        accessibleName: i18n("OpenRouter API key")
+                        accessibleDescription: i18n("Enter an OpenRouter API key to monitor credit balance and key limits. Stored privately at mode 0600.")
+                        errorText: settingsPopout.openrouterKeyError
+                        onTextEdited: settingsPopout.openrouterKeyError = ""
+                        onAccepted: settingsPopout.saveOpenRouterKey()
+                    }
+
+                    RowLayout {
+                        id: openrouterKeyActionsRow
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        OptionChip {
+                            id: openrouterKeySaveButton
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: root.scaledPx(28)
+                            chipHeight: root.scaledPx(28)
+                            label: i18n("Save")
+                            selected: true
+                            activeColor: root.tabAccentTintColor("openrouter", 0.28)
+                            activeBorderColor: root.tabAccentTintColor("openrouter", 0.55)
+                            accessibleRole: Accessible.Button
+                            accessibleName: i18n("Save OpenRouter API key")
+                            accessibleDescription: i18n("Validate and save the OpenRouter API key to a private 0600 file")
+                            accessibleChecked: false
+                            onActivated: settingsPopout.saveOpenRouterKey()
+                        }
+
+                        OptionChip {
+                            id: openrouterKeyClearButton
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: root.scaledPx(28)
+                            chipHeight: root.scaledPx(28)
+                            label: i18n("Clear")
+                            accessibleRole: Accessible.Button
+                            accessibleName: i18n("Clear OpenRouter API key")
+                            accessibleDescription: i18n("Delete the saved OpenRouter API key file")
+                            accessibleChecked: false
+                            onActivated: settingsPopout.clearOpenRouterKey()
+                        }
+                    }
+
+                    AccessibleAlertText {
+                        id: openrouterKeyErrorText
+                        visible: settingsPopout.openrouterKeyError.length > 0
+                        Layout.fillWidth: true
+                        color: "#ff665d"
+                        font.family: root.uiFont
+                        font.pixelSize: root.scaledPx(10)
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: settingsPopout.openrouterKeyError
+                    }
                 }
 
                 Rectangle {

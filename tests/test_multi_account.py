@@ -74,6 +74,7 @@ def test_legacy_cookie_sources_migrate_to_default_account(monkeypatch, tmp_path)
 
 def test_update_config_accounts_enforces_five_account_cap_and_syncs_active(monkeypatch, tmp_path):
     _patch_state_paths(monkeypatch, tmp_path)
+    initial_provider_order = tuple(backend.PROVIDER_ORDER)
     raw_accounts = [
         {"id": f"acct-{i}", "label": f"Account {i}", "sourceMode": "profile", "browser": "Chrome", "profile": f"Profile {i}"}
         for i in range(1, 8)
@@ -88,7 +89,7 @@ def test_update_config_accounts_enforces_five_account_cap_and_syncs_active(monke
     # Active account's source stays mirrored onto legacy cookieSources for compatibility.
     assert cfg["cookieSources"]["claude"] == {"browser": "Chrome", "profile": "Profile 2"}
     # Fixed provider tabs are untouched.
-    assert tuple(backend.PROVIDER_ORDER) == ("codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor")
+    assert tuple(backend.PROVIDER_ORDER) == initial_provider_order
 
 
 def test_active_account_falls_back_to_first_when_deleted(monkeypatch, tmp_path):

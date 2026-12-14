@@ -48,6 +48,8 @@ def test_tab_label():
     assert _run_js_fn("tabLabel", "grok") == "Grok"
     assert _run_js_fn("tabLabel", "copilot") == "Copilot"
     assert _run_js_fn("tabLabel", "cursor") == "Cursor"
+    assert _run_js_fn("tabLabel", "openrouter") == "OpenRouter"
+    assert _run_js_fn("tabLabel", "opencode") == "OpenCode"
     assert _run_js_fn("tabLabel", "unknown") == "Codex"
 
 
@@ -57,6 +59,8 @@ def test_provider_short_label():
     assert _run_js_fn("providerShortLabel", "codex") == "Codex"
     assert _run_js_fn("providerShortLabel", "copilot") == "Copilot"
     assert _run_js_fn("providerShortLabel", "cursor") == "Cursor"
+    assert _run_js_fn("providerShortLabel", "openrouter") == "OpenRouter"
+    assert _run_js_fn("providerShortLabel", "opencode") == "OpenCode"
     assert _run_js_fn("providerShortLabel", "custom") == "custom"
 
 
@@ -64,12 +68,15 @@ def test_provider_login_site_and_url():
     assert _run_js_fn("providerLoginSite", "claude") == "claude.ai"
     assert _run_js_fn("providerLoginSite", "copilot") == "github.com"
     assert _run_js_fn("providerLoginSite", "cursor") == "cursor.com"
+    assert _run_js_fn("providerLoginSite", "openrouter") == "openrouter.ai"
     assert _run_js_fn("providerLoginUrl", "claude") == "https://claude.ai/login"
     assert _run_js_fn("providerLoginUrl", "antigravity") == ""
-    # Grok, Copilot, and Cursor sign in locally (CLI/editor/app), not via browser cookies.
+    # Grok, Copilot, Cursor, OpenRouter, and OpenCode do not sign in via browser cookies.
     assert _run_js_fn("providerLoginUrl", "grok") == ""
     assert _run_js_fn("providerLoginUrl", "copilot") == ""
     assert _run_js_fn("providerLoginUrl", "cursor") == ""
+    assert _run_js_fn("providerLoginUrl", "openrouter") == ""
+    assert _run_js_fn("providerLoginUrl", "opencode") == ""
 
 
 def test_dashboard_and_status_urls():
@@ -81,6 +88,10 @@ def test_dashboard_and_status_urls():
     assert _run_js_fn("statusUrl", "copilot") == "https://www.githubstatus.com/"
     assert _run_js_fn("dashboardUrl", "cursor") == "https://www.cursor.com/settings"
     assert _run_js_fn("statusUrl", "cursor") == "https://status.cursor.com/"
+    assert _run_js_fn("dashboardUrl", "openrouter") == "https://openrouter.ai/activity"
+    assert _run_js_fn("statusUrl", "openrouter") == "https://status.openrouter.ai/"
+    assert _run_js_fn("dashboardUrl", "opencode") == "https://opencode.ai/"
+    assert _run_js_fn("statusUrl", "opencode") == "https://opencode.ai/"
 
 
 def test_not_running_never_raises_tray_attention():
@@ -101,6 +112,8 @@ def test_safe_incident_url():
     assert _run_js_fn("safeIncidentUrl", "https://stspg.io/copilot1", "copilot") == "https://stspg.io/copilot1"
     assert _run_js_fn("safeIncidentUrl", "https://status.cursor.com/incidents/1", "cursor") == "https://status.cursor.com/incidents/1"
     assert _run_js_fn("safeIncidentUrl", "https://stspg.io/cursor1", "cursor") == "https://stspg.io/cursor1"
+    assert _run_js_fn("safeIncidentUrl", "https://status.openrouter.ai/incidents/1", "openrouter") == "https://status.openrouter.ai/incidents/1"
+    assert _run_js_fn("safeIncidentUrl", "https://openrouter.ai/status", "openrouter") == "https://openrouter.ai/status"
 
     # Untrusted domains, spoofing, cross-provider hosts, non-standard ports, and control chars fall back
     claude_fallback = "https://status.claude.com/"

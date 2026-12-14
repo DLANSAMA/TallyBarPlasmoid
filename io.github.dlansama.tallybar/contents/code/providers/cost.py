@@ -1891,7 +1891,8 @@ def compute_local_cost_summaries(
     slow cold parse finishes over several refreshes instead of restarting each time, and no
     summary — nor the cost archive below — is ever built from partial records."""
     from accounting import (local_claude_token_summary, local_codex_token_summary,
-                            local_gemini_token_summary, local_grok_token_summary)
+                            local_gemini_token_summary, local_grok_token_summary,
+                            local_opencode_token_summary)
     from .grok import grok_billing_period
     # Best-effort: a failure here must never block the rest of the scan.
     grok_week_start = grok_week_end = None
@@ -1912,6 +1913,7 @@ def compute_local_cost_summaries(
             week_end=grok_week_end,
             include_block_samples=True,
         )),
+        ("opencode", lambda: local_opencode_token_summary(deadline=deadline, include_block_samples=True)),
         ("antigravity", lambda: antigravity_ledger_cost_summary(deadline=deadline, include_block_samples=True)),
     ]
     if order is not None:
@@ -2059,8 +2061,18 @@ def apply_cost_summaries(providers: dict[str, dict[str, Any]],
         # _attach_summary creates the provider entry from its costSummary, so the tab
         # appears whenever ~/.grok logs exist.
         ("grok", "Grok", "local-grok-logs"),
+        ("opencode", "OpenCode", "local-opencode-logs"),
     ):
         _attach_summary(providers, provider, summaries, label, source)
+
+    opencode_entry = providers.get("opencode")
+    if isinstance(opencode_entry, dict):
+        if isinstance(opencode_entry.get("costSummary"), dict) and opencode_entry["costSummary"]:
+            opencode_entry["status"] = "ok"
+            opencode_entry["message"] = ""
+        elif opencode_entry.get("status") in ("loading", "ok", ""):
+            opencode_entry["status"] = "not-running"
+            opencode_entry["message"] = "No OpenCode session logs found — run OpenCode to track local token usage."
 
     # CLI token data can exist while the IDE is closed (status != ok).
     if providers.get("antigravity") is not None:
