@@ -622,6 +622,22 @@ def _local_ssl_context(url: str) -> ssl.SSLContext:
     return _verified_ssl_context()
 
 
+@functools.lru_cache(maxsize=1)
+def _http_local_opener() -> urllib.request.OpenerDirector:
+    """HTTP-only opener with strict 3xx refusal; omits HTTPSHandler so plain HTTP never loads OS CA certs."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.UnknownHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        _RefuseRedirects(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
 def _open_local_request(request: urllib.request.Request, timeout: float) -> Any:
     """Open a local RPC request with loopback-only TLS relaxation and strict 3xx refusal.
 
@@ -629,13 +645,17 @@ def _open_local_request(request: urllib.request.Request, timeout: float) -> Any:
     back to CPython's default redirect handler, which would follow 3xx responses, leak
     ``X-Codeium-Csrf-Token`` cross-origin, and reuse the ``CERT_NONE`` context on untrusted
     targets. Building a dedicated opener with ``_RefuseRedirects`` keeps self-signed loopback
-    TLS working while turning any 3xx into an ``HTTPError``.
+    TLS working while turning any 3xx into an ``HTTPError``. Plain HTTP uses a cached
+    HTTP-only opener because ``build_opener`` without an ``HTTPSHandler`` constructs a default
+    one and reloads the OS CA bundle on every call.
     """
     if urllib.parse.urlsplit(request.full_url).scheme == "https":
-        handlers: list[Any] = [_RefuseRedirects(), urllib.request.HTTPSHandler(context=_local_ssl_context(request.full_url))]
+        opener = urllib.request.build_opener(
+            _RefuseRedirects(),
+            urllib.request.HTTPSHandler(context=_local_ssl_context(request.full_url)),
+        )
     else:
-        handlers = [_RefuseRedirects()]
-    opener = urllib.request.build_opener(*handlers)
+        opener = _http_local_opener()
     return opener.open(request, timeout=timeout)
 
 
@@ -678,6 +698,9 @@ def _post_local_connect_json(
 
 
 def post_local_json(url: str, token: str, timeout: float) -> tuple[int, Any]:
+    session = getattr(_LOCAL_RPC_SESSION, "session", None)
+    if session is not None:
+        return session.post(url, token, _LS_RPC_METADATA, timeout, max_bytes=2_000_000)
     return _post_local_connect_json(url, token, _LS_RPC_METADATA, timeout, max_bytes=2_000_000)
 
 
@@ -770,7 +793,14 @@ class _LocalRpcSession:
             return http.client.HTTPConnection(host, port, timeout=timeout)
         raise ValueError(f"Unsupported local RPC scheme: {scheme!r}")
 
-    def post(self, url: str, token: str, body: dict[str, Any], timeout: float) -> tuple[int, Any]:
+    def post(
+        self,
+        url: str,
+        token: str,
+        body: dict[str, Any],
+        timeout: float,
+        max_bytes: int = _LOCAL_RPC_MAX_BYTES,
+    ) -> tuple[int, Any]:
         parts = urllib.parse.urlsplit(url)
         scheme = parts.scheme
         host = parts.hostname or ""
@@ -824,7 +854,7 @@ class _LocalRpcSession:
                 raise urllib.error.HTTPError(url, status, reason, resp_headers, None)
 
             try:
-                raw = resp.read(_LOCAL_RPC_MAX_BYTES)
+                raw = resp.read(max_bytes)
                 must_close = resp.will_close or not resp.isclosed()
             except Exception:
                 self.close()
@@ -2150,33 +2180,40 @@ def run_antigravity_local(timeout: float) -> dict[str, Any]:
     pid, token, scheme = proc
     daemon_targets = list(_daemon_endpoints.get(pid) or ())
     tried: set[tuple[str, int]] = set()
-    for s, port in daemon_targets:
-        tried.add((s, port))
-        provider = _probe_local_status(f"{s}://127.0.0.1:{port}", port, token, timeout)
-        if provider is not None:
-            return provider
-    ports, _lsof_error = antigravity_ports(pid)
-    if not ports and not daemon_targets:
-        result.update(
-            status="no-port",
-            message="Antigravity is running, but TallyBar couldn't connect to it yet. Wait a moment and retry.",
-            messageKey="antigravity-connecting",
-        )
-        return result
-    schemes = (scheme, "http" if scheme == "https" else "https")
-    for port in ports:
-        for s in schemes:
-            if (s, port) in tried:
-                continue
+    session = _LocalRpcSession()
+    prev_session = getattr(_LOCAL_RPC_SESSION, "session", None)
+    _LOCAL_RPC_SESSION.session = session
+    try:
+        for s, port in daemon_targets:
+            tried.add((s, port))
             provider = _probe_local_status(f"{s}://127.0.0.1:{port}", port, token, timeout)
             if provider is not None:
                 return provider
-    result.update(
-        status="api-error",
-        message="Antigravity didn't respond with usage data. Try again in a moment.",
-        messageKey="antigravity-no-response",
-    )
-    return result
+        ports, _lsof_error = antigravity_ports(pid)
+        if not ports and not daemon_targets:
+            result.update(
+                status="no-port",
+                message="Antigravity is running, but TallyBar couldn't connect to it yet. Wait a moment and retry.",
+                messageKey="antigravity-connecting",
+            )
+            return result
+        schemes = (scheme, "http" if scheme == "https" else "https")
+        for port in ports:
+            for s in schemes:
+                if (s, port) in tried:
+                    continue
+                provider = _probe_local_status(f"{s}://127.0.0.1:{port}", port, token, timeout)
+                if provider is not None:
+                    return provider
+        result.update(
+            status="api-error",
+            message="Antigravity didn't respond with usage data. Try again in a moment.",
+            messageKey="antigravity-no-response",
+        )
+        return result
+    finally:
+        _LOCAL_RPC_SESSION.session = prev_session
+        session.close()
 
 
 def apply_google_one_credits(antigravity: dict[str, Any], google_one: dict[str, Any] | None) -> None:
