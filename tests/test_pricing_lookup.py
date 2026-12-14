@@ -208,3 +208,26 @@ def test_offline_opus_4_family_rates(model, inp, out):
     assert (prices["input"], prices["output"]) == (inp, out)
     if inp == 5.0:
         assert (prices["cache_write"], prices["cache_write_1h"], prices["cache_read"]) == (6.25, 10.0, 0.5)
+
+
+def test_custom_pricing_clears_unpriced_models_and_preserves_family_defaults(tmp_path, monkeypatch):
+    import json
+
+    custom_path = tmp_path / "custom_pricing.json"
+    custom_path.write_text(json.dumps({
+        "my-local-model": {"input": 0.0, "output": 0.0},
+        "claude-custom-9": {"input": 4.0, "output": 20.0},
+    }), encoding="utf-8")
+    monkeypatch.setattr(pricing_data, "CUSTOM_PRICING_PATH", custom_path)
+
+    # Custom-overridden models are recognized as priced (cleared from unpricedModels)
+    assert accounting.pricing.has_catalog_price("my-local-model")
+    assert accounting.pricing.has_catalog_price("claude-custom-9")
+    assert accounting.usage_cost_usd({"input_tokens": 1_000_000, "output_tokens": 1_000_000}, "my-local-model") == 0.0
+    assert accounting.usage_cost_usd({"input_tokens": 1_000_000, "output_tokens": 1_000_000}, "claude-custom-9") == pytest.approx(24.0)
+
+    # Non-overridden unknown model still reports unpriced and falls back to provider family default
+    assert not accounting.pricing.has_catalog_price("claude-unknown-future-99")
+    fallback_default = pricing_data.get_pricing(accounting.pricing.DEFAULT_MODEL_FOR_PROVIDER["claude"])
+    assert accounting.pricing._lookup_prices("claude-unknown-future-99") == fallback_default
+

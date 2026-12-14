@@ -265,8 +265,8 @@ def test_every_settings_control_is_keyboard_reachable():
         + body_without_defs.count("StepTargetButton {")
     )
     assert controls >= 14
-    assert 'i18n("BROWSER PROFILES")' in src
-    assert "root.setCookieSource(" in src
+    assert 'i18n("ACCOUNTS")' in src
+    assert "root.setProviderAccounts(" in src
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "activeFocusOnTab: true" in area and "Qt.Key_Space" in area and "border.width: 2" in area
 
@@ -1016,8 +1016,8 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
         "provider tiles must sit in a 4-column Flow container"
     )
     prov_tile = _object_block_for_id(settings, "provTile")
-    assert re.search(r"\bwidth\s*:\s*\(root\.settingsWidth\s*-\s*28\s*-\s*6\s*\*\s*3\)\s*/\s*4\b", prov_tile), (
-        "provTile must keep fixed 4-column width"
+    assert re.search(r"\bwidth\s*:\s*settingsPopout\.chipWidth\(\s*4\s*,\s*\d+\s*,\s*6\s*\)", prov_tile), (
+        "provTile must size via settingsPopout.chipWidth(4, ..., 6)"
     )
     pair_row = _object_block_for_id(prov_tile, "reorderPairRow")
     assert re.search(r"\bvisible\s*:\s*provTile\.showReorderPair\b", pair_row)
@@ -1486,6 +1486,21 @@ def test_no_unscaled_font_pixel_size_literals_in_ui():
     )
 
 
+def test_no_unscaled_chip_height_literals_in_ui():
+    """WCAG 2.2 SC 1.4.4: every QML chipHeight under contents/ui/ must scale with system font."""
+    offenders = []
+    pattern = re.compile(r"\bchipHeight\s*:\s*\d+\b")
+    for path in sorted(UI.rglob("*.qml")):
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.split("//", 1)[0]
+            if pattern.search(stripped):
+                offenders.append(f"{path.relative_to(REPO)}:{lineno}: {line.strip()}")
+    assert not offenders, (
+        "Hardcoded chipHeight literals ignore Plasma system font scaling; wrap in scaledPx():\n"
+        + "\n".join(offenders)
+    )
+
+
 def test_format_text_scale_and_scaled_px():
     """Unit-test Fmt.textScale() and Fmt.scaledPx() clamping, fallback, and 100% identity."""
     node = shutil.which("node")
@@ -1546,11 +1561,35 @@ def test_system_font_scaling_static_invariants():
     assert "Flow {" in settings
     assert "textScale: root.textScale" in settings
 
-    # CostPopout caps height to available screen height and wraps content in a Flickable.
+    # OptionChip defaults to elision with horizontal padding and tooltip on truncation.
+    option_chip = _qml_block(settings, r"component\s+OptionChip\s*:\s*Rectangle\s*\{")
+    assert "property bool elideLabel: true" in option_chip
+    assert "Math.max(0, parent.width - 8)" in option_chip
+    assert "PlainToolTip {" in option_chip
+    assert "chipLabel.truncated" in option_chip
+    assert "coordinator: settingsPopout.tooltipCoordinator" in option_chip
+
+    # provTile, browserProfileProviderRow, and manualCookieActionsRow wrap responsively.
+    prov_tile = _object_block_for_id(settings, "provTile")
+    assert "settingsPopout.chipWidth(" in prov_tile
+
+    bp_prov_row = _qml_block(settings, r"Flow\s*\{\s*id:\s*browserProfileProviderRow\b")
+    assert "delegate: OptionChip {" in bp_prov_row
+    assert "settingsPopout.chipWidth(" in bp_prov_row
+
+    cookie_actions = _qml_block(settings, r"Flow\s*\{\s*id:\s*manualCookieActionsRow\b")
+    assert "id: manualCookieSaveButton" in cookie_actions
+    assert "id: manualCookieCancelButton" in cookie_actions
+    assert "id: manualCookieClearButton" in cookie_actions
+
+    # CostPopout caps height to available screen height, wraps content in a Flickable,
+    # and wraps breakdownHeaderRow in a Flow whose height follows implicitHeight.
     assert "id: costScroller" in cost
     assert "Screen.desktopAvailableHeight" in cost
     assert "OverlayScrollBar {" in cost
     assert "flickable: costScroller" in cost
+    breakdown_flow = _qml_block(cost, r"Flow\s*\{\s*id:\s*breakdownHeaderRow\b")
+    assert "Layout.preferredHeight: Math.max(root.costModelHeaderHeight, implicitHeight)" in breakdown_flow
 
     # AccessibleTextField scales typography, inner padding, and implicitHeight with textScale.
     assert "property real textScale: 1.0" in field
@@ -1646,7 +1685,7 @@ def test_settings_popout_tabs_mute_scope_and_rest_scrollbar():
 
     advanced_sec = _qml_block(src, r"ColumnLayout\s*\{\s*id:\s*advancedTabSection\b")
     assert 'visible: settingsPopout.activeTab === "advanced"' in advanced_sec
-    assert 'i18n("BROWSER PROFILES")' in advanced_sec
+    assert 'i18n("ACCOUNTS")' in advanced_sec
     assert 'i18n("Claude Code sign-in fallback")' in advanced_sec
     assert 'i18n("DIAGNOSTICS")' in advanced_sec
 
@@ -2581,13 +2620,13 @@ def test_settings_manual_cookie_editor_toggles_validates_and_never_passes_argv_s
 
     # Auto chip switches to "auto" without deleting saved manual cookies.
     auto_branch = _qml_block(settings, r"else\s+if\s*\(\s*entry\.auto\s*\)")
-    assert 'root.setCookieSource(settingsPopout.profileProvider, "auto")' in auto_branch
+    assert 'settingsPopout.setSelectedAccountSource("auto", "", "")' in auto_branch
     assert "manualCookieClearRequested" not in auto_branch
 
     # Inline editor toggles visibility, displays non-secret saved status, and masks input.
     editor = _qml_block(settings, r"ColumnLayout\s*\{\s*id:\s*manualCookieEditor\b")
     assert "settingsPopout.manualCookieEditing" in editor
-    assert 'root.cookieSourceFor(settingsPopout.profileProvider) === "manual"' in editor
+    assert 'settingsPopout.selectedAccount().sourceMode === "manual"' in editor
 
     status_txt = _qml_block(settings, r"Text\s*\{\s*id:\s*manualCookieStatusText\b")
     assert "textFormat: Text.PlainText" in status_txt
@@ -2626,9 +2665,13 @@ def test_settings_manual_cookie_editor_toggles_validates_and_never_passes_argv_s
 
     # Popout close clears any typed secret and error state.
     vis_block = _qml_block(settings, r"onVisibleChanged\s*:")
-    assert "settingsPopout.manualCookieEditing = false" in vis_block
-    assert 'settingsPopout.manualCookieError = ""' in vis_block
-    assert 'manualCookieField.text = ""' in vis_block
+    assert "settingsPopout.resetManualCookieState(" in vis_block
+    reset_block = _qml_block(settings, r"function\s+resetManualCookieState\s*\(")
+    assert "settingsPopout.manualCookieEditing = false" in reset_block
+    assert 'settingsPopout.manualCookieError = ""' in reset_block
+    assert 'settingsPopout.lastManualCookieAction = ""' in reset_block
+    assert 'manualCookieField.text = ""' in reset_block
+    assert "root.clearManualCookieError()" in reset_block
 
     # main.qml uses private handoff for Save, --from-clipboard only for Import, and routes errors inline.
     assert "--prepare-manual-cookie-handoff" in main_qml
@@ -2811,7 +2854,7 @@ def test_accessible_heading_component_and_all_headings():
         'i18n("PANEL TRACKS")',
         'i18n("QUOTA DISPLAY")',
         'i18n("CLAUDE CODE STATUSLINE")',
-        'i18n("BROWSER PROFILES")',
+        'i18n("ACCOUNTS")',
         'i18n("KEYBOARD SHORTCUTS")',
     ):
         assert re.search(rf"SectionHeader\s*\{{[^}}]*text:\s*{re.escape(expected)}\s*\}}", settings, re.S)
@@ -2871,7 +2914,7 @@ def test_accessible_radio_group_component_and_settings_groups():
             i += 1
         blocks.append(settings[brace:i])
 
-    assert len(blocks) == 12, f"expected 12 AccessibleRadioGroup blocks in SettingsPopout.qml, got {len(blocks)}"
+    assert len(blocks) == 13, f"expected 13 AccessibleRadioGroup blocks in SettingsPopout.qml, got {len(blocks)}"
 
     found_names = []
     for block in blocks:
@@ -2879,8 +2922,8 @@ def test_accessible_radio_group_component_and_settings_groups():
         assert name_match and name_match.group(1).strip(), f"AccessibleRadioGroup missing non-empty i18n accessibleName:\n{block[:200]}"
         found_names.append(name_match.group(1))
         child_match = re.search(r"\b([A-Z][A-Za-z0-9_]*)\s*\{", block[1:])
-        assert child_match and child_match.group(1) in {"Flow", "Grid", "Row"}, (
-            f"AccessibleRadioGroup direct child must be Flow/Grid/Row for ActivateArea.siblingAreas(), got {child_match.group(1) if child_match else None}"
+        assert child_match and child_match.group(1) in {"Flow", "Grid", "Row", "ColumnLayout"}, (
+            f"AccessibleRadioGroup direct child must be Flow/Grid/Row/ColumnLayout for ActivateArea.siblingAreas(), got {child_match.group(1) if child_match else None}"
         )
         assert re.search(r"(?:accessibleRole|Accessible\.role):\s*Accessible\.RadioButton\b", block), (
             f"AccessibleRadioGroup '{name_match.group(1)}' must contain an Accessible.RadioButton"
@@ -2899,13 +2942,14 @@ def test_accessible_radio_group_component_and_settings_groups():
         "Grok data source",
         "Default browser profile",
         "Browser profile provider",
+        "Provider accounts",
         "Browser profile selection",
     ]
     assert found_names == expected_names
 
-    # Every RadioButton group usage in SettingsPopout.qml must be accounted for by the 12 wrappers.
+    # Every RadioButton group usage in SettingsPopout.qml must be accounted for by the 13 wrappers.
     radio_usages = re.findall(r"^\s*(?:accessibleRole|Accessible\.role):\s*Accessible\.RadioButton\b", settings, re.M)
-    assert len(radio_usages) == 12, f"expected 12 RadioButton group usages in SettingsPopout.qml, got {len(radio_usages)}"
+    assert len(radio_usages) == 13, f"expected 13 RadioButton group usages in SettingsPopout.qml, got {len(radio_usages)}"
 
 
 def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
@@ -3675,7 +3719,7 @@ def test_popup_chrome_controls_scale_and_cost_popout_targets_and_tooltips():
     assert re.search(r"Accessible\.name:\s*i18n\(", breakdown_row)
     for tab_id in ("breakdownModelsTab", "breakdownProjectsTab", "breakdownSessionsTab"):
         tab_block = _object_block_for_id(cost, tab_id)
-        assert "Layout.preferredHeight: root.costModelHeaderHeight" in tab_block
+        assert "height: root.costModelHeaderHeight" in tab_block
         assert "root.minPointerTargetSize" in tab_block
 
     # Active block burn-rate line-box clearance mirrored in costActiveBlockRowHeight.
@@ -3684,14 +3728,27 @@ def test_popup_chrome_controls_scale_and_cost_popout_targets_and_tooltips():
     assert "Layout.preferredHeight: root.scaledPx(16)" in active_block
     assert "Layout.preferredHeight: root.scaledPx(13)" not in active_block
 
-    # Budget pace row exposes full budgetPaceText() via PlainToolTip on hover.
+    # Budget pace row splits compact projection + reserved-width status badge and opens
+    # multi-line calendar-month breakdown tooltip on hover or keyboard focus.
     pace_row = _object_block_for_id(cost, "budgetPaceRow")
     assert "PlainToolTip {" in pace_row
     assert "id: budgetPaceTip" in pace_row
     assert "parent: budgetPaceRow" in pace_row
-    assert "coordinator: costPopout" in pace_row
-    assert "triggerHovered: budgetPaceHover.hovered" in pace_row
+    assert "coordinator: costPopout.tooltipCoordinator" in pace_row
+    assert "root.budgetPaceTooltipText()" in pace_row
+    assert "triggerHovered: budgetPaceMouse.containsMouse" in pace_row
+    assert "triggerFocused: budgetPaceMouse.keyboardFocused" in pace_row
+    assert "ActivateArea {" in pace_row
+    assert "id: budgetPaceMouse" in pace_row
+    assert "Accessible.name:" in pace_row
+    assert "Accessible.description:" in pace_row
     assert "root.budgetPaceText()" in pace_row
+    assert "id: budgetPaceStatusBadge" in pace_row
+    assert "Layout.fillWidth: false" in pace_row
+    assert "Layout.minimumWidth: implicitWidth" in pace_row
+    assert "root.budgetPaceStatusText()" in pace_row
+    badge_block = _object_block_for_id(cost, "budgetPaceStatusBadge")
+    assert "elide:" not in badge_block
 
 
 def test_toggleable_state_api_across_disclosure_controls():

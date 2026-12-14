@@ -922,8 +922,9 @@ def test_settings_popout_consolidates_browser_profiles_into_advanced_tab():
     assert "browserProfileOptions()" not in display_sec
     assert "browserProfileOptions()" not in alerts_sec
 
-    # Advanced tab BROWSER PROFILES renders both default profile picker and per-provider override picker.
-    assert 'i18n("BROWSER PROFILES")' in advanced_sec
+    # Advanced tab ACCOUNTS renders both default profile picker and per-provider accounts list + profile pin picker.
+    assert 'i18n("ACCOUNTS")' in advanced_sec
+    assert "id: accountsListColumn" in advanced_sec
     assert "id: defaultBrowserProfileGrid" in advanced_sec
     assert "model: settingsCard.defaultBrowserProfileOptions.length" in advanced_sec
     assert "id: defaultBpChipTip" in advanced_sec
@@ -1811,9 +1812,27 @@ def test_budget_pace_and_action_footer_non_color_budget_cues():
     m = re.search(r"function budgetPaceText\(\)\s*\{(.*?)\n    \}", full, re.S)
     assert m, "budgetPaceText() not found"
     pace_body = m.group(1)
-    assert "root.budgetPaceStatus()" in pace_body
-    assert 'i18n("%1 · Over budget"' in pace_body
-    assert 'i18n("%1 · Near budget"' in pace_body
+    assert "projectedMonthlyCost" not in pace_body
+    assert "root.allAiProjectedMonthCost()" in pace_body
+    assert "root.monthlyBudgetValue()" in pace_body
+    assert 'i18n("~%1 / %2"' in pace_body
+
+    status_m = re.search(r"function budgetPaceStatusText\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert status_m, "budgetPaceStatusText() not found"
+    status_body = status_m.group(1)
+    assert "root.budgetPaceStatus()" in status_body
+    assert 'i18n("Over budget")' in status_body
+    assert 'i18n("Near budget")' in status_body
+
+    tip_m = re.search(r"function budgetPaceTooltipText\(nowDate\)\s*\{(.*?)\n    \}", full, re.S)
+    assert tip_m, "budgetPaceTooltipText() not found"
+    tip_body = tip_m.group(1)
+    assert "projectedMonthlyCost" not in tip_body
+    assert "root.allAiTotals()" in tip_body
+    assert "UIHelpers.allAiProjectedMonthCost(" in tip_body
+    assert "root.selectedProvider" in tip_body
+    assert "d.getDate() < 3" in tip_body
+    assert 'i18n("Days 1–2: projection equals month-to-date spend until day 3.")' in tip_body
 
     footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
     assert "property string spendText:" in footer
@@ -1879,14 +1898,30 @@ def test_probe_budget_pace_text_includes_near_and_over_labels(tmp_path):
     for k, p in snap_near["providers"].items():
         if "costSummary" in p:
             p["costSummary"]["monthlyTokenUsage"] = [{"inMonth": True, "cost": 85.0 if k == "claude" else 0.0}]
-            p["costSummary"]["projectedMonthlyCost"] = 85.0 if k == "claude" else 0.0
-    near_txt = _probe(tmp_path, snap_near, ["item.budgetPaceText()"], provider="claude")[0]
-    assert "Near budget" in near_txt or "Over budget" in near_txt
+            p["costSummary"]["projectedMonthlyCost"] = 999.0 if k == "claude" else 0.0
+    near_pace, near_status, early_tip, mid_tip = _probe(
+        tmp_path,
+        snap_near,
+        [
+            "item.budgetPaceText()",
+            "item.budgetPaceStatusText()",
+            "item.budgetPaceTooltipText(new Date(2026, 5, 2))",
+            "item.budgetPaceTooltipText(new Date(2026, 5, 15))",
+        ],
+        provider="claude",
+    )
+    assert near_pace.startswith("~$") and "/ $100" in near_pace
+    assert "%" not in near_pace
+    assert near_status in ("Near budget", "Over budget")
+    assert "Days 1–2: projection equals month-to-date spend until day 3." in early_tip
+    assert "Claude this month: $85.00 (85% of budget)" in early_tip
+    assert "All AI calendar pace: ~$170 / $100 (170%)" in mid_tip
+    assert "Over budget" in mid_tip
 
     snap_over = copy.deepcopy(snap_near)
     snap_over["config"]["monthlyBudget"] = 50
-    over_txt = _probe(tmp_path, snap_over, ["item.budgetPaceText()"], provider="claude")[0]
-    assert "Over budget" in over_txt
+    over_status = _probe(tmp_path, snap_over, ["item.budgetPaceStatusText()"], provider="claude")[0]
+    assert over_status == "Over budget"
 
 
 # ---- ExtraUsageSection remaining mode & credit-only label guard ------------------------
@@ -3259,6 +3294,31 @@ def test_compact_representation_wires_panel_health_state_and_main_bindings():
         'msgid "Refresh failed"',
     ):
         assert expected in pot, f"Missing .pot entry: {expected}"
+
+
+def test_offline_pricing_toggle_and_banner_guard():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    settings_qml = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+
+    # FullRepresentation exposes offlinePricingValue() and guards price-list banners on !d.pricing_offline.
+    assert 'function offlinePricingValue()' in full_qml
+    assert 'root.configValue("offlinePricing", false) === true' in full_qml
+    degraded_fn = re.search(r"function\s+degradedText\s*\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert degraded_fn is not None
+    degraded_body = degraded_fn.group(1)
+    assert "if (!d.pricing_offline)" in degraded_body
+    guard_idx = degraded_body.index("if (!d.pricing_offline)")
+    assert guard_idx < degraded_body.index("d.pricing_refresh_error")
+    assert guard_idx < degraded_body.index("d.pricing_catalog_old")
+    assert guard_idx < degraded_body.index('d.pricing_catalog === "built-in"')
+
+    # SettingsPopout renders Offline pricing mode ToggleRow below signInFallbackSection.
+    assert "id: offlinePricingSection" in settings_qml
+    assert "id: offlinePricingToggle" in settings_qml
+    assert 'label: i18n("Offline pricing mode")' in settings_qml
+    assert "checked: root.offlinePricingValue()" in settings_qml
+    assert '"offlinePricing": !offlinePricingToggle.checked' in settings_qml
+    assert settings_qml.index("id: signInFallbackSection") < settings_qml.index("id: offlinePricingSection")
 
 
 def test_grok_and_relabeled_cookie_message_keys_render_across_popup_tooltips_and_notifications():

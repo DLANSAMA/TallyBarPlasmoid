@@ -1518,7 +1518,310 @@ def test_tools_tallybar_help_shows_prog_and_interactive(tmp_path):
     assert proc.stdout.startswith("usage: tallybar")
     assert "--interactive" in proc.stdout
     assert "credential prompts" in proc.stdout
+    assert "--breakdown" in proc.stdout
+    assert "--order" in proc.stdout
+    assert "--timezone" in proc.stdout
     assert "--doctor" in proc.stdout
+
+
+def test_format_cost_table_breakdown_and_order():
+    export = {
+        "generatedAt": "2026-03-15T14:22:08-04:00",
+        "providers": {
+            "claude": {
+                "costToday": 40.0,
+                "cost7d": 180.0,
+                "cost30d": 620.0,
+                "burnRatePerDay": 20.0,
+                "projectedMonthlyCost": 600.0,
+                "modelBreakdown": [
+                    {"model": "claude-sonnet-4-6", "cost": 420.0, "tokens": 4_000_000},
+                    {"model": "claude-opus-4-6\x1b[31m", "cost": 200.0, "tokens": 1_000_000},
+                ],
+                "modelBreakdown7d": [
+                    {"model": "claude-sonnet-4-6", "cost": 120.0, "tokens": 1_200_000},
+                ],
+                "modelBreakdown1d": [
+                    {"model": "claude-sonnet-4-6", "cost": 40.0, "tokens": 400_000},
+                ],
+                "typeBreakdown": {
+                    "30d": {
+                        "input": {"tokens": 1_000_000, "cost": 3.0},
+                        "output": {"tokens": 500_000, "cost": 7.5},
+                        "cacheRead": {"tokens": 3_000_000, "cost": 0.9},
+                        "cacheWrite": {"tokens": 500_000, "cost": 1.8},
+                    },
+                },
+            },
+            "codex": {
+                "costToday": 5.0,
+                "cost7d": 25.0,
+                "cost30d": 110.0,
+                "burnRatePerDay": 3.5,
+                "projectedMonthlyCost": 105.0,
+            },
+        },
+        "totals": {
+            "cost30d": 730.0,
+            "burnRatePerDay": 23.5,
+            "projectedMonthlyCost": 705.0,
+        },
+        "history": [
+            {
+                "date": "2026-03-14",
+                "provider": "claude",
+                "tokens": 1_200_000,
+                "cost_usd": 12.0,
+                "models": [{"model": "claude-sonnet-4-6", "tokens": 1_200_000, "cost": 12.0}],
+                "typeBreakdown": {
+                    "input": {"tokens": 200_000, "cost": 0.6},
+                    "output": {"tokens": 100_000, "cost": 1.5},
+                    "cacheRead": {"tokens": 800_000, "cost": 0.24},
+                    "cacheWrite": {"tokens": 100_000, "cost": 0.36},
+                },
+            },
+            {
+                "date": "2026-03-15",
+                "provider": "codex",
+                "tokens": 500_000,
+                "cost_usd": 4.5,
+            },
+        ],
+    }
+
+    # Default output unchanged: no per-model sub-rows and no token-type columns.
+    default_out = cli_format.format_cost_table(export, color=False)
+    assert "claude-sonnet-4-6" not in default_out
+    assert "Cache Read" not in default_out
+
+    # Breakdown renders indented per-model sub-rows, token-type columns, and strips ANSI injection.
+    plain_bd = cli_format.format_cost_table(export, color=False, breakdown=True)
+    colored_bd = cli_format.format_cost_table(export, color=True, breakdown=True)
+    assert not ANSI_RE.search(plain_bd)
+    assert ANSI_RE.sub("", colored_bd) == plain_bd
+    for col in ("Input", "Output", "Cache Read", "Cache Write"):
+        assert col in plain_bd
+    assert "  - claude-sonnet-4-6" in plain_bd
+    assert "  - claude-opus-4-6" in plain_bd
+    assert "\x1b" not in plain_bd
+
+    # Order asc puts Codex ($110) before Claude ($620) and 2026-03-14 before 2026-03-15.
+    asc_out = cli_format.format_cost_table(export, color=False, order="asc")
+    desc_out = cli_format.format_cost_table(export, color=False, order="desc")
+    assert asc_out.index("Codex") < asc_out.index("Claude")
+    assert desc_out.index("Claude") < desc_out.index("Codex")
+    asc_hist = asc_out[asc_out.index("History"):]
+    desc_hist = desc_out[desc_out.index("History"):]
+    assert asc_hist.index("2026-03-14") < asc_hist.index("2026-03-15")
+    assert desc_hist.index("2026-03-15") < desc_hist.index("2026-03-14")
+
+    # Fallback cleanly when breakdown=True but no provider has modelBreakdown or typeBreakdown.
+    minimal = {
+        "generatedAt": "2026-03-15T14:22:08-04:00",
+        "providers": {"codex": {"costToday": 1.0, "cost7d": 2.0, "cost30d": 3.0}},
+        "totals": {"cost30d": 3.0},
+    }
+    assert cli_format.format_cost_table(minimal, breakdown=True) == cli_format.format_cost_table(minimal, breakdown=False)
+
+
+def test_format_cost_history_table_breakdown_and_order():
+    week_res = {
+        "ok": True,
+        "provider": "claude",
+        "mode": "week",
+        "date": "2026-03-15",
+        "periodStart": "2026-03-09",
+        "periodEnd": "2026-03-15",
+        "buckets": [
+            {
+                "date": "2026-03-14",
+                "day": "Sat",
+                "tokens": 1_000_000,
+                "cost": 10.25,
+                "models": [
+                    {"model": "claude-sonnet-4-6", "tokens": 800_000, "cost": 8.0},
+                    {"model": "claude-haiku-4-5", "tokens": 200_000, "cost": 2.25},
+                ],
+                "typeBreakdown": {
+                    "input": {"tokens": 200_000, "cost": 0.6},
+                    "output": {"tokens": 100_000, "cost": 1.5},
+                    "cacheRead": {"tokens": 600_000, "cost": 0.18},
+                    "cacheWrite": {"tokens": 100_000, "cost": 0.36},
+                },
+            },
+            {
+                "date": "2026-03-15",
+                "day": "Sun",
+                "tokens": 500_000,
+                "cost": 5.0,
+                "models": [],
+            },
+        ],
+        "totalTokens": 1_500_000,
+        "totalCost": 15.25,
+        "models": [{"model": "claude-sonnet-4-6", "tokens": 800_000, "cost": 8.0}],
+        "fromArchive": False,
+        "partial": False,
+    }
+
+    default_out = cli_format.format_cost_history_table(week_res, color=False)
+    assert "  - claude-sonnet-4-6" not in default_out
+    assert "Cache Read" not in default_out
+
+    plain_bd = cli_format.format_cost_history_table(week_res, color=False, breakdown=True, order="desc")
+    colored_bd = cli_format.format_cost_history_table(week_res, color=True, breakdown=True, order="desc")
+    assert not ANSI_RE.search(plain_bd)
+    assert ANSI_RE.sub("", colored_bd) == plain_bd
+    for col in ("Input", "Output", "Cache Read", "Cache Write"):
+        assert col in plain_bd
+    assert "  - claude-sonnet-4-6" in plain_bd
+    assert "  - claude-haiku-4-5" in plain_bd
+    plain_body = "\n".join(plain_bd.splitlines()[1:])
+    assert plain_body.index("2026-03-15") < plain_body.index("2026-03-14")
+
+    asc_out = cli_format.format_cost_history_table(week_res, color=False, order="asc")
+    asc_body = "\n".join(asc_out.splitlines()[1:])
+    assert asc_body.index("2026-03-14") < asc_body.index("2026-03-15")
+
+
+def test_backend_cli_breakdown_order_timezone_and_invalid_tz(monkeypatch, capsys, tmp_path):
+    from accounting import log_parsers as lpmod
+    from providers import cost as costmod
+
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache_dir)
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
+
+    # 2026-02-10T01:30:00Z is 2026-02-10 in UTC, 2026-02-09 in America/Los_Angeles.
+    cache_payload = {
+        "schema": lpmod._CACHE_SCHEMA_VERSION,
+        "version": lpmod._CODEX_PARSE_VERSION,
+        "files": {
+            "/fake/session.jsonl": {
+                "mtime": 1,
+                "size": 100,
+                "r": [
+                    {
+                        "t": "2026-02-10T01:30:00+00:00",
+                        "m": "gpt-5",
+                        "u": {"input_tokens": 1000, "output_tokens": 500, "cached_input_tokens": 200},
+                    },
+                    {
+                        "t": "2026-02-10T05:30:00+00:00",
+                        "m": "gpt-5-mini",
+                        "u": {"input_tokens": 2000, "output_tokens": 300},
+                    },
+                ],
+            }
+        },
+    }
+    (cache_dir / "codex_logs.json").write_text(json.dumps(cache_payload))
+
+    # 1. Invalid timezone returns exit code 2 with clear stderr error for both --cost and --cost-history.
+    monkeypatch.setattr(
+        sys, "argv", ["backend.py", "--cost-history", "--provider", "codex", "--timezone", "Mars/Olympus", "--format", "table"]
+    )
+    assert backend.main() == 2
+    err = capsys.readouterr().err
+    assert "invalid --timezone" in err and "Mars/Olympus" in err
+
+    monkeypatch.setattr(
+        sys, "argv", ["backend.py", "--cost-history", "--provider", "codex", "--timezone", "Mars/Olympus"]
+    )
+    assert backend.main() == 2
+    captured = capsys.readouterr()
+    assert "invalid --timezone" in captured.err
+    assert json.loads(captured.out)["ok"] is False
+
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--cost", "--timezone", "Not/AZone"])
+    assert backend.main() == 2
+    assert "invalid --timezone" in capsys.readouterr().err
+
+    # 2. Valid --cost-history with --timezone UTC, --breakdown, --order desc.
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "backend.py",
+            "--cost-history",
+            "--provider",
+            "codex",
+            "--mode",
+            "day",
+            "--date",
+            "2026-02-10",
+            "--timezone",
+            "UTC",
+            "--breakdown",
+            "--order",
+            "desc",
+            "--format",
+            "table",
+            "--no-color",
+        ],
+    )
+    assert backend.main() == 0
+    out = capsys.readouterr().out
+    assert "5a" in out and "1a" in out
+    assert out.index("5a") < out.index("1a")
+    assert "  - gpt-5" in out and "  - gpt-5-mini" in out
+    assert "Input" in out and "Output" in out
+
+    # 3. Valid --cost with --from/--to, --timezone, --breakdown, --order desc (JSON & table).
+    async def fake_build_snapshot(_args):
+        return _load_mock_snapshot()
+
+    monkeypatch.setattr(backend, "build_snapshot", fake_build_snapshot)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "backend.py",
+            "--cost",
+            "--provider",
+            "codex",
+            "--from",
+            "2026-02-09",
+            "--to",
+            "2026-02-11",
+            "--timezone",
+            "America/Los_Angeles",
+            "--breakdown",
+            "--order",
+            "desc",
+            "--format",
+            "json",
+        ],
+    )
+    assert backend.main() == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert len(payload["history"]) == 1
+    assert payload["history"][0]["date"] == "2026-02-09"
+    assert "models" in payload["history"][0]
+    assert "typeBreakdown" in payload["history"][0]
+
+    # 4. Omitting new flags preserves default JSON keys (no typeBreakdown/models on history rows).
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "backend.py",
+            "--cost",
+            "--provider",
+            "codex",
+            "--from",
+            "2026-02-09",
+            "--to",
+            "2026-02-11",
+            "--format",
+            "json",
+        ],
+    )
+    assert backend.main() == 0
+    default_payload = json.loads(capsys.readouterr().out)
+    for row in default_payload["history"]:
+        assert set(row.keys()) == {"date", "provider", "tokens", "cost_usd"}
 
 
 # ---------------------------------------------------------------------------
@@ -1836,7 +2139,6 @@ def test_tools_tallybar_doctor_defaults_to_table_and_background(tmp_path):
     assert data["ok"] is True
     assert data["options"]["background"] is True
     assert data["options"]["noNetwork"] is True
-
 
 
 # ---------------------------------------------------------------------------
