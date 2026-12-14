@@ -986,26 +986,59 @@ Item {
         return UIHelpers.allAiBudgetStatus(root.allAiProjectedMonthCost(), root.monthlyBudgetValue());
     }
 
+    function budgetPaceStatusText() {
+        const status = root.budgetPaceStatus();
+        if (status === "over")
+            return i18n("Over budget");
+        if (status === "near")
+            return i18n("Near budget");
+        return "";
+    }
+
     function budgetPaceText() {
         const budget = root.monthlyBudgetValue();
         if (!(budget > 0))
             return "";
-        const cost = root.costSummary() || ({});
-        const providerProj = Number(cost.projectedMonthlyCost || 0);
         const allProj = root.allAiProjectedMonthCost();
-        let base;
-        if (providerProj > 0) {
-            const sharePct = UIHelpers.displayPercent((providerProj / budget) * 100);
-            base = i18n("%1% · All AI ~%2 / %3", sharePct, root.compactUsd(allProj), root.compactUsd(budget));
-        } else {
-            base = i18n("All AI ~%1 / %2", root.compactUsd(allProj), root.compactUsd(budget));
+        return i18n("~%1 / %2", root.compactUsd(allProj), root.compactUsd(budget));
+    }
+
+    function budgetPaceTooltipText(nowDate) {
+        const budget = root.monthlyBudgetValue();
+        if (!(budget > 0))
+            return "";
+        const d = (nowDate && typeof nowDate.getDate === "function") ? nowDate : new Date();
+        const totals = root.allAiTotals();
+        const allProj = UIHelpers.allAiProjectedMonthCost(totals.mtd, d);
+        const allPct = UIHelpers.displayPercent((allProj / budget) * 100);
+        const lines = [
+            i18n("All AI calendar pace: ~%1 / %2 (%3%)",
+                root.compactUsd(allProj), root.compactUsd(budget), allPct)
+        ];
+        const entries = totals.entries || [];
+        let activeEntry = null;
+        for (let i = 0; i < entries.length; ++i) {
+            if (entries[i] && entries[i].key === root.selectedProvider) {
+                activeEntry = entries[i];
+                break;
+            }
         }
-        const status = root.budgetPaceStatus();
-        if (status === "over")
-            return i18n("%1 · Over budget", base);
-        if (status === "near")
-            return i18n("%1 · Near budget", base);
-        return base;
+        if (activeEntry) {
+            lines.push(i18n("%1 this month: %2 (%3% of budget)",
+                activeEntry.label, root.compactUsd(activeEntry.mtd), activeEntry.sharePct));
+        }
+        if (d.getDate() < 3) {
+            lines.push(i18n("Days 1–2: projection equals month-to-date spend until day 3."));
+        } else {
+            const status = UIHelpers.allAiBudgetStatus(allProj, budget);
+            if (status === "over")
+                lines.push(i18n("Over budget · All AI this month: %1", root.compactUsd(totals.mtd)));
+            else if (status === "near")
+                lines.push(i18n("Near budget · All AI this month: %1", root.compactUsd(totals.mtd)));
+            else
+                lines.push(i18n("All AI this month: %1", root.compactUsd(totals.mtd)));
+        }
+        return lines.join("\n");
     }
 
     function monthlyBudgetValue() {
