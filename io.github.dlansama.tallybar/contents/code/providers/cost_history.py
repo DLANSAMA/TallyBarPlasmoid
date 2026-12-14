@@ -515,6 +515,29 @@ def _iter_gemini_attributed_records(
     return out_rows
 
 
+def _iter_opencode_attributed_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+) -> list[tuple[str, int, int, float, str, str, str, str]]:
+    opencode_root = _lp._opencode_data_root()
+    out_rows: list[tuple[str, int, int, float, str, str, str, str]] = []
+    for file_key, record, ts, day_key in _iter_parse_cache_records_with_keys(
+        "opencode_logs.json", _lp._OPENCODE_PARSE_VERSION, start_date, end_date, dedupe=True
+    ):
+        tokens_data = record.get("u")
+        if not isinstance(tokens_data, dict):
+            continue
+        model = record.get("m") or DEFAULT_MODEL_FOR_PROVIDER["opencode"]
+        split = usage_split(tokens_data, model, day_key)
+        if split.tokens > 0 or split.cost > 0.0:
+            project_name, project_path, session_id = _lp._opencode_path_attribution(Path(file_key), opencode_root)
+            out_rows.append((
+                day_key, ts.hour, split.tokens, split.cost, str(model),
+                project_name, project_path, session_id,
+            ))
+    return out_rows
+
+
 def _iter_grok_attributed_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
@@ -631,6 +654,8 @@ def _iter_provider_attributed_records(
         return _iter_gemini_attributed_records(start_date, end_date)
     if provider == "grok":
         return _iter_grok_attributed_records(start_date, end_date)
+    if provider == "opencode":
+        return _iter_opencode_attributed_records(start_date, end_date)
     if provider == "antigravity":
         return [
             (d, h, tok, c, m, "", "", "")
@@ -657,6 +682,11 @@ def _iter_provider_cached_records(
         return [
             (d, h, tok, c, m)
             for d, h, tok, c, m, _proj, _ppath, _sid in _iter_grok_attributed_records(start_date, end_date)
+        ]
+    if provider == "opencode":
+        return [
+            (d, h, tok, c, m)
+            for d, h, tok, c, m, _proj, _ppath, _sid in _iter_opencode_attributed_records(start_date, end_date)
         ]
     if provider == "antigravity":
         return _iter_antigravity_cached_records(start_date, end_date)
@@ -1323,6 +1353,19 @@ def collect_cost_history_rows(
     return _build_dated_rows(monthly_totals)
 
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@")
+
+
+def _neutralize_csv_cell(value: str) -> str:
+    """Prefix spreadsheet formula triggers so exported CSV text cells open as plain text."""
+    if not value:
+        return value
+    if value.startswith(_CSV_FORMULA_PREFIXES) or value.lstrip(" \t\r\n").startswith(_CSV_FORMULA_TRIGGERS):
+        return f"'{value}"
+    return value
+
+
 def format_cost_csv(rows: Iterable[dict[str, Any]], *, group_by: str = "provider") -> str:
     """Serialize cost history rows as RFC 4180 CSV.
 
@@ -1337,9 +1380,9 @@ def format_cost_csv(rows: Iterable[dict[str, Any]], *, group_by: str = "provider
         writer.writerow(["provider", "project", "path", "tokens", "cost_usd"])
         for row in rows:
             writer.writerow([
-                str(row.get("provider") or ""),
-                str(row.get("project") or ""),
-                str(row.get("path") or ""),
+                _neutralize_csv_cell(str(row.get("provider") or "")),
+                _neutralize_csv_cell(str(row.get("project") or "")),
+                _neutralize_csv_cell(str(row.get("path") or "")),
                 int(row.get("tokens") or 0),
                 f"{float(row.get('cost_usd') or 0.0):.6f}",
             ])
@@ -1348,9 +1391,9 @@ def format_cost_csv(rows: Iterable[dict[str, Any]], *, group_by: str = "provider
         writer.writerow(["provider", "project", "session", "tokens", "cost_usd"])
         for row in rows:
             writer.writerow([
-                str(row.get("provider") or ""),
-                str(row.get("project") or ""),
-                str(row.get("session") or ""),
+                _neutralize_csv_cell(str(row.get("provider") or "")),
+                _neutralize_csv_cell(str(row.get("project") or "")),
+                _neutralize_csv_cell(str(row.get("session") or "")),
                 int(row.get("tokens") or 0),
                 f"{float(row.get('cost_usd') or 0.0):.6f}",
             ])
@@ -1358,8 +1401,8 @@ def format_cost_csv(rows: Iterable[dict[str, Any]], *, group_by: str = "provider
     writer.writerow(["date", "provider", "tokens", "cost_usd"])
     for row in rows:
         writer.writerow([
-            str(row.get("date") or ""),
-            str(row.get("provider") or ""),
+            _neutralize_csv_cell(str(row.get("date") or "")),
+            _neutralize_csv_cell(str(row.get("provider") or "")),
             int(row.get("tokens") or 0),
             f"{float(row.get('cost_usd') or 0.0):.6f}",
         ])

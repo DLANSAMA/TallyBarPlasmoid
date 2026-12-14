@@ -3,7 +3,7 @@
 // Imported by FullRepresentation.qml (`import "lib/ui_helpers.js" as UIHelpers`).
 
 const CANONICAL_LABEL_KEYS = ["session", "weekly", "plan", "credits", "on-demand"];
-const ALL_PROVIDER_KEYS = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"];
+const ALL_PROVIDER_KEYS = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode"];
 
 function isRemainingUsageMode(telemetry) {
     const cfg = telemetry && telemetry.config;
@@ -66,6 +66,8 @@ function tabLabel(provider) {
     if (provider === "grok") return "Grok";
     if (provider === "copilot") return "Copilot";
     if (provider === "cursor") return "Cursor";
+    if (provider === "openrouter") return "OpenRouter";
+    if (provider === "opencode") return "OpenCode";
     return "Codex";
 }
 
@@ -78,6 +80,8 @@ function providerShortLabel(key) {
     if (key === "grok") return "Grok";
     if (key === "copilot") return "Copilot";
     if (key === "cursor") return "Cursor";
+    if (key === "openrouter") return "OpenRouter";
+    if (key === "opencode") return "OpenCode";
     return key;
 }
 
@@ -89,6 +93,8 @@ function providerLoginSite(providerKey) {
     case "antigravity": return "antigravity";
     case "copilot": return "github.com";
     case "cursor": return "cursor.com";
+    case "openrouter": return "openrouter.ai";
+    case "opencode": return "opencode.ai";
     default: return providerKey;
     }
 }
@@ -117,6 +123,10 @@ function dashboardUrl(providerKey) {
         return "https://github.com/settings/copilot";
     if (providerKey === "cursor")
         return "https://www.cursor.com/settings";
+    if (providerKey === "openrouter")
+        return "https://openrouter.ai/activity";
+    if (providerKey === "opencode")
+        return "https://opencode.ai/";
     return "https://chatgpt.com/codex/settings/usage";
 }
 
@@ -133,6 +143,10 @@ function statusUrl(providerKey) {
         return "https://www.githubstatus.com/";
     if (providerKey === "cursor")
         return "https://status.cursor.com/";
+    if (providerKey === "openrouter")
+        return "https://status.openrouter.ai/";
+    if (providerKey === "opencode")
+        return "https://opencode.ai/";
     return "https://status.openai.com/";
 }
 
@@ -149,6 +163,10 @@ function statusAllowedHosts(providerKey) {
         return ["www.githubstatus.com", "stspg.io"];
     if (providerKey === "cursor")
         return ["status.cursor.com", "stspg.io"];
+    if (providerKey === "openrouter")
+        return ["status.openrouter.ai", "openrouter.ai"];
+    if (providerKey === "opencode")
+        return ["opencode.ai"];
     return ["status.openai.com", "stspg.io"];
 }
 
@@ -245,11 +263,38 @@ function statusLabelKey(status) {
     }
 }
 
+// Non-empty trimmed incident title for a provider, or "" when no active incident is present.
+function activeIncidentTitle(provider) {
+    if (!provider || !provider.incident || typeof provider.incident !== "object")
+        return "";
+    return String(provider.incident.title || "").trim();
+}
+
 // True when a provider has an active service incident (a non-empty incident.title).
 function hasActiveIncident(provider) {
-    if (!provider || !provider.incident || typeof provider.incident !== "object")
-        return false;
-    return String(provider.incident.title || "").trim().length > 0;
+    return activeIncidentTitle(provider).length > 0;
+}
+
+// Single-provider attention classification separating unreachable status from active incidents
+// while honoring muted and never-worked suppression.
+function providerAttentionState(provider, muted, neverWorked) {
+    if (!provider || typeof provider !== "object" || muted || neverWorked) {
+        return {
+            unreachable: false,
+            hasIncident: false,
+            incidentTitle: "",
+            needsAttention: false
+        };
+    }
+    const unreachable = statusIsBad(String(provider.status || ""));
+    const incidentTitle = activeIncidentTitle(provider);
+    const hasIncident = incidentTitle.length > 0;
+    return {
+        unreachable: unreachable,
+        hasIncident: hasIncident,
+        incidentTitle: incidentTitle,
+        needsAttention: unreachable || hasIncident
+    };
 }
 
 // Shell command copied by the "Copy install command" inline recovery action.
@@ -275,12 +320,13 @@ function installCommandFor(status, providerKey) {
 // Data-driven recovery actions for every status in statusIsBad. Returns an ordered array of
 // action IDs (primary first, optional secondary second) from:
 // "unlock", "signin", "retry", "copy-install", "status-page", "settings".
-function recoveryActionsFor(status, providerKey, signInHint, source) {
+function recoveryActionsFor(status, providerKey, signInHint, source, cookieMode) {
     const s = String(status || "");
     if (!statusIsBad(s))
         return [];
     const p = String(providerKey || "");
     const src = String(source || "");
+    const mode = String(cookieMode || "");
     const terminalSignIn = String(signInHint || "") === "terminal";
     const hasBrowserLogin = !terminalSignIn && providerLoginUrl(p).length > 0;
 
@@ -289,8 +335,12 @@ function recoveryActionsFor(status, providerKey, signInHint, source) {
     case "wallet-state-unknown":
         return ["unlock", "retry"];
     case "missing-cookies":
+        if (mode === "manual")
+            return ["settings", "retry"];
         return hasBrowserLogin ? ["signin", "retry"] : ["retry", "settings"];
     case "unauthorized":
+        if (mode === "manual")
+            return ["settings", "retry"];
         if (hasBrowserLogin)
             return ["signin", "retry"];
         if (installCommandFor(s, p).length > 0)
@@ -478,23 +528,49 @@ function anyNeedsAttention(providers, enabledKeys, mutedKeys, isBudgetOverrun, n
     return false;
 }
 
+// Shared attention classifier for pinned ("claude", ...) and combined ("all") surfaces.
+// Keeps unreachable provider status separate from active service incidents while honoring
+// mutedProviders and neverWorkedProviders.
+function panelAttentionState(providers, selectedProvider, enabledKeys, mutedKeys, neverWorkedKeys) {
+    const map = providers || {};
+    const muted = mutedKeys || [];
+    const never = neverWorkedKeys || [];
+    const unreachableKeys = [];
+    const incidentKeys = [];
+    const attentionKeys = [];
+    const keys = selectedProvider === "all"
+        ? (enabledKeys || [])
+        : (selectedProvider ? [selectedProvider] : []);
+    for (let i = 0; i < keys.length; ++i) {
+        const key = keys[i];
+        if (!key)
+            continue;
+        const state = providerAttentionState(
+            map[key],
+            muted.indexOf(key) >= 0,
+            never.indexOf(key) >= 0
+        );
+        if (state.unreachable)
+            unreachableKeys.push(key);
+        if (state.hasIncident)
+            incidentKeys.push(key);
+        if (state.needsAttention)
+            attentionKeys.push(key);
+    }
+    return {
+        unreachableKeys: unreachableKeys,
+        incidentKeys: incidentKeys,
+        attentionKeys: attentionKeys,
+        unreachable: unreachableKeys.length > 0,
+        hasIncident: incidentKeys.length > 0,
+        needsAttention: attentionKeys.length > 0
+    };
+}
+
 // Enabled, non-muted providers that have ever worked and are currently in a bad status
 // or have an active service incident, preserving enabledKeys order.
 function badStatusProviderKeys(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
-    const map = providers || {};
-    const keys = enabledKeys || [];
-    const muted = mutedKeys || [];
-    const never = neverWorkedKeys || [];
-    const out = [];
-    for (let i = 0; i < keys.length; ++i) {
-        const key = keys[i];
-        if (!key || muted.indexOf(key) >= 0 || never.indexOf(key) >= 0)
-            continue;
-        const p = map[key];
-        if (p && (statusIsBad(String(p.status || "")) || hasActiveIncident(p)))
-            out.push(key);
-    }
-    return out;
+    return panelAttentionState(providers, "all", enabledKeys, mutedKeys, neverWorkedKeys).attentionKeys;
 }
 
 // True when any enabled, non-muted provider that has ever worked is in a bad status
@@ -867,13 +943,51 @@ function localizedMessageKey(providerKey, messageKey, plabel, i18n, options) {
     case "request-rejected":
         return i18n("%1 usage service rejected the request", label);
     case "wallet-locked":
+        if (providerKey === "grok") {
+            return secretService
+                ? i18n("Desktop keyring is locked — unlock it to read the Grok Bot sign-in")
+                : i18n("KWallet is locked — unlock it to read the Grok Bot sign-in");
+        }
         return secretService
-            ? i18n("Desktop keyring is locked — unlock it to read the Grok Bot sign-in")
-            : i18n("KWallet is locked — unlock it to read the Grok Bot sign-in");
+            ? i18n("Desktop keyring is locked — unlock it to read browser cookies")
+            : i18n("KWallet is locked — unlock it to read browser cookies");
     case "wallet-state-unknown":
+        if (providerKey === "grok") {
+            return secretService
+                ? i18n("Desktop keyring couldn't be checked, so the Grok Bot sign-in is unreadable")
+                : i18n("KWallet couldn't be checked, so the Grok Bot sign-in is unreadable");
+        }
         return secretService
-            ? i18n("Desktop keyring couldn't be checked, so the Grok Bot sign-in is unreadable")
-            : i18n("KWallet couldn't be checked, so the Grok Bot sign-in is unreadable");
+            ? i18n("Desktop keyring couldn't be checked, so browser cookies are unreadable")
+            : i18n("KWallet couldn't be checked, so browser cookies are unreadable");
+    case "missing-dependency":
+        if (providerKey === "grok")
+            return i18n("System keyring tools aren't installed, so TallyBar can't read your Grok Bot sign-in.");
+        return i18n("System keyring tools aren't installed, so TallyBar can't read your browser cookies.");
+    case "cookie-decrypt-failed":
+        return i18n("Browser cookies couldn't be decrypted — check your keyring and browser profile, then retry.");
+    case "cookie-collection-timeout":
+        return i18n("Browser cookie collection timed out — try again in a moment.");
+    case "cookie-collection-error":
+        return i18n("Browser cookies couldn't be read this refresh — try again in a moment.");
+    case "network-skipped":
+        return i18n("Network skipped (--no-network)");
+    case "grok-not-set-up":
+        return i18n("Grok Build isn't set up yet — install and sign in to Grok Build to see usage.");
+    case "grok-not-authenticated":
+        return i18n("Grok Build installed but not authenticated");
+    case "grok-cli-expired":
+        return i18n("Grok CLI sign-in expired — run grok in a terminal to renew it");
+    case "grok-live-billing-error":
+        return i18n("Couldn't read live Grok billing usage");
+    case "grok-no-recent-usage":
+        return i18n("No recent Grok Build usage yet.");
+    case "grok-signed-in-no-usage":
+        return i18n("Signed in to Grok Build, but no recent usage was found yet.");
+    case "grok-sign-in-required":
+        return i18n("Sign in to Grok Build to see your usage.");
+    case "grok-unreadable-usage":
+        return i18n("Couldn't read recent Grok Build usage — try again after your next session.");
     case "grok-bot-not-signed-in":
         return i18n("Open Grok Bot and sign in to see its weekly usage");
     case "grok-bot-sign-in-again":
@@ -914,6 +1028,10 @@ function localizedMessageKey(providerKey, messageKey, plabel, i18n, options) {
         return i18n("GitHub Copilot sign-in was rejected — sign in again in your editor or run gh auth login.");
     case "cursor-unauthorized":
         return i18n("Cursor sign-in was rejected — open Cursor and sign in again.");
+    case "openrouter-missing-key":
+        return i18n("No OpenRouter API key configured — add one in Settings or set OPENROUTER_API_KEY.");
+    case "openrouter-unauthorized":
+        return i18n("OpenRouter API key was rejected — check or replace it in Settings.");
     case "antigravity-no-saved-sign-in":
         return i18n("No saved Antigravity sign-in found");
     case "antigravity-sign-in-incomplete":
@@ -985,6 +1103,29 @@ function localizedStatusLabel(status, options, i18n) {
     default:
         return lowercase ? i18n("unavailable") : "";
     }
+}
+
+// Shared attention message formatter for panel, tooltip, and popup surfaces.
+// Returns the active incident title, the localized bad-status label (or caller-provided
+// statusDetail), or both joined with a middle dot. Never falls back to "unavailable" for
+// healthy statuses. Parameter is named `i18n` so `make pot` (xgettext) extracts strings here.
+function formatAttentionMessage(provider, options, i18n) {
+    i18n = resolveI18n(i18n);
+    if (!provider || typeof provider !== "object")
+        return "";
+    const opts = options && typeof options === "object" ? options : {};
+    const incTitle = activeIncidentTitle(provider);
+    const status = String(provider.status || "");
+    let statusText = "";
+    if (statusIsBad(status)) {
+        const detail = typeof opts.statusDetail === "string" ? opts.statusDetail.trim() : "";
+        statusText = detail.length > 0 ? detail : localizedStatusLabel(status, opts, i18n);
+    }
+    if (incTitle.length > 0 && statusText.length > 0)
+        return i18n("%1 · %2", incTitle, statusText);
+    if (incTitle.length > 0)
+        return incTitle;
+    return statusText;
 }
 
 // Structured short duration parts matching parsers.short_duration for QML i18n() formatting.
@@ -1694,6 +1835,28 @@ function formatPeriodCsv(providerKey, mode, buckets, dateIso, aggregateSummary) 
     return lines.join("\r\n") + "\r\n";
 }
 
+// Decide whether main.qml needs to run `backend.py --chart-history` for the target
+// telemetry snapshot. Empty targetTimestamp falls through so cold-start drawer opens
+// before the first snapshot still fetch any charts already on disk.
+function shouldLoadChartHistory(targetTimestamp, loadedTimestamp, isLoading, hasLoadedCache) {
+    if (isLoading)
+        return false;
+    const target = String(targetTimestamp || "").trim();
+    const loaded = String(loadedTimestamp || "").trim();
+    if (Boolean(hasLoadedCache) && target.length > 0 && loaded.length > 0 && target === loaded)
+        return false;
+    return true;
+}
+
+// Decide whether a completed telemetry refresh should trigger a live chart-history reload.
+// Single-provider runs skip local cost scans, and degraded or skipped runs reprint a
+// prior snapshot without updating charts on disk.
+function shouldReloadChartHistoryAfterRefresh(drawerOpen, wasSingleProvider, degradedReason, refreshSkipped) {
+    if (!drawerOpen || wasSingleProvider || refreshSkipped)
+        return false;
+    return String(degradedReason || "").trim().length === 0;
+}
+
 if (typeof module !== 'undefined') {
     module.exports = {
         ALL_PROVIDER_KEYS: ALL_PROVIDER_KEYS,
@@ -1712,7 +1875,10 @@ if (typeof module !== 'undefined') {
         safeIncidentUrl: safeIncidentUrl,
         statusIsBad: statusIsBad,
         statusLabelKey: statusLabelKey,
+        activeIncidentTitle: activeIncidentTitle,
         hasActiveIncident: hasActiveIncident,
+        providerAttentionState: providerAttentionState,
+        panelAttentionState: panelAttentionState,
         installCommandFor: installCommandFor,
         recoveryActionsFor: recoveryActionsFor,
         buildDiagnosticsPayload: buildDiagnosticsPayload,
@@ -1745,6 +1911,7 @@ if (typeof module !== 'undefined') {
         localizedLimitSublabel: localizedLimitSublabel,
         localizedMessageKey: localizedMessageKey,
         localizedStatusLabel: localizedStatusLabel,
+        formatAttentionMessage: formatAttentionMessage,
         durationParts: durationParts,
         resetText: resetText,
         staleAsOfMs: staleAsOfMs,
@@ -1780,6 +1947,8 @@ if (typeof module !== 'undefined') {
         costHistoryCacheGet: costHistoryCacheGet,
         costHistoryCacheSet: costHistoryCacheSet,
         csvEscapeField: csvEscapeField,
-        formatPeriodCsv: formatPeriodCsv
+        formatPeriodCsv: formatPeriodCsv,
+        shouldLoadChartHistory: shouldLoadChartHistory,
+        shouldReloadChartHistoryAfterRefresh: shouldReloadChartHistoryAfterRefresh
     };
 }

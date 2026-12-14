@@ -97,7 +97,9 @@ def test_healthy_or_in_progress_statuses_are_not_bad(status):
 def test_tab_status_bad_delegates_to_the_one_set():
     src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     body = re.search(r"function tabStatusBad\(.*?\n    \}", src, re.S).group(0)
-    assert "root.statusIsBad(" in body and 's === "' not in body
+    assert "UIHelpers.providerAttentionState(" in body
+    assert "UIHelpers.panelAttentionState(" in body
+    assert 's === "' not in body
 
 
 # ---- percent shown by the QML itself ---------------------------------------------------
@@ -725,14 +727,19 @@ def test_degraded_banner_expands_inline_with_untruncated_error_and_actions():
     # Expanded primary action reuses degradedAction()/triggerDegradedAction() and hides on informational banners.
     assert "RowLayout {" in body
     assert "readonly property string actionKind: root.degradedAction()" in body
+    assert "readonly property bool actionBusy: root.degradedActionBusy(actionKind)" in body
     assert "visible: actionKind.length > 0" in body
     assert "onActivated: root.triggerDegradedAction()" in body
     assert "root.refreshRequested()" not in body
     assert 'actionKind === "unlock"' in body
     assert 'actionKind === "dismiss-notify"' in body
     assert 'actionKind === "retry-config"' in body
-    assert 'i18n("Refreshing…")' in body
+    assert "root.degradedActionBusyLabel(bannerActionButton.actionKind)" in body
+    assert "root.degradedActionBusyDescription(bannerActionButton.actionKind)" in body
     assert "Accessible.description:" in body
+
+    # Context-aware copy label switches between Copy details (informational) and Copy error.
+    assert 'root.degradedIsInformational() ? i18n("Copy details") : i18n("Copy error")' in body
 
     # Visible Collapse button with upward chevron aligned right in RowLayout, preserving focus handoff.
     assert 'text: "▴"' in body
@@ -742,10 +749,14 @@ def test_degraded_banner_expands_inline_with_untruncated_error_and_actions():
     assert "keyNavHost: root" in body
     assert "focusFallback: degradedBannerToggle" in body
     assert "onActivated: root.degradedBannerExpanded = false" in body
-    assert 'Accessible.name: i18n("Collapse error details")' in body
+    assert 'Accessible.name: root.degradedIsInformational() ? i18n("Collapse notice details") : i18n("Collapse error details")' in body
 
     pot_src = (REPO / "po" / "plasma_applet_io.github.dlansama.tallybar.pot").read_text(encoding="utf-8")
     assert 'msgid "Collapse"' in pot_src
+    assert 'msgid "Saving…"' in pot_src
+    assert 'msgid "Copy details"' in pot_src
+    assert 'msgid "Expand notice details"' in pot_src
+    assert 'msgid "Collapse notice details"' in pot_src
 
 
 def test_settings_popout_displays_config_error_and_diagnostics_copy():
@@ -1372,9 +1383,135 @@ def test_degraded_banner_action_chip_disabled_while_loading():
     src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     chip = re.search(r"ActivateArea\s*\{\s*id:\s*degradedActionMouse\b(.*?)\n                    \}", src, re.S)
     assert chip, "degradedActionMouse ActivateArea block not found"
-    assert "busy: root.loading" in chip.group(1)
+    assert "busy: degradedActionButton.actionBusy" in chip.group(1)
     assert "enabled: !root.loading" not in chip.group(1)
     assert "activeFocusOnTab: !root.loading" not in chip.group(1)
+    assert "enabled: !degradedActionButton.actionBusy" not in chip.group(1)
+    assert "activeFocusOnTab: !degradedActionButton.actionBusy" not in chip.group(1)
+
+
+def test_degraded_banner_scoped_busy_chevron_and_informational_copy_contracts():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    main = (UI / "main.qml").read_text(encoding="utf-8")
+
+    # Scoped busy helpers and informational classifier exist with expected branches.
+    busy_fn = re.search(r"function degradedActionBusy\(actionKind\)\s*\{(.*?)\n    \}", full, re.S)
+    assert busy_fn, "degradedActionBusy helper not found"
+    assert 'actionKind === "retry" || actionKind === "unlock"' in busy_fn.group(1)
+    assert "return root.loading;" in busy_fn.group(1)
+    assert 'actionKind === "retry-config"' in busy_fn.group(1)
+    assert "return root.configSaving;" in busy_fn.group(1)
+    assert "return false;" in busy_fn.group(1)
+
+    label_fn = re.search(r"function degradedActionBusyLabel\(actionKind\)\s*\{(.*?)\n    \}", full, re.S)
+    assert label_fn, "degradedActionBusyLabel helper not found"
+    assert 'i18n("Saving…")' in label_fn.group(1)
+    assert 'i18n("Refreshing…")' in label_fn.group(1)
+
+    desc_fn = re.search(r"function degradedActionBusyDescription\(actionKind\)\s*\{(.*?)\n    \}", full, re.S)
+    assert desc_fn, "degradedActionBusyDescription helper not found"
+    assert 'actionKind === "retry-config"' in desc_fn.group(1)
+    assert 'i18n("A refresh is already in progress")' in desc_fn.group(1)
+
+    info_fn = re.search(r"function degradedIsInformational\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert info_fn, "degradedIsInformational helper not found"
+    assert "root.degradedText().length > 0 && root.degradedAction().length === 0" in info_fn.group(1)
+
+    # Collapsed banner includes a disclosure chevron and context-aware expand description.
+    chevron = re.search(r"Text\s*\{\s*id:\s*degradedBannerChevron\b(.*?)\n                        \}", full, re.S)
+    assert chevron, "degradedBannerChevron Text block not found"
+    assert 'text: "▾"' in chevron.group(1)
+    assert "textFormat: Text.PlainText" in chevron.group(1)
+    assert "font.pixelSize: root.scaledPx(10)" in chevron.group(1)
+
+    toggle = re.search(r"ActivateArea\s*\{\s*id:\s*degradedBannerToggle\b(.*?)\n                    \}", full, re.S)
+    assert toggle, "degradedBannerToggle ActivateArea block not found"
+    assert 'Accessible.description: root.degradedIsInformational() ? i18n("Expand notice details") : i18n("Expand error details")' in toggle.group(1)
+
+    # Collapsed action chip binds opacity, hover color, label, and busy to actionBusy.
+    collapsed_btn = re.search(r"Rectangle\s*\{\s*id:\s*degradedActionButton\b(.*?)\n                \}", full, re.S)
+    assert collapsed_btn, "degradedActionButton block not found"
+    cbody = collapsed_btn.group(1)
+    assert "readonly property bool actionBusy: root.degradedActionBusy(actionKind)" in cbody
+    assert "opacity: degradedActionButton.actionBusy ? 0.5 : 1.0" in cbody
+    assert "!degradedActionButton.actionBusy && degradedActionMouse.containsMouse" in cbody
+    assert "degradedActionButton.actionBusy ? root.degradedActionBusyLabel(degradedActionButton.actionKind) : degradedActionButton.actionLabel" in cbody
+
+    # main.qml tracks configRetrying and keeps configError during an active retry.
+    assert "property bool configRetrying: false" in main
+    assert "configRetrying: root.configRetrying" in main
+    retry_fn = re.search(r"function retryLastConfigWrite\(\)\s*\{(.*?)\n    \}", main, re.S)
+    assert retry_fn and "root.configRetrying = true;" in retry_fn.group(1)
+    assert "if (!root.configRetrying)" in main
+    assert "if ((root.configSaving && !root.configRetrying) || root.configError.length === 0)" in full
+    assert "((!root.configSaving || root.configRetrying) && root.configError.length > 0)" in full
+
+
+def test_probe_degraded_banner_scoped_busy_retry_and_informational(tmp_path):
+    snap = _snapshot()
+    snap["config"]["notificationsEnabled"] = True
+    # 1. dismiss-notify and retry-config stay unblocked while root.loading is true.
+    res = _probe(
+        tmp_path,
+        snap,
+        [
+            "(item.loading = true, item.notifyError = 'notify-send failed', "
+            "[item.degradedAction(), item.degradedActionBusy(item.degradedAction()), item.degradedIsInformational()])",
+            "(item.notifyError = '', item.configError = 'could not write config', item.configSaving = false, "
+            "[item.degradedAction(), item.degradedActionBusy(item.degradedAction()), item.degradedIsInformational()])",
+            # 2. Active config retry keeps banner visible, busy === true, and labels Saving….
+            "(item.configSaving = true, item.configRetrying = true, "
+            "[item.degradedText().length > 0, item.degradedFullText().indexOf('could not write config') >= 0, "
+            "item.degradedAction(), item.degradedActionBusy(item.degradedAction()), "
+            "item.degradedActionBusyLabel(item.degradedAction())])",
+            # 3. Unrelated save (not retrying) hides config error banner.
+            "(item.configRetrying = false, item.configErrorBannerText())",
+        ],
+    )
+    assert res[0] == ["dismiss-notify", False, False]
+    assert res[1] == ["retry-config", False, False]
+    assert res[2] == [True, True, "retry-config", True, "Saving…"]
+    assert res[3] == ""
+
+    # 4. retry and unlock gate on root.loading and label Refreshing….
+    snap_retry = _snapshot()
+    snap_retry["diagnostics"] = {"orchestrator_error": "boom"}
+    res_retry = _probe(
+        tmp_path,
+        snap_retry,
+        [
+            "(item.loading = true, [item.degradedAction(), item.degradedActionBusy(item.degradedAction()), "
+            "item.degradedActionBusyLabel(item.degradedAction()), item.degradedIsInformational()])",
+        ],
+    )
+    assert res_retry[0] == ["retry", True, "Refreshing…", False]
+
+    snap_unlock = _snapshot()
+    snap_unlock["diagnostics"] = {"browser": {"kwallet": {"status": "wallet-locked"}}}
+    res_unlock = _probe(
+        tmp_path,
+        snap_unlock,
+        [
+            "(item.loading = true, [item.degradedAction(), item.degradedActionBusy(item.degradedAction()), "
+            "item.degradedActionBusyLabel(item.degradedAction()), item.degradedIsInformational()])",
+        ],
+    )
+    assert res_unlock[0] == ["unlock", True, "Refreshing…", False]
+
+    # 5. Informational notices return degradedIsInformational() === true.
+    for diag in (
+        {"cost_scan_running": True},
+        {"pricing_catalog_old": True, "pricing_catalog_age_days": 30},
+        {"pricing_catalog": "built-in"},
+    ):
+        snap_info = _snapshot()
+        snap_info["diagnostics"] = diag
+        res_info = _probe(
+            tmp_path,
+            snap_info,
+            ["[item.degradedText().length > 0, item.degradedAction(), item.degradedIsInformational()]"],
+        )
+        assert res_info[0] == [True, "", True], (diag, res_info)
 
 
 def test_pending_refresh_interval_resets_on_save_completion_or_error():
@@ -2307,7 +2444,7 @@ def test_all_tab_incident_aggregation_probe(tmp_path):
 
 def test_ui_helpers_consolidated_provider_and_telemetry_lookups():
     keys = _node(UI_HELPERS_JS, "console.log(JSON.stringify(m.ALL_PROVIDER_KEYS))")
-    assert keys == ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+    assert keys == ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode"]
 
     # isRemainingUsageMode handles null/missing telemetry/config cleanly
     assert _js("isRemainingUsageMode", None) is False
@@ -2726,4 +2863,421 @@ def test_live_chart_loading_and_error_subtitle_csv_and_overlay_state():
     assert "onActivated: root.isViewingHistory() ? root.retryCostHistory() : root.retryChartHistory()" in cost_qml
     live_footer = cost_qml[cost_qml.index("id: liveFooterSection"):cost_qml.index("id: activeBlockSection")]
     assert "visible: !root.isViewingHistory()" in live_footer
+
+
+def test_grok_and_relabeled_cookie_message_keys_render_across_popup_tooltips_and_notifications():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+
+    # 1. Expired Grok CLI renders terminal renewal guidance across panel tooltip, tab tooltip, and notification.
+    grok_expired = {
+        "grok": {
+            "label": "Grok",
+            "status": "unauthorized",
+            "source": "grok-billing-api",
+            "signInHint": "terminal",
+            "message": "Grok CLI sign-in expired — run grok in a terminal to renew it",
+            "messageKey": "grok-cli-expired",
+            "limits": [],
+        },
+    }
+    tip = _eval_main_tooltip({
+        "selectedProvider": "grok",
+        "loading": False,
+        "telemetry": {"timestamp": "", "providers": grok_expired},
+    })
+    assert "run grok in a terminal" in tip
+    assert "No usage data" not in tip
+    tab = _eval_full_tab_status(grok_expired, ["grok"], [], [], "grok")
+    assert tab["bad"] is True
+    assert "run grok in a terminal" in tab["msg"]
+
+    # 2. Locked keyring on Claude/Gemini/Codex uses browser-cookie copy (never Grok Bot or missing-cookies).
+    secret_diag = {"browser": {"keyring": {"backend": "secret-service"}}}
+    kwallet_diag = {"browser": {"keyring": {"backend": "kwallet"}}}
+    for key, label in (("claude", "Claude"), ("gemini", "Gemini"), ("codex", "Codex")):
+        prov = {
+            key: {
+                "label": label,
+                "status": "wallet-locked",
+                "message": "KWallet is locked; background refresh skipped credential access",
+                "messageKey": "wallet-locked",
+                "limits": [],
+            },
+        }
+        tip_kw = _eval_main_tooltip({
+            "selectedProvider": key,
+            "loading": False,
+            "telemetry": {"timestamp": "", "diagnostics": kwallet_diag, "providers": prov},
+        })
+        assert tip_kw == f"{label}: KWallet is locked — unlock it to read browser cookies"
+        assert "Grok Bot" not in tip_kw
+        assert "No matching browser cookies" not in tip_kw
+
+        tab_ss = _eval_full_tab_status(prov, [key], [], [], key, diagnostics=secret_diag)
+        assert tab_ss["msg"] == "Desktop keyring is locked — unlock it to read browser cookies"
+        assert "Grok Bot" not in tab_ss["msg"]
+
+    # 3. Relabeled missing-dependency tooltip uses plain language (no PyGObject/libsecret).
+    dep_prov = {
+        "claude": {
+            "label": "Claude",
+            "status": "missing-dependency",
+            "message": "PyGObject and libsecret tools are not installed",
+            "messageKey": "missing-dependency",
+            "limits": [],
+        },
+    }
+    dep_tip = _eval_main_tooltip({
+        "selectedProvider": "claude",
+        "loading": False,
+        "telemetry": {"timestamp": "", "providers": dep_prov},
+    })
+    assert "System keyring tools aren't installed" in dep_tip
+    assert "PyGObject" not in dep_tip
+    assert "libsecret" not in dep_tip
+
+    # 4. formatNotification() in main.qml uses grok-cli-expired copy for Grok unauthorized alerts.
+    status_key_fn = _extract_qml_function(UI / "main.qml", "localizedStatusKey")
+    limit_label_fn = _extract_qml_function(UI / "main.qml", "localizedLimitLabel")
+    format_notif_fn = _extract_qml_function(UI / "main.qml", "formatNotification")
+    js = "\n".join([
+        "const UIHelpers = require('./io.github.dlansama.tallybar/contents/ui/lib/ui_helpers.js');",
+        "function i18n(s, ...args) { let out = String(s); args.forEach((a, i) => { out = out.replace('%' + (i + 1), String(a)); }); return out; }",
+        "const root = { isSecretServiceKeyring() { return false; } };",
+        limit_label_fn,
+        status_key_fn,
+        format_notif_fn,
+        "root.localizedLimitLabel = localizedLimitLabel;",
+        "root.localizedStatusKey = localizedStatusKey;",
+        "const notif = formatNotification({kind: 'status', provider: 'grok', providerLabel: 'Grok', status: 'unauthorized', messageKey: 'grok-cli-expired'});",
+        "process.stdout.write(JSON.stringify(notif));",
+    ])
+    proc = subprocess.run([node, "-e", js], cwd=REPO, capture_output=True, text=True, check=True)
+    notif_out = json.loads(proc.stdout)
+    assert notif_out["title"] == "Grok: sign-in needed"
+    assert notif_out["body"] == "Grok CLI sign-in expired — run grok in a terminal to renew it"
+
+
+def _eval_compact_attention_view(state: dict):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    compact_path = UI / "CompactRepresentation.qml"
+    compact_src = compact_path.read_text(encoding="utf-8")
+    attention_text_fn = _extract_qml_function(compact_path, "attentionTextFor")
+    status_text_fn = _extract_qml_function(compact_path, "statusText")
+    usage_summary_fn = _extract_qml_function(compact_path, "usageSummary")
+    panel_mode_label_fn = _extract_qml_function(compact_path, "panelModeLabel")
+    keyring_fn = _extract_qml_function(compact_path, "isSecretServiceKeyring")
+    desc_match = re.search(r"Accessible\.description:\s*\{(.*?)\n        \}", compact_src, re.S)
+    assert desc_match is not None, "Accessible.description block not found in CompactRepresentation.qml"
+    desc_body = desc_match.group(1)
+
+    script = f"""
+    const UIHelpers = require(process.argv[1]);
+    const st = JSON.parse(process.argv[2]);
+    function i18n(s, ...args) {{
+        let out = String(s);
+        for (let i = 0; i < args.length; ++i)
+            out = out.split("%" + (i + 1)).join(String(args[i]));
+        return out;
+    }}
+    function i18np(singular, plural, count) {{
+        return (count === 1 ? singular : plural).replace("%1", String(count));
+    }}
+    const providers = (st.telemetry && st.telemetry.providers) || {{}};
+    const enabled = st.activeProviders || Object.keys(providers);
+    const muted = UIHelpers.mutedProviders(st.telemetry);
+    const neverWorked = UIHelpers.neverWorkedProviders(st.telemetry);
+    const selectedProvider = st.selectedProvider || "all";
+    const effectiveProviderKey = selectedProvider !== "all"
+        ? selectedProvider
+        : (UIHelpers.highestPressureProviderKey(providers, enabled, muted) || enabled[0] || "claude");
+    const currentProviderData = providers[effectiveProviderKey] || {{ label: "TallyBar", limits: [] }};
+    const attentionState = UIHelpers.panelAttentionState(providers, selectedProvider, enabled, muted, neverWorked);
+    const root = {{
+        telemetry: st.telemetry || {{}},
+        selectedProvider: selectedProvider,
+        effectiveProviderKey: effectiveProviderKey,
+        currentProviderData: currentProviderData,
+        showRemaining: UIHelpers.isRemainingUsageMode(st.telemetry),
+        vertical: Boolean(st.vertical),
+        panelMode: st.panelMode || "percent",
+        textMode: (st.panelMode || "percent") !== "percent" && !st.vertical,
+        warning: Boolean(st.warning),
+        warningPulse: st.warningPulse !== undefined ? st.warningPulse : 1.0,
+        attentionState: attentionState,
+        statusUnreachable: Boolean(attentionState.unreachable),
+        hasActiveIncident: Boolean(attentionState.hasIncident),
+        statusBad: Boolean(attentionState.needsAttention),
+        readingStale: currentProviderData.stale === true && !Boolean(attentionState.needsAttention),
+        providerData: () => currentProviderData,
+        usageRows: () => UIHelpers.usageLimits(currentProviderData.limits),
+        badStatusKeys: () => UIHelpers.badStatusProviderKeys(providers, enabled, muted, neverWorked),
+        panelText: () => st.panelText || "--",
+    }};
+    {keyring_fn}
+    {attention_text_fn}
+    {status_text_fn}
+    {usage_summary_fn}
+    {panel_mode_label_fn}
+    root.isSecretServiceKeyring = isSecretServiceKeyring;
+    root.attentionTextFor = attentionTextFor;
+    root.statusText = statusText;
+    root.usageSummary = usageSummary;
+    root.panelModeLabel = panelModeLabel;
+    const accessibleDescription = (function() {{
+        {desc_body}
+    }})();
+    const menuGlyphOpacity = root.statusUnreachable ? 0.4 : 1.0;
+    const panelLabelOpacity = root.statusUnreachable
+        ? 0.82
+        : (root.warning ? (0.82 + (root.warningPulse - 0.62) / 0.38 * 0.18) : 1.0);
+    console.log(JSON.stringify({{
+        statusUnreachable: root.statusUnreachable,
+        hasActiveIncident: root.hasActiveIncident,
+        statusBad: root.statusBad,
+        readingStale: root.readingStale,
+        menuGlyphOpacity: menuGlyphOpacity,
+        panelLabelOpacity: panelLabelOpacity,
+        statusText: root.statusText(),
+        accessibleDescription: accessibleDescription,
+    }}));
+    """
+    proc = subprocess.run(
+        [node, "-e", script, str(UI_HELPERS_JS), json.dumps(state)],
+        capture_output=True, text=True, timeout=20, check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def test_compact_panel_separates_incidents_from_unreachable_dimming_and_a11y():
+    compact_src = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    # Dimming is bound strictly to statusUnreachable; badge visibility stays bound to statusBad.
+    assert "opacity: root.statusUnreachable ? 0.4 : 1.0" in compact_src
+    assert "opacity: root.statusUnreachable ? 0.82 :" in compact_src
+    assert "visible: root.statusBad" in compact_src
+    assert "readonly property bool readingStale: root.providerData().stale === true && !root.statusBad" in compact_src
+
+    providers = {
+        "claude": {
+            "label": "Claude",
+            "status": "ok",
+            "stale": True,
+            "limits": [{"label": "Session", "percent": 68}, {"label": "Weekly", "percent": 31}],
+            "incident": {"title": "Elevated API errors"},
+        },
+        "gemini": {
+            "label": "Gemini",
+            "status": "ok",
+            "limits": [{"label": "Daily", "percent": 20}],
+        },
+        "codex": {
+            "label": "Codex",
+            "status": "timeout",
+            "limits": [],
+        },
+    }
+
+    # 1. Pinned provider with status "ok" and active incident: badge shown, full opacity, live metric + incident announced.
+    pinned_inc = _eval_compact_attention_view({
+        "selectedProvider": "claude",
+        "activeProviders": ["claude", "gemini"],
+        "telemetry": {"providers": providers, "config": {}, "diagnostics": {}},
+    })
+    assert pinned_inc["statusBad"] is True
+    assert pinned_inc["statusUnreachable"] is False
+    assert pinned_inc["hasActiveIncident"] is True
+    assert pinned_inc["readingStale"] is False
+    assert pinned_inc["menuGlyphOpacity"] == 1.0
+    assert pinned_inc["panelLabelOpacity"] == 1.0
+    assert pinned_inc["statusText"] == "Elevated API errors"
+    assert pinned_inc["accessibleDescription"] == "Claude 68%/31%: Elevated API errors, display mode: Bars"
+    assert "unavailable" not in pinned_inc["accessibleDescription"].lower()
+
+    # 2. All mode with one healthy provider experiencing an incident: badge shown, full opacity, incident announced.
+    all_inc = _eval_compact_attention_view({
+        "selectedProvider": "all",
+        "activeProviders": ["claude", "gemini"],
+        "telemetry": {"providers": providers, "config": {}, "diagnostics": {}},
+    })
+    assert all_inc["statusBad"] is True
+    assert all_inc["statusUnreachable"] is False
+    assert all_inc["hasActiveIncident"] is True
+    assert all_inc["menuGlyphOpacity"] == 1.0
+    assert all_inc["statusText"] == "Elevated API errors"
+    assert "Claude" in all_inc["accessibleDescription"]
+    assert "Elevated API errors" in all_inc["accessibleDescription"]
+    assert "unavailable" not in all_inc["accessibleDescription"].lower()
+
+    # 3. Unreachable provider dims bars to 0.4 and text to 0.82 and announces localized bad status.
+    pinned_bad = _eval_compact_attention_view({
+        "selectedProvider": "codex",
+        "activeProviders": ["codex"],
+        "telemetry": {"providers": providers, "config": {}, "diagnostics": {}},
+    })
+    assert pinned_bad["statusBad"] is True
+    assert pinned_bad["statusUnreachable"] is True
+    assert pinned_bad["menuGlyphOpacity"] == 0.4
+    assert pinned_bad["panelLabelOpacity"] == 0.82
+    assert pinned_bad["statusText"] == "timed out"
+    assert pinned_bad["accessibleDescription"] == "Codex — timed out, display mode: Bars"
+
+    # 4. Muted and never-worked providers suppress badge, dimming, and incident announcements in both modes.
+    for suppression in (
+        {"config": {"mutedProviders": ["claude"]}, "diagnostics": {}},
+        {"config": {}, "diagnostics": {"neverWorked": ["claude"]}},
+    ):
+        for mode in ("claude", "all"):
+            res = _eval_compact_attention_view({
+                "selectedProvider": mode,
+                "activeProviders": ["claude", "gemini"],
+                "telemetry": {"providers": providers, **suppression},
+            })
+            assert res["statusBad"] is False
+            assert res["statusUnreachable"] is False
+            assert res["hasActiveIncident"] is False
+            assert res["menuGlyphOpacity"] == 1.0
+            assert "Elevated API errors" not in res["accessibleDescription"]
+
+
+def test_compact_full_and_main_surfaces_agree_on_incident_and_attention_state():
+    providers = {
+        "claude": {
+            "label": "Claude",
+            "status": "ok",
+            "limits": [{"label": "Session", "percent": 68, "reset": "Resets in 2h"}],
+            "incident": {"title": "Elevated API errors"},
+        },
+        "gemini": {
+            "label": "Gemini",
+            "status": "ok",
+            "limits": [{"label": "Daily", "percent": 20}],
+        },
+    }
+    telemetry = {"timestamp": "", "providers": providers, "config": {}, "diagnostics": {}}
+
+    compact_pinned = _eval_compact_attention_view({
+        "selectedProvider": "claude",
+        "activeProviders": ["claude", "gemini"],
+        "telemetry": telemetry,
+    })
+    compact_all = _eval_compact_attention_view({
+        "selectedProvider": "all",
+        "activeProviders": ["claude", "gemini"],
+        "telemetry": telemetry,
+    })
+    full_pinned = _eval_full_tab_status(providers, ["claude", "gemini"], [], [], "claude")
+    full_all = _eval_full_tab_status(providers, ["claude", "gemini"], [], [], "all")
+    tip_pinned = _eval_main_tooltip({
+        "selectedProvider": "claude",
+        "loading": False,
+        "telemetry": telemetry,
+    })
+    tip_all = _eval_main_tooltip({
+        "selectedProvider": "all",
+        "activeProviders": ["claude", "gemini"],
+        "loading": False,
+        "telemetry": telemetry,
+    })
+
+    assert compact_pinned["statusBad"] is True and full_pinned["bad"] is True
+    assert compact_all["statusBad"] is True and full_all["bad"] is True
+    assert "Elevated API errors" in compact_pinned["accessibleDescription"]
+    assert "Elevated API errors" in compact_all["accessibleDescription"]
+    assert full_pinned["msg"] == "Elevated API errors"
+    assert full_all["msg"] == "Claude: Elevated API errors"
+    assert "Elevated API errors" in tip_pinned
+    assert "Elevated API errors" in tip_all
+
+
+def test_manual_cookie_mode_recovery_actions_and_compact_change_profile_flow():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    empty_qml = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+
+    # emptyStateShowsSignIn suppresses browser Sign in when effective cookie mode is manual.
+    signin_m = re.search(r"function emptyStateShowsSignIn\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert signin_m, "emptyStateShowsSignIn() not found"
+    assert 'resolveEffectiveCookieHintSource(root.telemetry, root.selectedProvider).mode === "manual"' in signin_m.group(1)
+
+    # emptyStateRecoveryActions passes effective cookie mode into UIHelpers.recoveryActionsFor.
+    rec_m = re.search(r"function emptyStateRecoveryActions\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert rec_m, "emptyStateRecoveryActions() not found"
+    assert "resolveEffectiveCookieHintSource(root.telemetry, root.selectedProvider).mode" in rec_m.group(1)
+
+    # triggerRecoveryAction("settings") routes manual-cookie missing-cookies/unauthorized to openProfileSettings().
+    trig_m = re.search(r"function triggerRecoveryAction\(actionId\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert trig_m, "triggerRecoveryAction() not found"
+    trig_body = trig_m.group(1)
+    assert 'cookieMode === "manual"' in trig_body
+    assert 's === "missing-cookies" || s === "unauthorized"' in trig_body
+    assert "root.openProfileSettings();" in trig_body
+
+    # emptyStateCompactHeight reserves a second wrapped button row when compact actions wrap.
+    assert "function emptyStateCompactWraps()" in full_qml
+    compact_h_m = re.search(r"function emptyStateCompactHeight\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert compact_h_m, "emptyStateCompactHeight() not found"
+    assert "root.emptyStateCompactWraps() ? root.emptyStateCompactButtonHeight : 0" in compact_h_m.group(1)
+
+    # EmptyStateSection uses a wrapping Flow for recoveryRow with compact Change profile backed by ActivateArea,
+    # while preserving secondaryActionsRow for full mode.
+    assert re.search(r"\bFlow\s*\{\s*id:\s*recoveryRow\b", empty_qml)
+    assert "id: compactChangeProfileButton" in empty_qml
+    assert "visible: emptyStateSection.compact && emptyStateSection.showChangeProfile" in empty_qml
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*compactChangeProfileMouse\b", empty_qml)
+    assert "onActivated: root.openProfileSettings(compactChangeProfileMouse)" in empty_qml
+    assert "id: secondaryActionsRow" in empty_qml
+    assert "visible: !emptyStateSection.compact && (root.emptyStateShowsChangeProfile() || emptyStateSection.showHideTab)" in empty_qml
+
+
+def test_probe_manual_cookie_mode_and_compact_wrap_height(tmp_path):
+    # Manual cookie mode on Claude missing-cookies & unauthorized: Open Settings + Retry, no Sign in / Change profile.
+    for status in ("missing-cookies", "unauthorized"):
+        snap = _snapshot(claude={"status": status, "limits": []})
+        snap["config"]["cookieSources"] = {"claude": "manual"}
+        actions, shows_signin, shows_profile, mode, wraps, height = _probe(
+            tmp_path,
+            snap,
+            [
+                "item.emptyStateRecoveryActions()",
+                "item.emptyStateShowsSignIn()",
+                "item.emptyStateShowsChangeProfile()",
+                "item.emptyStateMode()",
+                "item.emptyStateCompactWraps()",
+                "item.emptyStateCompactHeight()",
+            ],
+            provider="claude",
+        )
+        assert actions == ["settings", "retry"]
+        assert shows_signin is False
+        assert shows_profile is False
+        assert mode == "compact"
+        assert wraps is False
+        assert height == 90
+
+    # Browser-profile mode in compact state with Hide Tab (neverWorked) wraps to two rows and shows Change profile.
+    snap_browser = _snapshot(claude={"status": "missing-cookies", "limits": []})
+    snap_browser["diagnostics"] = {"neverWorked": ["claude"]}
+    actions_b, shows_signin_b, shows_profile_b, shows_hide_b, wraps_b, height_b = _probe(
+        tmp_path,
+        snap_browser,
+        [
+            "item.emptyStateRecoveryActions()",
+            "item.emptyStateShowsSignIn()",
+            "item.emptyStateShowsChangeProfile()",
+            "item.emptyStateShowsHideTab()",
+            "item.emptyStateCompactWraps()",
+            "item.emptyStateCompactHeight()",
+        ],
+        provider="claude",
+    )
+    assert actions_b == ["signin", "retry"]
+    assert shows_signin_b is True
+    assert shows_profile_b is True
+    assert shows_hide_b is True
+    assert wraps_b is True
+    assert height_b == 130
+
 

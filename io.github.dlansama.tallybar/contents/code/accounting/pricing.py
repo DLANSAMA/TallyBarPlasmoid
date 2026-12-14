@@ -12,6 +12,7 @@ DEFAULT_MODEL_FOR_PROVIDER = {
     "codex":  "gpt-5",
     "gemini": "gemini-2.5-pro",
     "grok":   "grok-build",
+    "opencode": "claude-sonnet-4",
 }
 
 

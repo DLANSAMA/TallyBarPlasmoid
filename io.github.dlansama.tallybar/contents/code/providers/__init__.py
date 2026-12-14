@@ -15,6 +15,7 @@ from .grok import fold_grok_bot, run_grok_local
 from .grok_bot import run_grok_bot
 from .copilot import run_copilot_api
 from .cursor import run_cursor_api
+from .openrouter import run_openrouter_api
 from .cost import compute_local_cost_summaries, apply_cost_summaries, apply_google_tier_to_gemini
 from .cost_history import collect_cost_history_rows, format_cost_csv, query_cost_history
 
@@ -43,6 +44,7 @@ __all__ = [
     "run_grok_bot",
     "run_copilot_api",
     "run_cursor_api",
+    "run_openrouter_api",
     "compute_local_cost_summaries",
     "apply_cost_summaries",
     "apply_google_tier_to_gemini",

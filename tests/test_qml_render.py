@@ -1271,6 +1271,24 @@ def test_empty_state_section_uses_activate_area_for_link_and_buttons():
     assert "Qt.openUrlExternally" not in src
 
 
+def test_empty_state_link_is_always_underlined_at_rest():
+    """WCAG 2.2 SC 1.4.1 / F73 / G182: sign-in links must be underlined at rest, not only on hover/focus."""
+    src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    text_block = _qml_block(src, r"Text\s*\{\s*id:\s*emptyStateText\b")
+    underline_lines = [
+        line.strip()
+        for line in text_block.splitlines()
+        if "font.underline:" in line.split("//", 1)[0]
+    ]
+    assert underline_lines == ["font.underline: isLink"], underline_lines
+    assert "containsMouse" not in underline_lines[0]
+    assert "keyboardFocused" not in underline_lines[0]
+    assert (
+        "font.weight: isLink && (emptyStateLinkArea.containsMouse || emptyStateLinkArea.keyboardFocused)"
+        " ? Font.Medium : Font.Normal"
+    ) in text_block
+
+
 def test_action_footer_uses_activate_area_for_all_controls():
     src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", src)
@@ -1892,12 +1910,14 @@ def test_busy_triggers_use_activate_area_without_dropping_focus():
     assert "activeFocusOnTab: !quickAction.isBusy" not in qa_block
 
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    for mouse_id in ("degradedActionMouse", "bannerRetryMouse"):
+    for mouse_id, btn_id in (("degradedActionMouse", "degradedActionButton"), ("bannerRetryMouse", "bannerActionButton")):
         deg_block = _object_block_for_id(full, mouse_id)
-        assert "busy: root.loading" in deg_block
-        assert 'i18n("Refreshing…")' in deg_block
+        assert f"busy: {btn_id}.actionBusy" in deg_block
+        assert f"root.degradedActionBusyLabel({btn_id}.actionKind)" in deg_block
         assert "enabled: !root.loading" not in deg_block
         assert "activeFocusOnTab: !root.loading" not in deg_block
+        assert f"enabled: !{btn_id}.actionBusy" not in deg_block
+        assert f"activeFocusOnTab: !{btn_id}.actionBusy" not in deg_block
 
 
 def test_activate_area_soft_busy_and_modality_qml_probe(tmp_path):
@@ -2813,6 +2833,79 @@ def test_accessible_heading_component_and_all_headings():
     provider_headings = re.findall(r"\bAccessibleHeading\s*\{", header)
     assert len(provider_headings) == 1
     assert re.search(r"AccessibleHeading\s*\{[^}]*text:\s*root\.headerTitleText\(\)", header, re.S)
+
+    for rel_path, title_id in (
+        ("components/UsageLimitCard.qml", "label"),
+        ("components/ExtraUsageSection.qml", "extraTitle"),
+        ("components/CostSection.qml", "costTitle"),
+    ):
+        card = (UI / rel_path).read_text(encoding="utf-8")
+        card_headings = re.findall(r"\bAccessibleHeading\s*\{", card)
+        assert len(card_headings) == 1, f"expected 1 AccessibleHeading in {rel_path}, got {len(card_headings)}"
+        assert re.search(rf"AccessibleHeading\s*\{{\s*id:\s*{title_id}\b", card), (
+            f"{rel_path} must use AccessibleHeading for id: {title_id}"
+        )
+        assert not re.search(rf"\bText\s*\{{\s*id:\s*{title_id}\b", card), (
+            f"{rel_path} must not use plain Text for id: {title_id}"
+        )
+
+
+def test_accessible_radio_group_component_and_settings_groups():
+    group_comp = (UI / "components" / "AccessibleRadioGroup.qml").read_text(encoding="utf-8")
+    assert re.search(r"\bColumnLayout\s*\{", group_comp)
+    assert "required property string accessibleName" in group_comp
+    assert "Layout.fillWidth: true" in group_comp
+    assert "spacing: 0" in group_comp
+    assert "Accessible.role: Accessible.Grouping" in group_comp
+    assert "Accessible.name: accessibleName" in group_comp
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+
+    # Collect every AccessibleRadioGroup { ... } block in SettingsPopout.qml.
+    blocks = []
+    for m in re.finditer(r"\bAccessibleRadioGroup\s*\{", settings):
+        brace = settings.index("{", m.start())
+        depth, i = 1, brace + 1
+        while i < len(settings) and depth:
+            depth += {"{": 1, "}": -1}.get(settings[i], 0)
+            i += 1
+        blocks.append(settings[brace:i])
+
+    assert len(blocks) == 12, f"expected 12 AccessibleRadioGroup blocks in SettingsPopout.qml, got {len(blocks)}"
+
+    found_names = []
+    for block in blocks:
+        name_match = re.search(r'accessibleName:\s*i18n\("([^"]+)"\)', block)
+        assert name_match and name_match.group(1).strip(), f"AccessibleRadioGroup missing non-empty i18n accessibleName:\n{block[:200]}"
+        found_names.append(name_match.group(1))
+        child_match = re.search(r"\b([A-Z][A-Za-z0-9_]*)\s*\{", block[1:])
+        assert child_match and child_match.group(1) in {"Flow", "Grid", "Row"}, (
+            f"AccessibleRadioGroup direct child must be Flow/Grid/Row for ActivateArea.siblingAreas(), got {child_match.group(1) if child_match else None}"
+        )
+        assert re.search(r"(?:accessibleRole|Accessible\.role):\s*Accessible\.RadioButton\b", block), (
+            f"AccessibleRadioGroup '{name_match.group(1)}' must contain an Accessible.RadioButton"
+        )
+        assert "showProvidersRepeater" not in block, "Show providers CheckBox group must not be wrapped in AccessibleRadioGroup"
+
+    expected_names = [
+        "Panel icon shows",
+        "Panel tracks",
+        "Quota display",
+        "Refresh every",
+        "Opens on",
+        "Monthly budget",
+        "Claude data source",
+        "Codex data source",
+        "Grok data source",
+        "Default browser profile",
+        "Browser profile provider",
+        "Browser profile selection",
+    ]
+    assert found_names == expected_names
+
+    # Every RadioButton group usage in SettingsPopout.qml must be accounted for by the 12 wrappers.
+    radio_usages = re.findall(r"^\s*(?:accessibleRole|Accessible\.role):\s*Accessible\.RadioButton\b", settings, re.M)
+    assert len(radio_usages) == 12, f"expected 12 RadioButton group usages in SettingsPopout.qml, got {len(radio_usages)}"
 
 
 def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
