@@ -7,6 +7,11 @@ Notable changes to TallyBar. Format follows
 ## [Unreleased]
 
 ### Added
+- Stdlib-only stdio JSON-RPC 2.0 **MCP server** mode (`tallybar --mcp` / `backend.py --mcp`)
+  exposing four read-only tools (`tallybar_snapshot`, `tallybar_cost`, `tallybar_blocks`,
+  and `tallybar_cost_history`) for AI coding agents (Claude Code, Cursor, Claude Desktop)
+  with credential scrubbing and non-interactive background refreshes, plus a read-only
+  **TallyBar MCP server** status card and `Copy snippet` action in **Settings → INTEGRATIONS**.
 - Global **Browser profile** pinning in Settings (`browserProfile` in `config.json`): pin
   TallyBar to a single discovered browser profile so Gemini, Google One, Claude, and Codex
   cookies are read only from that profile (skipping all other browser stores during refresh

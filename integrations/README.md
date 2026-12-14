@@ -99,3 +99,60 @@ To wire it up, point `~/.gemini/antigravity-cli/settings.json` at the script:
 The script prints a short status string to stdout, so it still functions as a
 statusline. It never raises — a statusline command that errors breaks the CLI's
 status bar.
+
+## TallyBar MCP server (`--mcp`)
+
+Exposes TallyBar telemetry, spend summaries, active 5-hour billing blocks, and offline
+cost history to AI coding agents (Claude Code, Cursor, Claude Desktop) over a
+zero-dependency Python 3.11+ standard-library **stdio JSON-RPC 2.0 MCP** transport.
+
+**Packaged with every release.** Open **Settings → INTEGRATIONS → TallyBar MCP server**
+inside TallyBar to inspect whether an MCP client config references TallyBar and click
+**Copy snippet** for the ready-to-paste JSON block pointing at your installed
+`backend.py --mcp`. TallyBar never edits external editor or agent config files.
+
+### Client configuration
+
+Add the snippet to `~/.claude.json` (Claude Code), `~/.cursor/mcp.json` (Cursor), or
+`~/.config/Claude/claude_desktop_config.json` (Claude Desktop):
+
+```json
+{
+  "mcpServers": {
+    "tallybar": {
+      "command": "python3",
+      "args": [
+        "/home/YOU/.local/share/plasma/plasmoids/io.github.dlansama.tallybar/contents/code/backend.py",
+        "--mcp"
+      ]
+    }
+  }
+}
+```
+
+If `~/.local/bin` is on your client's `PATH` (installed via `make install` or
+`make install-cli`), you can also use the `tallybar` CLI wrapper directly:
+
+```json
+{
+  "mcpServers": {
+    "tallybar": {
+      "command": "tallybar",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+### Exposed read-only tools
+
+All four tools are strictly read-only, scrub credentials from every error message, and
+never trigger desktop KWallet prompts (optional live refreshes force `--background`).
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `tallybar_snapshot` | `provider?` (`codex`\|`claude`\|`gemini`\|`antigravity`\|`grok`\|`copilot`\|`cursor`), `refresh?` (`boolean`, default `false`) | Returns cached provider quotas, limits, statuses, and cost summaries from `load_snapshot` (no network by default). Set `refresh: true` for a non-interactive background refresh. |
+| `tallybar_cost` | `provider?`, `date_from?` (`YYYY-MM-DD`), `date_to?` (`YYYY-MM-DD`), `granularity?` (`day`\|`month`), `group_by?` (`provider`\|`project`\|`session`), `project?` | Returns structured pay-per-use spend and token summaries matching `backend.py --cost --format json`. |
+| `tallybar_blocks` | `provider?` | Returns active 5-hour billing blocks, hourly burn rates, and projected block costs matching `backend.py --blocks --format json`. |
+| `tallybar_cost_history` | `provider` (required), `mode?` (`day`\|`week`\|`month`, default `week`), `date?` (`YYYY-MM-DD`, default today) | Queries local historical cost and token buckets offline from local caches and `cost_archive.json`. |
+

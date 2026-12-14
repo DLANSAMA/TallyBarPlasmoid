@@ -59,6 +59,7 @@ PlasmoidItem {
     readonly property int popupRefreshDebounceMs: 20000
     property string lastError: ""
     property bool configSaving: false
+    property bool configRetrying: false
     property bool refreshAfterConfigSave: false
     property bool pendingConfigHadCookieSources: false
     // Provider key (or "all") queued for refresh when --set-config finishes while root.loading is true.
@@ -247,7 +248,8 @@ PlasmoidItem {
         root.lastConfigWrite = { "kind": "claudeStatusLine", "action": action };
         root.configSaving = true;
         root.pendingConfigHadCookieSources = false;
-        root.configError = "";
+        if (!root.configRetrying)
+            root.configError = "";
         configWatchdog.restart();
         configExecutable.exec(root.claudeStatusLineCommand(action));
     }
@@ -260,7 +262,8 @@ PlasmoidItem {
         root.configSaving = true;
         root.refreshAfterConfigSave = false;
         root.pendingConfigHadCookieSources = false;
-        root.configError = "";
+        if (!root.configRetrying)
+            root.configError = "";
         configWatchdog.restart();
         configExecutable.exec(root.configCommand(minutes));
     }
@@ -280,7 +283,8 @@ PlasmoidItem {
         root.configSaving = true;
         root.refreshAfterConfigSave = !!(obj && obj.browserProfile !== undefined);
         root.pendingConfigHadCookieSources = !!(obj && obj.cookieSources !== undefined);
-        root.configError = "";
+        if (!root.configRetrying)
+            root.configError = "";
         root.pendingManualRefreshProvider = "";
         configWatchdog.restart();
         configExecutable.exec(root.setConfigCommand(obj));
@@ -343,6 +347,7 @@ PlasmoidItem {
             } else {
                 configWatchdog.stop();
                 root.configSaving = false;
+                root.configRetrying = false;
                 root.pendingManualRefreshProvider = "";
                 root._pendingManualCookieProvider = "";
                 root.manualCookieErrorProvider = provider;
@@ -391,20 +396,24 @@ PlasmoidItem {
     function retryLastConfigWrite() {
         if (root.configSaving || !root.lastConfigWrite)
             return ;
-        if (root.lastConfigWrite.kind === "interval")
+        const kind = root.lastConfigWrite.kind;
+        if (kind === "interval" || kind === "config" || kind === "claudeStatusLine")
+            root.configRetrying = true;
+        if (kind === "interval")
             root.writeRefreshInterval(root.lastConfigWrite.minutes);
-        else if (root.lastConfigWrite.kind === "config")
+        else if (kind === "config")
             root.writeConfig(root.lastConfigWrite.payload);
-        else if (root.lastConfigWrite.kind === "manual-import")
+        else if (kind === "manual-import")
             root.importManualCookieFromClipboard(root.lastConfigWrite.provider);
-        else if (root.lastConfigWrite.kind === "manual-clear")
+        else if (kind === "manual-clear")
             root.clearManualCookie(root.lastConfigWrite.provider);
-        else if (root.lastConfigWrite.kind === "claudeStatusLine")
+        else if (kind === "claudeStatusLine")
             root.runClaudeStatusLineAction(root.lastConfigWrite.action);
     }
 
     function clearConfigError() {
         root.configError = "";
+        root.configRetrying = false;
     }
 
     function clearNotifyError() {
@@ -949,7 +958,9 @@ PlasmoidItem {
                 }
                 root._pendingManualCookieHeader = "";
                 root._pendingManualCookieProvider = "";
+                const wasRetrying = root.configRetrying;
                 root.configSaving = false;
+                root.configRetrying = false;
                 root.refreshAfterConfigSave = false;
                 root.pendingConfigHadCookieSources = false;
                 root.pendingManualRefreshProvider = "";
@@ -961,7 +972,7 @@ PlasmoidItem {
                     root.manualCookieErrorProvider = String(root.lastConfigWrite.provider || "");
                     if (root.manualCookieError === "")
                         root.manualCookieError = i18n("Backend did not respond in time");
-                } else if (root.configError === "") {
+                } else if (root.configError === "" || wasRetrying) {
                     root.configError = i18n("Backend did not respond in time");
                 }
                 // Same as refreshWatchdog: onNewData never fired, so drop the hung
@@ -1522,6 +1533,7 @@ PlasmoidItem {
             const shouldRefresh = root.refreshAfterConfigSave;
             root.refreshAfterConfigSave = false;
             root.configSaving = false;
+            root.configRetrying = false;
             root.pendingConfigHadCookieSources = false;
             root._pendingManualCookieHeader = "";
             root._pendingManualCookieProvider = "";
@@ -1671,6 +1683,7 @@ PlasmoidItem {
             root.settingsRequested = false;
         }
         configSaving: root.configSaving
+        configRetrying: root.configRetrying
         configError: root.configError
         manualCookieError: root.manualCookieError
         manualCookieErrorProvider: root.manualCookieErrorProvider
