@@ -1835,6 +1835,166 @@ function formatPeriodCsv(providerKey, mode, buckets, dateIso, aggregateSummary) 
     return lines.join("\r\n") + "\r\n";
 }
 
+const MAX_ACCOUNTS_PER_PROVIDER = 5;
+
+function providerAccounts(telemetry, providerKey) {
+    const cfg = telemetry && telemetry.config ? telemetry.config : null;
+    const cfgMap = cfg && cfg.accounts && typeof cfg.accounts === "object" ? cfg.accounts : null;
+    const list = cfgMap && Array.isArray(cfgMap[providerKey]) ? cfgMap[providerKey] : null;
+    if (list && list.length > 0)
+        return list;
+    const providers = telemetry && telemetry.providers ? telemetry.providers : null;
+    const pdata = providers && providers[providerKey] ? providers[providerKey] : null;
+    if (pdata && Array.isArray(pdata.accounts) && pdata.accounts.length > 0)
+        return pdata.accounts;
+    const legacy = cookieSourceForProvider(telemetry, providerKey);
+    if (legacy === "manual")
+        return [{ "id": "default", "label": "Default", "sourceMode": "manual" }];
+    if (legacy && typeof legacy === "object" && legacy.browser && legacy.profile)
+        return [{ "id": "default", "label": "Default", "sourceMode": "profile", "browser": legacy.browser, "profile": legacy.profile }];
+    return [{ "id": "default", "label": "Default", "sourceMode": "auto" }];
+}
+
+function activeAccountIdForProvider(telemetry, providerKey) {
+    const list = providerAccounts(telemetry, providerKey);
+    const cfg = telemetry && telemetry.config ? telemetry.config : null;
+    const activeMap = cfg && cfg.activeAccountId && typeof cfg.activeAccountId === "object" ? cfg.activeAccountId : null;
+    let candidate = activeMap && typeof activeMap[providerKey] === "string" ? activeMap[providerKey] : "";
+    if (!candidate) {
+        const providers = telemetry && telemetry.providers ? telemetry.providers : null;
+        const pdata = providers && providers[providerKey] ? providers[providerKey] : null;
+        if (pdata && typeof pdata.activeAccountId === "string")
+            candidate = pdata.activeAccountId;
+    }
+    for (let i = 0; i < list.length; ++i) {
+        if (list[i] && list[i].id === candidate)
+            return candidate;
+    }
+    return list.length > 0 && list[0] && list[0].id ? String(list[0].id) : "default";
+}
+
+function activeAccountData(telemetry, providerKey) {
+    const list = providerAccounts(telemetry, providerKey);
+    const activeId = activeAccountIdForProvider(telemetry, providerKey);
+    for (let i = 0; i < list.length; ++i) {
+        if (list[i] && list[i].id === activeId)
+            return list[i];
+    }
+    return list.length > 0 ? list[0] : { "id": "default", "label": "Default", "sourceMode": "auto" };
+}
+
+function snapshotAccountsForProvider(telemetry, providerKey) {
+    const configured = providerAccounts(telemetry, providerKey);
+    const providers = telemetry && telemetry.providers ? telemetry.providers : null;
+    const pdata = providers && providers[providerKey] ? providers[providerKey] : null;
+    const snapList = pdata && Array.isArray(pdata.accounts) ? pdata.accounts : [];
+    const byId = {};
+    for (let i = 0; i < snapList.length; ++i) {
+        if (snapList[i] && snapList[i].id)
+            byId[String(snapList[i].id)] = snapList[i];
+    }
+    const out = [];
+    for (let i = 0; i < configured.length; ++i) {
+        const cfgAcct = configured[i];
+        if (!cfgAcct || !cfgAcct.id)
+            continue;
+        const snap = byId[String(cfgAcct.id)] || null;
+        out.push({
+            "id": String(cfgAcct.id),
+            "label": String(cfgAcct.label || cfgAcct.id),
+            "sourceMode": String(cfgAcct.sourceMode || "auto"),
+            "browser": cfgAcct.browser ? String(cfgAcct.browser) : "",
+            "profile": cfgAcct.profile ? String(cfgAcct.profile) : "",
+            "status": snap && snap.status ? String(snap.status) : "",
+            "limits": snap && Array.isArray(snap.limits) ? snap.limits : []
+        });
+    }
+    return out;
+}
+
+function accountPrimaryUsageText(accountReading, remainingMode) {
+    if (!accountReading || !Array.isArray(accountReading.limits) || accountReading.limits.length === 0)
+        return "";
+    const primary = providerPrimaryLimit(accountReading);
+    if (!primary || primary.percent === undefined || primary.percent === null)
+        return "";
+    const num = Number(primary.percent);
+    if (!isFinite(num))
+        return "";
+    const shown = displayQuotaPercent(num, !!remainingMode);
+    return remainingMode ? (shown + "% left") : (shown + "% used");
+}
+
+function manualCookieStatusForAccount(telemetry, providerKey, accountId) {
+    const cfg = telemetry && telemetry.config ? telemetry.config : null;
+    const statusMap = cfg && cfg.manualCookieStatus && typeof cfg.manualCookieStatus === "object"
+        ? cfg.manualCookieStatus : null;
+    const acct = String(accountId || "").trim() || "default";
+    const key = String(providerKey || "") + ":" + acct;
+    const entry = statusMap && statusMap[key] && typeof statusMap[key] === "object"
+        ? statusMap[key]
+        : (acct === "default" && statusMap && statusMap[providerKey] && typeof statusMap[providerKey] === "object"
+            ? statusMap[providerKey] : null);
+    return {
+        "configured": !!(entry && entry.configured === true),
+        "cookieCount": entry && isFinite(Number(entry.cookieCount)) ? Math.max(0, Math.round(Number(entry.cookieCount))) : 0,
+        "updatedAt": entry && typeof entry.updatedAt === "string" ? entry.updatedAt : ""
+    };
+}
+
+function _accountSourceSignature(list) {
+    if (!Array.isArray(list))
+        return "";
+    const parts = [];
+    for (let i = 0; i < list.length; ++i) {
+        const a = list[i];
+        if (!a || typeof a !== "object")
+            continue;
+        parts.push([
+            String(a.id || ""),
+            String(a.sourceMode || "auto"),
+            String(a.browser || ""),
+            String(a.profile || "")
+        ].join("|"));
+    }
+    return parts.join(";");
+}
+
+function changedAccountProviders(prevConfig, nextConfig) {
+    const prevMap = prevConfig && prevConfig.accounts && typeof prevConfig.accounts === "object"
+        ? prevConfig.accounts : ({});
+    const nextMap = nextConfig && nextConfig.accounts && typeof nextConfig.accounts === "object"
+        ? nextConfig.accounts : ({});
+    const providers = ["claude", "gemini", "codex"];
+    const changed = [];
+    for (let i = 0; i < providers.length; ++i) {
+        const p = providers[i];
+        if (_accountSourceSignature(prevMap[p]) !== _accountSourceSignature(nextMap[p]))
+            changed.push(p);
+    }
+    return changed;
+}
+
+function slugifyAccountId(label, existingIds) {
+    let base = String(label || "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|[-_]+$/g, "");
+    if (base.length === 0 || !/^[a-z0-9]/.test(base))
+        base = "account";
+    base = base.slice(0, 26);
+    const taken = {};
+    if (Array.isArray(existingIds)) {
+        for (let i = 0; i < existingIds.length; ++i)
+            taken[String(existingIds[i] || "").toLowerCase()] = true;
+    }
+    if (!taken[base])
+        return base;
+    for (let n = 2; n < 100; ++n) {
+        const candidate = base.slice(0, 26) + "-" + n;
+        if (!taken[candidate])
+            return candidate;
+    }
+    return base.slice(0, 20) + "-" + String(Date.now()).slice(-6);
+}
+
 // Decide whether main.qml needs to run `backend.py --chart-history` for the target
 // telemetry snapshot. Empty targetTimestamp falls through so cold-start drawer opens
 // before the first snapshot still fetch any charts already on disk.
@@ -1860,6 +2020,7 @@ function shouldReloadChartHistoryAfterRefresh(drawerOpen, wasSingleProvider, deg
 if (typeof module !== 'undefined') {
     module.exports = {
         ALL_PROVIDER_KEYS: ALL_PROVIDER_KEYS,
+        MAX_ACCOUNTS_PER_PROVIDER: MAX_ACCOUNTS_PER_PROVIDER,
         isRemainingUsageMode: isRemainingUsageMode,
         mutedProviders: mutedProviders,
         neverWorkedProviders: neverWorkedProviders,
@@ -1924,6 +2085,14 @@ if (typeof module !== 'undefined') {
         manualCookieStatusForProvider: manualCookieStatusForProvider,
         validateManualCookieHeader: validateManualCookieHeader,
         changedCookieSourceProviders: changedCookieSourceProviders,
+        providerAccounts: providerAccounts,
+        activeAccountIdForProvider: activeAccountIdForProvider,
+        activeAccountData: activeAccountData,
+        snapshotAccountsForProvider: snapshotAccountsForProvider,
+        accountPrimaryUsageText: accountPrimaryUsageText,
+        manualCookieStatusForAccount: manualCookieStatusForAccount,
+        changedAccountProviders: changedAccountProviders,
+        slugifyAccountId: slugifyAccountId,
         availableBrowserStores: availableBrowserStores,
         formatBrowserProfile: formatBrowserProfile,
         formatBrowserChipLabel: formatBrowserChipLabel,

@@ -2,6 +2,7 @@
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -586,4 +587,7 @@ def test_settings_popout_has_data_sources_terms_notice_and_integrations_ui():
     assert 'i18n("TallyBar MCP server")' in src
     assert '"key": "mcpServer"' in src
     assert 'i18n("Copy snippet")' in src
-    assert "snippetClipboardHelper.copy()" in src
+    assert "snippetClipboardHelper" not in src
+    copy_fn = re.search(r"function\s+copyIntegrationSnippet\s*\([^)]*\)\s*\{([^}]*)\}", src)
+    assert copy_fn is not None
+    assert "root.copyToClipboard(" in copy_fn.group(1)

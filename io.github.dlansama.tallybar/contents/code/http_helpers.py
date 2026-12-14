@@ -15,6 +15,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from http.cookiejar import CookieJar
 from typing import Any, NamedTuple
 
@@ -317,8 +318,11 @@ class HttpsKeepAliveSession:
     ``(host, port)``, refuses non-``https://`` URLs before opening a socket or proxy fallback,
     attaches/extracts cookies via an optional ``CookieJar``, refuses all ``3xx`` redirects when
     an ``Authorization`` header is present, follows bounded ``https://``-only ``3xx`` redirects
-    for cookie-only requests, enforces response body caps, retries once on stale keep-alive
-    disconnects, and delegates to ``http_text`` / ``http_json`` when an HTTPS proxy applies.
+    for cookie-only requests, enforces configurable ``max_body_bytes`` / ``max_error_bytes``
+    caps for text requests (defaulting to ``MAX_TEXT_BODY_BYTES`` / ``MAX_TEXT_ERROR_BYTES``)
+    and ``MAX_JSON_BODY_BYTES`` / ``MAX_JSON_ERROR_BYTES`` for JSON requests, retries once on
+    stale keep-alive disconnects, and delegates to ``proxy_fallback`` (for text requests) or
+    ``http_text`` / ``http_json`` when an HTTPS proxy applies.
     """
 
     def __init__(
@@ -326,12 +330,18 @@ class HttpsKeepAliveSession:
         *,
         ssl_context: ssl.SSLContext | None = None,
         jar: CookieJar | None = None,
+        max_body_bytes: int = MAX_TEXT_BODY_BYTES,
+        max_error_bytes: int = MAX_TEXT_ERROR_BYTES,
+        proxy_fallback: Callable[[str, str, dict[str, str] | None, bytes | None, float], tuple[int, str]] | None = None,
     ) -> None:
         self._lock = threading.Lock()
         self._pool: dict[tuple[str, int], list[http.client.HTTPSConnection]] = {}
         self._closed = False
         self._ssl_context = ssl_context
         self._jar = jar
+        self._max_body_bytes = max_body_bytes
+        self._max_error_bytes = max_error_bytes
+        self._proxy_fallback = proxy_fallback
         self._context_tokens: list[contextvars.Token[HttpsKeepAliveSession | None]] = []
 
     def close(self) -> None:
@@ -511,6 +521,8 @@ class HttpsKeepAliveSession:
                 proxy_headers = current_headers if (current_headers or headers is not None) else None
                 token = _ACTIVE_SESSION.set(None)
                 try:
+                    if not as_json and self._proxy_fallback is not None:
+                        return self._proxy_fallback(current_url, current_method, proxy_headers, current_body, timeout)
                     if as_json:
                         return http_json(
                             current_url,
@@ -600,8 +612,8 @@ class HttpsKeepAliveSession:
             body=body,
             timeout=timeout,
             default_accept="*/*",
-            body_cap=MAX_TEXT_BODY_BYTES,
-            error_cap=MAX_TEXT_ERROR_BYTES,
+            body_cap=self._max_body_bytes,
+            error_cap=self._max_error_bytes,
             jar=jar,
             as_json=False,
         )

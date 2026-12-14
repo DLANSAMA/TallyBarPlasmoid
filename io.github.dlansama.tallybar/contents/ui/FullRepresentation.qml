@@ -71,6 +71,7 @@ Item {
     property bool hostExpanded: true
     property bool costDrawerOpen: false
     property bool settingsDrawerOpen: false
+    property bool accountMenuOpen: false
     property bool allAiExpanded: false
     property bool degradedBannerExpanded: false
     property string copiedFeedbackKey: ""
@@ -253,9 +254,10 @@ Item {
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
     signal configChangeRequested(var changes)
-    signal manualCookieSaveRequested(string provider, string rawHeader)
-    signal manualCookieImportRequested(string provider)
-    signal manualCookieClearRequested(string provider)
+    signal accountSwitchRequested(string provider, string accountId)
+    signal manualCookieSaveRequested(string provider, string rawHeader, string accountId)
+    signal manualCookieImportRequested(string provider, string accountId)
+    signal manualCookieClearRequested(string provider, string accountId)
     signal clearManualCookieErrorRequested()
     signal openRouterKeySaveRequested(string rawKey)
     signal openRouterKeyClearRequested()
@@ -984,26 +986,59 @@ Item {
         return UIHelpers.allAiBudgetStatus(root.allAiProjectedMonthCost(), root.monthlyBudgetValue());
     }
 
+    function budgetPaceStatusText() {
+        const status = root.budgetPaceStatus();
+        if (status === "over")
+            return i18n("Over budget");
+        if (status === "near")
+            return i18n("Near budget");
+        return "";
+    }
+
     function budgetPaceText() {
         const budget = root.monthlyBudgetValue();
         if (!(budget > 0))
             return "";
-        const cost = root.costSummary() || ({});
-        const providerProj = Number(cost.projectedMonthlyCost || 0);
         const allProj = root.allAiProjectedMonthCost();
-        let base;
-        if (providerProj > 0) {
-            const sharePct = UIHelpers.displayPercent((providerProj / budget) * 100);
-            base = i18n("%1% · All AI ~%2 / %3", sharePct, root.compactUsd(allProj), root.compactUsd(budget));
-        } else {
-            base = i18n("All AI ~%1 / %2", root.compactUsd(allProj), root.compactUsd(budget));
+        return i18n("~%1 / %2", root.compactUsd(allProj), root.compactUsd(budget));
+    }
+
+    function budgetPaceTooltipText(nowDate) {
+        const budget = root.monthlyBudgetValue();
+        if (!(budget > 0))
+            return "";
+        const d = (nowDate && typeof nowDate.getDate === "function") ? nowDate : new Date();
+        const totals = root.allAiTotals();
+        const allProj = UIHelpers.allAiProjectedMonthCost(totals.mtd, d);
+        const allPct = UIHelpers.displayPercent((allProj / budget) * 100);
+        const lines = [
+            i18n("All AI calendar pace: ~%1 / %2 (%3%)",
+                root.compactUsd(allProj), root.compactUsd(budget), allPct)
+        ];
+        const entries = totals.entries || [];
+        let activeEntry = null;
+        for (let i = 0; i < entries.length; ++i) {
+            if (entries[i] && entries[i].key === root.selectedProvider) {
+                activeEntry = entries[i];
+                break;
+            }
         }
-        const status = root.budgetPaceStatus();
-        if (status === "over")
-            return i18n("%1 · Over budget", base);
-        if (status === "near")
-            return i18n("%1 · Near budget", base);
-        return base;
+        if (activeEntry) {
+            lines.push(i18n("%1 this month: %2 (%3% of budget)",
+                activeEntry.label, root.compactUsd(activeEntry.mtd), activeEntry.sharePct));
+        }
+        if (d.getDate() < 3) {
+            lines.push(i18n("Days 1–2: projection equals month-to-date spend until day 3."));
+        } else {
+            const status = UIHelpers.allAiBudgetStatus(allProj, budget);
+            if (status === "over")
+                lines.push(i18n("Over budget · All AI this month: %1", root.compactUsd(totals.mtd)));
+            else if (status === "near")
+                lines.push(i18n("Near budget · All AI this month: %1", root.compactUsd(totals.mtd)));
+            else
+                lines.push(i18n("All AI this month: %1", root.compactUsd(totals.mtd)));
+        }
+        return lines.join("\n");
     }
 
     function monthlyBudgetValue() {
@@ -1059,14 +1094,16 @@ Item {
             return i18n("Cost summary error — totals may be incomplete");
         if (d.orchestrator_error)
             return i18n("Some providers failed to load — data may be partial");
-        if (d.pricing_refresh_error)
-            return d.pricing_catalog === "built-in"
-                ? i18n("Price list update failed — costs use built-in rates")
-                : i18n("Price list update failed — costs use cached rates");
-        if (d.pricing_catalog_old)
-            return i18n("Price list is %1 days old — costs use those rates", d.pricing_catalog_age_days);
-        if (d.pricing_catalog === "built-in")
-            return i18n("No downloaded price list — costs use built-in rates");
+        if (!d.pricing_offline) {
+            if (d.pricing_refresh_error)
+                return d.pricing_catalog === "built-in"
+                    ? i18n("Price list update failed — costs use built-in rates")
+                    : i18n("Price list update failed — costs use cached rates");
+            if (d.pricing_catalog_old)
+                return i18n("Price list is %1 days old — costs use those rates", d.pricing_catalog_age_days);
+            if (d.pricing_catalog === "built-in")
+                return i18n("No downloaded price list — costs use built-in rates");
+        }
         if (root.activeNotifyError().length > 0)
             return root.activeNotifyError();
         // refresh_skipped === "screen-locked" is deliberately NOT a banner: it happens on
@@ -2625,6 +2662,9 @@ Item {
     function claudeSignInFallbackValue() {
         return root.configValue("claudeSignInFallback", false) === true;
     }
+    function offlinePricingValue() {
+        return root.configValue("offlinePricing", false) === true;
+    }
     function browserProfileValue() {
         return String(root.configValue("browserProfile", "")).trim();
     }
@@ -2716,6 +2756,52 @@ Item {
     }
     function manualCookieStatusFor(providerKey) {
         return UIHelpers.manualCookieStatusForProvider(root.telemetry, providerKey);
+    }
+    function manualCookieStatusForAccount(providerKey, accountId) {
+        return UIHelpers.manualCookieStatusForAccount(root.telemetry, providerKey, accountId);
+    }
+    function providerAccountsFor(providerKey) {
+        const key = providerKey || root.selectedProvider;
+        return UIHelpers.providerAccounts(root.telemetry, key);
+    }
+    function snapshotAccountsFor(providerKey) {
+        const key = providerKey || root.selectedProvider;
+        return UIHelpers.snapshotAccountsForProvider(root.telemetry, key);
+    }
+    function activeAccountIdFor(providerKey) {
+        const key = providerKey || root.selectedProvider;
+        return UIHelpers.activeAccountIdForProvider(root.telemetry, key);
+    }
+    function activeAccountLabel(providerKey) {
+        const key = providerKey || root.selectedProvider;
+        const acct = UIHelpers.activeAccountData(root.telemetry, key);
+        return acct && acct.label ? String(acct.label) : i18n("Default");
+    }
+    function hasMultipleAccounts(providerKey) {
+        const key = providerKey || root.selectedProvider;
+        if (root.isAllView() || root.cookieSourceProviderKeys.indexOf(key) < 0)
+            return false;
+        return UIHelpers.providerAccounts(root.telemetry, key).length > 1;
+    }
+    function accountUsageSummaryText(acct) {
+        return UIHelpers.accountPrimaryUsageText(acct, root.remainingUsageMode());
+    }
+    function setProviderAccounts(providerKey, accountsList) {
+        const patch = {};
+        patch[providerKey] = accountsList;
+        root.configChangeRequested({ "accounts": patch });
+    }
+    function toggleAccountMenu() {
+        if (!root.hasMultipleAccounts()) {
+            root.accountMenuOpen = false;
+            return;
+        }
+        root.accountMenuOpen = !root.accountMenuOpen;
+    }
+    function openAccountSettings(providerKey) {
+        root.accountMenuOpen = false;
+        root.settingsTargetSection = "browserProfiles";
+        root.openSettingsPopout();
     }
     function setCookieSource(providerKey, source) {
         const next = root.cookieSourcesValue();
@@ -3126,6 +3212,7 @@ Item {
     onSelectedProviderChanged: {
         const focusFromShortcut = root.pendingTabFocusFromShortcut;
         root.pendingTabFocusFromShortcut = false;
+        root.accountMenuOpen = false;
         root.costDrawerOpen = false;
         root.resetCostPeriod();
         root.lastCostModelCount = root.costModelBreakdown().length;
@@ -3155,6 +3242,7 @@ Item {
         if (!root.visible) {
             root.keyNavigating = false;
             root.pendingTabFocusFromShortcut = false;
+            root.accountMenuOpen = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
             root.degradedBannerExpanded = false;
@@ -3168,6 +3256,7 @@ Item {
         } else {
             root.keyNavigating = false;
             root.pendingTabFocusFromShortcut = false;
+            root.accountMenuOpen = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
             root.degradedBannerExpanded = false;
@@ -3181,7 +3270,9 @@ Item {
             return;
         if (root.tooltipCoordinator.dismissActiveTooltips())
             return;
-        if (root.settingsDrawerOpen)
+        if (root.accountMenuOpen)
+            root.accountMenuOpen = false;
+        else if (root.settingsDrawerOpen)
             root.settingsDrawerOpen = false;
         else if (root.costDrawerOpen)
             root.costDrawerOpen = false;
@@ -4204,6 +4295,187 @@ Item {
             root: host
         }
 
+    }
+
+    // Floating account switcher dropdown overlay (shown when a provider has 2+ accounts
+    // and the user clicks the inline account pill in ProviderHeader).
+    Item {
+        id: accountSwitcherOverlay
+
+        anchors.fill: parent
+        visible: root.accountMenuOpen && root.hasMultipleAccounts()
+        z: 40
+
+        ActivateArea {
+            id: accountMenuBackdrop
+            anchors.fill: parent
+            activeFocusOnTab: false
+            focus: false
+            stepWithArrows: false
+            ringWidth: 0
+            cursorShape: Qt.ArrowCursor
+            onActivated: root.accountMenuOpen = false
+            Accessible.ignored: true
+        }
+
+        Rectangle {
+            id: accountSwitcherMenu
+
+            anchors.top: parent.top
+            anchors.topMargin: root.providerTabBarHeight + root.scaledPx(38)
+            anchors.left: parent.left
+            anchors.leftMargin: 19
+            width: Math.min(root.scaledPx(232), Math.max(root.scaledPx(180), root.width - 38))
+            height: accountMenuColumn.implicitHeight + 12
+            radius: 10
+            color: Qt.rgba(0.11, 0.12, 0.14, 0.96)
+            border.width: 1
+            border.color: Qt.rgba(1, 1, 1, 0.14)
+
+            ColumnLayout {
+                id: accountMenuColumn
+
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 6
+                spacing: 2
+
+                Repeater {
+                    id: accountMenuRepeater
+                    model: root.accountMenuOpen ? root.snapshotAccountsFor(root.selectedProvider) : []
+
+                    delegate: Rectangle {
+                        id: accountMenuRow
+                        required property var modelData
+
+                        property bool isActive: modelData.id === root.activeAccountIdFor(root.selectedProvider)
+                        property string usageSummary: root.accountUsageSummaryText(modelData)
+
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.scaledPx(28)
+                        radius: 6
+                        color: accountRowMouse.containsMouse
+                            ? Qt.rgba(1, 1, 1, 0.1)
+                            : (isActive ? root.accentTintColor(0.14) : "transparent")
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            spacing: 6
+
+                            Kirigami.Icon {
+                                Layout.preferredWidth: root.scaledPx(12)
+                                Layout.preferredHeight: root.scaledPx(12)
+                                Layout.alignment: Qt.AlignVCenter
+                                source: "checkmark"
+                                isMask: true
+                                opacity: accountMenuRow.isActive ? 1 : 0
+                                color: root.accentColor()
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
+                                color: accountMenuRow.isActive ? root.primaryTextColor() : root.primaryTextColor(0.84)
+                                elide: Text.ElideRight
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(11)
+                                font.weight: accountMenuRow.isActive ? Font.DemiBold : Font.Normal
+                                textFormat: Text.PlainText
+                                text: modelData.label
+                            }
+
+                            Text {
+                                visible: accountMenuRow.usageSummary.length > 0
+                                Layout.alignment: Qt.AlignVCenter
+                                color: root.mutedTextColor(0.72)
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(10)
+                                textFormat: Text.PlainText
+                                text: accountMenuRow.usageSummary
+                            }
+                        }
+
+                        ActivateArea {
+                            id: accountRowMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            ringRadius: 6
+                            ringColor: root.accentColor()
+                            onActivated: {
+                                root.accountMenuOpen = false;
+                                if (!accountMenuRow.isActive)
+                                    root.accountSwitchRequested(root.selectedProvider, modelData.id);
+                            }
+                            Accessible.role: Accessible.MenuItem
+                            Accessible.checkable: true
+                            Accessible.name: accountMenuRow.usageSummary.length > 0
+                                ? i18n("%1 (%2)", modelData.label, accountMenuRow.usageSummary)
+                                : modelData.label
+                            Accessible.checked: accountMenuRow.isActive
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    Layout.bottomMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.14)
+                }
+
+                Rectangle {
+                    id: manageAccountsRow
+
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root.scaledPx(28)
+                    radius: 6
+                    color: manageAccountsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.1) : "transparent"
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        spacing: 6
+
+                        Kirigami.Icon {
+                            Layout.preferredWidth: root.scaledPx(12)
+                            Layout.preferredHeight: root.scaledPx(12)
+                            Layout.alignment: Qt.AlignVCenter
+                            source: "configure"
+                            isMask: true
+                            color: root.mutedTextColor(0.76)
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.alignment: Qt.AlignVCenter
+                            color: root.primaryTextColor(0.84)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: root.scaledPx(11)
+                            textFormat: Text.PlainText
+                            text: i18n("Manage accounts…")
+                        }
+                    }
+
+                    ActivateArea {
+                        id: manageAccountsMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        ringRadius: 6
+                        ringColor: root.accentColor()
+                        onActivated: root.openAccountSettings(root.selectedProvider)
+                        Accessible.role: Accessible.MenuItem
+                        Accessible.name: i18n("Manage accounts")
+                        Accessible.description: i18n("Open Settings to add, rename, or configure accounts")
+                    }
+                }
+            }
+        }
     }
 
 }
