@@ -679,7 +679,7 @@ def test_local_rpc_helpers_refuse_all_http_redirect_codes(status_code):
     ],
 )
 def test_keep_alive_session_rejects_non_https_urls(bad_url):
-    """_AntigravityHttpsSession must enforce _require_https before opening any socket."""
+    """The Antigravity HTTPS session must enforce _require_https before opening any socket."""
     with patch("http.client.HTTPSConnection", side_effect=AssertionError("must not open socket")), \
             patch("urllib.request.urlopen", side_effect=AssertionError("must not call urlopen")):
         with pytest.raises(ValueError, match="non-https"):
@@ -688,7 +688,7 @@ def test_keep_alive_session_rejects_non_https_urls(bad_url):
 
 @pytest.mark.parametrize("status_code", [301, 302, 303, 307, 308])
 def test_keep_alive_session_returns_3xx_without_following_redirect(tmp_path, status_code):
-    """_AntigravityHttpsSession must return 3xx directly without following Location or leaking Bearer."""
+    """The Antigravity HTTPS session must return 3xx directly without following Location or leaking Bearer."""
     cert = tmp_path / "cert.pem"
     key = tmp_path / "key.pem"
     subprocess.run(
@@ -810,7 +810,7 @@ def test_keep_alive_session_closes_socket_on_oversized_body_or_connection_close(
 
     with patch("http.client.HTTPSConnection", side_effect=_FakeConn), \
             patch("urllib.request.getproxies", return_value={}):
-        with agmod._AntigravityHttpsSession() as session:
+        with agmod._antigravity_https_session() as session:
             s1, _ = agmod.antigravity_bearer_json("/v1internal:loadCodeAssist", "tok", {}, 1.0, session=session)
             assert s1 == 502
             assert created[0].closed is True

@@ -37,6 +37,7 @@ from http_helpers import _HttpsOnlyRedirects, _require_https
 from io_helpers import atomic_write_text, to_daemon_thread
 
 PRICING_CACHE_PATH = Path.home() / ".tallybar" / "pricing_cache.json"
+CUSTOM_PRICING_PATH = Path.home() / ".tallybar" / "custom_pricing.json"
 PRICING_CACHE_TTL = 86400.0
 # A catalog this many days old is reported. The TTL makes every online run retry the fetch, so
 # one day of age only means an offline day; a week is a long absence or a persistent failure,
@@ -323,6 +324,9 @@ _INTRO_INPUT: dict[str, float] = {key: prices["input"] for key, prices in _FALLB
 
 # Populated on first call to get_pricing(), then refreshed in the background.
 _active_pricing: list[tuple[str, dict[str, float]]] | None = None
+_base_pricing: list[tuple[str, dict[str, float]]] | None = None
+_custom_keys: frozenset[str] = frozenset()
+_custom_pricing_stamp: tuple[str, tuple[int, int, int] | None] | None = None
 _last_fetch_time: float = 0.0
 # Resolution memo: get_pricing is called once per usage record by the local-log cost
 # summarizers, so an un-memoized lookup is O(records × catalog) substring scans per
@@ -569,16 +573,85 @@ def _with_fallback_supplement(entries: list[tuple[str, dict[str, float]]]) -> li
     return list(entries) + supplement
 
 
+def _custom_pricing_stat() -> tuple[str, tuple[int, int, int] | None]:
+    """Identity and mtime/size/inode stamp of CUSTOM_PRICING_PATH for memo invalidation."""
+    try:
+        st = CUSTOM_PRICING_PATH.stat()
+        return (str(CUSTOM_PRICING_PATH), (st.st_mtime_ns, st.st_size, st.st_ino))
+    except OSError:
+        return (str(CUSTOM_PRICING_PATH), None)
+
+
+def _load_custom_pricing() -> list[tuple[str, dict[str, float]]]:
+    """Load and validate per-MTok model rate overrides from CUSTOM_PRICING_PATH.
+    Returns [] when the file is missing, unreadable, malformed, or not a JSON object.
+    Individual invalid model entries (non-dict, empty, bool/non-numeric, negative, or
+    non-finite rates) are dropped without failing the rest of the file."""
+    try:
+        data = json.loads(CUSTOM_PRICING_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+    results: list[tuple[str, dict[str, float]]] = []
+    for raw_key, raw_rates in data.items():
+        if not isinstance(raw_key, str) or not isinstance(raw_rates, dict) or not raw_rates:
+            continue
+        key = raw_key.strip().lower()
+        if not key:
+            continue
+        cleaned: dict[str, float] = {}
+        valid = True
+        for rate_key, raw_val in raw_rates.items():
+            if not isinstance(rate_key, str) or not rate_key:
+                valid = False
+                break
+            if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)):
+                valid = False
+                break
+            val = float(raw_val)
+            if not math.isfinite(val) or val < 0.0:
+                valid = False
+                break
+            cleaned[rate_key] = val
+        if valid and cleaned:
+            results.append((key, cleaned))
+    return results
+
+
+def _with_custom_overrides(
+    entries: list[tuple[str, dict[str, float]]],
+    custom: list[tuple[str, dict[str, float]]],
+) -> list[tuple[str, dict[str, float]]]:
+    """Prepend validated custom entries ahead of catalog/fallback rows so custom exact
+    keys win outright and shadow any matching catalog or fallback row."""
+    if not custom:
+        return entries
+    custom_keys = {key for key, _ in custom}
+    return list(custom) + [(k, p) for k, p in entries if k not in custom_keys]
+
+
 def _install_catalog(
     entries: list[tuple[str, dict[str, float]]] | None, fetched_at: float
 ) -> None:
     """Swap in a catalog (None = unloaded), dropping memoized resolutions and bumping the
     generation. ``fetched_at`` is the time of a fetch made this run, 0.0 for a catalog read
     from disk (its age is the cache file's own fetchedAt). The caller holds _pricing_lock."""
-    global _active_pricing, _last_fetch_time, _catalog_generation, _long_tier_cache
+    global _active_pricing, _base_pricing, _custom_keys, _custom_pricing_stamp
+    global _last_fetch_time, _catalog_generation, _long_tier_cache
     new_long_tiers: dict[int, tuple[dict[str, float], dict[str, float]]] = {}
-    if entries:
-        for _, prices in entries:
+    if entries is None:
+        _base_pricing = None
+        _custom_keys = frozenset()
+        _custom_pricing_stamp = None
+        active: list[tuple[str, dict[str, float]]] | None = None
+    else:
+        _base_pricing = entries
+        _custom_pricing_stamp = _custom_pricing_stat()
+        custom = _load_custom_pricing()
+        _custom_keys = frozenset(key for key, _ in custom)
+        active = _with_custom_overrides(entries, custom)
+        for _, prices in active:
             if prices.get("long_context_threshold") and id(prices) not in new_long_tiers:
                 new_long_tiers[id(prices)] = (
                     prices,
@@ -586,7 +659,7 @@ def _install_catalog(
                      for key, rate in prices.items()
                      if not key.startswith("long_")},
                 )
-    _active_pricing = entries
+    _active_pricing = active
     _long_tier_cache = new_long_tiers
     _last_fetch_time = fetched_at
     _resolve_memo.clear()
@@ -704,6 +777,10 @@ def _resolve(model: str | None, usage_date: str | None) -> tuple[dict[str, float
                         _install_catalog(_with_fallback_supplement(stale), 0.0)
                     else:
                         _install_catalog(list(_FALLBACK_PRICING), 0.0)
+    elif _custom_pricing_stamp is not None and _custom_pricing_stat() != _custom_pricing_stamp:
+        with _pricing_lock:
+            if _active_pricing is not None and _custom_pricing_stamp is not None and _custom_pricing_stat() != _custom_pricing_stamp:
+                _install_catalog(_base_pricing if _base_pricing is not None else list(_FALLBACK_PRICING), _last_fetch_time)
 
     name = (model or "").lower()
     if not name:
@@ -722,7 +799,7 @@ def _resolve(model: str | None, usage_date: str | None) -> tuple[dict[str, float
                 _resolve_memo[name] = prices
                 _match_memo[name] = meta
     key, same_model = meta
-    if key in LIST_RATE_FROM:
+    if key in LIST_RATE_FROM and key not in _custom_keys:
         prices = _list_rates_for(key, prices, _usage_day(usage_date))
     return prices, same_model
 

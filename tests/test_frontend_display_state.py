@@ -2900,6 +2900,31 @@ def test_live_chart_loading_and_error_subtitle_csv_and_overlay_state():
     assert "visible: !root.isViewingHistory()" in live_footer
 
 
+def test_offline_pricing_toggle_and_banner_guard():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    settings_qml = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+
+    # FullRepresentation exposes offlinePricingValue() and guards price-list banners on !d.pricing_offline.
+    assert 'function offlinePricingValue()' in full_qml
+    assert 'root.configValue("offlinePricing", false) === true' in full_qml
+    degraded_fn = re.search(r"function\s+degradedText\s*\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert degraded_fn is not None
+    degraded_body = degraded_fn.group(1)
+    assert "if (!d.pricing_offline)" in degraded_body
+    guard_idx = degraded_body.index("if (!d.pricing_offline)")
+    assert guard_idx < degraded_body.index("d.pricing_refresh_error")
+    assert guard_idx < degraded_body.index("d.pricing_catalog_old")
+    assert guard_idx < degraded_body.index('d.pricing_catalog === "built-in"')
+
+    # SettingsPopout renders Offline pricing mode ToggleRow below signInFallbackSection.
+    assert "id: offlinePricingSection" in settings_qml
+    assert "id: offlinePricingToggle" in settings_qml
+    assert 'label: i18n("Offline pricing mode")' in settings_qml
+    assert "checked: root.offlinePricingValue()" in settings_qml
+    assert '"offlinePricing": !offlinePricingToggle.checked' in settings_qml
+    assert settings_qml.index("id: signInFallbackSection") < settings_qml.index("id: offlinePricingSection")
+
+
 def test_grok_and_relabeled_cookie_message_keys_render_across_popup_tooltips_and_notifications():
     node = shutil.which("node")
     if node is None:

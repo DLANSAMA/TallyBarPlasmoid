@@ -29,7 +29,7 @@ from accounting import (
     antigravity_tier,
     now_iso,
 )
-from http_helpers import _RefuseRedirects, _require_https, scrub_credentials
+from http_helpers import HttpsKeepAliveSession, _RefuseRedirects, _verified_ssl_context, scrub_credentials
 from io_helpers import atomic_write_text, clamp_to_deadline, deadline_passed
 from parsers import (
     antigravity_model_entries,
@@ -605,14 +605,6 @@ def _loopback_ssl_context() -> ssl.SSLContext:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
-    return context
-
-
-@functools.lru_cache(maxsize=1)
-def _verified_ssl_context() -> ssl.SSLContext:
-    context = ssl.create_default_context()
-    context.check_hostname = True
-    context.verify_mode = ssl.CERT_REQUIRED
     return context
 
 
@@ -1588,19 +1580,9 @@ def antigravity_cloudcode_host() -> str:
 
 
 _ANTIGRAVITY_MAX_RESPONSE_BYTES = 2_000_000
-_STALE_SOCKET_ERRORS = (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError)
 
 
-def _uses_https_proxy(host: str) -> bool:
-    """True when the environment configures an HTTPS proxy that applies to ``host``."""
-    proxies = urllib.request.getproxies()
-    if not (proxies.get("https") or proxies.get("all")):
-        return False
-    return not urllib.request.proxy_bypass(host)
-
-
-def _decode_antigravity_json(status: int, raw: bytes) -> tuple[int, Any]:
-    text = raw.decode("utf-8", errors="replace")
+def _decode_antigravity_json(status: int, text: str) -> tuple[int, Any]:
     if 200 <= status < 300:
         return status, json.loads(text)
     try:
@@ -1610,117 +1592,31 @@ def _decode_antigravity_json(status: int, raw: bytes) -> tuple[int, Any]:
     return status, data
 
 
-class _AntigravityHttpsSession:
-    """Single-thread HTTP/1.1 keep-alive HTTPS session for Cloud Code RPCs.
+def _antigravity_proxy_request_text(
+    url: str,
+    method: str,
+    headers: dict[str, str] | None,
+    body: bytes | None,
+    timeout: float,
+) -> tuple[int, str]:
+    request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+    _ensure_no_redirect_opener()
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(_ANTIGRAVITY_MAX_RESPONSE_BYTES)
+            return int(response.status), raw.decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as err:
+        raw = err.read(_ANTIGRAVITY_MAX_RESPONSE_BYTES)
+        return int(err.code), raw.decode("utf-8", errors="replace")
 
-    Backed by ``http.client.HTTPSConnection`` with ``_verified_ssl_context()``. Never follows
-    3xx responses (``http.client`` returns them directly without leaking credentials), enforces
-    ``_require_https`` before touching a socket, and falls back to ``urllib.request.urlopen``
-    (with ``_NO_REDIRECT_OPENER``) when an HTTPS proxy is configured.
 
-    NOT thread-safe: concurrent threads must each own their own session instance.
-    """
-
-    def __init__(self) -> None:
-        self._conn: http.client.HTTPSConnection | None = None
-        self._origin: tuple[str, int | None] | None = None
-
-    def close(self) -> None:
-        conn = self._conn
-        self._conn = None
-        self._origin = None
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-    def __enter__(self) -> _AntigravityHttpsSession:
-        return self
-
-    def __exit__(self, *exc: Any) -> None:
-        self.close()
-
-    def _post_via_urlopen(
-        self,
-        url: str,
-        headers: dict[str, str],
-        payload: bytes,
-        timeout: float,
-    ) -> tuple[int, Any]:
-        request = urllib.request.Request(url, data=payload, method="POST", headers=headers)
-        _ensure_no_redirect_opener()
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                raw = response.read(_ANTIGRAVITY_MAX_RESPONSE_BYTES)
-                return _decode_antigravity_json(int(response.status), raw)
-        except urllib.error.HTTPError as err:
-            raw = err.read(_ANTIGRAVITY_MAX_RESPONSE_BYTES)
-            return _decode_antigravity_json(int(err.code), raw)
-
-    def _ensure_connection(self, host: str, port: int | None, timeout: float) -> http.client.HTTPSConnection:
-        origin = (host, port)
-        if self._conn is not None and self._origin != origin:
-            self.close()
-        if self._conn is None:
-            self._conn = http.client.HTTPSConnection(
-                host,
-                port=port,
-                timeout=timeout,
-                context=_verified_ssl_context(),
-            )
-            self._origin = origin
-        else:
-            self._conn.timeout = timeout
-            if self._conn.sock is not None:
-                self._conn.sock.settimeout(timeout)
-        return self._conn
-
-    def post_json(
-        self,
-        url: str,
-        headers: dict[str, str],
-        payload: bytes,
-        timeout: float,
-    ) -> tuple[int, Any]:
-        _require_https(url)
-        parsed = urllib.parse.urlsplit(url)
-        host = parsed.hostname or ""
-        if not host:
-            raise ValueError(f"missing host in request URL: {url[:60]!r}")
-        if _uses_https_proxy(host):
-            return self._post_via_urlopen(url, headers, payload, timeout)
-
-        port = parsed.port
-        target = parsed.path or "/"
-        if parsed.query:
-            target = f"{target}?{parsed.query}"
-        req_headers = dict(headers)
-        req_headers.setdefault("Connection", "keep-alive")
-
-        for attempt in range(2):
-            try:
-                conn = self._ensure_connection(host, port, timeout)
-                conn.request("POST", target, body=payload, headers=req_headers)
-                response = conn.getresponse()
-                status = int(response.status)
-                raw = response.read(_ANTIGRAVITY_MAX_RESPONSE_BYTES + 1)
-                truncated = len(raw) > _ANTIGRAVITY_MAX_RESPONSE_BYTES
-                if truncated:
-                    raw = raw[:_ANTIGRAVITY_MAX_RESPONSE_BYTES]
-                conn_hdr = (response.getheader("Connection") or "").lower()
-                if truncated or getattr(response, "will_close", False) or "close" in conn_hdr:
-                    self.close()
-                return _decode_antigravity_json(status, raw)
-            except _STALE_SOCKET_ERRORS:
-                self.close()
-                if attempt == 0:
-                    continue
-                raise
-            except Exception:
-                self.close()
-                raise
-        raise RuntimeError("unreachable")
+def _antigravity_https_session() -> HttpsKeepAliveSession:
+    return HttpsKeepAliveSession(
+        ssl_context=_verified_ssl_context(),
+        max_body_bytes=_ANTIGRAVITY_MAX_RESPONSE_BYTES,
+        max_error_bytes=_ANTIGRAVITY_MAX_RESPONSE_BYTES,
+        proxy_fallback=_antigravity_proxy_request_text,
+    )
 
 
 def antigravity_bearer_json(
@@ -1730,7 +1626,7 @@ def antigravity_bearer_json(
     timeout: float,
     base_url: str | None = None,
     *,
-    session: _AntigravityHttpsSession | None = None,
+    session: HttpsKeepAliveSession | None = None,
 ) -> tuple[int, Any]:
     url = (base_url or ANTIGRAVITY_REMOTE_BASE_URL) + path
     payload = json.dumps(body).encode("utf-8")
@@ -1741,9 +1637,11 @@ def antigravity_bearer_json(
         "X-Goog-Api-Client": "google-cloud-sdk vscode_cloudshelleditor/0.1",
     }
     if session is not None:
-        return session.post_json(url, headers, payload, timeout)
-    with _AntigravityHttpsSession() as scoped_session:
-        return scoped_session.post_json(url, headers, payload, timeout)
+        status, text = session.request_text(url, method="POST", headers=headers, body=payload, timeout=timeout)
+        return _decode_antigravity_json(status, text)
+    with _antigravity_https_session() as scoped_session:
+        status, text = scoped_session.request_text(url, method="POST", headers=headers, body=payload, timeout=timeout)
+        return _decode_antigravity_json(status, text)
 
 
 def antigravity_project_id(data: Any) -> str | None:
@@ -1868,7 +1766,7 @@ def _fill_missing_gemini_lanes(
     access_token: str,
     timeout: float,
     code_assist: Any,
-    session: _AntigravityHttpsSession | None = None,
+    session: HttpsKeepAliveSession | None = None,
 ) -> list[dict[str, Any]]:
     if not summary_lanes or any(lane.get("label") == "Gemini" for lane in summary_lanes):
         return summary_lanes
@@ -1918,7 +1816,7 @@ def _start_summary_worker(
     box: dict[str, Any] = {"result": None, "error": None}
 
     def _run() -> None:
-        with _AntigravityHttpsSession() as worker_session:
+        with _antigravity_https_session() as worker_session:
             try:
                 box["result"] = antigravity_bearer_json(
                     "/v1internal:retrieveUserQuotaSummary",
@@ -1986,7 +1884,7 @@ def run_antigravity_remote_with_credentials(
     base_url = f"https://{antigravity_cloudcode_host()}"
     deadline = time.time() + max(0.1, timeout)
 
-    with _AntigravityHttpsSession() as session:
+    with _antigravity_https_session() as session:
         # Run retrieveUserQuotaSummary concurrently with loadCodeAssist: it takes an empty
         # body and has no dependency on loadCodeAssist, cutting the happy path from 2 RTTs to 1.
         summary_worker, summary_box = _start_summary_worker(base_url, access_token, timeout)

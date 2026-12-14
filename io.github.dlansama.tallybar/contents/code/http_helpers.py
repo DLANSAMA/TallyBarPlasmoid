@@ -13,6 +13,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from http.cookiejar import CookieJar
 from typing import Any
 
@@ -266,17 +267,28 @@ class HttpsKeepAliveSession:
 
     Reuses one verified TLS connection across serial requests to the same ``(host, port)``,
     refuses non-``https://`` URLs before opening a socket or proxy fallback, never follows
-    ``3xx`` redirects, enforces ``MAX_TEXT_BODY_BYTES`` / ``MAX_TEXT_ERROR_BYTES``, retries
-    once on stale keep-alive disconnects, and delegates to ``http_text`` when an HTTPS proxy
-    applies.
+    ``3xx`` redirects, enforces configurable ``max_body_bytes`` / ``max_error_bytes`` caps
+    (defaulting to ``MAX_TEXT_BODY_BYTES`` / ``MAX_TEXT_ERROR_BYTES``), retries once on stale
+    keep-alive disconnects, and delegates to ``proxy_fallback`` (or ``http_text`` when omitted)
+    when an HTTPS proxy applies.
 
     NOT thread-safe: scope each instance to a single refresh call on one thread.
     """
 
-    def __init__(self, *, ssl_context: ssl.SSLContext | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        ssl_context: ssl.SSLContext | None = None,
+        max_body_bytes: int = MAX_TEXT_BODY_BYTES,
+        max_error_bytes: int = MAX_TEXT_ERROR_BYTES,
+        proxy_fallback: Callable[[str, str, dict[str, str] | None, bytes | None, float], tuple[int, str]] | None = None,
+    ) -> None:
         self._conn: http.client.HTTPSConnection | None = None
         self._origin: tuple[str, int] | None = None
         self._ssl_context = ssl_context
+        self._max_body_bytes = max_body_bytes
+        self._max_error_bytes = max_error_bytes
+        self._proxy_fallback = proxy_fallback
 
     def close(self) -> None:
         conn = self._conn
@@ -332,6 +344,8 @@ class HttpsKeepAliveSession:
         if not host:
             raise ValueError(f"missing host in request URL: {url[:60]!r}")
         if _uses_https_proxy(host):
+            if self._proxy_fallback is not None:
+                return self._proxy_fallback(url, method, headers, body, timeout)
             return http_text(url, CookieJar(), timeout, method=method, body=body, headers=headers)
 
         port = parsed.port
@@ -356,7 +370,7 @@ class HttpsKeepAliveSession:
                 conn.request(method, target, body=body, headers=req_headers)
                 response = conn.getresponse()
                 status = int(response.status)
-                cap = MAX_TEXT_BODY_BYTES if 200 <= status < 300 else MAX_TEXT_ERROR_BYTES
+                cap = self._max_body_bytes if 200 <= status < 300 else self._max_error_bytes
                 raw = response.read(cap + 1)
                 truncated = len(raw) > cap
                 if truncated:
