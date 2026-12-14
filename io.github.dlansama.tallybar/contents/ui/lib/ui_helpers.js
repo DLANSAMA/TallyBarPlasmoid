@@ -1792,6 +1792,28 @@ function formatPeriodCsv(providerKey, mode, buckets, dateIso, aggregateSummary) 
     return lines.join("\r\n") + "\r\n";
 }
 
+// Decide whether main.qml needs to run `backend.py --chart-history` for the target
+// telemetry snapshot. Empty targetTimestamp falls through so cold-start drawer opens
+// before the first snapshot still fetch any charts already on disk.
+function shouldLoadChartHistory(targetTimestamp, loadedTimestamp, isLoading, hasLoadedCache) {
+    if (isLoading)
+        return false;
+    const target = String(targetTimestamp || "").trim();
+    const loaded = String(loadedTimestamp || "").trim();
+    if (Boolean(hasLoadedCache) && target.length > 0 && loaded.length > 0 && target === loaded)
+        return false;
+    return true;
+}
+
+// Decide whether a completed telemetry refresh should trigger a live chart-history reload.
+// Single-provider runs skip local cost scans, and degraded or skipped runs reprint a
+// prior snapshot without updating charts on disk.
+function shouldReloadChartHistoryAfterRefresh(drawerOpen, wasSingleProvider, degradedReason, refreshSkipped) {
+    if (!drawerOpen || wasSingleProvider || refreshSkipped)
+        return false;
+    return String(degradedReason || "").trim().length === 0;
+}
+
 if (typeof module !== 'undefined') {
     module.exports = {
         ALL_PROVIDER_KEYS: ALL_PROVIDER_KEYS,
@@ -1882,6 +1904,8 @@ if (typeof module !== 'undefined') {
         costHistoryCacheGet: costHistoryCacheGet,
         costHistoryCacheSet: costHistoryCacheSet,
         csvEscapeField: csvEscapeField,
-        formatPeriodCsv: formatPeriodCsv
+        formatPeriodCsv: formatPeriodCsv,
+        shouldLoadChartHistory: shouldLoadChartHistory,
+        shouldReloadChartHistoryAfterRefresh: shouldReloadChartHistoryAfterRefresh
     };
 }
