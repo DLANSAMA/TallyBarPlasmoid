@@ -29,7 +29,7 @@ Item {
         color: root.separatorColor(0.14)
     }
 
-    Text {
+    AccessibleHeading {
         id: extraTitle
 
         anchors.left: parent.left

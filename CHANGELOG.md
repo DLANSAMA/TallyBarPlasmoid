@@ -7,6 +7,10 @@ Notable changes to TallyBar. Format follows
 ## [Unreleased]
 
 ### Added
+- Native **OpenRouter** and **OpenCode** provider tabs with expanded LiteLLM pricing coverage:
+  - **OpenRouter** fetches account credits (`/api/v1/credits`) and API key spend limits (`/api/v1/auth/key`) using `OPENROUTER_API_KEY` or a `0600` credential file (`~/.tallybar/openrouter_key`) managed in Settings (**OPENROUTER API KEY**) or via `--set-openrouter-key` / `--clear-openrouter-key`, with key values masked in diagnostics and skipped under `--no-network`.
+  - **OpenCode** parses local session files under `~/.local/share/opencode/storage/` (`$XDG_DATA_HOME/opencode/storage/`) with incremental sharded caching and deadline checkpointing, wired into local cost summaries, All AI totals, and historical cost navigation, and stays hidden automatically when no OpenCode sessions exist.
+  - Expanded the LiteLLM pricing cache (`PRICING_CACHE_VERSION = 4`) to include `openrouter` and major routed upstream providers (`deepseek`, `mistral`, `cohere`, `qwen`/`dashscope`, `perplexity`, `meta_llama`, `moonshot`, `minimax`, `zhipu`) while keeping `openrouter/*` keys distinct from direct provider bare keys.
 - Stdlib-only stdio JSON-RPC 2.0 **MCP server** mode (`tallybar --mcp` / `backend.py --mcp`)
   exposing four read-only tools (`tallybar_snapshot`, `tallybar_cost`, `tallybar_blocks`,
   and `tallybar_cost_history`) for AI coding agents (Claude Code, Cursor, Claude Desktop)

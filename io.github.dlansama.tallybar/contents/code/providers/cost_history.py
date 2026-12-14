@@ -618,6 +618,45 @@ def _iter_gemini_attributed_records(
     ]
 
 
+def _iter_opencode_attributed_records_with_splits(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str, str, str, str, UsageSplit]]:
+    opencode_root = _lp._opencode_data_root()
+    out_rows: list[tuple[str, int, int, float, str, str, str, str, UsageSplit]] = []
+    for file_key, record, ts, day_key in _iter_parse_cache_records_with_keys(
+        "opencode_logs.json", _lp._OPENCODE_PARSE_VERSION, start_date, end_date, dedupe=True, tz=tz
+    ):
+        tokens_data = record.get("u")
+        if not isinstance(tokens_data, dict):
+            continue
+        model = record.get("m") or DEFAULT_MODEL_FOR_PROVIDER["opencode"]
+        split = usage_split(tokens_data, model, day_key)
+        if split.tokens > 0 or split.cost > 0.0:
+            project_name, project_path, session_id = _lp._opencode_path_attribution(Path(file_key), opencode_root)
+            out_rows.append((
+                day_key, ts.hour, split.tokens, split.cost, str(model),
+                project_name, project_path, session_id, split,
+            ))
+    return out_rows
+
+
+def _iter_opencode_attributed_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str, str, str, str]]:
+    return [
+        (d, h, tok, c, m, proj, ppath, sid)
+        for d, h, tok, c, m, proj, ppath, sid, _split in _iter_opencode_attributed_records_with_splits(
+            start_date, end_date, tz=tz
+        )
+    ]
+
+
 def _iter_grok_attributed_records_with_splits(
     start_date: dt.date | None,
     end_date: dt.date | None,
@@ -753,6 +792,8 @@ def _iter_provider_attributed_records_with_splits(
         return _iter_gemini_attributed_records_with_splits(start_date, end_date, tz=tz)
     if provider == "grok":
         return _iter_grok_attributed_records_with_splits(start_date, end_date, tz=tz)
+    if provider == "opencode":
+        return _iter_opencode_attributed_records_with_splits(start_date, end_date, tz=tz)
     if provider == "antigravity":
         return [
             (d, h, tok, c, m, "", "", "", None)
@@ -806,6 +847,13 @@ def _iter_provider_cached_records_with_splits(
                 start_date, end_date, tz=tz
             )
         ]
+    if provider == "opencode":
+        return [
+            (d, h, tok, c, m, split)
+            for d, h, tok, c, m, _proj, _ppath, _sid, split in _iter_opencode_attributed_records_with_splits(
+                start_date, end_date, tz=tz
+            )
+        ]
     if provider == "antigravity":
         return [
             (d, h, tok, c, m, None)
@@ -836,6 +884,13 @@ def _iter_provider_cached_records(
         return [
             (d, h, tok, c, m)
             for d, h, tok, c, m, _proj, _ppath, _sid in _iter_grok_attributed_records(
+                start_date, end_date, tz=tz
+            )
+        ]
+    if provider == "opencode":
+        return [
+            (d, h, tok, c, m)
+            for d, h, tok, c, m, _proj, _ppath, _sid in _iter_opencode_attributed_records(
                 start_date, end_date, tz=tz
             )
         ]

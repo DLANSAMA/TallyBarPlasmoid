@@ -40,6 +40,8 @@ Item {
     property string manualCookieError: ""
     property string manualCookieErrorProvider: ""
     property int manualCookieSuccessSeq: 0
+    property string openrouterKeyError: ""
+    property int openrouterKeySuccessSeq: 0
     property string notifyError: ""
 
     // Clear optimistic interval selection whenever a save finishes (success, failure, or
@@ -64,7 +66,7 @@ Item {
             }
         }
     }
-    property var tabs: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+    property var tabs: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode"]
     property var screenGeometry: null
     property bool hostExpanded: true
     property bool costDrawerOpen: false
@@ -255,6 +257,9 @@ Item {
     signal manualCookieImportRequested(string provider)
     signal manualCookieClearRequested(string provider)
     signal clearManualCookieErrorRequested()
+    signal openRouterKeySaveRequested(string rawKey)
+    signal openRouterKeyClearRequested()
+    signal clearOpenRouterKeyErrorRequested()
     signal claudeStatusLineActionRequested(string action)
     signal retryConfigWriteRequested()
     signal clearConfigErrorRequested()
@@ -279,6 +284,18 @@ Item {
 
     function clearManualCookieError() {
         root.clearManualCookieErrorRequested();
+    }
+
+    function openrouterKeyStatus() {
+        const cfg = root.telemetry && root.telemetry.config;
+        const st = cfg && cfg.openrouterKeyStatus;
+        return (st && typeof st === "object")
+            ? st
+            : { "configured": false, "source": "", "fileConfigured": false, "updatedAt": "" };
+    }
+
+    function clearOpenRouterKeyError() {
+        root.clearOpenRouterKeyErrorRequested();
     }
 
     function clearNotifyError() {
@@ -561,7 +578,7 @@ Item {
     // Tab widths sized for legible labels inside the adaptive scrollable dock.
     function switcherTabWidth(provider) {
         if (provider === "claude" || provider === "gemini" || provider === "copilot") return root.scaledPx(56);
-        if (provider === "antigravity") return root.scaledPx(66);
+        if (provider === "antigravity" || provider === "openrouter" || provider === "opencode") return root.scaledPx(66);
         return root.scaledPx(54);
     }
 
@@ -1205,6 +1222,8 @@ Item {
         case "grok": return i18n("No Grok usage found — use the grok CLI or sign in to the Grok Bot app to see the shared weekly limit.");
         case "copilot": return i18n("No GitHub Copilot credentials found — sign in with Copilot editor config or run gh auth login, then refresh.");
         case "cursor": return i18n("No Cursor credentials found — open Cursor and sign in, then refresh.");
+        case "openrouter": return i18n("No OpenRouter API key configured — add one in Settings or set OPENROUTER_API_KEY, then refresh.");
+        case "opencode": return i18n("No OpenCode session logs found — run OpenCode to track local token usage.");
         default: return i18n("%1 isn't running.", root.tabLabel(providerKey));
         }
     }
