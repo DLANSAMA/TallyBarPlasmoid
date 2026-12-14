@@ -122,6 +122,7 @@ from .limits import (
     default_provider,
     enrich_ui_formatting,
     missing_cookie_provider,
+    set_provider_status,
 )
 
 fsync_dir = io_helpers.fsync_dir
@@ -226,6 +227,7 @@ __all__ = [
     "antigravity_credit_state",
     "default_provider",
     "missing_cookie_provider",
+    "set_provider_status",
     "_is_weekly_metric",
     "_is_session_metric",
     "_window_minutes",
