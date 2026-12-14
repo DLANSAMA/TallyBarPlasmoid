@@ -1016,8 +1016,8 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
         "provider tiles must sit in a 4-column Flow container"
     )
     prov_tile = _object_block_for_id(settings, "provTile")
-    assert re.search(r"\bwidth\s*:\s*\(root\.settingsWidth\s*-\s*28\s*-\s*6\s*\*\s*3\)\s*/\s*4\b", prov_tile), (
-        "provTile must keep fixed 4-column width"
+    assert re.search(r"\bwidth\s*:\s*settingsPopout\.chipWidth\(\s*4\s*,\s*\d+\s*,\s*6\s*\)", prov_tile), (
+        "provTile must size via settingsPopout.chipWidth(4, ..., 6)"
     )
     pair_row = _object_block_for_id(prov_tile, "reorderPairRow")
     assert re.search(r"\bvisible\s*:\s*provTile\.showReorderPair\b", pair_row)
@@ -1486,6 +1486,21 @@ def test_no_unscaled_font_pixel_size_literals_in_ui():
     )
 
 
+def test_no_unscaled_chip_height_literals_in_ui():
+    """WCAG 2.2 SC 1.4.4: every QML chipHeight under contents/ui/ must scale with system font."""
+    offenders = []
+    pattern = re.compile(r"\bchipHeight\s*:\s*\d+\b")
+    for path in sorted(UI.rglob("*.qml")):
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.split("//", 1)[0]
+            if pattern.search(stripped):
+                offenders.append(f"{path.relative_to(REPO)}:{lineno}: {line.strip()}")
+    assert not offenders, (
+        "Hardcoded chipHeight literals ignore Plasma system font scaling; wrap in scaledPx():\n"
+        + "\n".join(offenders)
+    )
+
+
 def test_format_text_scale_and_scaled_px():
     """Unit-test Fmt.textScale() and Fmt.scaledPx() clamping, fallback, and 100% identity."""
     node = shutil.which("node")
@@ -1546,11 +1561,35 @@ def test_system_font_scaling_static_invariants():
     assert "Flow {" in settings
     assert "textScale: root.textScale" in settings
 
-    # CostPopout caps height to available screen height and wraps content in a Flickable.
+    # OptionChip defaults to elision with horizontal padding and tooltip on truncation.
+    option_chip = _qml_block(settings, r"component\s+OptionChip\s*:\s*Rectangle\s*\{")
+    assert "property bool elideLabel: true" in option_chip
+    assert "Math.max(0, parent.width - 8)" in option_chip
+    assert "PlainToolTip {" in option_chip
+    assert "chipLabel.truncated" in option_chip
+    assert "coordinator: settingsPopout.tooltipCoordinator" in option_chip
+
+    # provTile, browserProfileProviderRow, and manualCookieActionsRow wrap responsively.
+    prov_tile = _object_block_for_id(settings, "provTile")
+    assert "settingsPopout.chipWidth(" in prov_tile
+
+    bp_prov_row = _qml_block(settings, r"Flow\s*\{\s*id:\s*browserProfileProviderRow\b")
+    assert "delegate: OptionChip {" in bp_prov_row
+    assert "settingsPopout.chipWidth(" in bp_prov_row
+
+    cookie_actions = _qml_block(settings, r"Flow\s*\{\s*id:\s*manualCookieActionsRow\b")
+    assert "id: manualCookieSaveButton" in cookie_actions
+    assert "id: manualCookieCancelButton" in cookie_actions
+    assert "id: manualCookieClearButton" in cookie_actions
+
+    # CostPopout caps height to available screen height, wraps content in a Flickable,
+    # and wraps breakdownHeaderRow in a Flow whose height follows implicitHeight.
     assert "id: costScroller" in cost
     assert "Screen.desktopAvailableHeight" in cost
     assert "OverlayScrollBar {" in cost
     assert "flickable: costScroller" in cost
+    breakdown_flow = _qml_block(cost, r"Flow\s*\{\s*id:\s*breakdownHeaderRow\b")
+    assert "Layout.preferredHeight: Math.max(root.costModelHeaderHeight, implicitHeight)" in breakdown_flow
 
     # AccessibleTextField scales typography, inner padding, and implicitHeight with textScale.
     assert "property real textScale: 1.0" in field
@@ -3680,7 +3719,7 @@ def test_popup_chrome_controls_scale_and_cost_popout_targets_and_tooltips():
     assert re.search(r"Accessible\.name:\s*i18n\(", breakdown_row)
     for tab_id in ("breakdownModelsTab", "breakdownProjectsTab", "breakdownSessionsTab"):
         tab_block = _object_block_for_id(cost, tab_id)
-        assert "Layout.preferredHeight: root.costModelHeaderHeight" in tab_block
+        assert "height: root.costModelHeaderHeight" in tab_block
         assert "root.minPointerTargetSize" in tab_block
 
     # Active block burn-rate line-box clearance mirrored in costActiveBlockRowHeight.

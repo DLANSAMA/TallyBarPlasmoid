@@ -2228,19 +2228,39 @@ PlasmaCore.PopupPlasmaWindow {
                     visible: tokenCard.modelRows.length > 0
                 }
 
-                RowLayout {
+                Flow {
                     id: breakdownHeaderRow
 
                     Accessible.role: Accessible.PageTabList
                     Accessible.name: i18n("Cost breakdown")
 
+                    readonly property real tabsRowWidth: {
+                        let w = 0;
+                        let count = 0;
+                        if (breakdownModelsTab.visible) {
+                            w += breakdownModelsTab.width;
+                            count += 1;
+                        }
+                        if (breakdownProjectsTab.visible) {
+                            w += breakdownProjectsTab.width;
+                            count += 1;
+                        }
+                        if (breakdownSessionsTab.visible) {
+                            w += breakdownSessionsTab.width;
+                            count += 1;
+                        }
+                        return w + Math.max(0, count - 1) * breakdownHeaderRow.spacing;
+                    }
+
                     Layout.fillWidth: true
-                    Layout.preferredHeight: root.costModelHeaderHeight  // mirrored in drawerHeightFor()
+                    Layout.preferredHeight: Math.max(root.costModelHeaderHeight, implicitHeight)  // mirrored in drawerHeightFor()
                     spacing: 4
                     visible: tokenCard.modelRows.length > 0
 
                     AccessibleHeading {
-                        Layout.fillWidth: true
+                        width: breakdownHeaderRow.width
+                        height: root.costModelHeaderHeight
+                        verticalAlignment: Text.AlignVCenter
                         color: root.mutedTextColor(0.55)
                         elide: Text.ElideRight
                         font.family: root.uiFont
@@ -2256,14 +2276,16 @@ PlasmaCore.PopupPlasmaWindow {
                         readonly property bool selected: tokenCard.activeBreakdownTab === "models"
 
                         visible: !root.isViewingHistory()
-                        Layout.preferredHeight: root.costModelHeaderHeight
-                        Layout.preferredWidth: Math.max(root.minPointerTargetSize, breakdownModelsLabel.implicitWidth + 10)
+                        height: root.costModelHeaderHeight
+                        width: Math.min(breakdownHeaderRow.width, Math.max(root.minPointerTargetSize, breakdownModelsLabel.implicitWidth + 10))
                         radius: 4
                         color: selected ? Qt.rgba(1, 1, 1, 0.16) : (breakdownModelsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.09) : "transparent")
 
                         Text {
                             id: breakdownModelsLabel
                             anchors.centerIn: parent
+                            width: Math.min(implicitWidth, Math.max(0, parent.width - 8))
+                            elide: Text.ElideRight
                             color: parent.selected ? root.primaryTextColor(0.94) : root.mutedTextColor(0.6)
                             font.family: root.uiFont
                             font.pixelSize: root.scaledPx(10)
@@ -2289,14 +2311,16 @@ PlasmaCore.PopupPlasmaWindow {
                         readonly property bool selected: tokenCard.activeBreakdownTab === "projects"
 
                         visible: tokenCard.hasProjectTab
-                        Layout.preferredHeight: root.costModelHeaderHeight
-                        Layout.preferredWidth: Math.max(root.minPointerTargetSize, breakdownProjectsLabel.implicitWidth + 10)
+                        height: root.costModelHeaderHeight
+                        width: Math.min(breakdownHeaderRow.width, Math.max(root.minPointerTargetSize, breakdownProjectsLabel.implicitWidth + 10))
                         radius: 4
                         color: selected ? Qt.rgba(1, 1, 1, 0.16) : (breakdownProjectsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.09) : "transparent")
 
                         Text {
                             id: breakdownProjectsLabel
                             anchors.centerIn: parent
+                            width: Math.min(implicitWidth, Math.max(0, parent.width - 8))
+                            elide: Text.ElideRight
                             color: parent.selected ? root.primaryTextColor(0.94) : root.mutedTextColor(0.6)
                             font.family: root.uiFont
                             font.pixelSize: root.scaledPx(10)
@@ -2322,14 +2346,16 @@ PlasmaCore.PopupPlasmaWindow {
                         readonly property bool selected: tokenCard.activeBreakdownTab === "sessions"
 
                         visible: tokenCard.hasSessionTab
-                        Layout.preferredHeight: root.costModelHeaderHeight
-                        Layout.preferredWidth: Math.max(root.minPointerTargetSize, breakdownSessionsLabel.implicitWidth + 10)
+                        height: root.costModelHeaderHeight
+                        width: Math.min(breakdownHeaderRow.width, Math.max(root.minPointerTargetSize, breakdownSessionsLabel.implicitWidth + 10))
                         radius: 4
                         color: selected ? Qt.rgba(1, 1, 1, 0.16) : (breakdownSessionsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.09) : "transparent")
 
                         Text {
                             id: breakdownSessionsLabel
                             anchors.centerIn: parent
+                            width: Math.min(implicitWidth, Math.max(0, parent.width - 8))
+                            elide: Text.ElideRight
                             color: parent.selected ? root.primaryTextColor(0.94) : root.mutedTextColor(0.6)
                             font.family: root.uiFont
                             font.pixelSize: root.scaledPx(10)
@@ -2349,12 +2375,12 @@ PlasmaCore.PopupPlasmaWindow {
                         }
                     }
 
-                    Item {
-                        Layout.fillWidth: true
-                        visible: !root.isViewingHistory()
-                    }
-
                     Text {
+                        id: breakdownPeriodLabel
+                        height: root.costModelHeaderHeight
+                        width: Math.max(implicitWidth, Math.floor(breakdownHeaderRow.width - breakdownHeaderRow.tabsRowWidth - breakdownHeaderRow.spacing))
+                        horizontalAlignment: Text.AlignRight
+                        verticalAlignment: Text.AlignVCenter
                         color: root.mutedTextColor(0.55)
                         font.family: root.uiFont
                         font.pixelSize: root.scaledPx(10)
