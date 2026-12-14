@@ -622,8 +622,12 @@ def test_qml_history_datasource_controls_and_mode_persistence():
     assert "sourceName !== root.costHistoryActiveSource" in main_qml
     hist_ds = main_qml[main_qml.index("id: historyExecutable"):main_qml.index("id: configExecutable")]
     exit_branch = hist_ds[hist_ds.index("if (exitCode !== 0)"):hist_ds.index("return;", hist_ds.index("if (exitCode !== 0)"))]
-    assert "JSON.parse(" in exit_branch
-    assert exit_branch.index("JSON.parse(") < exit_branch.index("UIHelpers.sanitizeStderr(stderr)")
+    assert "root.extractExitError(" in exit_branch
+    extract_fn = re.search(r"function\s+extractExitError\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert extract_fn is not None
+    extract_body = extract_fn.group(1)
+    assert "JSON.parse(" in extract_body
+    assert extract_body.index("JSON.parse(") < extract_body.index("UIHelpers.sanitizeStderr(stderr)")
 
     # FullRepresentation.qml: toggleCostPopout preserves costGraphMode (does not reset to week).
     toggle_fn = re.search(r"function\s+toggleCostPopout\s*\([^)]*\)\s*\{(.*?)\n    \}", full_qml, re.S)
@@ -676,12 +680,22 @@ def test_qml_history_debounce_lru_cache_and_loading_retention():
     assert "id: historyDebounceTimer" in main_qml
     assert "UIHelpers.createCostHistoryCache(32)" in main_qml
 
+    # cancelPendingCostHistory stops debounce/watchdog, clears pending fields, and disconnects active source.
+    cancel_fn = re.search(r"function\s+cancelPendingCostHistory\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert cancel_fn is not None
+    cancel_body = cancel_fn.group(1)
+    assert "historyDebounceTimer.stop()" in cancel_body
+    assert 'root.costHistoryPendingDate = ""' in cancel_body
+    assert "historyWatchdog.stop()" in cancel_body
+    assert "historyExecutable.disconnectSource(root.costHistoryActiveSource)" in cancel_body
+
     # requestCostHistory checks cache first, restarts debounce on miss, and never spawns directly.
     req_fn = re.search(r"function\s+requestCostHistory\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
     assert req_fn is not None
     req_body = req_fn.group(1)
     assert "UIHelpers.costHistoryCacheGet(" in req_body
-    assert "historyDebounceTimer.stop()" in req_body
+    assert "root.cancelPendingCostHistory()" in req_body
+    assert req_body.index("root.cancelPendingCostHistory()") < req_body.index("++root.costHistorySeq")
     assert "historyDebounceTimer.restart()" in req_body
     assert "historyExecutable.exec(" not in req_body
     # On cache hit, data is assigned before loading flips to false.
@@ -691,8 +705,8 @@ def test_qml_history_debounce_lru_cache_and_loading_retention():
     clear_fn = re.search(r"function\s+clearCostHistory\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
     assert clear_fn is not None
     clear_body = clear_fn.group(1)
-    assert "historyDebounceTimer.stop()" in clear_body
-    assert 'root.costHistoryPendingDate = ""' in clear_body
+    assert "root.cancelPendingCostHistory()" in clear_body
+    assert clear_body.index("++root.costHistorySeq") < clear_body.index("root.cancelPendingCostHistory()")
     assert "costHistoryCache =" not in clear_body
 
     # historyDebounceTimer.onTriggered dispatches historyExecutable.exec after bumping seq & watchdog.
@@ -1410,12 +1424,15 @@ def test_qml_live_chart_loader_watchdog_error_sanitization_and_retry():
     assert 'root.chartHistoryError = ""' in load_body
     assert "chartWatchdog.restart()" in load_body
 
-    # 2. chartLoader ignores stale sources, stops watchdog, sanitizes stderr, and stores errors.
+    # 2. chartLoader ignores stale sources, stops watchdog, sanitizes stderr via extractExitError, and stores errors.
     chart_ds = main_qml[main_qml.index("id: chartLoader"):main_qml.index("id: notifier")]
     assert "sourceName !== root.chartHistoryActiveSource" in chart_ds
     assert "chartWatchdog.stop()" in chart_ds
-    assert "UIHelpers.sanitizeStderr(stderr)" in chart_ds
+    assert "root.extractExitError(" in chart_ds
     assert "root.chartHistoryLoading = false" in chart_ds
+    extract_fn = re.search(r"function\s+extractExitError\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert extract_fn is not None
+    assert "UIHelpers.sanitizeStderr(stderr)" in extract_fn.group(1)
 
     # 3. main.qml wires chartHistoryLoading, chartHistoryError, and retry signal into FullRepresentation.
     full_block = main_qml[main_qml.index("fullRepresentation: FullRepresentation"):]
@@ -1442,6 +1459,51 @@ def test_qml_live_chart_loader_watchdog_error_sanitization_and_retry():
     snap_fn = re.search(r"function\s+lastSnapshotCommand\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
     assert backend_fn is not None and "--omit-charts" in backend_fn.group(1)
     assert snap_fn is not None and "--omit-charts" in snap_fn.group(1)
+
+
+def test_format_cost_csv_neutralizes_spreadsheet_formula_prefixes():
+    project_rows = [
+        {"provider": "=codex", "project": "=1+1", "path": "@SUM(1,2)", "tokens": 1200, "cost_usd": 0.125},
+        {"provider": "codex", "project": "+2+2", "path": "-3+4", "tokens": 500, "cost_usd": 0.05},
+        {"provider": "codex", "project": "\tcmd", "path": "\r/tmp/cr", "tokens": 100, "cost_usd": 0.01},
+        {"provider": "codex", "project": " =1+1", "path": "\n@SUM(1,2)", "tokens": 250, "cost_usd": 0.025},
+        {"provider": "claude", "project": "alpha-repo", "path": "/work/a+b@v1", "tokens": 3000, "cost_usd": 1.5},
+        {"provider": "", "project": "", "path": "", "tokens": 0, "cost_usd": 0.0},
+    ]
+    parsed_project = list(csv.reader(io.StringIO(chmod.format_cost_csv(project_rows, group_by="project"))))
+    assert parsed_project == [
+        ["provider", "project", "path", "tokens", "cost_usd"],
+        ["'=codex", "'=1+1", "'@SUM(1,2)", "1200", "0.125000"],
+        ["codex", "'+2+2", "'-3+4", "500", "0.050000"],
+        ["codex", "'\tcmd", "'\r/tmp/cr", "100", "0.010000"],
+        ["codex", "' =1+1", "'\n@SUM(1,2)", "250", "0.025000"],
+        ["claude", "alpha-repo", "/work/a+b@v1", "3000", "1.500000"],
+        ["", "", "", "0", "0.000000"],
+    ]
+
+    session_rows = [
+        {"provider": "codex", "project": "=proj", "session": "+2+2", "tokens": 900, "cost_usd": 0.09},
+        {"provider": "codex", "project": " -proj", "session": "\t@sess", "tokens": 400, "cost_usd": 0.04},
+        {"provider": "claude", "project": "normal-repo", "session": "sess-123", "tokens": 700, "cost_usd": 0.07},
+    ]
+    parsed_session = list(csv.reader(io.StringIO(chmod.format_cost_csv(session_rows, group_by="session"))))
+    assert parsed_session == [
+        ["provider", "project", "session", "tokens", "cost_usd"],
+        ["codex", "'=proj", "'+2+2", "900", "0.090000"],
+        ["codex", "' -proj", "'\t@sess", "400", "0.040000"],
+        ["claude", "normal-repo", "sess-123", "700", "0.070000"],
+    ]
+
+    provider_rows = [
+        {"date": "=2026-01-15", "provider": " @codex", "tokens": 1000, "cost_usd": 0.25},
+        {"date": "2026-01-16", "provider": "claude", "tokens": 2000, "cost_usd": 0.5},
+    ]
+    parsed_provider = list(csv.reader(io.StringIO(chmod.format_cost_csv(provider_rows, group_by="provider"))))
+    assert parsed_provider == [
+        ["date", "provider", "tokens", "cost_usd"],
+        ["'=2026-01-15", "' @codex", "1000", "0.250000"],
+        ["2026-01-16", "claude", "2000", "0.500000"],
+    ]
 
 
 

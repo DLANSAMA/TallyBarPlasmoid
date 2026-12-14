@@ -77,21 +77,22 @@ def _is_github_com_key(key: str) -> bool:
     return host == "github.com"
 
 
-def _extract_json_tokens(data: Any) -> tuple[list[str], list[str]]:
-    """Return ``(primary_tokens, other_host_tokens)`` in deterministic FIFO order.
+def _extract_json_tokens(data: Any) -> list[str]:
+    """Return ``github.com`` and hostless flat-dict OAuth tokens in deterministic FIFO order.
 
-    ``primary_tokens`` holds ``github.com`` entries and hostless flat dicts;
-    ``other_host_tokens`` holds entries under non-``github.com`` host keys.
+    Tokens stored under non-``github.com`` host keys (such as GitHub Enterprise Server
+    hosts) are discarded so they are never sent to ``api.github.com``.
     """
-    primary: list[str] = []
-    other: list[str] = []
+    tokens: list[str] = []
 
-    def _walk(node: Any, in_other_host: bool) -> None:
+    def _walk(node: Any) -> None:
         if isinstance(node, dict):
+            host_val = node.get("host")
+            if isinstance(host_val, str) and host_val.strip() and not _is_github_com_key(host_val):
+                return
             tok = node.get("oauth_token") or node.get("token")
             if isinstance(tok, str) and tok.strip():
-                target = other if in_other_host else primary
-                target.append(tok.strip())
+                tokens.append(tok.strip())
             gh_items: list[tuple[str, Any]] = []
             rest_items: list[tuple[str, Any]] = []
             for k, v in node.items():
@@ -100,26 +101,24 @@ def _extract_json_tokens(data: Any) -> tuple[list[str], list[str]]:
                 else:
                     rest_items.append((k, v))
             for _, v in gh_items:
-                _walk(v, False)
+                _walk(v)
             for k, v in rest_items:
-                # Dict children keyed by another hostname (e.g. "ghe.corp.com:Iv1...") are
-                # deprioritized behind github.com entries.
-                child_other = in_other_host or (
-                    isinstance(k, str) and isinstance(v, dict) and "." in k and not _is_github_com_key(k)
-                )
-                _walk(v, child_other)
+                # Skip dict children keyed by another hostname (e.g. "ghe.corp.com:Iv1...")
+                # so enterprise tokens are never sent to api.github.com.
+                if isinstance(k, str) and isinstance(v, dict) and ("." in k or ":" in k):
+                    continue
+                _walk(v)
         elif isinstance(node, list):
             for item in node:
-                _walk(item, in_other_host)
+                _walk(item)
 
-    _walk(data, False)
-    return primary, other
+    _walk(data)
+    return tokens
 
 
 def _parse_gh_hosts_yml(text: str) -> list[str]:
-    """Extract OAuth tokens from ``gh/hosts.yml`` without third-party YAML deps."""
-    primary: list[str] = []
-    other: list[str] = []
+    """Extract ``github.com`` OAuth tokens from ``gh/hosts.yml`` without third-party YAML deps."""
+    tokens: list[str] = []
     current_host = ""
     for line in text.splitlines():
         stripped = line.strip()
@@ -128,6 +127,8 @@ def _parse_gh_hosts_yml(text: str) -> list[str]:
         if not line[0].isspace() and ":" in line:
             raw_host = line.split(":", 1)[0].strip().strip("'\"")
             current_host = raw_host
+            continue
+        if not _is_github_com_key(current_host):
             continue
         match = _GH_OAUTH_TOKEN_RE.match(line)
         if not match:
@@ -139,11 +140,8 @@ def _parse_gh_hosts_yml(text: str) -> list[str]:
             val = val.split("#", 1)[0].strip()
         if not val or val.lower() in ("null", "~"):
             continue
-        if _is_github_com_key(current_host):
-            primary.append(val)
-        else:
-            other.append(val)
-    return _dedupe_tokens(primary + other)
+        tokens.append(val)
+    return _dedupe_tokens(tokens)
 
 
 def _dedupe_tokens(tokens: list[str]) -> list[str]:
@@ -166,13 +164,13 @@ def _gh_hosts_paths() -> tuple[Path, ...]:
 
 
 def discover_gh_tokens(timeout: float = GH_CLI_TIMEOUT) -> list[str]:
-    """Read GitHub tokens from non-interactive ``gh auth token`` and ``gh/hosts.yml``."""
+    """Read ``github.com`` tokens from non-interactive ``gh auth token`` and ``gh/hosts.yml``."""
     tokens: list[str] = []
     if GH_CLI_BINARY:
         env = {**os.environ, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"}
         try:
             proc = subprocess.run(
-                [GH_CLI_BINARY, "auth", "token"],
+                [GH_CLI_BINARY, "auth", "token", "--hostname", "github.com"],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -206,10 +204,9 @@ def discover_copilot_tokens(
     include_gh: bool | None = None,
     gh_timeout: float = GH_CLI_TIMEOUT,
 ) -> list[str]:
-    """Return ordered, deduplicated OAuth candidate tokens from local Copilot configs
-    (prioritizing ``github.com`` entries before other hosts) and optional ``gh`` CLI fallback."""
-    primary: list[str] = []
-    other: list[str] = []
+    """Return ordered, deduplicated ``github.com`` OAuth candidate tokens from local
+    Copilot configs and optional ``gh`` CLI fallback."""
+    tokens: list[str] = []
     for path in _copilot_credential_paths(paths):
         if not path.is_file():
             continue
@@ -217,21 +214,13 @@ def discover_copilot_tokens(
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             continue
-        file_primary, file_other = _extract_json_tokens(data)
-        primary.extend(file_primary)
-        other.extend(file_other)
+        tokens.extend(_extract_json_tokens(data))
 
-    tokens = _dedupe_tokens(primary + other)
+    tokens = _dedupe_tokens(tokens)
     use_gh = (paths is None) if include_gh is None else include_gh
     if use_gh:
         tokens = _dedupe_tokens(tokens + discover_gh_tokens(timeout=gh_timeout))
     return tokens
-
-
-def discover_copilot_token(paths: tuple[Path, ...] | None = None) -> str | None:
-    """Return the first non-empty OAuth token found in local Copilot config files, or None."""
-    tokens = discover_copilot_tokens(paths)
-    return tokens[0] if tokens else None
 
 
 def _base_result(**overrides: Any) -> dict[str, Any]:

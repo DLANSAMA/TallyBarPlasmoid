@@ -16,6 +16,9 @@ import providers.cost as cost_provider
 
 CLAUDE_SETTINGS_PATH = Path.home() / ".claude" / "settings.json"
 ANTIGRAVITY_CLI_SETTINGS_PATH = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+CLAUDE_MCP_CONFIG_PATH = Path.home() / ".claude.json"
+CURSOR_MCP_CONFIG_PATH = Path.home() / ".cursor" / "mcp.json"
+CLAUDE_DESKTOP_MCP_CONFIG_PATH = Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
 
 ANTIGRAVITY_CLI_STALE_AFTER_SECONDS = 24 * 3600
 
@@ -23,6 +26,7 @@ _CLAUDE_SCRIPT_NAME = "statusline_capture.py"
 _ANTIGRAVITY_SCRIPT_NAME = "cli_statusline_capture.py"
 _CLAUDE_DEFAULT_CMD = "/path/to/TallyBarPlasmoid/integrations/claude_code/statusline_capture.py"
 _ANTIGRAVITY_DEFAULT_CMD = "/path/to/TallyBarPlasmoid/integrations/antigravity_cli/cli_statusline_capture.py"
+_MCP_DEFAULT_SETTINGS_PATH = "~/.claude.json / ~/.cursor/mcp.json"
 
 
 def _repo_integration_command(relative_parts: tuple[str, ...], fallback: str) -> str:
@@ -139,10 +143,91 @@ def _probe_antigravity_cli_statusline(now: dt.datetime) -> dict[str, Any]:
     }
 
 
+def _mcp_backend_path() -> str:
+    """Resolve the packaged backend.py path alongside this module."""
+    try:
+        candidate = Path(__file__).resolve().with_name("backend.py")
+        if candidate.is_file():
+            return str(candidate)
+    except OSError:
+        pass
+    return "/path/to/TallyBarPlasmoid/io.github.dlansama.tallybar/contents/code/backend.py"
+
+
+def _mcp_snippet(backend_path: str) -> str:
+    return json.dumps(
+        {
+            "mcpServers": {
+                "tallybar": {
+                    "command": "python3",
+                    "args": [backend_path, "--mcp"],
+                }
+            }
+        },
+        indent=2,
+    )
+
+
+def _mcp_entry_matches_tallybar(name: Any, entry: Any) -> bool:
+    if isinstance(name, str) and name.strip().lower() == "tallybar":
+        return True
+    if not isinstance(entry, dict):
+        return False
+    cmd = entry.get("command")
+    args = entry.get("args")
+    parts: list[str] = []
+    if isinstance(cmd, str):
+        parts.append(cmd)
+    if isinstance(args, list):
+        parts.extend(a for a in args if isinstance(a, str))
+    joined = " ".join(parts).lower()
+    if "--mcp" not in parts:
+        return False
+    return "tallybar" in joined or "backend.py" in joined
+
+
+def _mcp_config_has_tallybar(config_path: Path) -> bool:
+    """True when ``config_path`` is readable JSON whose ``mcpServers`` configures TallyBar."""
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    servers = data.get("mcpServers")
+    if not isinstance(servers, dict):
+        return False
+    return any(_mcp_entry_matches_tallybar(name, entry) for name, entry in servers.items())
+
+
+def _probe_mcp_server() -> dict[str, Any]:
+    candidates = (
+        (CLAUDE_MCP_CONFIG_PATH, "~/.claude.json"),
+        (CURSOR_MCP_CONFIG_PATH, "~/.cursor/mcp.json"),
+        (CLAUDE_DESKTOP_MCP_CONFIG_PATH, "~/.config/Claude/claude_desktop_config.json"),
+    )
+    matched_path: str | None = None
+    for path, display_path in candidates:
+        if _mcp_config_has_tallybar(path):
+            matched_path = display_path
+            break
+
+    configured = matched_path is not None
+    return {
+        "status": "active" if configured else "not-configured",
+        "configured": configured,
+        "capturedAt": None,
+        "ageSeconds": None,
+        "settingsPath": matched_path or _MCP_DEFAULT_SETTINGS_PATH,
+        "snippet": _mcp_snippet(_mcp_backend_path()),
+    }
+
+
 def probe_integrations_status(now: dt.datetime | None = None) -> dict[str, dict[str, Any]]:
-    """Read-only status of the optional Claude Code and Antigravity CLI statusLine hooks."""
+    """Read-only status of the optional statusLine hooks and MCP server configuration."""
     current = now or dt.datetime.now(dt.UTC)
     return {
         "claudeStatusline": _probe_claude_statusline(current),
         "antigravityCliStatusline": _probe_antigravity_cli_statusline(current),
+        "mcpServer": _probe_mcp_server(),
     }

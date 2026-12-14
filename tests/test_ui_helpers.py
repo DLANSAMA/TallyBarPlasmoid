@@ -984,3 +984,101 @@ def test_sanitize_stderr_collapses_python_traceback_to_single_line():
     assert _run_js_fn("sanitizeStderr", None) == ""
 
 
+def test_provider_and_panel_attention_state_separate_unreachable_from_incidents():
+    assert _run_js_fn("activeIncidentTitle", {"incident": {"title": "  Elevated API errors  "}}) == "Elevated API errors"
+    assert _run_js_fn("activeIncidentTitle", {"incident": {"title": "   "}}) == ""
+    assert _run_js_fn("activeIncidentTitle", None) == ""
+
+    healthy = {"status": "ok", "limits": [{"percent": 68}]}
+    incident_only = {"status": "ok", "limits": [{"percent": 68}], "incident": {"title": "Elevated API errors"}}
+    unreachable_only = {"status": "timeout", "limits": []}
+    both = {"status": "api-error", "limits": [], "incident": {"title": "Service outage"}}
+
+    assert _run_js_fn("providerAttentionState", healthy, False, False) == {
+        "unreachable": False, "hasIncident": False, "incidentTitle": "", "needsAttention": False,
+    }
+    assert _run_js_fn("providerAttentionState", incident_only, False, False) == {
+        "unreachable": False, "hasIncident": True, "incidentTitle": "Elevated API errors", "needsAttention": True,
+    }
+    assert _run_js_fn("providerAttentionState", unreachable_only, False, False) == {
+        "unreachable": True, "hasIncident": False, "incidentTitle": "", "needsAttention": True,
+    }
+    assert _run_js_fn("providerAttentionState", both, False, False) == {
+        "unreachable": True, "hasIncident": True, "incidentTitle": "Service outage", "needsAttention": True,
+    }
+    # Muted or never-worked providers suppress both unreachable and incident flags.
+    assert _run_js_fn("providerAttentionState", both, True, False) == {
+        "unreachable": False, "hasIncident": False, "incidentTitle": "", "needsAttention": False,
+    }
+    assert _run_js_fn("providerAttentionState", both, False, True) == {
+        "unreachable": False, "hasIncident": False, "incidentTitle": "", "needsAttention": False,
+    }
+
+    providers = {
+        "claude": incident_only,
+        "gemini": healthy,
+        "codex": unreachable_only,
+    }
+    # Pinned incident-only provider: needsAttention + hasIncident, not unreachable.
+    assert _run_js_fn("panelAttentionState", providers, "claude", ["claude", "gemini"], [], []) == {
+        "unreachableKeys": [],
+        "incidentKeys": ["claude"],
+        "attentionKeys": ["claude"],
+        "unreachable": False,
+        "hasIncident": True,
+        "needsAttention": True,
+    }
+    # All mode with one healthy provider having an incident: not unreachable.
+    assert _run_js_fn("panelAttentionState", providers, "all", ["claude", "gemini"], [], []) == {
+        "unreachableKeys": [],
+        "incidentKeys": ["claude"],
+        "attentionKeys": ["claude"],
+        "unreachable": False,
+        "hasIncident": True,
+        "needsAttention": True,
+    }
+    # All mode with both incident and unreachable providers preserves enabled order.
+    assert _run_js_fn("panelAttentionState", providers, "all", ["claude", "gemini", "codex"], [], []) == {
+        "unreachableKeys": ["codex"],
+        "incidentKeys": ["claude"],
+        "attentionKeys": ["claude", "codex"],
+        "unreachable": True,
+        "hasIncident": True,
+        "needsAttention": True,
+    }
+    # Muted and never-worked suppression in both pinned and All modes.
+    assert _run_js_fn("panelAttentionState", providers, "claude", ["claude"], ["claude"], [])["needsAttention"] is False
+    assert _run_js_fn("panelAttentionState", providers, "claude", ["claude"], [], ["claude"])["needsAttention"] is False
+    assert _run_js_fn("panelAttentionState", providers, "all", ["claude", "codex"], ["claude"], ["codex"]) == {
+        "unreachableKeys": [],
+        "incidentKeys": [],
+        "attentionKeys": [],
+        "unreachable": False,
+        "hasIncident": False,
+        "needsAttention": False,
+    }
+
+
+def test_format_attention_message_never_falls_back_to_unavailable_for_healthy_statuses():
+    # Healthy provider with active incident: returns incident title only, never "unavailable".
+    inc_ok = {"status": "ok", "incident": {"title": "Elevated API errors"}}
+    assert _run_js_fn("formatAttentionMessage", inc_ok) == "Elevated API errors"
+    assert _run_js_fn("formatAttentionMessage", inc_ok, {"lowercase": True}) == "Elevated API errors"
+
+    # Healthy provider without incident: returns empty string even with lowercase=True.
+    assert _run_js_fn("formatAttentionMessage", {"status": "ok"}, {"lowercase": True}) == ""
+    assert _run_js_fn("formatAttentionMessage", {"status": "idle"}, {"lowercase": True}) == ""
+    assert _run_js_fn("formatAttentionMessage", None, {"lowercase": True}) == ""
+
+    # Unreachable provider without incident: returns localized bad-status label or statusDetail.
+    assert _run_js_fn("formatAttentionMessage", {"status": "timeout"}, {"lowercase": True}) == "timed out"
+    assert _run_js_fn("formatAttentionMessage", {"status": "wallet-locked"}, {"secretServiceKeyring": True}) == "Keyring locked"
+    assert _run_js_fn("formatAttentionMessage", {"status": "timeout"}, {"statusDetail": "Request timed out"}) == "Request timed out"
+
+    # Unreachable provider with active incident: joins incident title and bad-status label with middle dot.
+    inc_bad = {"status": "timeout", "incident": {"title": "Elevated API errors"}}
+    assert _run_js_fn("formatAttentionMessage", inc_bad, {"lowercase": True}) == "Elevated API errors · timed out"
+    assert _run_js_fn("formatAttentionMessage", inc_bad, {"statusDetail": "Custom timeout"}) == "Elevated API errors · Custom timeout"
+
+
+
