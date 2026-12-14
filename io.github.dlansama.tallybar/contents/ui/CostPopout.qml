@@ -1971,64 +1971,132 @@ PlasmaCore.PopupPlasmaWindow {
 
                     }
 
-                    // Budget pace: active provider's projected share + scoped All-AI calendar pace vs budget.
-                    RowLayout {
+                    // Budget pace: calendar-month All-AI projection vs budget with reserved-width status cue and keyboard-focusable breakdown tooltip.
+                    Item {
                         id: budgetPaceRow
 
                         Layout.fillWidth: true
                         Layout.preferredHeight: root.costBudgetPaceRowHeight  // mirrored in drawerHeightFor()
-                        spacing: 10
                         visible: root.monthlyBudgetValue() > 0
 
-                        HoverHandler {
-                            id: budgetPaceHover
-                            enabled: budgetPaceRow.visible && budgetPaceValue.text.length > 0
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.leftMargin: -4
+                            anchors.rightMargin: -4
+                            radius: 5
+                            color: budgetPaceMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
+                        }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: 6
+
+                            Text {
+                                Layout.minimumWidth: root.scaledPx(64)
+                                Layout.preferredWidth: Math.max(root.scaledPx(82), Math.ceil(implicitWidth))
+                                Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
+                                Layout.alignment: Qt.AlignVCenter
+                                color: root.mutedTextColor(0.68)
+                                elide: Text.ElideRight
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(11)
+                                text: i18n("Budget pace")
+                            }
+
+                            Text {
+                                id: budgetPaceValue
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: root.scaledPx(80)
+                                Layout.alignment: Qt.AlignVCenter
+                                color: {
+                                    if (!costPopout.visible)
+                                        return root.primaryTextColor(0.86);
+                                    const status = root.budgetPaceStatus();
+                                    if (status === "over")
+                                        return "#e88358";
+                                    if (status === "near")
+                                        return "#e0a23c";
+                                    return root.primaryTextColor(0.86);
+                                }
+                                elide: Text.ElideRight
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(13)
+                                horizontalAlignment: Text.AlignRight
+                                textFormat: Text.PlainText
+                                text: costPopout.visible ? root.budgetPaceText() : ""
+                            }
+
+                            Rectangle {
+                                id: budgetPaceStatusBadge
+
+                                readonly property string paceStatus: costPopout.visible ? root.budgetPaceStatus() : "normal"
+
+                                visible: costPopout.visible && budgetPaceStatusLabel.text.length > 0
+                                Layout.fillWidth: false
+                                Layout.minimumWidth: implicitWidth
+                                Layout.preferredWidth: implicitWidth
+                                Layout.alignment: Qt.AlignVCenter
+                                implicitWidth: Math.ceil(budgetPaceStatusLabel.implicitWidth) + root.scaledPx(10)
+                                implicitHeight: root.scaledPx(16)
+                                radius: 4
+                                color: budgetPaceStatusBadge.paceStatus === "over"
+                                    ? Qt.rgba(232 / 255, 131 / 255, 88 / 255, 0.18)
+                                    : Qt.rgba(224 / 255, 162 / 255, 60 / 255, 0.18)
+                                border.width: 1
+                                border.color: budgetPaceStatusBadge.paceStatus === "over"
+                                    ? Qt.rgba(232 / 255, 131 / 255, 88 / 255, 0.45)
+                                    : Qt.rgba(224 / 255, 162 / 255, 60 / 255, 0.45)
+
+                                Text {
+                                    id: budgetPaceStatusLabel
+                                    anchors.centerIn: parent
+                                    color: budgetPaceStatusBadge.paceStatus === "over" ? "#e88358" : "#e0a23c"
+                                    font.family: root.uiFont
+                                    font.pixelSize: root.scaledPx(10)
+                                    font.weight: Font.DemiBold
+                                    textFormat: Text.PlainText
+                                    text: costPopout.visible ? root.budgetPaceStatusText() : ""
+                                    Accessible.ignored: true
+                                }
+                            }
                         }
 
                         PlainToolTip {
                             id: budgetPaceTip
                             parent: budgetPaceRow
                             delay: 300
-                            text: budgetPaceValue.text
+                            text: costPopout.visible ? root.budgetPaceTooltipText() : ""
                             coordinator: costPopout.tooltipCoordinator
-                            enabledCondition: budgetPaceRow.visible && budgetPaceValue.text.length > 0
-                            triggerHovered: budgetPaceHover.hovered
-                            triggerFocused: false
+                            enabledCondition: budgetPaceRow.visible && budgetPaceTip.text.length > 0
+                            triggerHovered: budgetPaceMouse.containsMouse
+                            triggerFocused: budgetPaceMouse.keyboardFocused
                         }
 
-                        Text {
-                            Layout.minimumWidth: root.scaledPx(64)
-                            Layout.preferredWidth: Math.max(root.scaledPx(82), Math.ceil(implicitWidth))
-                            Layout.maximumWidth: Math.round((root.drawerWidth - 24) * 0.52)
-                            color: root.mutedTextColor(0.68)
-                            elide: Text.ElideRight
-                            font.family: root.uiFont
-                            font.pixelSize: root.scaledPx(11)
-                            text: i18n("Budget pace")
-                        }
-
-                        Text {
-                            id: budgetPaceValue
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: root.scaledPx(80)
-                            color: {
+                        ActivateArea {
+                            id: budgetPaceMouse
+                            keyNavHost: costPopout
+                            stepWithArrows: false
+                            ringRadius: 5
+                            ringColor: root.accentColor()
+                            anchors.fill: parent
+                            anchors.leftMargin: -4
+                            anchors.rightMargin: -4
+                            enabled: budgetPaceRow.visible && budgetPaceValue.text.length > 0
+                            hoverEnabled: true
+                            idleCursorShape: Qt.ArrowCursor
+                            focusOnPress: false
+                            keyboardOnlyRing: true
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: {
                                 if (!costPopout.visible)
-                                    return root.primaryTextColor(0.86);
-                                const status = root.budgetPaceStatus();
-                                if (status === "over")
-                                    return "#e88358";
-                                if (status === "near")
-                                    return "#e0a23c";
-                                return root.primaryTextColor(0.86);
+                                    return i18n("Budget pace");
+                                const statusText = root.budgetPaceStatusText();
+                                if (statusText.length > 0)
+                                    return i18n("Budget pace: %1, %2", budgetPaceValue.text, statusText);
+                                return i18n("Budget pace: %1", budgetPaceValue.text);
                             }
-                            elide: Text.ElideRight
-                            font.family: root.uiFont
-                            font.pixelSize: root.scaledPx(13)
-                            horizontalAlignment: Text.AlignRight
-                            textFormat: Text.PlainText
-                            text: costPopout.visible ? root.budgetPaceText() : ""
+                            Accessible.description: costPopout.visible ? budgetPaceTip.text.replace(/\n/g, ". ") : ""
                         }
-
                     }
 
                     // Usage by type (uncached input, output, cache reads, cache writes) for the
