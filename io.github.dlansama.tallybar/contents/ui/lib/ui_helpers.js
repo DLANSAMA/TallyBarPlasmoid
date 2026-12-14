@@ -320,12 +320,13 @@ function installCommandFor(status, providerKey) {
 // Data-driven recovery actions for every status in statusIsBad. Returns an ordered array of
 // action IDs (primary first, optional secondary second) from:
 // "unlock", "signin", "retry", "copy-install", "status-page", "settings".
-function recoveryActionsFor(status, providerKey, signInHint, source) {
+function recoveryActionsFor(status, providerKey, signInHint, source, cookieMode) {
     const s = String(status || "");
     if (!statusIsBad(s))
         return [];
     const p = String(providerKey || "");
     const src = String(source || "");
+    const mode = String(cookieMode || "");
     const terminalSignIn = String(signInHint || "") === "terminal";
     const hasBrowserLogin = !terminalSignIn && providerLoginUrl(p).length > 0;
 
@@ -334,8 +335,12 @@ function recoveryActionsFor(status, providerKey, signInHint, source) {
     case "wallet-state-unknown":
         return ["unlock", "retry"];
     case "missing-cookies":
+        if (mode === "manual")
+            return ["settings", "retry"];
         return hasBrowserLogin ? ["signin", "retry"] : ["retry", "settings"];
     case "unauthorized":
+        if (mode === "manual")
+            return ["settings", "retry"];
         if (hasBrowserLogin)
             return ["signin", "retry"];
         if (installCommandFor(s, p).length > 0)
@@ -1952,6 +1957,28 @@ function slugifyAccountId(label, existingIds) {
     return base.slice(0, 20) + "-" + String(Date.now()).slice(-6);
 }
 
+// Decide whether main.qml needs to run `backend.py --chart-history` for the target
+// telemetry snapshot. Empty targetTimestamp falls through so cold-start drawer opens
+// before the first snapshot still fetch any charts already on disk.
+function shouldLoadChartHistory(targetTimestamp, loadedTimestamp, isLoading, hasLoadedCache) {
+    if (isLoading)
+        return false;
+    const target = String(targetTimestamp || "").trim();
+    const loaded = String(loadedTimestamp || "").trim();
+    if (Boolean(hasLoadedCache) && target.length > 0 && loaded.length > 0 && target === loaded)
+        return false;
+    return true;
+}
+
+// Decide whether a completed telemetry refresh should trigger a live chart-history reload.
+// Single-provider runs skip local cost scans, and degraded or skipped runs reprint a
+// prior snapshot without updating charts on disk.
+function shouldReloadChartHistoryAfterRefresh(drawerOpen, wasSingleProvider, degradedReason, refreshSkipped) {
+    if (!drawerOpen || wasSingleProvider || refreshSkipped)
+        return false;
+    return String(degradedReason || "").trim().length === 0;
+}
+
 if (typeof module !== 'undefined') {
     module.exports = {
         ALL_PROVIDER_KEYS: ALL_PROVIDER_KEYS,
@@ -2051,6 +2078,8 @@ if (typeof module !== 'undefined') {
         costHistoryCacheGet: costHistoryCacheGet,
         costHistoryCacheSet: costHistoryCacheSet,
         csvEscapeField: csvEscapeField,
-        formatPeriodCsv: formatPeriodCsv
+        formatPeriodCsv: formatPeriodCsv,
+        shouldLoadChartHistory: shouldLoadChartHistory,
+        shouldReloadChartHistoryAfterRefresh: shouldReloadChartHistoryAfterRefresh
     };
 }
