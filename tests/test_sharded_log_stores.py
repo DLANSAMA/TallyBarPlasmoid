@@ -746,3 +746,169 @@ def test_codex_hot_delta_append_rewrites_only_hot_file_and_recovers_from_crash(t
         assert accounting.local_codex_token_summary(sessions_dir=codex_dir, now=_NOW, cache_dir=cache) == (
             accounting.local_codex_token_summary(sessions_dir=codex_dir, now=_NOW, cache_dir=None)
         )
+
+
+# ---------------------------------------------------------------------------
+# Lane-grouped pricing & pure helper LRU cache regressions
+# ---------------------------------------------------------------------------
+
+def test_warm_non_claude_summaries_use_lane_pricing_and_helper_caches(tmp_path, monkeypatch):
+    """Warm Codex, Grok, and Gemini summaries group integer lanes before pricing
+    (never calling usage_split per record) and hit bounded LRU caches on path/model helpers."""
+    cache = tmp_path / "cache"
+    codex_dir = tmp_path / "codex"
+    grok_logs = tmp_path / "grok" / "logs"
+    grok_sessions = tmp_path / "grok" / "sessions"
+    gem_dir = tmp_path / "gemini"
+    for d in (codex_dir, grok_logs, grok_sessions, gem_dir):
+        d.mkdir(parents=True)
+
+    # Codex: 20 turns in one session, mixing standard (<200k) and long-context (>200k) prompts
+    codex_lines = [
+        json.dumps({"type": "session_meta", "payload": {"id": "c-sess", "cwd": "/home/user/proj-alpha"}}),
+        _codex_event(_NOW, model="gpt-5-codex"),
+    ]
+    for i in range(20):
+        inp = 250_000 if i % 5 == 0 else 1_000
+        ts = _NOW - dt.timedelta(seconds=20 - i)
+        codex_lines.append(_codex_event(ts, last={"input_tokens": inp, "output_tokens": 100, "total_tokens": inp + 100}))
+    (codex_dir / "rollout.jsonl").write_text("\n".join(codex_lines) + "\n", encoding="utf-8")
+
+    # Grok: 20 turns across 2 sessions with session summary.json projects
+    for sid in ("g-s1", "g-s2"):
+        sdir = grok_sessions / "%2Fhome%2Fuser%2Fproj-beta" / sid
+        sdir.mkdir(parents=True)
+        (sdir / "summary.json").write_text(
+            json.dumps({"current_model_id": "grok-4.6", "info": {"id": sid}}),
+            encoding="utf-8",
+        )
+    grok_lines = [
+        _grok_event(_NOW - dt.timedelta(seconds=30), "g-s1", "model changed", {"model": "grok-4.6"}),
+        _grok_event(_NOW - dt.timedelta(seconds=30), "g-s2", "model changed", {"model": "grok-composer-2.5-fast"}),
+    ]
+    for i in range(20):
+        sid = "g-s1" if i % 2 == 0 else "g-s2"
+        grok_lines.append(_grok_event(
+            _NOW - dt.timedelta(seconds=20 - i),
+            sid,
+            "shell.turn.inference_done",
+            {"prompt_tokens": 1_500, "cached_prompt_tokens": 500, "completion_tokens": 150, "loop_index": i},
+        ))
+    (grok_logs / "unified.jsonl").write_text("\n".join(grok_lines) + "\n", encoding="utf-8")
+
+    # Gemini: 20 turns in one session
+    gem_lines = [
+        json.dumps(_gemini_msg(_NOW - dt.timedelta(seconds=20 - i), f"g-{i}", 2_000, 200))
+        for i in range(20)
+    ]
+    (gem_dir / "session-1.jsonl").write_text("\n".join(gem_lines) + "\n", encoding="utf-8")
+
+    week_start = _NOW - dt.timedelta(days=3)
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        # Warm disk caches
+        c_cold = accounting.local_codex_token_summary(sessions_dir=codex_dir, now=_NOW, cache_dir=cache)
+        g_cold = accounting.local_grok_token_summary(
+            logs_dir=grok_logs, sessions_dir=grok_sessions, now=_NOW, cache_dir=cache, week_start=week_start
+        )
+        m_cold = accounting.local_gemini_token_summary(gemini_dir=gem_dir, now=_NOW, cache_dir=cache)
+
+        # Clear helper caches before warm run so hits come strictly from the warm refresh
+        for helper in (
+            lp._project_display_name,
+            lp._display_grok_model,
+            lp._grok_cli_pricing_model,
+            lp._grok_pricing_model,
+        ):
+            helper.cache_clear()
+            assert helper.cache_info().maxsize is not None
+
+        split_calls = 0
+        rate_calls = 0
+        lane_price_calls = 0
+        real_usage_split = lp.usage_split
+        real_resolve_rates = lp._resolve_rates
+        real_split_from_lanes = lp._split_from_lanes
+
+        def _counting_usage_split(*args, **kwargs):
+            nonlocal split_calls
+            split_calls += 1
+            return real_usage_split(*args, **kwargs)
+
+        def _counting_resolve_rates(*args, **kwargs):
+            nonlocal rate_calls
+            rate_calls += 1
+            return real_resolve_rates(*args, **kwargs)
+
+        def _counting_split_from_lanes(*args, **kwargs):
+            nonlocal lane_price_calls
+            lane_price_calls += 1
+            return real_split_from_lanes(*args, **kwargs)
+
+        monkeypatch.setattr(lp, "usage_split", _counting_usage_split)
+        monkeypatch.setattr(lp, "_resolve_rates", _counting_resolve_rates)
+        monkeypatch.setattr(lp, "_split_from_lanes", _counting_split_from_lanes)
+
+        c_warm = accounting.local_codex_token_summary(sessions_dir=codex_dir, now=_NOW, cache_dir=cache)
+        g_warm = accounting.local_grok_token_summary(
+            logs_dir=grok_logs, sessions_dir=grok_sessions, now=_NOW, cache_dir=cache, week_start=week_start
+        )
+        m_warm = accounting.local_gemini_token_summary(gemini_dir=gem_dir, now=_NOW, cache_dir=cache)
+
+    assert c_warm == c_cold
+    assert g_warm == g_cold
+    assert m_warm == m_cold
+
+    # 60 total records across 3 providers: usage_split must not be called per record
+    assert split_calls == 0
+    # Rates resolved once per distinct (model, day_key): 1 Codex + 2 Grok + 1 Gemini = 4
+    assert rate_calls == 4
+    # Grouped lanes priced far fewer times than 60 individual records
+    # (Codex splits into 2 prompt tiers, Grok into 2 sessions/models, Gemini into 1 group)
+    assert lane_price_calls == 5
+
+    # Verify long-context tier cost was preserved for Codex (4 long turns @ $4/$15 + 16 base turns @ $2/$10)
+    expected_codex_cost = (
+        4 * (250_000 * 4.0 + 100 * 15.0) / 1_000_000.0
+        + 16 * (1_000 * 2.0 + 100 * 10.0) / 1_000_000.0
+    )
+    assert c_warm is not None
+    assert abs(c_warm["costToday"] - round(expected_codex_cost, 6)) <= 1e-6
+
+    # Bounded LRU caches on pure path & Grok model helpers must record hits
+    assert lp._project_display_name.cache_info().hits > 0
+    assert lp._display_grok_model.cache_info().hits > 0
+    assert lp._grok_cli_pricing_model.cache_info().hits > 0
+    # _grok_pricing_model was populated on the _grok_cli_pricing_model misses; a direct lookup hits it
+    assert lp._grok_pricing_model("grok-4.6") == "grok-4.6"
+    assert lp._grok_pricing_model.cache_info().hits > 0
+
+
+def test_lane_accumulator_fallback_when_explicit_total_smaller_than_typed_tokens(monkeypatch):
+    """When explicit_total < typed_total or usage is not a dict, _LaneGroupAccumulator
+    falls back to usage_split to preserve exact parity."""
+    acc = lp._SummaryAccumulator(_NOW)
+    lane_acc = lp._LaneGroupAccumulator(acc, skip_zero_tokens=True)
+    ts = int(_NOW.timestamp())
+
+    fallback_calls = 0
+    real_usage_split = lp.usage_split
+
+    def _counting_split(*args, **kwargs):
+        nonlocal fallback_calls
+        fallback_calls += 1
+        return real_usage_split(*args, **kwargs)
+
+    monkeypatch.setattr(lp, "usage_split", _counting_split)
+    with patch("accounting.pricing.model_pricing", return_value=_PRICES):
+        # explicit_total (50) < typed_total (100 + 20 = 120) -> must fall back
+        lane_acc.add({"input_tokens": 100, "output_tokens": 20, "total_tokens": 50}, "gpt-5-codex", ts)
+        # non-dict usage -> must fall back (and skip zero tokens)
+        lane_acc.add(None, "gpt-5-codex", ts)
+        # normal dict usage -> grouped without calling usage_split
+        lane_acc.add({"input_tokens": 100, "output_tokens": 20, "total_tokens": 120}, "gpt-5-codex", ts)
+        lane_acc.flush()
+
+    assert fallback_calls == 2
+    summary = acc.build("local-codex-logs")
+    assert summary is not None
+    assert summary["tokensToday"] == 50 + 120
