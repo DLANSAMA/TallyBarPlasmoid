@@ -100,6 +100,47 @@ def test_clear_manual_cookie_deletes_header_and_resets_source_to_auto():
     assert "g_secret_2" not in raw_disk
 
 
+def test_set_manual_cookie_lock_contention_raises_timeout(monkeypatch):
+    seen: list[tuple[object, float]] = []
+
+    def _contended(fd, budget):
+        seen.append((fd, budget))
+        return False
+
+    monkeypatch.setattr(backend, "flock_with_timeout", _contended)
+    with pytest.raises(TimeoutError, match="Timed out waiting for manual cookie lock"):
+        backend.set_manual_cookie("claude", "sessionKey=sk-ant-blocked-123")
+    assert len(seen) == 1
+    assert isinstance(seen[0][0], int)
+    assert seen[0][1] == 2.0
+    assert not backend.MANUAL_COOKIES_PATH.exists()
+
+
+def test_clear_manual_cookie_lock_contention_raises_timeout(monkeypatch):
+    backend.set_manual_cookie("gemini", "__Secure-1PSID=g_keep_1")
+    seen: list[tuple[object, float]] = []
+
+    def _contended(fd, budget):
+        seen.append((fd, budget))
+        return False
+
+    monkeypatch.setattr(backend, "flock_with_timeout", _contended)
+    with pytest.raises(TimeoutError, match="Timed out waiting for manual cookie lock"):
+        backend.clear_manual_cookie("gemini")
+    assert len(seen) == 1
+    assert isinstance(seen[0][0], int)
+    assert seen[0][1] == 2.0
+    assert backend.manual_cookie_status()["gemini"]["configured"] is True
+
+
+def test_clear_manual_cookie_skips_missing_parent_dir(tmp_path, monkeypatch):
+    missing_dir = tmp_path / "does_not_exist"
+    monkeypatch.setattr(backend, "MANUAL_COOKIES_PATH", missing_dir / "manual_cookies.json")
+    cfg = backend.clear_manual_cookie("claude")
+    assert isinstance(cfg, dict)
+    assert not missing_dir.exists()
+
+
 # --- CLI commands ------------------------------------------------------------
 
 def test_cli_set_and_clear_manual_cookie_via_stdin(monkeypatch, capsys):
