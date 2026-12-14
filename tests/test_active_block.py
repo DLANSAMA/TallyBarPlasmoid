@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -584,6 +586,214 @@ def test_cli_blocks_no_network_uses_inferred_window(monkeypatch, tmp_path, capsy
     assert "claude" in data["providers"]
     assert data["providers"]["claude"]["windowSource"] == "inferred"
     assert data["providers"]["claude"]["tokens"] == 135_000
+
+
+def _live_blocks_snapshot(*, cost: float = 18.40, include_codex_block: bool = False) -> dict:
+    snap = _sample_snapshot_with_blocks()
+    now = dt.datetime.now(dt.UTC).replace(microsecond=0)
+    snap["timestamp"] = now.isoformat()
+    blk = snap["providers"]["claude"]["costSummary"]["activeBlock"]
+    blk["startTime"] = (now - dt.timedelta(hours=2, minutes=45)).isoformat()
+    blk["endTime"] = (now + dt.timedelta(hours=2, minutes=15)).isoformat()
+    blk["remainingMinutes"] = 135
+    blk["cost"] = cost
+    if include_codex_block:
+        snap["providers"]["codex"]["costSummary"]["activeBlock"] = {
+            "startTime": (now - dt.timedelta(hours=1)).isoformat(),
+            "endTime": (now + dt.timedelta(hours=4)).isoformat(),
+            "remainingMinutes": 240,
+            "tokens": 1_500_000,
+            "cost": 4.20,
+            "burnRatePerHour": 4.20,
+            "projectedCost": 21.00,
+            "windowSource": "inferred",
+        }
+    return snap
+
+
+def test_cli_blocks_watch_table_tty_and_non_tty(monkeypatch, capsys):
+    snaps = [_live_blocks_snapshot(cost=18.40), _live_blocks_snapshot(cost=19.25)]
+    calls = 0
+
+    async def _fake_build(args):
+        nonlocal calls
+        snap = snaps[min(calls, len(snaps) - 1)]
+        calls += 1
+        return snap
+
+    sleeps: list[float] = []
+
+    def _fake_sleep(secs: float) -> None:
+        sleeps.append(secs)
+        if len(sleeps) >= 2:
+            os.kill(os.getpid(), signal.SIGINT)
+
+    monkeypatch.setattr(backend, "build_snapshot", _fake_build)
+    monkeypatch.setattr(backend.time, "sleep", _fake_sleep)
+    monkeypatch.setattr(backend, "_screen_locked", lambda: False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--watch", "15", "--format", "table", "--no-color"])
+
+    prev_sigint = signal.getsignal(signal.SIGINT)
+    assert backend.main() == 0
+    assert signal.getsignal(signal.SIGINT) == prev_sigint
+    assert calls == 2
+    assert sleeps == [15.0, 15.0]
+    tty_out = capsys.readouterr().out
+    assert tty_out.count("\x1b[2J\x1b[H") == 2
+    assert not ANSI_RE.search(tty_out)
+    assert "$18.40" in tty_out and "$19.25" in tty_out
+
+    # Non-TTY table output must not emit screen-clear sequences
+    calls = 0
+    sleeps.clear()
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--watch", "15", "--format", "table", "--no-color"])
+    assert backend.main() == 0
+    non_tty_out = capsys.readouterr().out
+    assert "\x1b[2J\x1b[H" not in non_tty_out
+    assert "$18.40" in non_tty_out and "$19.25" in non_tty_out
+
+
+def test_cli_blocks_watch_json_pretty_provider_and_notify_state_immutability(monkeypatch, capsys):
+    snap = _live_blocks_snapshot(cost=18.40, include_codex_block=True)
+    snap["providers"]["claude"]["limits"] = [{"label": "Session", "percent": 95.0, "reset": "Resets in 1h"}]
+    snap["config"] = {"notificationsEnabled": True, "notificationThresholds": [90, 100]}
+
+    async def _fake_build(args):
+        return snap
+
+    sleeps: list[float] = []
+
+    def _fake_sleep(secs: float) -> None:
+        sleeps.append(secs)
+        if len(sleeps) >= 2:
+            os.kill(os.getpid(), signal.SIGINT)
+
+    monkeypatch.setattr(backend, "build_snapshot", _fake_build)
+    monkeypatch.setattr(backend.time, "sleep", _fake_sleep)
+    monkeypatch.setattr(backend, "_screen_locked", lambda: False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    notify_path = backend.NOTIFY_STATE_PATH
+    assert not notify_path.exists()
+
+    # Compact JSON (one record per line, no TTY screen clear, filtered to claude)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["backend.py", "--blocks", "--watch", "12", "--format", "json", "--provider", "claude"],
+    )
+    assert backend.main() == 0
+    out = capsys.readouterr().out
+    assert "\x1b[2J\x1b[H" not in out
+    lines = [line for line in out.splitlines() if line.strip()]
+    assert len(lines) == 2
+    for line in lines:
+        payload = json.loads(line)
+        assert list(payload["providers"].keys()) == ["claude"]
+        assert payload["totals"]["cost"] == pytest.approx(18.40)
+    assert not notify_path.exists()
+
+    # --pretty JSON (no TTY screen clear, indented output)
+    sleeps.clear()
+
+    def _fake_sleep_once(secs: float) -> None:
+        sleeps.append(secs)
+        os.kill(os.getpid(), signal.SIGINT)
+
+    monkeypatch.setattr(backend.time, "sleep", _fake_sleep_once)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["backend.py", "--blocks", "--watch", "12", "--format", "json", "--pretty", "--provider", "codex"],
+    )
+    assert backend.main() == 0
+    pretty_out = capsys.readouterr().out
+    assert "\x1b[2J\x1b[H" not in pretty_out
+    assert '\n  "providers": {' in pretty_out
+    pretty_payload = json.loads(pretty_out)
+    assert list(pretty_payload["providers"].keys()) == ["codex"]
+    assert pretty_payload["totals"]["cost"] == pytest.approx(4.20)
+    assert not notify_path.exists()
+
+
+def test_cli_blocks_watch_statusline_and_sigterm(monkeypatch, capsys):
+    snap = _live_blocks_snapshot(cost=18.40)
+
+    async def _fake_build(args):
+        return snap
+
+    sleeps: list[float] = []
+
+    def _fake_sleep(secs: float) -> None:
+        sleeps.append(secs)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(backend, "build_snapshot", _fake_build)
+    monkeypatch.setattr(backend.time, "sleep", _fake_sleep)
+    monkeypatch.setattr(backend, "_screen_locked", lambda: False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["backend.py", "--blocks", "--watch", "--format", "statusline", "--no-color"],
+    )
+
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
+    assert backend.main() == 0
+    assert signal.getsignal(signal.SIGTERM) == prev_sigterm
+    assert sleeps == [60.0]
+    out = capsys.readouterr().out
+    assert "\x1b[2J\x1b[H" not in out
+    assert not ANSI_RE.search(out)
+    assert "Claude 5h $18.40" in out.strip()
+
+
+def test_cli_blocks_watch_validation_and_transient_error_recovery(monkeypatch, capsys):
+    for bad_fmt in ("csv", "waybar"):
+        monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--watch", "15", "--format", bad_fmt])
+        assert backend.main() == 2
+        assert "--blocks supports only --format json, table, or statusline" in capsys.readouterr().err
+
+    for bad_interval in ("5", "9.9", "nan", "inf"):
+        monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--watch", bad_interval])
+        with pytest.raises(SystemExit) as excinfo:
+            backend.main()
+        assert excinfo.value.code == 2
+        assert "at least 10 seconds" in capsys.readouterr().err
+
+    # Transient build_snapshot failure on first tick degrades cleanly and continues to tick 2
+    snap = _live_blocks_snapshot(cost=22.50)
+    calls = 0
+
+    async def _flaky_build(args):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("transient upstream timeout")
+        return snap
+
+    sleeps: list[float] = []
+
+    def _fake_sleep(secs: float) -> None:
+        sleeps.append(secs)
+        if len(sleeps) >= 2:
+            os.kill(os.getpid(), signal.SIGINT)
+
+    monkeypatch.setattr(backend, "build_snapshot", _flaky_build)
+    monkeypatch.setattr(backend.time, "sleep", _fake_sleep)
+    monkeypatch.setattr(backend, "_screen_locked", lambda: False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--watch", "10", "--format", "json"])
+
+    assert backend.main() == 0
+    assert calls == 2
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(lines) == 2
+    first = json.loads(lines[0])
+    second = json.loads(lines[1])
+    assert first["providers"] == {}
+    assert second["providers"]["claude"]["cost"] == pytest.approx(22.50)
 
 
 # ---------------------------------------------------------------------------

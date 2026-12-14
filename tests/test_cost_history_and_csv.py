@@ -622,8 +622,12 @@ def test_qml_history_datasource_controls_and_mode_persistence():
     assert "sourceName !== root.costHistoryActiveSource" in main_qml
     hist_ds = main_qml[main_qml.index("id: historyExecutable"):main_qml.index("id: configExecutable")]
     exit_branch = hist_ds[hist_ds.index("if (exitCode !== 0)"):hist_ds.index("return;", hist_ds.index("if (exitCode !== 0)"))]
-    assert "JSON.parse(" in exit_branch
-    assert exit_branch.index("JSON.parse(") < exit_branch.index("UIHelpers.sanitizeStderr(stderr)")
+    assert "root.extractExitError(" in exit_branch
+    extract_fn = re.search(r"function\s+extractExitError\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert extract_fn is not None
+    extract_body = extract_fn.group(1)
+    assert "JSON.parse(" in extract_body
+    assert extract_body.index("JSON.parse(") < extract_body.index("UIHelpers.sanitizeStderr(stderr)")
 
     # FullRepresentation.qml: toggleCostPopout preserves costGraphMode (does not reset to week).
     toggle_fn = re.search(r"function\s+toggleCostPopout\s*\([^)]*\)\s*\{(.*?)\n    \}", full_qml, re.S)
@@ -676,12 +680,22 @@ def test_qml_history_debounce_lru_cache_and_loading_retention():
     assert "id: historyDebounceTimer" in main_qml
     assert "UIHelpers.createCostHistoryCache(32)" in main_qml
 
+    # cancelPendingCostHistory stops debounce/watchdog, clears pending fields, and disconnects active source.
+    cancel_fn = re.search(r"function\s+cancelPendingCostHistory\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert cancel_fn is not None
+    cancel_body = cancel_fn.group(1)
+    assert "historyDebounceTimer.stop()" in cancel_body
+    assert 'root.costHistoryPendingDate = ""' in cancel_body
+    assert "historyWatchdog.stop()" in cancel_body
+    assert "historyExecutable.disconnectSource(root.costHistoryActiveSource)" in cancel_body
+
     # requestCostHistory checks cache first, restarts debounce on miss, and never spawns directly.
     req_fn = re.search(r"function\s+requestCostHistory\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
     assert req_fn is not None
     req_body = req_fn.group(1)
     assert "UIHelpers.costHistoryCacheGet(" in req_body
-    assert "historyDebounceTimer.stop()" in req_body
+    assert "root.cancelPendingCostHistory()" in req_body
+    assert req_body.index("root.cancelPendingCostHistory()") < req_body.index("++root.costHistorySeq")
     assert "historyDebounceTimer.restart()" in req_body
     assert "historyExecutable.exec(" not in req_body
     # On cache hit, data is assigned before loading flips to false.
@@ -691,8 +705,8 @@ def test_qml_history_debounce_lru_cache_and_loading_retention():
     clear_fn = re.search(r"function\s+clearCostHistory\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
     assert clear_fn is not None
     clear_body = clear_fn.group(1)
-    assert "historyDebounceTimer.stop()" in clear_body
-    assert 'root.costHistoryPendingDate = ""' in clear_body
+    assert "root.cancelPendingCostHistory()" in clear_body
+    assert clear_body.index("++root.costHistorySeq") < clear_body.index("root.cancelPendingCostHistory()")
     assert "costHistoryCache =" not in clear_body
 
     # historyDebounceTimer.onTriggered dispatches historyExecutable.exec after bumping seq & watchdog.
@@ -1410,12 +1424,15 @@ def test_qml_live_chart_loader_watchdog_error_sanitization_and_retry():
     assert 'root.chartHistoryError = ""' in load_body
     assert "chartWatchdog.restart()" in load_body
 
-    # 2. chartLoader ignores stale sources, stops watchdog, sanitizes stderr, and stores errors.
+    # 2. chartLoader ignores stale sources, stops watchdog, sanitizes stderr via extractExitError, and stores errors.
     chart_ds = main_qml[main_qml.index("id: chartLoader"):main_qml.index("id: notifier")]
     assert "sourceName !== root.chartHistoryActiveSource" in chart_ds
     assert "chartWatchdog.stop()" in chart_ds
-    assert "UIHelpers.sanitizeStderr(stderr)" in chart_ds
+    assert "root.extractExitError(" in chart_ds
     assert "root.chartHistoryLoading = false" in chart_ds
+    extract_fn = re.search(r"function\s+extractExitError\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert extract_fn is not None
+    assert "UIHelpers.sanitizeStderr(stderr)" in extract_fn.group(1)
 
     # 3. main.qml wires chartHistoryLoading, chartHistoryError, and retry signal into FullRepresentation.
     full_block = main_qml[main_qml.index("fullRepresentation: FullRepresentation"):]

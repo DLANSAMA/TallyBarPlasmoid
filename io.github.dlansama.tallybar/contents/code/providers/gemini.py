@@ -248,6 +248,48 @@ def _gemini_ok_result(result: dict[str, Any], limits: list[dict[str, Any]]) -> d
     return result
 
 
+def _execute_batchexecute_request(
+    request_fn: Callable[[], tuple[int, str]],
+    *,
+    result: dict[str, Any],
+    service_name: str,
+    unauth_label: str,
+    http_label: str,
+    plain: dict[str, str],
+    signin_fallback_url: str | None = None,
+) -> str | None:
+    """Execute a batchexecute HTTP request and classify transport/status errors into `result`."""
+    try:
+        status, body = request_fn()
+    except Exception as exc:
+        if _is_timeout_exc(exc):
+            result.update(status="timeout", message=f"{service_name} request timed out", messageKey="timeout")
+        else:
+            result.update(
+                status="api-error",
+                message=plain.get("unreachable") or scrub_credentials(str(exc))[:160],
+                messageKey="unreachable",
+            )
+        return None
+    if status == 401 or status == 403:
+        result.update(
+            status="unauthorized",
+            message=plain.get("unauthorized") or f"{unauth_label} rejected session cookies ({status})",
+            messageKey="unauthorized",
+        )
+        if signin_fallback_url is not None:
+            result["actionUrl"] = signin_fallback_url
+        return None
+    if status < 200 or status >= 300:
+        result.update(
+            status="api-error",
+            message=plain.get("http-error") or f"{http_label} returned HTTP {status}",
+            messageKey="service-unavailable",
+        )
+        return None
+    return body
+
+
 def _run_batchexecute_provider(
     cookies: list[BrowserCookie],
     timeout: float,
@@ -270,16 +312,23 @@ def _run_batchexecute_provider(
     build_ok_fn: Callable[[dict[str, Any], Any], dict[str, Any]],
     signin_fallback_url: str | None = None,
     plain_messages: dict[str, str] | None = None,
-    pinned_store: tuple[str, str] | None = None,
+    pinned_store: tuple[str, str] | str | None = None,
     preferred_profile: str | None = None,
     primary_domains: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     plain = plain_messages or {}
+    actual_pinned: tuple[str, str] | None = None
+    actual_preferred: str | None = preferred_profile
+    if isinstance(pinned_store, str):
+        actual_preferred = pinned_store
+    else:
+        actual_pinned = pinned_store
+
     if not has_session_cookies(
         cookies,
         domains,
-        pinned_store=pinned_store,
-        preferred_profile=preferred_profile,
+        pinned_store=actual_pinned,
+        preferred_profile=actual_preferred,
         primary_domains=primary_domains,
     ):
         return result
@@ -287,8 +336,8 @@ def _run_batchexecute_provider(
     jar = cookiejar_for_domains(
         cookies,
         domains,
-        pinned_store=pinned_store,
-        preferred_profile=preferred_profile,
+        pinned_store=actual_pinned,
+        preferred_profile=actual_preferred,
         primary_domains=primary_domains,
     )
 
@@ -301,40 +350,23 @@ def _run_batchexecute_provider(
             if is_valid_fn(cached_data):
                 return build_ok_fn(result, cached_data)
 
-        try:
-            status, html = http_text(
+        html = _execute_batchexecute_request(
+            lambda: http_text(
                 page_url,
                 jar,
                 timeout,
                 headers={
                     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 },
-            )
-        except Exception as exc:
-            if _is_timeout_exc(exc):
-                result.update(status="timeout", message=f"{service_name} request timed out", messageKey="timeout")
-            else:
-                result.update(
-                    status="api-error",
-                    message=plain.get("unreachable") or scrub_credentials(str(exc))[:160],
-                    messageKey="unreachable",
-                )
-            return result
-        if status == 401 or status == 403:
-            result.update(
-                status="unauthorized",
-                message=plain.get("unauthorized") or f"{service_name} rejected session cookies ({status})",
-                messageKey="unauthorized",
-            )
-            if signin_fallback_url is not None:
-                result["actionUrl"] = signin_fallback_url
-            return result
-        if status < 200 or status >= 300:
-            result.update(
-                status="api-error",
-                message=plain.get("http-error") or f"{page_label} returned HTTP {status}",
-                messageKey="service-unavailable",
-            )
+            ),
+            result=result,
+            service_name=service_name,
+            unauth_label=service_name,
+            http_label=page_label,
+            plain=plain,
+            signin_fallback_url=signin_fallback_url,
+        )
+        if html is None:
             return result
 
         at = extract_embedded_config_value(html, "SNlM0e")
@@ -357,33 +389,16 @@ def _run_batchexecute_provider(
                 )
             return result
 
-        try:
-            rpc_status, text = post_fn(jar, timeout, rpc_id, at, bl, sid)
-        except Exception as exc:
-            if _is_timeout_exc(exc):
-                result.update(status="timeout", message=f"{service_name} request timed out", messageKey="timeout")
-            else:
-                result.update(
-                    status="api-error",
-                    message=plain.get("unreachable") or scrub_credentials(str(exc))[:160],
-                    messageKey="unreachable",
-                )
-            return result
-        if rpc_status == 401 or rpc_status == 403:
-            result.update(
-                status="unauthorized",
-                message=plain.get("unauthorized") or f"{rpc_label} rejected session cookies ({rpc_status})",
-                messageKey="unauthorized",
-            )
-            if signin_fallback_url is not None:
-                result["actionUrl"] = signin_fallback_url
-            return result
-        if rpc_status < 200 or rpc_status >= 300:
-            result.update(
-                status="api-error",
-                message=plain.get("http-error") or f"{rpc_label} returned HTTP {rpc_status}",
-                messageKey="service-unavailable",
-            )
+        text = _execute_batchexecute_request(
+            lambda: post_fn(jar, timeout, rpc_id, at, bl, sid),
+            result=result,
+            service_name=service_name,
+            unauth_label=rpc_label,
+            http_label=rpc_label,
+            plain=plain,
+            signin_fallback_url=signin_fallback_url,
+        )
+        if text is None:
             return result
 
         try:
@@ -411,12 +426,6 @@ def run_gemini_web(
     *,
     preferred_profile: str | None = None,
 ) -> dict[str, Any]:
-    actual_pinned: tuple[str, str] | None = None
-    actual_preferred: str | None = preferred_profile
-    if isinstance(pinned_store, str):
-        actual_preferred = pinned_store
-    else:
-        actual_pinned = pinned_store
     # gemini.google.com never returns the tier; apply_cost_summaries propagates it.
     # → tests/test_providers.py::test_gemini_web_result_never_carries_a_tier
     return _run_batchexecute_provider(
@@ -431,8 +440,8 @@ def run_gemini_web(
             "limits": [],
         },
         domains=GEMINI_DOMAINS,
-        pinned_store=actual_pinned,
-        preferred_profile=actual_preferred,
+        pinned_store=pinned_store,
+        preferred_profile=preferred_profile,
         primary_domains=GEMINI_PRIMARY_DOMAINS,
         page_url=GEMINI_USAGE_URL,
         rpc_id=GEMINI_USAGE_INFO_RPC,
@@ -555,12 +564,6 @@ def run_google_one_credits(
     real Ultra/Pro AI credit pool, used to replace the misleading Code Assist
     "Pro" prompt/flow figures in the Antigravity section.
     """
-    actual_pinned: tuple[str, str] | None = None
-    actual_preferred: str | None = preferred_profile
-    if isinstance(pinned_store, str):
-        actual_preferred = pinned_store
-    else:
-        actual_pinned = pinned_store
     return _run_batchexecute_provider(
         cookies,
         timeout,
@@ -572,8 +575,8 @@ def run_google_one_credits(
             "creditBalance": None,
         },
         domains=GOOGLE_ONE_DOMAINS,
-        pinned_store=actual_pinned,
-        preferred_profile=actual_preferred,
+        pinned_store=pinned_store,
+        preferred_profile=preferred_profile,
         primary_domains=GOOGLE_ONE_PRIMARY_DOMAINS,
         page_url=GOOGLE_ONE_ACTIVITY_URL,
         rpc_id=GOOGLE_ONE_CREDITS_RPC,
