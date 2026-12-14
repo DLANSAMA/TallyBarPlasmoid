@@ -919,8 +919,9 @@ def test_settings_popout_consolidates_browser_profiles_into_advanced_tab():
     assert "browserProfileOptions()" not in display_sec
     assert "browserProfileOptions()" not in alerts_sec
 
-    # Advanced tab BROWSER PROFILES renders both default profile picker and per-provider override picker.
-    assert 'i18n("BROWSER PROFILES")' in advanced_sec
+    # Advanced tab ACCOUNTS renders both default profile picker and per-provider accounts list + profile pin picker.
+    assert 'i18n("ACCOUNTS")' in advanced_sec
+    assert "id: accountsListColumn" in advanced_sec
     assert "id: defaultBrowserProfileGrid" in advanced_sec
     assert "model: settingsCard.defaultBrowserProfileOptions.length" in advanced_sec
     assert "id: defaultBpChipTip" in advanced_sec

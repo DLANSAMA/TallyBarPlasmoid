@@ -265,8 +265,8 @@ def test_every_settings_control_is_keyboard_reachable():
         + body_without_defs.count("StepTargetButton {")
     )
     assert controls >= 14
-    assert 'i18n("BROWSER PROFILES")' in src
-    assert "root.setCookieSource(" in src
+    assert 'i18n("ACCOUNTS")' in src
+    assert "root.setProviderAccounts(" in src
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "activeFocusOnTab: true" in area and "Qt.Key_Space" in area and "border.width: 2" in area
 
@@ -1685,7 +1685,7 @@ def test_settings_popout_tabs_mute_scope_and_rest_scrollbar():
 
     advanced_sec = _qml_block(src, r"ColumnLayout\s*\{\s*id:\s*advancedTabSection\b")
     assert 'visible: settingsPopout.activeTab === "advanced"' in advanced_sec
-    assert 'i18n("BROWSER PROFILES")' in advanced_sec
+    assert 'i18n("ACCOUNTS")' in advanced_sec
     assert 'i18n("Claude Code sign-in fallback")' in advanced_sec
     assert 'i18n("DIAGNOSTICS")' in advanced_sec
 
@@ -2620,13 +2620,13 @@ def test_settings_manual_cookie_editor_toggles_validates_and_never_passes_argv_s
 
     # Auto chip switches to "auto" without deleting saved manual cookies.
     auto_branch = _qml_block(settings, r"else\s+if\s*\(\s*entry\.auto\s*\)")
-    assert 'root.setCookieSource(settingsPopout.profileProvider, "auto")' in auto_branch
+    assert 'settingsPopout.setSelectedAccountSource("auto", "", "")' in auto_branch
     assert "manualCookieClearRequested" not in auto_branch
 
     # Inline editor toggles visibility, displays non-secret saved status, and masks input.
     editor = _qml_block(settings, r"ColumnLayout\s*\{\s*id:\s*manualCookieEditor\b")
     assert "settingsPopout.manualCookieEditing" in editor
-    assert 'root.cookieSourceFor(settingsPopout.profileProvider) === "manual"' in editor
+    assert 'settingsPopout.selectedAccount().sourceMode === "manual"' in editor
 
     status_txt = _qml_block(settings, r"Text\s*\{\s*id:\s*manualCookieStatusText\b")
     assert "textFormat: Text.PlainText" in status_txt
@@ -2854,7 +2854,7 @@ def test_accessible_heading_component_and_all_headings():
         'i18n("PANEL TRACKS")',
         'i18n("QUOTA DISPLAY")',
         'i18n("CLAUDE CODE STATUSLINE")',
-        'i18n("BROWSER PROFILES")',
+        'i18n("ACCOUNTS")',
         'i18n("KEYBOARD SHORTCUTS")',
     ):
         assert re.search(rf"SectionHeader\s*\{{[^}}]*text:\s*{re.escape(expected)}\s*\}}", settings, re.S)
@@ -2914,7 +2914,7 @@ def test_accessible_radio_group_component_and_settings_groups():
             i += 1
         blocks.append(settings[brace:i])
 
-    assert len(blocks) == 12, f"expected 12 AccessibleRadioGroup blocks in SettingsPopout.qml, got {len(blocks)}"
+    assert len(blocks) == 13, f"expected 13 AccessibleRadioGroup blocks in SettingsPopout.qml, got {len(blocks)}"
 
     found_names = []
     for block in blocks:
@@ -2922,8 +2922,8 @@ def test_accessible_radio_group_component_and_settings_groups():
         assert name_match and name_match.group(1).strip(), f"AccessibleRadioGroup missing non-empty i18n accessibleName:\n{block[:200]}"
         found_names.append(name_match.group(1))
         child_match = re.search(r"\b([A-Z][A-Za-z0-9_]*)\s*\{", block[1:])
-        assert child_match and child_match.group(1) in {"Flow", "Grid", "Row"}, (
-            f"AccessibleRadioGroup direct child must be Flow/Grid/Row for ActivateArea.siblingAreas(), got {child_match.group(1) if child_match else None}"
+        assert child_match and child_match.group(1) in {"Flow", "Grid", "Row", "ColumnLayout"}, (
+            f"AccessibleRadioGroup direct child must be Flow/Grid/Row/ColumnLayout for ActivateArea.siblingAreas(), got {child_match.group(1) if child_match else None}"
         )
         assert re.search(r"(?:accessibleRole|Accessible\.role):\s*Accessible\.RadioButton\b", block), (
             f"AccessibleRadioGroup '{name_match.group(1)}' must contain an Accessible.RadioButton"
@@ -2942,13 +2942,14 @@ def test_accessible_radio_group_component_and_settings_groups():
         "Grok data source",
         "Default browser profile",
         "Browser profile provider",
+        "Provider accounts",
         "Browser profile selection",
     ]
     assert found_names == expected_names
 
-    # Every RadioButton group usage in SettingsPopout.qml must be accounted for by the 12 wrappers.
+    # Every RadioButton group usage in SettingsPopout.qml must be accounted for by the 13 wrappers.
     radio_usages = re.findall(r"^\s*(?:accessibleRole|Accessible\.role):\s*Accessible\.RadioButton\b", settings, re.M)
-    assert len(radio_usages) == 12, f"expected 12 RadioButton group usages in SettingsPopout.qml, got {len(radio_usages)}"
+    assert len(radio_usages) == 13, f"expected 13 RadioButton group usages in SettingsPopout.qml, got {len(radio_usages)}"
 
 
 def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():

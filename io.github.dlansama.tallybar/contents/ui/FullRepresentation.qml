@@ -71,6 +71,7 @@ Item {
     property bool hostExpanded: true
     property bool costDrawerOpen: false
     property bool settingsDrawerOpen: false
+    property bool accountMenuOpen: false
     property bool allAiExpanded: false
     property bool degradedBannerExpanded: false
     property string copiedFeedbackKey: ""
@@ -253,9 +254,10 @@ Item {
     signal closeRequested()
     signal refreshIntervalRequested(real minutes)
     signal configChangeRequested(var changes)
-    signal manualCookieSaveRequested(string provider, string rawHeader)
-    signal manualCookieImportRequested(string provider)
-    signal manualCookieClearRequested(string provider)
+    signal accountSwitchRequested(string provider, string accountId)
+    signal manualCookieSaveRequested(string provider, string rawHeader, string accountId)
+    signal manualCookieImportRequested(string provider, string accountId)
+    signal manualCookieClearRequested(string provider, string accountId)
     signal clearManualCookieErrorRequested()
     signal openRouterKeySaveRequested(string rawKey)
     signal openRouterKeyClearRequested()
@@ -2755,6 +2757,52 @@ Item {
     function manualCookieStatusFor(providerKey) {
         return UIHelpers.manualCookieStatusForProvider(root.telemetry, providerKey);
     }
+    function manualCookieStatusForAccount(providerKey, accountId) {
+        return UIHelpers.manualCookieStatusForAccount(root.telemetry, providerKey, accountId);
+    }
+    function providerAccountsFor(providerKey) {
+        const key = providerKey || root.selectedProvider;
+        return UIHelpers.providerAccounts(root.telemetry, key);
+    }
+    function snapshotAccountsFor(providerKey) {
+        const key = providerKey || root.selectedProvider;
+        return UIHelpers.snapshotAccountsForProvider(root.telemetry, key);
+    }
+    function activeAccountIdFor(providerKey) {
+        const key = providerKey || root.selectedProvider;
+        return UIHelpers.activeAccountIdForProvider(root.telemetry, key);
+    }
+    function activeAccountLabel(providerKey) {
+        const key = providerKey || root.selectedProvider;
+        const acct = UIHelpers.activeAccountData(root.telemetry, key);
+        return acct && acct.label ? String(acct.label) : i18n("Default");
+    }
+    function hasMultipleAccounts(providerKey) {
+        const key = providerKey || root.selectedProvider;
+        if (root.isAllView() || root.cookieSourceProviderKeys.indexOf(key) < 0)
+            return false;
+        return UIHelpers.providerAccounts(root.telemetry, key).length > 1;
+    }
+    function accountUsageSummaryText(acct) {
+        return UIHelpers.accountPrimaryUsageText(acct, root.remainingUsageMode());
+    }
+    function setProviderAccounts(providerKey, accountsList) {
+        const patch = {};
+        patch[providerKey] = accountsList;
+        root.configChangeRequested({ "accounts": patch });
+    }
+    function toggleAccountMenu() {
+        if (!root.hasMultipleAccounts()) {
+            root.accountMenuOpen = false;
+            return;
+        }
+        root.accountMenuOpen = !root.accountMenuOpen;
+    }
+    function openAccountSettings(providerKey) {
+        root.accountMenuOpen = false;
+        root.settingsTargetSection = "browserProfiles";
+        root.openSettingsPopout();
+    }
     function setCookieSource(providerKey, source) {
         const next = root.cookieSourcesValue();
         next[providerKey] = source;
@@ -3164,6 +3212,7 @@ Item {
     onSelectedProviderChanged: {
         const focusFromShortcut = root.pendingTabFocusFromShortcut;
         root.pendingTabFocusFromShortcut = false;
+        root.accountMenuOpen = false;
         root.costDrawerOpen = false;
         root.resetCostPeriod();
         root.lastCostModelCount = root.costModelBreakdown().length;
@@ -3193,6 +3242,7 @@ Item {
         if (!root.visible) {
             root.keyNavigating = false;
             root.pendingTabFocusFromShortcut = false;
+            root.accountMenuOpen = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
             root.degradedBannerExpanded = false;
@@ -3206,6 +3256,7 @@ Item {
         } else {
             root.keyNavigating = false;
             root.pendingTabFocusFromShortcut = false;
+            root.accountMenuOpen = false;
             root.costDrawerOpen = false;
             root.settingsDrawerOpen = false;
             root.degradedBannerExpanded = false;
@@ -3219,7 +3270,9 @@ Item {
             return;
         if (root.tooltipCoordinator.dismissActiveTooltips())
             return;
-        if (root.settingsDrawerOpen)
+        if (root.accountMenuOpen)
+            root.accountMenuOpen = false;
+        else if (root.settingsDrawerOpen)
             root.settingsDrawerOpen = false;
         else if (root.costDrawerOpen)
             root.costDrawerOpen = false;
@@ -4242,6 +4295,187 @@ Item {
             root: host
         }
 
+    }
+
+    // Floating account switcher dropdown overlay (shown when a provider has 2+ accounts
+    // and the user clicks the inline account pill in ProviderHeader).
+    Item {
+        id: accountSwitcherOverlay
+
+        anchors.fill: parent
+        visible: root.accountMenuOpen && root.hasMultipleAccounts()
+        z: 40
+
+        ActivateArea {
+            id: accountMenuBackdrop
+            anchors.fill: parent
+            activeFocusOnTab: false
+            focus: false
+            stepWithArrows: false
+            ringWidth: 0
+            cursorShape: Qt.ArrowCursor
+            onActivated: root.accountMenuOpen = false
+            Accessible.ignored: true
+        }
+
+        Rectangle {
+            id: accountSwitcherMenu
+
+            anchors.top: parent.top
+            anchors.topMargin: root.providerTabBarHeight + root.scaledPx(38)
+            anchors.left: parent.left
+            anchors.leftMargin: 19
+            width: Math.min(root.scaledPx(232), Math.max(root.scaledPx(180), root.width - 38))
+            height: accountMenuColumn.implicitHeight + 12
+            radius: 10
+            color: Qt.rgba(0.11, 0.12, 0.14, 0.96)
+            border.width: 1
+            border.color: Qt.rgba(1, 1, 1, 0.14)
+
+            ColumnLayout {
+                id: accountMenuColumn
+
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 6
+                spacing: 2
+
+                Repeater {
+                    id: accountMenuRepeater
+                    model: root.accountMenuOpen ? root.snapshotAccountsFor(root.selectedProvider) : []
+
+                    delegate: Rectangle {
+                        id: accountMenuRow
+                        required property var modelData
+
+                        property bool isActive: modelData.id === root.activeAccountIdFor(root.selectedProvider)
+                        property string usageSummary: root.accountUsageSummaryText(modelData)
+
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.scaledPx(28)
+                        radius: 6
+                        color: accountRowMouse.containsMouse
+                            ? Qt.rgba(1, 1, 1, 0.1)
+                            : (isActive ? root.accentTintColor(0.14) : "transparent")
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            spacing: 6
+
+                            Kirigami.Icon {
+                                Layout.preferredWidth: root.scaledPx(12)
+                                Layout.preferredHeight: root.scaledPx(12)
+                                Layout.alignment: Qt.AlignVCenter
+                                source: "checkmark"
+                                isMask: true
+                                opacity: accountMenuRow.isActive ? 1 : 0
+                                color: root.accentColor()
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
+                                color: accountMenuRow.isActive ? root.primaryTextColor() : root.primaryTextColor(0.84)
+                                elide: Text.ElideRight
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(11)
+                                font.weight: accountMenuRow.isActive ? Font.DemiBold : Font.Normal
+                                textFormat: Text.PlainText
+                                text: modelData.label
+                            }
+
+                            Text {
+                                visible: accountMenuRow.usageSummary.length > 0
+                                Layout.alignment: Qt.AlignVCenter
+                                color: root.mutedTextColor(0.72)
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(10)
+                                textFormat: Text.PlainText
+                                text: accountMenuRow.usageSummary
+                            }
+                        }
+
+                        ActivateArea {
+                            id: accountRowMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            ringRadius: 6
+                            ringColor: root.accentColor()
+                            onActivated: {
+                                root.accountMenuOpen = false;
+                                if (!accountMenuRow.isActive)
+                                    root.accountSwitchRequested(root.selectedProvider, modelData.id);
+                            }
+                            Accessible.role: Accessible.MenuItem
+                            Accessible.checkable: true
+                            Accessible.name: accountMenuRow.usageSummary.length > 0
+                                ? i18n("%1 (%2)", modelData.label, accountMenuRow.usageSummary)
+                                : modelData.label
+                            Accessible.checked: accountMenuRow.isActive
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    Layout.bottomMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.14)
+                }
+
+                Rectangle {
+                    id: manageAccountsRow
+
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root.scaledPx(28)
+                    radius: 6
+                    color: manageAccountsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.1) : "transparent"
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        spacing: 6
+
+                        Kirigami.Icon {
+                            Layout.preferredWidth: root.scaledPx(12)
+                            Layout.preferredHeight: root.scaledPx(12)
+                            Layout.alignment: Qt.AlignVCenter
+                            source: "configure"
+                            isMask: true
+                            color: root.mutedTextColor(0.76)
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.alignment: Qt.AlignVCenter
+                            color: root.primaryTextColor(0.84)
+                            elide: Text.ElideRight
+                            font.family: root.uiFont
+                            font.pixelSize: root.scaledPx(11)
+                            textFormat: Text.PlainText
+                            text: i18n("Manage accounts…")
+                        }
+                    }
+
+                    ActivateArea {
+                        id: manageAccountsMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        ringRadius: 6
+                        ringColor: root.accentColor()
+                        onActivated: root.openAccountSettings(root.selectedProvider)
+                        Accessible.role: Accessible.MenuItem
+                        Accessible.name: i18n("Manage accounts")
+                        Accessible.description: i18n("Open Settings to add, rename, or configure accounts")
+                    }
+                }
+            }
+        }
     }
 
 }
