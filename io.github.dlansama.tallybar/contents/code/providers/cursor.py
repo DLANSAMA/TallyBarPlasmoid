@@ -145,6 +145,8 @@ def discover_cursor_token(db_path: Path | None = None) -> str | None:
 def _base_result(**overrides: Any) -> dict[str, Any]:
     result = {**default_provider(CURSOR_LABEL, CURSOR_SOURCE), "accentColor": CURSOR_ACCENT}
     result.update(overrides)
+    if result.get("status") == "ok" and "messageKey" not in overrides:
+        result.pop("messageKey", None)
     return result
 
 
@@ -156,6 +158,7 @@ def run_cursor_api(timeout: float) -> dict[str, Any]:
         return _base_result(
             status="not-running",
             message="No local Cursor credentials found",
+            messageKey="no-local-credentials",
         )
 
     def _call(access_token: str) -> tuple[int, Any]:
@@ -183,21 +186,25 @@ def run_cursor_api(timeout: float) -> dict[str, Any]:
         return _base_result(
             status="unauthorized",
             message="Cursor sign-in was rejected — open Cursor and sign in again.",
+            messageKey="cursor-unauthorized",
         )
     if status == 429:
         return _base_result(
             status="api-error",
             message="Cursor API rate limited (HTTP 429).",
+            messageKey="rate-limited",
         )
     if status < 200 or status >= 300:
         return _base_result(
             status="api-error",
             message=f"Cursor API returned HTTP {status}.",
+            messageKey="service-unavailable",
         )
     if not isinstance(payload, dict):
         return _base_result(
             status="api-error",
             message="Cursor returned an unexpected response.",
+            messageKey="parse-error",
         )
 
     parsed = parse_cursor_period_usage(payload)
@@ -207,6 +214,7 @@ def run_cursor_api(timeout: float) -> dict[str, Any]:
         return _base_result(
             status="api-empty",
             message="Cursor returned no usage data.",
+            messageKey="no-usage-limits",
             tier=tier,
         )
 

@@ -1,5 +1,6 @@
 """Tests for cli_format.py, backend.py CLI modes/--watch, tools/tallybar, and Makefile CLI targets."""
 
+import datetime as dt
 import json
 import os
 import re
@@ -430,6 +431,12 @@ def test_backend_format_validation_errors(monkeypatch, capsys):
     assert backend.main() == 2
     assert "supports only --format json or table" in capsys.readouterr().err
 
+    for bad_fmt in ("waybar", "csv"):
+        monkeypatch.setattr(sys, "argv", ["backend.py", "--blocks", "--cached", "--format", bad_fmt])
+        assert backend.main() == 2
+        err = capsys.readouterr().err
+        assert "--blocks supports only --format json, table, or statusline" in err
+
     monkeypatch.setattr(sys, "argv", ["backend.py", "--watch", "5"])
     with pytest.raises(SystemExit) as excinfo:
         backend.main()
@@ -633,6 +640,50 @@ def test_tools_tallybar_prefers_installed_backend_and_sets_defaults(tmp_path):
     assert "--cost-history" in argv_hist
     assert "--once" not in argv_hist
     assert argv_hist[argv_hist.index("--format") + 1] == "table"
+
+    # --blocks defaults to --format table (without --once)
+    proc_blocks = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--blocks", "--cached"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    assert proc_blocks.returncode == 0, proc_blocks.stderr
+    argv_blocks = json.loads(proc_blocks.stdout)["argv"]
+    assert "--blocks" in argv_blocks
+    assert "--cached" in argv_blocks
+    assert "--once" not in argv_blocks
+    assert argv_blocks[argv_blocks.index("--format") + 1] == "table"
+
+    # --blocks --watch defaults to --format table (without --once)
+    proc_blocks_watch = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--blocks", "--watch", "60"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    assert proc_blocks_watch.returncode == 0, proc_blocks_watch.stderr
+    argv_blocks_watch = json.loads(proc_blocks_watch.stdout)["argv"]
+    assert "--blocks" in argv_blocks_watch
+    assert "--watch" in argv_blocks_watch
+    assert argv_blocks_watch[argv_blocks_watch.index("--watch") + 1] == "60"
+    assert "--once" not in argv_blocks_watch
+    assert argv_blocks_watch[argv_blocks_watch.index("--format") + 1] == "table"
+
+    # Explicit --format json with --blocks overrides default table
+    proc_blocks_json = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--blocks", "--cached", "--format", "json"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    assert proc_blocks_json.returncode == 0, proc_blocks_json.stderr
+    argv_blocks_json = json.loads(proc_blocks_json.stdout)["argv"]
+    assert argv_blocks_json.count("--format") == 1
+    assert argv_blocks_json[argv_blocks_json.index("--format") + 1] == "json"
 
     # Explicit --format json / csv overrides default table
     proc_cost_json = subprocess.run(
@@ -1187,16 +1238,46 @@ def test_conflicting_mode_flags_exit_with_code_2(monkeypatch, capsys, tmp_path):
         ["backend.py", "--cached", "--once"],
         ["backend.py", "--last-snapshot", "--cost"],
         ["backend.py", "--cost", "--watch"],
+        ["backend.py", "--blocks", "--cost"],
+        ["backend.py", "--blocks", "--cost-history"],
+        ["backend.py", "--blocks", "--cached", "--watch"],
+        ["backend.py", "--blocks", "--last-snapshot", "--watch"],
+        ["backend.py", "--blocks", "--once"],
+        ["backend.py", "--cost-history", "--cost"],
+        ["backend.py", "--cost-history", "--cached"],
+        ["backend.py", "--cost-history", "--last-snapshot"],
+        ["backend.py", "--cost-history", "--watch"],
+        ["backend.py", "--cost-history", "--once"],
     ):
         monkeypatch.setattr(sys, "argv", argv)
-        assert backend.main() == 2
+        assert backend.main() == 2, f"expected exit 2 for {argv}"
         err = capsys.readouterr().err
         assert "conflicting mode flags" in err
+
+    # --blocks --cached and --blocks --last-snapshot remain valid cached-source modifiers
+    snap = _load_mock_snapshot()
+    backend.save_snapshot(snap)
+    for ok_argv in (
+        ["backend.py", "--blocks", "--cached"],
+        ["backend.py", "--blocks", "--last-snapshot"],
+    ):
+        monkeypatch.setattr(sys, "argv", ok_argv)
+        assert backend.main() == 0, f"expected exit 0 for {ok_argv}"
+        parsed = json.loads(capsys.readouterr().out)
+        assert "providers" in parsed and "totals" in parsed
 
     home = tmp_path / "home"
     home.mkdir()
     env = _isolated_env(home)
-    for cli_args in (["--cached", "--cost"], ["--cached", "--watch"]):
+    for cli_args in (
+        ["--cached", "--cost"],
+        ["--cached", "--watch"],
+        ["--blocks", "--cost"],
+        ["--blocks", "--cost-history"],
+        ["--blocks", "--cached", "--watch"],
+        ["--blocks", "--last-snapshot", "--watch"],
+        ["--cost-history", "--cached"],
+    ):
         proc = subprocess.run(
             [str(TOOLS_TALLYBAR), *cli_args],
             capture_output=True,
@@ -1206,6 +1287,219 @@ def test_conflicting_mode_flags_exit_with_code_2(monkeypatch, capsys, tmp_path):
         )
         assert proc.returncode == 2, f"expected exit 2 for {cli_args}, got {proc.returncode}"
         assert "conflicting mode flags" in proc.stderr
+
+
+def test_tools_tallybar_blocks_cached_renders_table_by_default(tmp_path):
+    home = tmp_path / "home"
+    tallybar_dir = home / ".tallybar"
+    tallybar_dir.mkdir(parents=True)
+    snap = _load_mock_snapshot()
+    now = dt.datetime.now(dt.UTC).replace(microsecond=0)
+    snap["providers"]["claude"]["costSummary"]["activeBlock"] = {
+        "startTime": (now - dt.timedelta(hours=2, minutes=45)).isoformat(),
+        "endTime": (now + dt.timedelta(hours=2, minutes=15)).isoformat(),
+        "elapsedMinutes": 165,
+        "remainingMinutes": 135,
+        "tokens": 6_200_000,
+        "cost": 18.40,
+        "burnRatePerHour": 6.70,
+        "projectedCost": 33.50,
+        "windowSource": "quota",
+    }
+    (tallybar_dir / "last_snapshot.json").write_text(json.dumps(snap), encoding="utf-8")
+    env = _isolated_env(home)
+
+    proc = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--blocks", "--cached", "--no-color"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=20,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert not ANSI_RE.search(proc.stdout)
+    assert "Claude" in proc.stdout
+    assert "$18.40" in proc.stdout
+    # Must be a terminal table, not raw JSON
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(proc.stdout)
+
+
+def test_format_cost_table_and_history_strip_untrusted_ansi_and_preserve_color():
+    poisoned_cost = {
+        "generatedAt": "\x1b]0;ts\x072026-bad-ts\r\x08",
+        "providers": {
+            "\x1b[31mclaude\x1b[0m": {
+                "costToday": 10.0,
+                "cost7d": 20.0,
+                "cost30d": 30.0,
+                "burnRatePerDay": 1.0,
+                "projectedMonthlyCost": 30.0,
+                "stale": True,
+            },
+        },
+        "totals": {"cost30d": 30.0, "burnRatePerDay": 1.0, "projectedMonthlyCost": 30.0},
+        "history": [
+            {
+                "date": "\x1b[2J2026-03-14\r",
+                "provider": "\x9b31mclaude\x9b0m",
+                "tokens": 100_000,
+                "cost_usd": 1.25,
+            },
+        ],
+        "groupBy": "session",
+        "rows": [
+            {
+                "provider": "\x1b]0;evil\x07claude",
+                "project": "\x1b[31mproj-α\x1b[0m\r\n",
+                "session": "\x9d0;osc\x9csess-1\x08",
+                "tokens": 50_000,
+                "cost_usd": 0.75,
+            },
+        ],
+        "degraded": True,
+        "degradedReason": "\x1b]0;deg\x07cost_summary_timeout\x08",
+    }
+    plain_cost = cli_format.format_cost_table(poisoned_cost, color=False)
+    colored_cost = cli_format.format_cost_table(poisoned_cost, color=True)
+    _assert_no_terminal_controls(plain_cost, allow_newlines=True)
+    assert ANSI_RE.search(colored_cost)
+    assert ANSI_RE.sub("", colored_cost) == plain_cost
+    assert "2026-bad-ts" in plain_cost
+    assert "Claude (stale)" in plain_cost
+    assert "proj-α" in plain_cost
+    assert "sess-1" in plain_cost
+    assert "cost summary timeout" in plain_cost
+
+    # Also test project breakdown path fallback and poisoned filter
+    poisoned_proj = {
+        "generatedAt": "2026-03-15T14:22:08-04:00",
+        "providers": {},
+        "groupBy": "project",
+        "projectFilter": "\x1b]0;evil\x07beta\r\x08",
+        "rows": [
+            {
+                "provider": "\x1b[31mcodex\x1b[0m",
+                "project": "\x1b]0;only-osc\x07",
+                "path": "\x1b[2J/work/beta-repo\x08",
+                "tokens": 36_000,
+                "cost_usd": 0.18,
+            },
+        ],
+    }
+    plain_proj = cli_format.format_cost_table(poisoned_proj, color=False)
+    colored_proj = cli_format.format_cost_table(poisoned_proj, color=True)
+    _assert_no_terminal_controls(plain_proj, allow_newlines=True)
+    assert ANSI_RE.sub("", colored_proj) == plain_proj
+    assert "(filter: beta)" in plain_proj
+    assert "/work/beta-repo" in plain_proj
+
+    # format_cost_history_table: week, day, month, and error payloads
+    poisoned_week = {
+        "ok": True,
+        "provider": "\x1b[31mclaude\x1b[0m",
+        "mode": "\x1b]0;m\x07week",
+        "periodStart": "\x1b[2J2026-03-09",
+        "periodEnd": "2026-03-15\r\x08",
+        "buckets": [
+            {"date": "\x9b31m2026-03-14\x9b0m", "day": "\x1b]0;d\x07Sat\x08", "tokens": 500_000, "cost": 5.0},
+        ],
+        "totalTokens": 500_000,
+        "totalCost": 5.0,
+        "models": [{"model": "\x1b[31mclaude-sonnet-4-5\x1b[0m\x08", "tokens": 500_000, "cost": 5.0}],
+    }
+    plain_week = cli_format.format_cost_history_table(poisoned_week, color=False)
+    colored_week = cli_format.format_cost_history_table(poisoned_week, color=True)
+    _assert_no_terminal_controls(plain_week, allow_newlines=True)
+    assert ANSI_RE.search(colored_week)
+    assert ANSI_RE.sub("", colored_week) == plain_week
+    assert "Claude (week: 2026-03-09 to 2026-03-15)" in plain_week
+    assert "2026-03-14" in plain_week and "Sat" in plain_week
+    assert "claude-sonnet-4-5" in plain_week
+
+    poisoned_day = {
+        "ok": True,
+        "provider": "claude",
+        "mode": "day",
+        "date": "\x1b[2J2026-03-15\x08",
+        "buckets": [{"hour": 9, "label": "\x1b[31m9a\x1b[0m\r", "tokens": 10_000, "cost": 0.25}],
+        "totalTokens": 10_000,
+        "totalCost": 0.25,
+    }
+    plain_day = cli_format.format_cost_history_table(poisoned_day, color=False)
+    _assert_no_terminal_controls(plain_day, allow_newlines=True)
+    assert "9a" in plain_day
+
+    poisoned_err = {"ok": False, "error": "\x1b]0;pwn\x07bad\r\nerror\x08"}
+    plain_err = cli_format.format_cost_history_table(poisoned_err, color=False)
+    colored_err = cli_format.format_cost_history_table(poisoned_err, color=True)
+    _assert_no_terminal_controls(plain_err, allow_newlines=False)
+    assert ANSI_RE.sub("", colored_err) == plain_err
+    assert plain_err == "Error: bad error"
+
+
+def test_format_cost_table_project_filter_hides_global_totals():
+    filtered_export = {
+        "generatedAt": "2026-03-15T14:22:08-04:00",
+        "providers": {
+            "claude": {
+                "costToday": 41.24,
+                "cost7d": 182.5,
+                "cost30d": 620.0,
+                "burnRatePerDay": 20.67,
+                "projectedMonthlyCost": 620.1,
+            },
+            "codex": {
+                "costToday": 5.67,
+                "cost7d": 28.0,
+                "cost30d": 110.0,
+                "burnRatePerDay": 3.67,
+                "projectedMonthlyCost": 110.1,
+            },
+        },
+        "totals": {
+            "cost30d": 730.0,
+            "burnRatePerDay": 24.34,
+            "projectedMonthlyCost": 730.2,
+            "tokens": 250_000,
+            "cost_usd": 3.5,
+        },
+        "totalsScope": "filtered",
+        "groupBy": "project",
+        "projectFilter": "tallybar",
+        "rows": [
+            {"provider": "claude", "project": "TallyBarPlasmoid", "tokens": 250_000, "cost_usd": 3.5},
+        ],
+    }
+    plain = cli_format.format_cost_table(filtered_export, color=False)
+    colored = cli_format.format_cost_table(filtered_export, color=True)
+    assert ANSI_RE.sub("", colored) == plain
+
+    # Unfiltered top provider summary table and global totals must be omitted
+    assert "Burn/Day" not in plain
+    assert "$730" not in plain
+    assert "$620" not in plain
+    assert "Breakdown by project (filter: tallybar)" in plain
+    assert "TallyBarPlasmoid" in plain
+    total_lines = [ln for ln in plain.splitlines() if ln.lstrip().startswith("Total")]
+    assert len(total_lines) == 1
+    assert "250K" in total_lines[0] and "$3.50" in total_lines[0]
+
+    # Empty filtered rows must also omit the unfiltered global provider table
+    empty_filtered = dict(filtered_export, rows=[])
+    empty_out = cli_format.format_cost_table(empty_filtered, color=False)
+    assert "Burn/Day" not in empty_out
+    assert "$730" not in empty_out
+    assert "No matching cost rows." in empty_out
+
+    # cost_export() attaches totalsScope metadata while preserving existing keys
+    snap = _load_mock_snapshot()
+    global_export = backend.cost_export(snap)
+    assert global_export["totalsScope"] == "global"
+    proj_export = backend.cost_export(snap, project="tallybar")
+    assert proj_export["totalsScope"] == "filtered"
+    assert proj_export["projectFilter"] == "tallybar"
+    assert "tokens" in proj_export["totals"] and "cost_usd" in proj_export["totals"]
 
 
 def test_tools_tallybar_help_shows_prog_and_interactive(tmp_path):
@@ -1224,4 +1518,565 @@ def test_tools_tallybar_help_shows_prog_and_interactive(tmp_path):
     assert proc.stdout.startswith("usage: tallybar")
     assert "--interactive" in proc.stdout
     assert "credential prompts" in proc.stdout
+    assert "--doctor" in proc.stdout
+
+
+# ---------------------------------------------------------------------------
+# --doctor diagnostic mode tests
+# ---------------------------------------------------------------------------
+
+
+def test_format_doctor_table_sections_alignment_and_sanitization():
+    report = {
+        "ok": False,
+        "timestamp": "2026-03-15T14:22:08-04:00",
+        "version": "TallyBar 0.2.1 (commit abc1234)",
+        "systemTools": [
+            {"name": "python", "label": "Python", "status": "pass", "detail": "3.12.16", "hint": ""},
+            {
+                "name": "gi",
+                "label": "PyGObject (gi)",
+                "status": "warn",
+                "detail": "not installed",
+                "hint": "Install python3-gi",
+            },
+        ],
+        "keyringAndBrowsers": [
+            {
+                "name": "keyring",
+                "label": "Keyring",
+                "status": "warn",
+                "detail": "KWallet is locked",
+                "hint": "Unlock KWallet or rerun with --interactive.",
+            },
+            {
+                "name": "browsers",
+                "label": "Browser profiles",
+                "status": "pass",
+                "detail": "1 profile(s), 2 matched cookie(s)",
+                "hint": "",
+            },
+        ],
+        "providers": [
+            {
+                "name": "claude",
+                "label": "Claude",
+                "status": "pass",
+                "detail": "ok (Max)",
+                "hint": "",
+            },
+            {
+                "name": "codex",
+                "label": "Codex",
+                "status": "fail",
+                "detail": "\x1b]0;evil\x07cookie decrypt failed\x08",
+                "hint": "\x1b[31mUnlock keyring\x1b[0m",
+            },
+        ],
+        "integrations": [
+            {
+                "name": "claudeStatusline",
+                "label": "Claude Code statusLine",
+                "status": "pass",
+                "detail": "active",
+                "hint": "",
+            },
+        ],
+        "pricing": [
+            {
+                "name": "pricing_catalog",
+                "label": "Pricing catalog",
+                "status": "warn",
+                "detail": "cached (10d old)",
+                "hint": "Run an online refresh.",
+            },
+        ],
+        "summary": {"pass": 3, "warn": 3, "fail": 1},
+        "fatal": "\x1b]0;pwn\x07RuntimeError: boom\r\n",
+    }
+
+    plain = cli_format.format_doctor_table(report, color=False)
+    colored = cli_format.format_doctor_table(report, color=True)
+
+    _assert_no_terminal_controls(plain, allow_newlines=True)
+    assert ANSI_RE.search(colored)
+    assert ANSI_RE.sub("", colored) == plain
+
+    assert plain.splitlines()[0].startswith("TallyBar Doctor — 2026-03-15 ")
+    assert "(blocking issues found)" in plain.splitlines()[0]
+    for heading in (
+        "System Tools",
+        "Keyring and Browsers",
+        "Providers",
+        "Integrations",
+        "Pricing",
+        "[PASS]",
+        "[WARN]",
+        "[FAIL]",
+        "Unlock KWallet or rerun with --interactive.",
+        "cookie decrypt failed — Unlock keyring",
+        "Summary: 3 pass, 3 warn, 1 fail",
+        "Fatal: RuntimeError: boom",
+    ):
+        assert heading in plain
+
+    assert cli_format.format_doctor_table({}, color=False) == "No diagnostic report available."
+
+
+def test_backend_doctor_json_table_and_provider_filter(monkeypatch, capsys):
+    async def _fake_build_snapshot(args):
+        providers = {
+            "claude": {"label": "Claude", "status": "ok", "tier": "Max", "source": "browser-api", "message": ""},
+            "codex": {"label": "Codex", "status": "missing-cli", "source": "json-rpc", "message": "Codex CLI not installed"},
+        }
+        return {
+            "ok": True,
+            "timestamp": "2026-03-15T14:22:08-04:00",
+            "providers": providers,
+            "diagnostics": {
+                "browser": {
+                    "activeKeyring": "KWallet",
+                    "keyring": {"status": "ok", "message": ""},
+                    "kwallet": {"status": "ok", "message": ""},
+                    "availableProfiles": [{"id": "chrome:Default"}],
+                    "selectedProfile": "",
+                    "matchedCookies": 2,
+                    "stores": [],
+                },
+                "integrations": {
+                    "claudeStatusline": {"status": "active", "configured": True},
+                    "antigravityCliStatusline": {"status": "not-configured", "configured": False},
+                },
+                "pricing_catalog": "built-in",
+            },
+            "config": {"providers": ["claude", "codex"]},
+        }
+
+    monkeypatch.setattr(backend, "build_snapshot", _fake_build_snapshot)
+
+    # JSON output with --no-network
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--doctor", "--no-network", "--format", "json"])
+    rc = backend.main()
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["options"]["noNetwork"] is True
+    assert {item["name"] for item in payload["systemTools"]} >= {
+        "python", "gi", "libcrypto", "notify-send", "busctl", "secret-tool", "lsof", "codex", "agy", "antigravity"
+    }
+    assert [p["name"] for p in payload["providers"]] == ["claude", "codex"]
+
+    # --provider filtering restricts providers section
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["backend.py", "--doctor", "--no-network", "--provider", "claude", "--format", "json"],
+    )
+    rc = backend.main()
+    assert rc == 0
+    filtered = json.loads(capsys.readouterr().out)
+    assert filtered["options"]["provider"] == "claude"
+    assert [p["name"] for p in filtered["providers"]] == ["claude"]
+
+    # Table output
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--doctor", "--no-network", "--format", "table", "--no-color"])
+    rc = backend.main()
+    assert rc == 0
+    table_out = capsys.readouterr().out
+    assert "System Tools" in table_out
+    assert "Keyring and Browsers" in table_out
+    assert "Providers" in table_out
+    assert "Integrations" in table_out
+    assert "Pricing" in table_out
+    assert "Summary:" in table_out
+
+
+def test_backend_doctor_rejects_unsupported_formats_and_conflicting_modes(monkeypatch, capsys):
+    for bad_fmt in ("csv", "statusline", "waybar"):
+        monkeypatch.setattr(sys, "argv", ["backend.py", "--doctor", "--format", bad_fmt])
+        rc = backend.main()
+        assert rc == 2
+        assert "--doctor supports only --format json or table" in capsys.readouterr().err
+
+    for conflict in (
+        ["--doctor", "--once"],
+        ["--doctor", "--cached"],
+        ["--doctor", "--cost"],
+        ["--doctor", "--blocks"],
+        ["--doctor", "--watch"],
+        ["--doctor", "--cost-history"],
+    ):
+        monkeypatch.setattr(sys, "argv", ["backend.py", *conflict])
+        rc = backend.main()
+        assert rc == 2
+        err = capsys.readouterr().err
+        assert "conflicting mode flags" in err
+        assert "--doctor" in err
+
+
+def test_backend_doctor_preserves_snapshot_and_notify_state(tmp_path, monkeypatch, capsys):
+    tb_dir = tmp_path / ".tallybar"
+    tb_dir.mkdir(parents=True, exist_ok=True)
+    snap_path = tb_dir / "last_snapshot.json"
+    notify_path = tb_dir / "notify_state.json"
+
+    original_snap = json.dumps({"ok": True, "timestamp": "2026-01-01T00:00:00Z", "providers": {}})
+    original_notify = json.dumps({"claude": {"80": "2026-01-01T00:00:00Z"}})
+    snap_path.write_text(original_snap, encoding="utf-8")
+    notify_path.write_text(original_notify, encoding="utf-8")
+
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", snap_path)
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", notify_path)
+
+    async def _fake_build_snapshot(args):
+        return {
+            "ok": True,
+            "timestamp": "2026-03-15T14:22:08-04:00",
+            "providers": {
+                "claude": {"label": "Claude", "status": "ok", "tier": "Max", "limits": [{"label": "Session", "percent": 95}]},
+            },
+            "diagnostics": {"pricing_catalog": "built-in"},
+            "config": {"providers": ["claude"]},
+        }
+
+    monkeypatch.setattr(backend, "build_snapshot", _fake_build_snapshot)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--doctor", "--no-network", "--format", "json"])
+    rc = backend.main()
+    assert rc == 0
+    _ = json.loads(capsys.readouterr().out)
+
+    # Read-only guarantee: neither cache file is modified
+    assert snap_path.read_text(encoding="utf-8") == original_snap
+    assert notify_path.read_text(encoding="utf-8") == original_notify
+
+
+def test_backend_doctor_locked_keyring_background_and_fatal_scrubbing(monkeypatch, capsys):
+    # Locked keyring in --background mode reports warn with unlock hint, exit 0
+    async def _locked_snapshot(args):
+        assert args.background is True
+        return {
+            "ok": True,
+            "timestamp": "2026-03-15T14:22:08-04:00",
+            "providers": {
+                "claude": {"label": "Claude", "status": "wallet-locked", "message": "KWallet is locked"},
+            },
+            "diagnostics": {
+                "browser": {
+                    "activeKeyring": "",
+                    "kwallet": {"status": "wallet-locked", "locked": True, "message": "KWallet locked"},
+                    "secretService": {"status": "unavailable", "locked": False, "message": ""},
+                    "keyring": {"status": "wallet-locked", "locked": True, "message": "KWallet locked"},
+                    "availableProfiles": [{"id": "chrome:Default"}],
+                    "selectedProfile": "",
+                    "matchedCookies": 0,
+                    "stores": [],
+                },
+                "pricing_catalog": "built-in",
+            },
+            "config": {"providers": ["claude"]},
+        }
+
+    monkeypatch.setattr(backend, "build_snapshot", _locked_snapshot)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--doctor", "--background", "--no-network", "--format", "json"])
+    rc = backend.main()
+    assert rc == 0
+    locked_report = json.loads(capsys.readouterr().out)
+    kr_item = next(item for item in locked_report["keyringAndBrowsers"] if item["name"] == "keyring")
+    assert kr_item["status"] == "warn"
+    assert "unlock" in kr_item["hint"].lower()
+
+    # Fatal snapshot error scrubs credentials and returns exit code 3
+    async def _exploding_snapshot(args):
+        raise RuntimeError("boom Authorization: Bearer sk-ant-secret1234567890")
+
+    monkeypatch.setattr(backend, "build_snapshot", _exploding_snapshot)
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--doctor", "--no-network", "--format", "json"])
+    rc = backend.main()
+    assert rc == 3
+    fatal_report = json.loads(capsys.readouterr().out)
+    assert fatal_report["ok"] is False
+    assert "fatal" in fatal_report
+    assert "sk-ant-secret1234567890" not in fatal_report["fatal"]
+
+
+def test_tools_tallybar_doctor_defaults_to_table_and_background(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    env = _isolated_env(home)
+
+    proc = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--doctor", "--no-network"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert not ANSI_RE.search(proc.stdout)
+    assert "TallyBar Doctor" in proc.stdout
+    assert "System Tools" in proc.stdout
+    assert "Keyring and Browsers" in proc.stdout
+    assert "Providers" in proc.stdout
+    assert "Integrations" in proc.stdout
+    assert "Pricing" in proc.stdout
+    # Must not create last_snapshot.json or notify_state.json
+    assert not (home / ".tallybar" / "last_snapshot.json").exists()
+    assert not (home / ".tallybar" / "notify_state.json").exists()
+
+    # Explicit --format json works through tools/tallybar and enables --background by default
+    proc_json = subprocess.run(
+        [str(TOOLS_TALLYBAR), "--doctor", "--no-network", "--format", "json"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+    assert proc_json.returncode == 0, proc_json.stderr
+    data = json.loads(proc_json.stdout)
+    assert data["ok"] is True
+    assert data["options"]["background"] is True
+    assert data["options"]["noNetwork"] is True
+
+
+
+# ---------------------------------------------------------------------------
+# Display-projection parity across table, statusline, and Waybar
+# ---------------------------------------------------------------------------
+
+
+def test_cli_skips_idle_claude_session_row_for_active_weekly():
+    now = dt.datetime(2026, 3, 15, 12, 0, 0, tzinfo=dt.UTC)
+    snap = {
+        "ok": True,
+        "timestamp": now.isoformat(),
+        "providers": {
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "tier": "Max",
+                "limits": [
+                    {
+                        "label": "Session",
+                        "percent": 0.0,
+                        "reset": "Starts with your next message",
+                        "unit": "%",
+                        "idle": True,
+                    },
+                    {
+                        "label": "Weekly",
+                        "percent": 42.0,
+                        "reset": "Resets in 9d 0h",
+                        "resetAt": (now + dt.timedelta(days=2, hours=5)).isoformat(),
+                        "unit": "%",
+                        "isExtraUsage": False,
+                    },
+                    {
+                        "label": "Extra usage",
+                        "percent": 95.0,
+                        "reset": "Monthly credit pool",
+                        "unit": "usd",
+                        "isExtraUsage": True,
+                    },
+                ],
+            },
+        },
+        "diagnostics": {},
+    }
+
+    status = cli_format.format_statusline(snap, color=False, now=now)
+    assert "Claude 42%" in status
+    assert "Claude 0%" not in status
+
+    table = cli_format.format_table(snap, color=False, now=now)
+    assert "42%" in table
+    assert "in 2d 5h" in table
+    assert "Starts with your next message" not in table
+
+    wb = json.loads(cli_format.format_waybar(snap, now=now))
+    assert "Claude 42%" in wb["text"]
+    assert wb["percentage"] == 42
+    assert wb["class"] == "ok"
+    assert "in 2d 5h" in wb["tooltip"]
+
+
+def test_cli_99_6_rounding_used_remaining_and_waybar():
+    snap = {
+        "ok": True,
+        "timestamp": "2026-03-15T12:00:00Z",
+        "config": {"usageDisplayMode": "used"},
+        "providers": {
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "tier": "Max",
+                "limits": [{"label": "Session", "percent": 99.6, "reset": "Resets in 1h 0m"}],
+            },
+        },
+        "diagnostics": {},
+    }
+
+    # Used mode: 99.6% caps at 99% and Waybar percentage is 99 (never 100).
+    assert "99%" in cli_format.format_table(snap, color=False)
+    assert "100%" not in cli_format.format_table(snap, color=False)
+    assert "Claude 99%" in cli_format.format_statusline(snap, color=False)
+    wb_used = json.loads(cli_format.format_waybar(snap))
+    assert "Claude 99%" in wb_used["text"]
+    assert wb_used["percentage"] == 99
+    assert wb_used["class"] == "critical"
+
+    # Remaining mode: 99.6% used -> 1% left (never 0% left), still red/critical from used pressure.
+    snap["config"]["usageDisplayMode"] = "remaining"
+    table_rem_plain = cli_format.format_table(snap, color=False)
+    table_rem_color = cli_format.format_table(snap, color=True)
+    assert "1%" in table_rem_plain
+    assert "0%" not in table_rem_plain
+    assert "\x1b[31m1%\x1b[0m" in table_rem_color
+
+    status_rem_plain = cli_format.format_statusline(snap, color=False)
+    status_rem_color = cli_format.format_statusline(snap, color=True)
+    assert "Claude 1%" in status_rem_plain
+    assert "\x1b[31m1%\x1b[0m" in status_rem_color
+
+    wb_rem = json.loads(cli_format.format_waybar(snap))
+    assert "Claude 1%" in wb_rem["text"]
+    assert wb_rem["percentage"] == 99
+    assert wb_rem["class"] == "critical"
+
+
+def test_cli_live_reset_at_recomputation_and_non_countdown_preservation():
+    t0 = dt.datetime(2026, 3, 15, 12, 0, 0, tzinfo=dt.UTC)
+    reset_at = (t0 + dt.timedelta(hours=2, minutes=5)).isoformat()
+    snap = {
+        "ok": True,
+        "timestamp": t0.isoformat(),
+        "providers": {
+            "codex": {
+                "label": "Codex",
+                "status": "ok",
+                "tier": "Plus",
+                "limits": [
+                    {"label": "Session", "percent": 34.0, "reset": "Resets in 9h 0m", "resetAt": reset_at},
+                ],
+            },
+            "gemini": {
+                "label": "Gemini",
+                "status": "ok",
+                "tier": "Pro",
+                "limits": [
+                    {"label": "Daily", "percent": 22.0, "reset": "Monthly credit pool", "resetAt": reset_at},
+                ],
+            },
+        },
+        "diagnostics": {},
+    }
+
+    # Rendered at t0: Codex updates live to 2h 5m, Gemini preserves non-countdown text.
+    table_t0 = cli_format.format_table(snap, color=False, now=t0)
+    assert "in 2h 5m" in table_t0
+    assert "in 9h 0m" not in table_t0
+    assert "Monthly credit pool" in table_t0
+
+    # Rendered 1 hour later: countdown drops to 1h 5m.
+    table_t1 = cli_format.format_table(snap, color=False, now=t0 + dt.timedelta(hours=1))
+    assert "in 1h 5m" in table_t1
+
+    # Rendered past deadline: shows Reset due.
+    table_past = cli_format.format_table(snap, color=False, now=t0 + dt.timedelta(hours=3))
+    assert "Reset due" in table_past
+    assert "Monthly credit pool" in table_past
+
+
+def test_cli_remaining_mode_preserves_warning_and_critical_thresholds():
+    snap = {
+        "ok": True,
+        "timestamp": "2026-03-15T12:00:00Z",
+        "config": {"usageDisplayMode": "remaining"},
+        "providers": {
+            "codex": {
+                "label": "Codex",
+                "status": "ok",
+                "tier": "Plus",
+                "limits": [{"label": "Session", "percent": 80.0, "reset": "Resets in 1h"}],
+            },
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "tier": "Max",
+                "limits": [{"label": "Session", "percent": 20.0, "reset": "Resets in 2h"}],
+            },
+        },
+        "diagnostics": {},
+    }
+
+    colored_table = cli_format.format_table(snap, color=True)
+    # 80% used -> 20% remaining, still yellow (\x1b[33m).
+    assert "\x1b[33m20%\x1b[0m" in colored_table
+    # 20% used -> 80% remaining, still green (\x1b[32m).
+    assert "\x1b[32m80%\x1b[0m" in colored_table
+
+    colored_status = cli_format.format_statusline(snap, color=True)
+    assert "Codex \x1b[33m20%\x1b[0m" in colored_status
+    assert "Claude \x1b[32m80%\x1b[0m" in colored_status
+
+    wb = json.loads(cli_format.format_waybar(snap))
+    assert wb["class"] == "warning"
+    assert "Codex 20%" in wb["text"]
+    assert "Claude 80%" in wb["text"]
+    assert wb["percentage"] == 80
+
+
+def test_cli_active_incident_surfaces_and_sanitizes_across_table_statusline_waybar():
+    snap = {
+        "ok": True,
+        "timestamp": "2026-03-15T12:00:00Z",
+        "providers": {
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "tier": "Max",
+                "limits": [{"label": "Session", "percent": 25.0, "reset": "Resets in 2h"}],
+                "incident": {
+                    "title": "\x1b]0;evil\x07Elevated <API> & error rates\r\x08",
+                    "severity": "major",
+                },
+            },
+        },
+        "diagnostics": {},
+    }
+
+    plain_table = cli_format.format_table(snap, color=False)
+    colored_table = cli_format.format_table(snap, color=True)
+    _assert_no_terminal_controls(plain_table, allow_newlines=True)
+    assert ANSI_RE.sub("", colored_table) == plain_table
+    assert "ok (incident: Elevated <API> & error rates)" in plain_table
+    assert "\x1b[33mok (incident: Elevated <API> & error rates)\x1b[0m" in colored_table
+
+    plain_status = cli_format.format_statusline(snap, color=False)
+    colored_status = cli_format.format_statusline(snap, color=True)
+    _assert_no_terminal_controls(plain_status, allow_newlines=False)
+    assert ANSI_RE.sub("", colored_status) == plain_status
+    assert "Claude 25% (incident)" in plain_status
+    assert "\x1b[33m25% (incident)\x1b[0m" in colored_status
+
+    raw_wb = cli_format.format_waybar(snap)
+    assert "\n" not in raw_wb
+    _assert_no_terminal_controls(raw_wb, allow_newlines=False)
+    wb = json.loads(raw_wb)
+    assert wb["class"] == "warning"
+    assert "Claude 25% (incident)" in wb["text"]
+    assert "Elevated &lt;API&gt; &amp; error rates" in wb["tooltip"]
+
+    # High quota pressure + active incident stays critical (at least warning).
+    snap["providers"]["claude"]["limits"][0]["percent"] = 95.0
+    wb_crit = json.loads(cli_format.format_waybar(snap))
+    assert wb_crit["class"] == "critical"
+    assert "\x1b[31m95% (incident)\x1b[0m" in cli_format.format_statusline(snap, color=True)
+
+    # Whitespace-only incident title is ignored.
+    snap["providers"]["claude"]["limits"][0]["percent"] = 25.0
+    snap["providers"]["claude"]["incident"] = {"title": "   "}
+    assert "incident" not in cli_format.format_table(snap, color=False)
+    assert "incident" not in cli_format.format_statusline(snap, color=False)
+    assert json.loads(cli_format.format_waybar(snap))["class"] == "ok"
+
 

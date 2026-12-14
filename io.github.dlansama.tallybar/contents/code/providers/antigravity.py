@@ -510,7 +510,7 @@ def antigravity_ports(pid: int) -> tuple[list[int], str]:
             proc = psutil.Process(pid)
             # psutil deprecated Process.connections() in favour of net_connections();
             # prefer the new name and fall back, and catch AttributeError so a future
-            # psutil that removes connections() degrades to lsof instead of erroring.
+            # psutil that removes connections() degrades to /proc or lsof instead of erroring.
             get_conns = getattr(proc, "net_connections", None) or proc.connections
             for conn in get_conns(kind='tcp'):
                 if conn.status == psutil.CONN_LISTEN:
@@ -521,6 +521,10 @@ def antigravity_ports(pid: int) -> tuple[list[int], str]:
             pass
     except ImportError:
         pass
+
+    ports = antigravity_ports_from_proc(pid)
+    if ports:
+        return sorted(list(set(ports))), ""
 
     lsof_error = ""
     lsof = shutil.which("lsof")
@@ -540,9 +544,7 @@ def antigravity_ports(pid: int) -> tuple[list[int], str]:
             lsof_error = "timeout"
         except Exception:
             lsof_error = "failed"
-            
-    if not ports:
-        ports = antigravity_ports_from_proc(pid)
+
     return sorted(list(set(ports))), lsof_error
 
 
@@ -612,6 +614,22 @@ def _local_ssl_context(url: str) -> ssl.SSLContext:
     return _verified_ssl_context()
 
 
+@functools.lru_cache(maxsize=1)
+def _http_local_opener() -> urllib.request.OpenerDirector:
+    """HTTP-only opener with strict 3xx refusal; omits HTTPSHandler so plain HTTP never loads OS CA certs."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.UnknownHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        _RefuseRedirects(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
 def _open_local_request(request: urllib.request.Request, timeout: float) -> Any:
     """Open a local RPC request with loopback-only TLS relaxation and strict 3xx refusal.
 
@@ -619,13 +637,17 @@ def _open_local_request(request: urllib.request.Request, timeout: float) -> Any:
     back to CPython's default redirect handler, which would follow 3xx responses, leak
     ``X-Codeium-Csrf-Token`` cross-origin, and reuse the ``CERT_NONE`` context on untrusted
     targets. Building a dedicated opener with ``_RefuseRedirects`` keeps self-signed loopback
-    TLS working while turning any 3xx into an ``HTTPError``.
+    TLS working while turning any 3xx into an ``HTTPError``. Plain HTTP uses a cached
+    HTTP-only opener because ``build_opener`` without an ``HTTPSHandler`` constructs a default
+    one and reloads the OS CA bundle on every call.
     """
     if urllib.parse.urlsplit(request.full_url).scheme == "https":
-        handlers: list[Any] = [_RefuseRedirects(), urllib.request.HTTPSHandler(context=_local_ssl_context(request.full_url))]
+        opener = urllib.request.build_opener(
+            _RefuseRedirects(),
+            urllib.request.HTTPSHandler(context=_local_ssl_context(request.full_url)),
+        )
     else:
-        handlers = [_RefuseRedirects()]
-    opener = urllib.request.build_opener(*handlers)
+        opener = _http_local_opener()
     return opener.open(request, timeout=timeout)
 
 
@@ -668,6 +690,9 @@ def _post_local_connect_json(
 
 
 def post_local_json(url: str, token: str, timeout: float) -> tuple[int, Any]:
+    session = getattr(_LOCAL_RPC_SESSION, "session", None)
+    if session is not None:
+        return session.post(url, token, _LS_RPC_METADATA, timeout, max_bytes=2_000_000)
     return _post_local_connect_json(url, token, _LS_RPC_METADATA, timeout, max_bytes=2_000_000)
 
 
@@ -760,7 +785,14 @@ class _LocalRpcSession:
             return http.client.HTTPConnection(host, port, timeout=timeout)
         raise ValueError(f"Unsupported local RPC scheme: {scheme!r}")
 
-    def post(self, url: str, token: str, body: dict[str, Any], timeout: float) -> tuple[int, Any]:
+    def post(
+        self,
+        url: str,
+        token: str,
+        body: dict[str, Any],
+        timeout: float,
+        max_bytes: int = _LOCAL_RPC_MAX_BYTES,
+    ) -> tuple[int, Any]:
         parts = urllib.parse.urlsplit(url)
         scheme = parts.scheme
         host = parts.hostname or ""
@@ -814,7 +846,7 @@ class _LocalRpcSession:
                 raise urllib.error.HTTPError(url, status, reason, resp_headers, None)
 
             try:
-                raw = resp.read(_LOCAL_RPC_MAX_BYTES)
+                raw = resp.read(max_bytes)
                 must_close = resp.will_close or not resp.isclosed()
             except Exception:
                 self.close()
@@ -1241,10 +1273,11 @@ def choose_antigravity_result(
     else:
         secondary = local_result if preferred is remote_result else remote_result
         candidates = (preferred, secondary)
-    chosen_message = next(
-        (str(item.get("message") or "").strip() for item in candidates if str(item.get("message") or "").strip()),
-        "",
+    chosen_item = next(
+        (item for item in candidates if str(item.get("message") or "").strip()),
+        None,
     )
+    chosen_message = str(chosen_item.get("message") or "").strip() if chosen_item is not None else ""
 
     result = dict(preferred)
     result["label"] = "Antigravity"
@@ -1252,6 +1285,11 @@ def choose_antigravity_result(
     result["limits"] = []
     if chosen_message:
         result["message"] = chosen_message
+        chosen_key = str(chosen_item.get("messageKey") or "").strip() if chosen_item is not None else ""
+        if chosen_key:
+            result["messageKey"] = chosen_key
+        else:
+            result.pop("messageKey", None)
     return result
 
 
@@ -1654,6 +1692,7 @@ def run_antigravity_remote(timeout: float) -> dict[str, Any]:
         "status": "missing-oauth",
         "source": "antigravity-oauth",
         "message": ANTIGRAVITY_NO_SAVED_SIGN_IN,
+        "messageKey": "antigravity-no-saved-sign-in",
         "noCredentials": True,
         "limits": [],
     }
@@ -1661,7 +1700,7 @@ def run_antigravity_remote(timeout: float) -> dict[str, Any]:
     if not credential_sources:
         return result
 
-    failures: list[tuple[str, str]] = []
+    failures: list[tuple[str, str, str]] = []
     credential_only = True  # every failure is a missing/expired/rejected sign-in, not an outage
     partial_result: dict[str, Any] | None = None  # degraded-but-authenticated; returned only if no source is full-ok
     for credentials, path, raw_data, source_name in credential_sources:
@@ -1676,7 +1715,7 @@ def run_antigravity_remote(timeout: float) -> dict[str, Any]:
                 f"antigravity: {source_name} failed: {scrub_credentials(str(exc))[:160]}",
                 file=sys.stderr,
             )
-            failures.append(("api-error", "Couldn't reach Antigravity — try again soon."))
+            failures.append(("api-error", "Couldn't reach Antigravity — try again soon.", "unreachable"))
             continue
         if attempt.get("status") == "ok":
             return attempt
@@ -1687,8 +1726,9 @@ def run_antigravity_remote(timeout: float) -> dict[str, Any]:
         if attempt_status not in _ANTIGRAVITY_CREDENTIAL_FAILURES:
             credential_only = False
         message = str(attempt.get("message") or "").strip()
+        message_key = str(attempt.get("messageKey") or "").strip()
         if message:
-            failures.append((attempt_status, message))
+            failures.append((attempt_status, message, message_key))
 
     if partial_result is not None:
         return partial_result
@@ -1698,20 +1738,24 @@ def run_antigravity_remote(timeout: float) -> dict[str, Any]:
     if credential_only:
         priority = ("unauthorized", "oauth-expired", "oauth-unavailable", "missing-oauth")
         fallback_message = "Antigravity sign-in isn't available — sign in again to restore usage."
+        fallback_key = "antigravity-sign-in-unavailable"
     else:
         priority = ("api-error", "api-empty", "unauthorized", "oauth-expired", "oauth-unavailable", "missing-oauth")
         fallback_message = "Couldn't load Antigravity usage — try again soon."
+        fallback_key = "unreachable"
     chosen_message = ""
+    chosen_key = ""
     for wanted in priority:
-        match = next((msg for st, msg in failures if st == wanted), "")
-        if match:
-            chosen_message = match
+        match = next(((msg, mkey) for st, msg, mkey in failures if st == wanted), None)
+        if match is not None:
+            chosen_message, chosen_key = match
             break
     if not chosen_message and failures:
-        chosen_message = failures[0][1]
+        chosen_message, chosen_key = failures[0][1], failures[0][2]
     result.update(
         status=final_status,
         message=chosen_message or fallback_message,
+        messageKey=chosen_key or fallback_key,
     )
     return result
 
@@ -1738,7 +1782,7 @@ def _fill_missing_gemini_lanes(
     if gemini is None:
         return summary_lanes
     if _gemini_quota_is_five_hour(models):
-        gemini = {**gemini, "sublabel": "5-hour", "window": "5h"}
+        gemini = {**gemini, "sublabel": "5-hour", "sublabelKey": "5-hour", "window": "5h"}
     return [gemini] + summary_lanes
 
 
@@ -1806,6 +1850,7 @@ def run_antigravity_remote_with_credentials(
         "status": "missing-oauth",
         "source": source_name,
         "message": "No saved Antigravity sign-in found — open Antigravity or sign in again.",
+        "messageKey": "antigravity-no-saved-sign-in",
         "limits": [],
     }
     access_token = str(credentials.get("access_token") or credentials.get("accessToken") or "").strip()
@@ -1813,6 +1858,7 @@ def run_antigravity_remote_with_credentials(
         result.update(
             status="missing-oauth",
             message="Antigravity sign-in is incomplete — open Antigravity or sign in again.",
+            messageKey="antigravity-sign-in-incomplete",
         )
         return result
 
@@ -1823,6 +1869,7 @@ def run_antigravity_remote_with_credentials(
             result.update(
                 status="oauth-expired",
                 message="Antigravity sign-in expired — open Antigravity or sign in again.",
+                messageKey="antigravity-sign-in-expired",
             )
             return result
         access_token = refreshed
@@ -1857,12 +1904,14 @@ def run_antigravity_remote_with_credentials(
             result.update(
                 status="unauthorized",
                 message="Antigravity sign-in was rejected — sign in again to restore usage.",
+                messageKey="antigravity-unauthorized",
             )
             return result
         if status not in (200, 403):
             result.update(
                 status="api-error",
                 message="Couldn't reach Antigravity — try again soon.",
+                messageKey="unreachable",
             )
             return result
 
@@ -1896,6 +1945,7 @@ def run_antigravity_remote_with_credentials(
                 limits=summary_lanes,
                 limitsSource="quota-summary",
             )
+            result.pop("messageKey", None)
             if tier:
                 result["tier"] = tier
             return result
@@ -1922,7 +1972,11 @@ def run_antigravity_remote_with_credentials(
                 if limits:
                     partial = True
         if not limits:
-            result.update(status="api-empty", message="No Antigravity usage data available right now — try again soon.")
+            result.update(
+                status="api-empty",
+                message="No Antigravity usage data available right now — try again soon.",
+                messageKey="no-usage-limits",
+            )
             return result
 
         if partial:
@@ -1936,6 +1990,7 @@ def run_antigravity_remote_with_credentials(
                 status="partial",
                 source=source_name,
                 message=ANTIGRAVITY_PARTIAL_UNAVAILABLE_MESSAGE,
+                messageKey="antigravity-partial-unavailable",
                 limits=[],
             )
         else:
@@ -1945,6 +2000,7 @@ def run_antigravity_remote_with_credentials(
                 message="Read Antigravity Cloud Code model usage",
                 limits=normalized_antigravity_lanes(limits, include_missing=True),
             )
+            result.pop("messageKey", None)
         if tier:
             result["tier"] = tier
         return result
@@ -1989,6 +2045,8 @@ def _probe_local_status(origin: str, port: int, token: str, timeout: float) -> d
         "message": "Read Antigravity local language-server status",
         "limits": lanes,
     }
+    if not limits:
+        provider["messageKey"] = "no-usage-limits"
     if summary_lanes:
         provider["limitsSource"] = "quota-summary"
     tier = antigravity_tier(data)
@@ -2005,38 +2063,55 @@ def run_antigravity_local(timeout: float) -> dict[str, Any]:
         "status": "not-running",
         "source": "local-antigravity",
         "message": ANTIGRAVITY_NOT_RUNNING,
+        "messageKey": "antigravity-not-running",
         "limits": [],
     }
     proc = find_antigravity_process()
     if not proc:
         if not antigravity_installed():
-            result.update(status="missing-cli", message=ANTIGRAVITY_NOT_INSTALLED)
+            result.update(
+                status="missing-cli",
+                message=ANTIGRAVITY_NOT_INSTALLED,
+                messageKey="antigravity-not-installed",
+            )
         return result
     pid, token, scheme = proc
     daemon_targets = list(_daemon_endpoints.get(pid) or ())
     tried: set[tuple[str, int]] = set()
-    for s, port in daemon_targets:
-        tried.add((s, port))
-        provider = _probe_local_status(f"{s}://127.0.0.1:{port}", port, token, timeout)
-        if provider is not None:
-            return provider
-    ports, _lsof_error = antigravity_ports(pid)
-    if not ports and not daemon_targets:
-        result.update(
-            status="no-port",
-            message="Antigravity is running, but TallyBar couldn't connect to it yet. Wait a moment and retry.",
-        )
-        return result
-    schemes = (scheme, "http" if scheme == "https" else "https")
-    for port in ports:
-        for s in schemes:
-            if (s, port) in tried:
-                continue
+    session = _LocalRpcSession()
+    prev_session = getattr(_LOCAL_RPC_SESSION, "session", None)
+    _LOCAL_RPC_SESSION.session = session
+    try:
+        for s, port in daemon_targets:
+            tried.add((s, port))
             provider = _probe_local_status(f"{s}://127.0.0.1:{port}", port, token, timeout)
             if provider is not None:
                 return provider
-    result.update(status="api-error", message="Antigravity didn't respond with usage data. Try again in a moment.")
-    return result
+        ports, _lsof_error = antigravity_ports(pid)
+        if not ports and not daemon_targets:
+            result.update(
+                status="no-port",
+                message="Antigravity is running, but TallyBar couldn't connect to it yet. Wait a moment and retry.",
+                messageKey="antigravity-connecting",
+            )
+            return result
+        schemes = (scheme, "http" if scheme == "https" else "https")
+        for port in ports:
+            for s in schemes:
+                if (s, port) in tried:
+                    continue
+                provider = _probe_local_status(f"{s}://127.0.0.1:{port}", port, token, timeout)
+                if provider is not None:
+                    return provider
+        result.update(
+            status="api-error",
+            message="Antigravity didn't respond with usage data. Try again in a moment.",
+            messageKey="antigravity-no-response",
+        )
+        return result
+    finally:
+        _LOCAL_RPC_SESSION.session = prev_session
+        session.close()
 
 
 def apply_google_one_credits(antigravity: dict[str, Any], google_one: dict[str, Any] | None) -> None:

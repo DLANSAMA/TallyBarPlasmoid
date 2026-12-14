@@ -72,8 +72,8 @@ Item {
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         anchors.verticalCenterOffset: -1
-        width: 26
-        height: 26
+        width: root.scaledPx(26)
+        height: root.scaledPx(26)
 
         PlainToolTip {
             id: refreshProviderTip
@@ -82,7 +82,7 @@ Item {
             text: root.isSelectedProviderRefreshing()
                 ? i18n("Refreshing %1", root.providerData().label)
                 : i18n("Refresh %1 (%2)", root.providerData().label, i18n("Ctrl+R"))
-            coordinator: root
+            coordinator: root.tooltipCoordinator
             triggerHovered: refreshProviderMouse.containsMouse
             triggerFocused: refreshProviderMouse.activeFocus
         }
@@ -102,8 +102,8 @@ Item {
 
         Kirigami.Icon {
             anchors.centerIn: parent
-            width: 14
-            height: 14
+            width: root.scaledPx(14)
+            height: root.scaledPx(14)
             source: "view-refresh"
             color: (refreshProviderMouse.containsMouse && !root.loading)
                 ? root.accentColor()

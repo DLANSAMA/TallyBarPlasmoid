@@ -474,7 +474,7 @@ async def test_claude_api_throttles_credit_calls_when_prev_fresh():
             return (200, summary)
         return (404, {})
 
-    fresh = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    fresh = dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     prev = {
         "creditBalance": {"amount": 12.5, "fetchedAt": fresh},
         "limits": [{"label": "Monthly", "percent": 33, "usedText": "$3.30 / $10"}],
@@ -508,7 +508,7 @@ async def test_claude_api_refetches_credit_calls_when_prev_stale():
             return (200, summary)
         return (404, {})
 
-    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=1000)).replace(
+    old = (dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1000)).replace(
         microsecond=0).isoformat().replace("+00:00", "Z")
     prev = {"creditBalance": {"amount": 12.5, "fetchedAt": old}, "limits": []}
 
@@ -587,7 +587,7 @@ async def test_claude_api_throttles_when_credit_balance_unparseable():
     assert "overage_spend_limit" not in seen2
 
     # A prev whose sentinel is older than the window: the two GETs fire again.
-    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=1000)).replace(
+    old = (dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1000)).replace(
         microsecond=0).isoformat().replace("+00:00", "Z")
     stale_prev = {"creditBalance": {"fetchedAt": old}, "limits": []}
     seen3: set[str] = set()
@@ -856,17 +856,21 @@ def test_google_one_credits_zero_balance_accepted_on_fast_path_and_full_scrape(m
 @pytest.mark.parametrize("code", [401, 403])
 def test_batchexecute_auth_action_url_parity(code):
     # Gemini attaches actionUrl on 401/403 (HTML and RPC) and signed-out shells;
-    # Google One never attaches actionUrl.
+    # Google One never attaches actionUrl and uses distinct HTML vs RPC fallback labels.
     with patch("providers.gemini._load_gemini_tokens", return_value=None), \
          patch("providers.gemini.http_text", return_value=(code, "")):
         gem_html = providers.gemini.run_gemini_web([_cookie("gemini.google.com")], timeout=1.0)
     assert gem_html["status"] == "unauthorized"
+    assert gem_html["messageKey"] == "unauthorized"
+    assert gem_html["message"] == "Gemini session expired — sign in to gemini.google.com in your browser"
     assert gem_html["actionUrl"] == providers.gemini.GEMINI_SIGNIN_FALLBACK
 
     with patch("providers.gemini._load_google_one_tokens", return_value=None), \
          patch("providers.gemini.http_text", return_value=(code, "")):
         g1_html = providers.gemini.run_google_one_credits([_cookie("one.google.com")], timeout=1.0)
     assert g1_html["status"] == "unauthorized"
+    assert g1_html["messageKey"] == "unauthorized"
+    assert g1_html["message"] == f"Google One rejected session cookies ({code})"
     assert "actionUrl" not in g1_html
 
     tokens = lambda h, key: {"SNlM0e": "A", "cfb2h": "B", "FdrFJe": "S"}[key]
@@ -876,6 +880,8 @@ def test_batchexecute_auth_action_url_parity(code):
          patch("providers.gemini.post_gemini_batchexecute", return_value=(code, "")):
         gem_rpc = providers.gemini.run_gemini_web([_cookie("gemini.google.com")], timeout=1.0)
     assert gem_rpc["status"] == "unauthorized"
+    assert gem_rpc["messageKey"] == "unauthorized"
+    assert gem_rpc["message"] == "Gemini session expired — sign in to gemini.google.com in your browser"
     assert gem_rpc["actionUrl"] == providers.gemini.GEMINI_SIGNIN_FALLBACK
 
     with patch("providers.gemini._load_google_one_tokens", return_value=None), \
@@ -884,6 +890,8 @@ def test_batchexecute_auth_action_url_parity(code):
          patch("providers.gemini.post_google_one_batchexecute", return_value=(code, "")):
         g1_rpc = providers.gemini.run_google_one_credits([_cookie("one.google.com")], timeout=1.0)
     assert g1_rpc["status"] == "unauthorized"
+    assert g1_rpc["messageKey"] == "unauthorized"
+    assert g1_rpc["message"] == f"Google One credits RPC rejected session cookies ({code})"
     assert "actionUrl" not in g1_rpc
 
 
@@ -902,7 +910,7 @@ def test_batchexecute_signed_out_action_url_parity():
 
 
 @pytest.mark.parametrize(
-    "runner,cookie_domain,load_attr,post_attr,service_name,page_http_msg,rpc_http_msg,parse_msg",
+    "runner,cookie_domain,load_attr,post_attr,service_name,unreachable_msg,page_http_msg,rpc_http_msg,parse_msg",
     [
         (
             providers.gemini.run_gemini_web,
@@ -910,6 +918,7 @@ def test_batchexecute_signed_out_action_url_parity():
             "_load_gemini_tokens",
             "post_gemini_batchexecute",
             "Gemini",
+            "Couldn't reach Gemini",
             "Gemini usage service is temporarily unavailable",
             "Gemini usage service is temporarily unavailable",
             "Couldn't read Gemini usage response",
@@ -920,6 +929,7 @@ def test_batchexecute_signed_out_action_url_parity():
             "_load_google_one_tokens",
             "post_google_one_batchexecute",
             "Google One",
+            "connection refused",
             "Google One activity page returned HTTP 503",
             "Google One credits RPC returned HTTP 502",
             "Google One credits parse failed: malformed",
@@ -928,9 +938,8 @@ def test_batchexecute_signed_out_action_url_parity():
     ids=["gemini", "google-one"],
 )
 def test_batchexecute_timeout_and_http_error_mapping(
-    runner, cookie_domain, load_attr, post_attr, service_name, page_http_msg, rpc_http_msg, parse_msg
+    runner, cookie_domain, load_attr, post_attr, service_name, unreachable_msg, page_http_msg, rpc_http_msg, parse_msg
 ):
-    import socket
     import urllib.error
 
     cookies = [_cookie(cookie_domain)]
@@ -941,23 +950,51 @@ def test_batchexecute_timeout_and_http_error_mapping(
          patch("providers.gemini.http_text", side_effect=TimeoutError("slow")):
         res = runner(cookies, timeout=1.0)
     assert res["status"] == "timeout"
+    assert res["messageKey"] == "timeout"
     assert res["message"] == f"{service_name} request timed out"
+
+    # HTML GET non-timeout exception -> unreachable api-error
+    with patch(f"providers.gemini.{load_attr}", return_value=None), \
+         patch("providers.gemini.http_text", side_effect=OSError("connection refused")):
+        res = runner(cookies, timeout=1.0)
+    assert res["status"] == "api-error"
+    assert res["messageKey"] == "unreachable"
+    assert res["message"] == unreachable_msg
 
     # HTML GET non-2xx -> api-error
     with patch(f"providers.gemini.{load_attr}", return_value=None), \
          patch("providers.gemini.http_text", return_value=(503, "")):
         res = runner(cookies, timeout=1.0)
     assert res["status"] == "api-error"
+    assert res["messageKey"] == "service-unavailable"
     assert res["message"] == page_http_msg
 
-    # RPC POST wrapped socket.timeout -> timeout
+    # HTML GET 200 with empty body still proceeds to token extraction -> page-empty
+    with patch(f"providers.gemini.{load_attr}", return_value=None), \
+         patch("providers.gemini.http_text", return_value=(200, "")):
+        res = runner(cookies, timeout=1.0)
+    assert res["status"] == "api-empty"
+    assert res["messageKey"] == "page-empty"
+
+    # RPC POST wrapped TimeoutError -> timeout
     with patch(f"providers.gemini.{load_attr}", return_value=None), \
          patch("providers.gemini.http_text", return_value=(200, "<html></html>")), \
          patch("providers.gemini.extract_embedded_config_value", side_effect=tokens), \
-         patch(f"providers.gemini.{post_attr}", side_effect=urllib.error.URLError(socket.timeout())):
+         patch(f"providers.gemini.{post_attr}", side_effect=urllib.error.URLError(TimeoutError())):
         res = runner(cookies, timeout=1.0)
     assert res["status"] == "timeout"
+    assert res["messageKey"] == "timeout"
     assert res["message"] == f"{service_name} request timed out"
+
+    # RPC POST non-timeout exception -> unreachable api-error
+    with patch(f"providers.gemini.{load_attr}", return_value=None), \
+         patch("providers.gemini.http_text", return_value=(200, "<html></html>")), \
+         patch("providers.gemini.extract_embedded_config_value", side_effect=tokens), \
+         patch(f"providers.gemini.{post_attr}", side_effect=OSError("connection refused")):
+        res = runner(cookies, timeout=1.0)
+    assert res["status"] == "api-error"
+    assert res["messageKey"] == "unreachable"
+    assert res["message"] == unreachable_msg
 
     # RPC POST non-2xx -> api-error
     with patch(f"providers.gemini.{load_attr}", return_value=None), \
@@ -966,6 +1003,7 @@ def test_batchexecute_timeout_and_http_error_mapping(
          patch(f"providers.gemini.{post_attr}", return_value=(502, "")):
         res = runner(cookies, timeout=1.0)
     assert res["status"] == "api-error"
+    assert res["messageKey"] == "service-unavailable"
     assert res["message"] == rpc_http_msg
 
     # Parse failure -> api-error with service-specific prefix
@@ -976,7 +1014,37 @@ def test_batchexecute_timeout_and_http_error_mapping(
          patch("providers.gemini.parse_batchexecute_payload", side_effect=ValueError("malformed")):
         res = runner(cookies, timeout=1.0)
     assert res["status"] == "api-error"
+    assert res["messageKey"] == "parse-error"
     assert res["message"] == parse_msg
+
+
+@pytest.mark.parametrize(
+    "runner,cookie_domain",
+    [
+        (providers.gemini.run_gemini_web, "gemini.google.com"),
+        (providers.gemini.run_google_one_credits, "one.google.com"),
+    ],
+    ids=["gemini", "google-one"],
+)
+def test_batchexecute_string_pinned_store_forwarded_as_preferred_profile(runner, cookie_domain):
+    cookies = [_cookie(cookie_domain)]
+    seen: list[tuple[tuple[str, str] | None, str | None]] = []
+
+    def fake_has_session_cookies(
+        _cookies,
+        _domains,
+        *,
+        pinned_store=None,
+        preferred_profile=None,
+        primary_domains=None,
+    ):
+        seen.append((pinned_store, preferred_profile))
+        return False
+
+    with patch("providers.gemini.has_session_cookies", side_effect=fake_has_session_cookies):
+        res = runner(cookies, timeout=1.0, pinned_store="Chrome:Profile 1")
+    assert res["status"] == "missing-cookies"
+    assert seen == [(None, "Chrome:Profile 1")]
 
 
 def test_post_batchexecute_wrappers_build_expected_requests():
@@ -1260,7 +1328,7 @@ def test_antigravity_daily_summary_without_gemini_never_reads_prod(tmp_path):
 
 @pytest.mark.parametrize("hours_left, sublabel", [(2.9, "5-hour"), (30.0, None)])
 def test_antigravity_daily_gemini_fill_is_labelled_by_its_reset(tmp_path, hours_left, sublabel):
-    reset = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=hours_left)).isoformat()
+    reset = (dt.datetime.now(dt.UTC) + dt.timedelta(hours=hours_left)).isoformat()
     claude_group = {"displayName": "Claude and GPT models", "buckets": [
         {"window": "5h", "resetTime": "2099-06-24T01:03:34Z", "remainingFraction": 1}]}
     models = {"models": {"gemini-3-flash": {
@@ -1527,9 +1595,9 @@ def test_antigravity_token_expiry_seconds_variants():
     assert abs(providers.antigravity.antigravity_token_expiry_seconds({"expiry": now}) - now) < 1
     ms = now * 1000
     assert abs(providers.antigravity.antigravity_token_expiry_seconds({"expiry_date": ms}) - now) < 1
-    iso = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    iso = dt.datetime.fromtimestamp(now, tz=dt.UTC).isoformat().replace("+00:00", "Z")
     assert abs(providers.antigravity.antigravity_token_expiry_seconds({"expiryDate": iso}) - now) < 2
-    iso_ns = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "123Z"
+    iso_ns = dt.datetime.fromtimestamp(now, tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f") + "123Z"
     assert abs(providers.antigravity.antigravity_token_expiry_seconds({"expiryDate": iso_ns}) - now) < 2
     assert providers.antigravity.antigravity_token_expiry_seconds({}) is None
     assert providers.antigravity.antigravity_token_expiry_seconds({"expiry": "not-a-date"}) is None
@@ -1757,7 +1825,7 @@ def test_run_grok_local_skips_midperiod_null_percent(tmp_path):
     log_path = logs / "unified.jsonl"
     log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, log_path=log_path,
-                                  now=dt.datetime(2026, 7, 15, 17, 0, tzinfo=dt.timezone.utc))
+                                  now=dt.datetime(2026, 7, 15, 17, 0, tzinfo=dt.UTC))
     assert res["status"] == "ok"
     assert res["limits"][0]["percent"] == 46.0
     assert res["period"]["start"] == start
@@ -1784,7 +1852,7 @@ def test_run_grok_local_new_period_without_percent_is_zero(tmp_path):
     log_path = logs / "unified.jsonl"
     log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, log_path=log_path,
-                                  now=dt.datetime(2026, 7, 18, 15, 0, tzinfo=dt.timezone.utc))
+                                  now=dt.datetime(2026, 7, 18, 15, 0, tzinfo=dt.UTC))
     assert res["status"] == "ok"
     assert res["limits"][0]["percent"] == 0.0
     assert res["period"]["start"] == new_start
@@ -1807,7 +1875,7 @@ def test_grok_billing_period_follows_new_period_without_percent(tmp_path):
         ]) + "\n",
         encoding="utf-8",
     )
-    result = grok_billing_period(log_path=log, now=dt.datetime(2026, 7, 18, 15, 0, tzinfo=dt.timezone.utc))
+    result = grok_billing_period(log_path=log, now=dt.datetime(2026, 7, 18, 15, 0, tzinfo=dt.UTC))
     assert result is not None
     start, end = result
     assert start == dt.datetime.fromisoformat(new_start)
@@ -1845,7 +1913,7 @@ def test_grok_billing_period_returns_aware_datetimes(tmp_path):
     log = tmp_path / "unified.jsonl"
     log.write_text(_billing_event_line(start_iso, end_iso) + "\n", encoding="utf-8")
 
-    result = grok_billing_period(log_path=log, now=dt.datetime(2026, 7, 10, 20, 0, tzinfo=dt.timezone.utc))
+    result = grok_billing_period(log_path=log, now=dt.datetime(2026, 7, 10, 20, 0, tzinfo=dt.UTC))
     assert result is not None
     start, end = result
     assert start.tzinfo is not None
@@ -1894,8 +1962,8 @@ def test_compute_local_cost_summaries_passes_billing_week_to_grok(tmp_path):
     local_grok_token_summary as keyword args, and propagates the return value."""
     import providers.cost as cost_mod
 
-    week_start = dt.datetime(2026, 7, 4, 13, 20, 44, tzinfo=dt.timezone.utc)
-    week_end   = dt.datetime(2026, 7, 11, 13, 20, 44, tzinfo=dt.timezone.utc)
+    week_start = dt.datetime(2026, 7, 4, 13, 20, 44, tzinfo=dt.UTC)
+    week_end   = dt.datetime(2026, 7, 11, 13, 20, 44, tzinfo=dt.UTC)
     sentinel = {"source": "local-grok-logs", "billingWeekTokens": 42}
 
     captured_kwargs: dict = {}
@@ -1963,7 +2031,7 @@ def test_grok_fetched_at_is_the_capture_time_not_the_read_time(tmp_path):
     import datetime as dt
     from providers import grok as grok_mod
 
-    ts = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=5)).isoformat()
+    ts = (dt.datetime.now(dt.UTC) - dt.timedelta(minutes=5)).isoformat()
     home, log = _grok_billing_log(tmp_path, ts)
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, log_path=log)
 
@@ -1978,7 +2046,7 @@ def test_grok_marks_itself_stale_when_the_vendor_number_is_old(tmp_path):
     import datetime as dt
     from providers import grok as grok_mod
 
-    ts = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=15)).isoformat()
+    ts = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=15)).isoformat()
     home, log = _grok_billing_log(tmp_path, ts)
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, log_path=log)
 
@@ -2010,7 +2078,7 @@ def test_run_grok_local_zeroes_bar_after_period_ends(tmp_path):
     log_path = logs / "unified.jsonl"
     log_path.write_text(_billing_line(ts="2026-07-17T12:00:00Z", percent=85.0, start=start, end=end) + "\n",
                         encoding="utf-8")
-    now = dt.datetime(2026, 7, 29, 9, 0, tzinfo=dt.timezone.utc)  # 1.8 periods after it ended
+    now = dt.datetime(2026, 7, 29, 9, 0, tzinfo=dt.UTC)  # 1.8 periods after it ended
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, log_path=log_path, now=now)
     limit = res["limits"][0]
     assert limit["percent"] == 0.0
@@ -2030,7 +2098,7 @@ def test_run_grok_local_keeps_percent_within_the_period(tmp_path):
                                       start="2026-07-11T13:20:44+00:00", end="2026-07-18T13:20:44+00:00") + "\n",
                         encoding="utf-8")
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, log_path=log_path,
-                                  now=dt.datetime(2026, 7, 17, 13, 0, tzinfo=dt.timezone.utc))
+                                  now=dt.datetime(2026, 7, 17, 13, 0, tzinfo=dt.UTC))
     assert res["limits"][0]["percent"] == 85.0
     assert "projected" not in res["period"]
 
@@ -2042,9 +2110,9 @@ def test_grok_billing_period_rolls_forward_after_period_ends(tmp_path):
     log.write_text(_billing_line(ts="2026-07-17T12:00:00Z", percent=85.0,
                                  start="2026-07-11T13:20:44+00:00", end="2026-07-18T13:20:44+00:00") + "\n",
                    encoding="utf-8")
-    start, end = grok_billing_period(log_path=log, now=dt.datetime(2026, 7, 20, tzinfo=dt.timezone.utc))
-    assert start == dt.datetime(2026, 7, 18, 13, 20, 44, tzinfo=dt.timezone.utc)
-    assert end == dt.datetime(2026, 7, 25, 13, 20, 44, tzinfo=dt.timezone.utc)
+    start, end = grok_billing_period(log_path=log, now=dt.datetime(2026, 7, 20, tzinfo=dt.UTC))
+    assert start == dt.datetime(2026, 7, 18, 13, 20, 44, tzinfo=dt.UTC)
+    assert end == dt.datetime(2026, 7, 25, 13, 20, 44, tzinfo=dt.UTC)
 
 
 _LIVE_START = "2030-07-04T00:00:00+00:00"
@@ -2115,8 +2183,8 @@ def test_grok_ended_period_drops_the_product_split(tmp_path):
     event = json.loads(log.read_text().splitlines()[0])
     event["ctx"]["config"]["productUsage"] = [{"product": "GrokBot", "usagePercent": 42.5}]
     log.write_text(json.dumps(event) + "\n")
-    during = dt.datetime(2030, 7, 8, tzinfo=dt.timezone.utc)
-    after = dt.datetime(2030, 7, 12, tzinfo=dt.timezone.utc)     # the reading's week has ended
+    during = dt.datetime(2030, 7, 8, tzinfo=dt.UTC)
+    after = dt.datetime(2030, 7, 12, tzinfo=dt.UTC)     # the reading's week has ended
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, now=during)
     assert res["limits"][0]["percent"] == 42.5 and res["limits"][0]["sublabel"] == "Grok Bot 43%"
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, now=after)
@@ -2146,7 +2214,7 @@ def test_grok_live_reading_skips_an_expired_token(tmp_path):
 
 def test_grok_live_reading_skips_a_token_about_to_expire(tmp_path):
     from providers import grok as grok_mod
-    expires_at = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=30)).isoformat()
+    expires_at = (dt.datetime.now(dt.UTC) + dt.timedelta(seconds=30)).isoformat()
     home = _grok_live_home(tmp_path, expires_at=expires_at)
     http, calls = _fake_http((200, _LIVE_BODY))
     res = grok_mod.run_grok_local(timeout=1.0, grok_home=home, network=True, http=http)
@@ -2313,11 +2381,11 @@ def test_grok_live_reading_falls_back_when_its_period_is_over_or_unreadable(tmp_
 
 def test_roll_period_forward_non_weekly_ended_is_unknown():
     from providers.grok import roll_period_forward
-    s0 = dt.datetime(2026, 6, 1, tzinfo=dt.timezone.utc)
-    e0 = dt.datetime(2026, 7, 1, tzinfo=dt.timezone.utc)
-    assert roll_period_forward(s0, e0, "USAGE_PERIOD_TYPE_MONTHLY", dt.datetime(2026, 7, 5, tzinfo=dt.timezone.utc)) \
+    s0 = dt.datetime(2026, 6, 1, tzinfo=dt.UTC)
+    e0 = dt.datetime(2026, 7, 1, tzinfo=dt.UTC)
+    assert roll_period_forward(s0, e0, "USAGE_PERIOD_TYPE_MONTHLY", dt.datetime(2026, 7, 5, tzinfo=dt.UTC)) \
         == (None, None, True)
-    assert roll_period_forward(s0, e0, "USAGE_PERIOD_TYPE_MONTHLY", dt.datetime(2026, 6, 5, tzinfo=dt.timezone.utc)) \
+    assert roll_period_forward(s0, e0, "USAGE_PERIOD_TYPE_MONTHLY", dt.datetime(2026, 6, 5, tzinfo=dt.UTC)) \
         == (s0, e0, False)
 
 
@@ -2357,7 +2425,7 @@ async def test_usage_summary_404_is_remembered_and_skipped():
 
 @pytest.mark.asyncio
 async def test_usage_summary_reprobed_after_retry_window():
-    old = (dt.datetime.now(dt.timezone.utc)
+    old = (dt.datetime.now(dt.UTC)
            - dt.timedelta(seconds=providers.claude.USAGE_SUMMARY_RETRY_SECONDS + 60)).isoformat()
     seen: list[str] = []
     ok_summary = {"five_hour": {"utilization": 12, "resets_at": "2099-01-01T00:00:00Z"}}
@@ -2390,7 +2458,7 @@ async def test_claude_429_backs_off_until_retry_after():
         first = await providers.claude.run_claude_api([_cookie("claude.ai")], timeout=1.0)
     assert first["status"] == "api-error" and "rate-limiting" in first["message"]
     until = dt.datetime.fromisoformat(first["rateLimitedUntil"])
-    left = (until - dt.datetime.now(dt.timezone.utc)).total_seconds()
+    left = (until - dt.datetime.now(dt.UTC)).total_seconds()
     assert 590 <= left <= 601
 
     seen.clear()
@@ -2409,13 +2477,13 @@ async def test_claude_429_back_off_is_clamped_and_defaulted():
         with patch("providers.claude.http_json_async", return_value=(429, body)):
             res = await providers.claude.run_claude_api([_cookie("claude.ai")], timeout=1.0)
         left = (dt.datetime.fromisoformat(res["rateLimitedUntil"])
-                - dt.datetime.now(dt.timezone.utc)).total_seconds()
+                - dt.datetime.now(dt.UTC)).total_seconds()
         assert want - 2 <= left <= want + 1
 
 
 @pytest.mark.asyncio
 async def test_claude_expired_back_off_probes_again():
-    past = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=5)).isoformat()
+    past = (dt.datetime.now(dt.UTC) - dt.timedelta(seconds=5)).isoformat()
     seen: list[str] = []
     with patch("providers.claude.http_json_async", side_effect=_claude_side_effect(seen)):
         res = await providers.claude.run_claude_api([_cookie("claude.ai")], timeout=1.0,
@@ -3516,3 +3584,195 @@ def test_run_grok_local_messages_are_plain_language(tmp_path):
     _assert_plain_provider_message(unreadable["message"])
     assert "unparseable" not in unreadable["message"].lower()
     assert "billing event" not in unreadable["message"].lower()
+
+
+def test_non_gemini_providers_emit_structured_message_keys():
+    import asyncio
+    from providers import claude as claude_mod
+    from providers import codex as codex_mod
+    from providers import copilot as copilot_mod
+    from providers import cursor as cursor_mod
+    from providers import antigravity as agy_mod
+
+    # Claude statusLine states
+    assert claude_mod.read_claude_statusline_provider(None)["messageKey"] == "claude-statusline-missing"
+    assert claude_mod.read_claude_statusline_provider({"capturedAt": "bad"})["messageKey"] == "claude-statusline-invalid-timestamp"
+    assert claude_mod.read_claude_statusline_provider({"capturedAt": "2020-01-01T00:00:00+00:00"})["messageKey"] == "claude-statusline-expired"
+
+    # Codex RPC missing-cli
+    with patch("providers.codex.shutil.which", return_value=None):
+        codex_missing = asyncio.run(codex_mod.run_codex_rpc(timeout=1.0))
+    assert codex_missing["status"] == "missing-cli"
+    assert codex_missing["messageKey"] == "codex-not-installed"
+
+    # Copilot states & ok clears inherited messageKey
+    assert copilot_mod._result_from_copilot_response(429, {})["messageKey"] == "rate-limited"
+    assert copilot_mod._result_from_copilot_response(503, {})["messageKey"] == "service-unavailable"
+    assert copilot_mod._result_from_copilot_response(200, "not-a-dict")["messageKey"] == "parse-error"
+    assert copilot_mod._result_from_copilot_response(200, {})["messageKey"] == "no-usage-limits"
+    with patch("providers.copilot.discover_copilot_tokens", return_value=[]), \
+         patch("providers.copilot.discover_gh_tokens", return_value=[]):
+        copilot_missing = copilot_mod.run_copilot_api(timeout=1.0)
+    assert copilot_missing["messageKey"] == "no-local-credentials"
+    copilot_ok = copilot_mod._base_result(status="ok", message="Read GitHub Copilot quota", limits=[{"label": "Plan", "percent": 10}])
+    assert "messageKey" not in copilot_ok
+
+    # Cursor states & ok clears inherited messageKey
+    with patch("providers.cursor.discover_cursor_token", return_value=None):
+        cursor_missing = cursor_mod.run_cursor_api(timeout=1.0)
+    assert cursor_missing["messageKey"] == "no-local-credentials"
+    with patch("providers.cursor.discover_cursor_token", return_value="tok"), \
+         patch("providers.cursor.http_json", return_value=(401, {})):
+        cursor_unauth = cursor_mod.run_cursor_api(timeout=1.0)
+    assert cursor_unauth["messageKey"] == "cursor-unauthorized"
+    with patch("providers.cursor.discover_cursor_token", return_value="tok"), \
+         patch("providers.cursor.http_json", return_value=(429, {})):
+        cursor_rl = cursor_mod.run_cursor_api(timeout=1.0)
+    assert cursor_rl["messageKey"] == "rate-limited"
+    cursor_ok = cursor_mod._base_result(status="ok", message="Read Cursor usage", limits=[{"label": "Plan", "percent": 10}])
+    assert "messageKey" not in cursor_ok
+
+    # Antigravity local/remote messageKey & 5-hour sublabelKey
+    with patch("providers.antigravity.load_antigravity_oauth_credentials", return_value=[]):
+        agy_no_creds = agy_mod.run_antigravity_remote(timeout=1.0)
+    assert agy_no_creds["messageKey"] == "antigravity-no-saved-sign-in"
+    with patch("providers.antigravity.find_antigravity_process", return_value=None), \
+         patch("providers.antigravity.antigravity_installed", return_value=False):
+        agy_not_installed = agy_mod.run_antigravity_local(timeout=1.0)
+    assert agy_not_installed["messageKey"] == "antigravity-not-installed"
+    with patch("providers.antigravity.find_antigravity_process", return_value=None), \
+         patch("providers.antigravity.antigravity_installed", return_value=True):
+        agy_not_running = agy_mod.run_antigravity_local(timeout=1.0)
+    assert agy_not_running["messageKey"] == "antigravity-not-running"
+
+    summary_lanes = [{"label": "Claude · GPT", "percent": 20.0, "reset": "Resets in 2h", "unit": "%", "sublabel": "5-hour", "sublabelKey": "5-hour", "window": "5h"}]
+    fake_models = {"models": {"gemini-2.5-pro": {"displayName": "Gemini 2.5 Pro", "quotaInfo": {"remainingFraction": 0.6, "resetTime": (dt.datetime.now(dt.UTC) + dt.timedelta(hours=2)).isoformat()}}}}
+    with patch("providers.antigravity.antigravity_bearer_json", return_value=(200, fake_models)):
+        filled = agy_mod._fill_missing_gemini_lanes(summary_lanes, "https://example.invalid", "tok", 1.0, {})
+    assert filled[0]["label"] == "Gemini"
+    assert filled[0]["sublabel"] == "5-hour"
+    assert filled[0]["sublabelKey"] == "5-hour"
+
+
+def test_grok_local_roll_and_fold_status_message_keys(tmp_path):
+    from providers.grok import _roll_ended_period, fold_grok_bot, run_grok_local
+
+    # 1. Missing ~/.grok -> not-running with grok-not-set-up (never no-usage-data)
+    missing_home = tmp_path / "missing-grok"
+    res_missing = run_grok_local(grok_home=missing_home, network=False)
+    assert res_missing["status"] == "not-running"
+    assert res_missing["messageKey"] == "grok-not-set-up"
+
+    # 2. billing_only + --no-network -> idle with network-skipped
+    home = tmp_path / "grok-home"
+    home.mkdir()
+    res_offline = run_grok_local(grok_home=home, network=False, billing_only=True)
+    assert res_offline["status"] == "idle"
+    assert res_offline["messageKey"] == "network-skipped"
+
+    # 3. billing_only + no auth.json -> not-running with grok-not-authenticated
+    res_no_auth = run_grok_local(
+        grok_home=home, network=True, billing_only=True, http=lambda *a, **kw: (500, ""),
+    )
+    assert res_no_auth["status"] == "not-running"
+    assert res_no_auth["messageKey"] == "grok-not-authenticated"
+
+    # 4. billing_only + expired token -> unauthorized with grok-cli-expired
+    past_exp = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=2)).isoformat()
+    (home / "auth.json").write_text(
+        json.dumps({"grok::acct": {"key": "expired", "expires_at": past_exp}}),
+        encoding="utf-8",
+    )
+    res_expired = run_grok_local(
+        grok_home=home, network=True, billing_only=True, http=lambda *a, **kw: (401, ""),
+    )
+    assert res_expired["status"] == "unauthorized"
+    assert res_expired["signInHint"] == "terminal"
+    assert res_expired["messageKey"] == "grok-cli-expired"
+
+    # 5. billing_only + valid token but live endpoint failed -> api-error with grok-live-billing-error
+    future_exp = (dt.datetime.now(dt.UTC) + dt.timedelta(hours=2)).isoformat()
+    (home / "auth.json").write_text(
+        json.dumps({"grok::acct": {"key": "live-tok", "expires_at": future_exp}}),
+        encoding="utf-8",
+    )
+    res_live_err = run_grok_local(
+        grok_home=home, network=True, billing_only=True, http=lambda *a, **kw: (503, "down"),
+    )
+    assert res_live_err["status"] == "api-error"
+    assert res_live_err["messageKey"] == "grok-live-billing-error"
+
+    # 6. No log event + auth.json present -> api-empty with grok-signed-in-no-usage
+    res_signed_in_empty = run_grok_local(grok_home=home, network=False)
+    assert res_signed_in_empty["status"] == "api-empty"
+    assert res_signed_in_empty["messageKey"] == "grok-signed-in-no-usage"
+
+    # 7. No log event + no auth.json -> not-running with grok-sign-in-required
+    (home / "auth.json").unlink()
+    res_sign_in_req = run_grok_local(grok_home=home, network=False)
+    assert res_sign_in_req["status"] == "not-running"
+    assert res_sign_in_req["messageKey"] == "grok-sign-in-required"
+
+    # 8. Unparseable billing event -> api-empty with grok-unreadable-usage
+    log_path = home / "logs" / "unified.jsonl"
+    log_path.parent.mkdir(parents=True)
+    now_iso = dt.datetime.now(dt.UTC).isoformat()
+    end_iso = (dt.datetime.now(dt.UTC) + dt.timedelta(days=5)).isoformat()
+    log_path.write_text(
+        json.dumps({
+            "msg": "billing: fetched credits config",
+            "ts": now_iso,
+            "ctx": {
+                "config": {
+                    "creditUsagePercent": 22.0,
+                    "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": end_iso},
+                },
+                "subscriptionTier": "SuperGrok",
+            },
+        }) + "\n",
+        encoding="utf-8",
+    )
+    with patch("providers.grok._latest_billing_event", return_value={"msg": "billing: fetched credits config", "ctx": {}}):
+        res_unreadable = run_grok_local(grok_home=home, log_path=log_path, network=False)
+    assert res_unreadable["status"] == "api-empty"
+    assert res_unreadable["messageKey"] == "grok-unreadable-usage"
+
+    # 9. Healthy ok reading clears messageKey
+    res_ok = run_grok_local(grok_home=home, log_path=log_path, network=False)
+    assert res_ok["status"] == "ok"
+    assert "messageKey" not in res_ok
+
+    # 10. _roll_ended_period clears any stale messageKey
+    ended_res = {
+        "status": "ok",
+        "message": "Grok Build usage",
+        "messageKey": "no-usage-data",
+        "limits": [{"label": "Weekly", "percent": 50.0}],
+    }
+    _roll_ended_period(
+        ended_res,
+        {"start": "2026-01-01T00:00:00+00:00", "end": "2026-01-08T00:00:00+00:00", "type": "weekly"},
+        dt.datetime(2026, 1, 10, tzinfo=dt.UTC),
+    )
+    assert "messageKey" not in ended_res
+
+    # 11. fold_grok_bot clears stale messageKey across stale replacement, bot stand-in, and remedy forwarding
+    stale_grok = {**_fold_grok(stale=True), "messageKey": "no-usage-data"}
+    newer_bot = _fold_bot(fetchedAt="2026-11-10T12:00:00+00:00")
+    out_replaced = fold_grok_bot(stale_grok, newer_bot)
+    assert out_replaced["status"] == "ok"
+    assert "messageKey" not in out_replaced
+
+    cli_less = {"label": "Grok", "status": "not-running", "message": "no cli", "messageKey": "grok-not-set-up", "limits": []}
+    out_standin = fold_grok_bot(cli_less, newer_bot)
+    assert out_standin["status"] == "ok"
+    assert "messageKey" not in out_standin
+
+    out_remedy_keyed = fold_grok_bot(cli_less, {"status": "wallet-locked", "message": "locked", "messageKey": "wallet-locked", "limits": []})
+    assert out_remedy_keyed["status"] == "wallet-locked"
+    assert out_remedy_keyed["messageKey"] == "wallet-locked"
+
+    out_remedy_unkeyed = fold_grok_bot(cli_less, {"status": "api-error", "message": "boom", "limits": []})
+    assert out_remedy_unkeyed["status"] == "api-error"
+    assert "messageKey" not in out_remedy_unkeyed
+

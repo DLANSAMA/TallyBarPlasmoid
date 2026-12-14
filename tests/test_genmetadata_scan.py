@@ -23,7 +23,7 @@ sys.path.insert(0, str(CODE_DIR))
 from providers import cost as costmod  # noqa: E402
 from providers import antigravity as agmod  # noqa: E402
 
-_FIXED_NOW = dt.datetime(2026, 6, 9, 12, 0, 0, tzinfo=dt.timezone.utc)
+_FIXED_NOW = dt.datetime(2026, 6, 9, 12, 0, 0, tzinfo=dt.UTC)
 
 
 def _varint(n: int) -> bytes:

@@ -32,7 +32,7 @@ from providers import cost_history as chmod  # noqa: E402
 
 
 def test_empty_buckets_accept_explicit_target_date():
-    anchor = dt.datetime(2026, 9, 17, 15, 0, tzinfo=dt.timezone.utc)
+    anchor = dt.datetime(2026, 9, 17, 15, 0, tzinfo=dt.UTC)
     target = dt.date(2026, 2, 15)
 
     week = bucketsmod.empty_weekly_token_buckets(anchor, target_date=target)
@@ -70,8 +70,8 @@ def test_query_cost_history_reads_codex_parse_cache_without_network(monkeypatch,
     monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache_dir)
     monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
 
-    ts1 = dt.datetime(2026, 2, 10, 9, 30, tzinfo=dt.timezone.utc).astimezone().isoformat()
-    ts2 = dt.datetime(2026, 2, 10, 14, 15, tzinfo=dt.timezone.utc).astimezone().isoformat()
+    ts1 = dt.datetime(2026, 2, 10, 9, 30, tzinfo=dt.UTC).astimezone().isoformat()
+    ts2 = dt.datetime(2026, 2, 10, 14, 15, tzinfo=dt.UTC).astimezone().isoformat()
     cache_payload = {
         "schema": lpmod._CACHE_SCHEMA_VERSION,
         "version": lpmod._CODEX_PARSE_VERSION,
@@ -112,9 +112,9 @@ def test_query_cost_history_claude_live_cache_advisor_and_subagent(monkeypatch, 
     monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache_dir)
     monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
 
-    t1 = int(dt.datetime(2026, 2, 10, 10, 15, tzinfo=dt.timezone.utc).astimezone().timestamp())
-    t2 = int(dt.datetime(2026, 2, 10, 11, 20, tzinfo=dt.timezone.utc).astimezone().timestamp())
-    t3 = int(dt.datetime(2026, 2, 10, 12, 5, tzinfo=dt.timezone.utc).astimezone().timestamp())
+    t1 = int(dt.datetime(2026, 2, 10, 10, 15, tzinfo=dt.UTC).astimezone().timestamp())
+    t2 = int(dt.datetime(2026, 2, 10, 11, 20, tzinfo=dt.UTC).astimezone().timestamp())
+    t3 = int(dt.datetime(2026, 2, 10, 12, 5, tzinfo=dt.UTC).astimezone().timestamp())
     day_target = dt.datetime.fromtimestamp(t1).date()
 
     # Two files in Claude's hot cache:
@@ -216,8 +216,8 @@ def test_query_cost_history_gemini_live_cache_dedupes_before_date_filter(monkeyp
     monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache_dir)
     monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
 
-    ts_prev = dt.datetime(2026, 2, 9, 22, 0, tzinfo=dt.timezone.utc).astimezone()
-    ts_in = dt.datetime(2026, 2, 10, 10, 0, tzinfo=dt.timezone.utc).astimezone()
+    ts_prev = dt.datetime(2026, 2, 9, 22, 0, tzinfo=dt.UTC).astimezone()
+    ts_in = dt.datetime(2026, 2, 10, 10, 0, tzinfo=dt.UTC).astimezone()
     target_day = ts_in.date()
 
     cache_payload = {
@@ -274,8 +274,8 @@ def test_query_cost_history_grok_live_cache_dedupes_and_merges_archive(monkeypat
         },
     )
 
-    ts_early = dt.datetime(2026, 2, 8, 12, 0, tzinfo=dt.timezone.utc).astimezone()
-    ts_live = dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.timezone.utc).astimezone()
+    ts_early = dt.datetime(2026, 2, 8, 12, 0, tzinfo=dt.UTC).astimezone()
+    ts_live = dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.UTC).astimezone()
     target_day = ts_live.date()
 
     cache_payload = {
@@ -387,7 +387,7 @@ def test_query_cost_history_antigravity_past_35d_reads_v2_archive_and_partial(mo
         "antigravity",
         "month",
         dt.date(2026, 1, 15),
-        now=dt.datetime(2026, 4, 1, 12, 0, tzinfo=dt.timezone.utc),
+        now=dt.datetime(2026, 4, 1, 12, 0, tzinfo=dt.UTC),
     )
     assert res["ok"] is True
     assert res["fromArchive"] is True
@@ -622,8 +622,12 @@ def test_qml_history_datasource_controls_and_mode_persistence():
     assert "sourceName !== root.costHistoryActiveSource" in main_qml
     hist_ds = main_qml[main_qml.index("id: historyExecutable"):main_qml.index("id: configExecutable")]
     exit_branch = hist_ds[hist_ds.index("if (exitCode !== 0)"):hist_ds.index("return;", hist_ds.index("if (exitCode !== 0)"))]
-    assert "JSON.parse(" in exit_branch
-    assert exit_branch.index("JSON.parse(") < exit_branch.index("stderr.trim()")
+    assert "root.extractExitError(" in exit_branch
+    extract_fn = re.search(r"function\s+extractExitError\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert extract_fn is not None
+    extract_body = extract_fn.group(1)
+    assert "JSON.parse(" in extract_body
+    assert extract_body.index("JSON.parse(") < extract_body.index("UIHelpers.sanitizeStderr(stderr)")
 
     # FullRepresentation.qml: toggleCostPopout preserves costGraphMode (does not reset to week).
     toggle_fn = re.search(r"function\s+toggleCostPopout\s*\([^)]*\)\s*\{(.*?)\n    \}", full_qml, re.S)
@@ -656,7 +660,7 @@ def test_qml_history_datasource_controls_and_mode_persistence():
     assert "enabled: controlBtn.active" in cost_qml
     for overlay_id in ("historyLoadingOverlay", "historyErrorOverlay", "historyArchivedOverlay", "retryHistoryButton", "retryHistoryMouse"):
         assert f"id: {overlay_id}" in cost_qml
-    assert "onActivated: root.retryCostHistory()" in cost_qml
+    assert "onActivated: root.isViewingHistory() ? root.retryCostHistory() : root.retryChartHistory()" in cost_qml
     assert 'i18n("Previous period")' in cost_qml
     assert 'i18n("Current period")' in cost_qml
     assert 'i18n("Next period")' in cost_qml
@@ -676,12 +680,22 @@ def test_qml_history_debounce_lru_cache_and_loading_retention():
     assert "id: historyDebounceTimer" in main_qml
     assert "UIHelpers.createCostHistoryCache(32)" in main_qml
 
+    # cancelPendingCostHistory stops debounce/watchdog, clears pending fields, and disconnects active source.
+    cancel_fn = re.search(r"function\s+cancelPendingCostHistory\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert cancel_fn is not None
+    cancel_body = cancel_fn.group(1)
+    assert "historyDebounceTimer.stop()" in cancel_body
+    assert 'root.costHistoryPendingDate = ""' in cancel_body
+    assert "historyWatchdog.stop()" in cancel_body
+    assert "historyExecutable.disconnectSource(root.costHistoryActiveSource)" in cancel_body
+
     # requestCostHistory checks cache first, restarts debounce on miss, and never spawns directly.
     req_fn = re.search(r"function\s+requestCostHistory\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
     assert req_fn is not None
     req_body = req_fn.group(1)
     assert "UIHelpers.costHistoryCacheGet(" in req_body
-    assert "historyDebounceTimer.stop()" in req_body
+    assert "root.cancelPendingCostHistory()" in req_body
+    assert req_body.index("root.cancelPendingCostHistory()") < req_body.index("++root.costHistorySeq")
     assert "historyDebounceTimer.restart()" in req_body
     assert "historyExecutable.exec(" not in req_body
     # On cache hit, data is assigned before loading flips to false.
@@ -691,8 +705,8 @@ def test_qml_history_debounce_lru_cache_and_loading_retention():
     clear_fn = re.search(r"function\s+clearCostHistory\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
     assert clear_fn is not None
     clear_body = clear_fn.group(1)
-    assert "historyDebounceTimer.stop()" in clear_body
-    assert 'root.costHistoryPendingDate = ""' in clear_body
+    assert "root.cancelPendingCostHistory()" in clear_body
+    assert clear_body.index("++root.costHistorySeq") < clear_body.index("root.cancelPendingCostHistory()")
     assert "costHistoryCache =" not in clear_body
 
     # historyDebounceTimer.onTriggered dispatches historyExecutable.exec after bumping seq & watchdog.
@@ -913,7 +927,7 @@ def _build_claude_compacted_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         for idx, (ts, req_key, inp, out) in enumerate(records):
             lines.append(json.dumps({
                 "type": "assistant",
-                "timestamp": ts.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+                "timestamp": ts.astimezone(dt.UTC).isoformat().replace("+00:00", "Z"),
                 "uuid": f"{req_key}-{idx}",
                 "requestId": req_key,
                 "message": {
@@ -936,13 +950,13 @@ def test_claude_shard_pruning_opens_only_overlapping_shards_and_keeps_resumed_se
     # 6 monthly sessions (2025-10 .. 2026-03) plus a resumed session starting in 2025-11 and ending in 2026-02.
     sessions: list[tuple[str, list[tuple[dt.datetime, str, int, int]]]] = []
     for month_idx, (yr, mo) in enumerate([(2025, 10), (2025, 11), (2025, 12), (2026, 1), (2026, 2), (2026, 3)]):
-        ts = dt.datetime(yr, mo, 15, 12, 0, tzinfo=dt.timezone.utc)
+        ts = dt.datetime(yr, mo, 15, 12, 0, tzinfo=dt.UTC)
         sessions.append((f"proj/m{month_idx}.jsonl", [(ts, f"req-m{month_idx}", 1000, 500)]))
     sessions.append((
         "proj/resumed.jsonl",
         [
-            (dt.datetime(2025, 11, 20, 12, 0, tzinfo=dt.timezone.utc), "req-resumed-nov", 2000, 1000),
-            (dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.timezone.utc), "req-resumed-feb", 4000, 1000),
+            (dt.datetime(2025, 11, 20, 12, 0, tzinfo=dt.UTC), "req-resumed-nov", 2000, 1000),
+            (dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.UTC), "req-resumed-feb", 4000, 1000),
         ],
     ))
     _build_claude_compacted_store(tmp_path, monkeypatch, sessions)
@@ -978,15 +992,15 @@ def test_claude_shard_pruning_opens_only_overlapping_shards_and_keeps_resumed_se
 def test_query_cost_history_sealed_archive_skips_live_scan_and_unsealed_falls_back(monkeypatch, tmp_path):
     arc_path = tmp_path / "cost_archive.json"
     monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", arc_path)
-    now = dt.datetime(2026, 6, 15, 12, 0, tzinfo=dt.timezone.utc)
+    now = dt.datetime(2026, 6, 15, 12, 0, tzinfo=dt.UTC)
 
     # Create a Claude store with live data in 2026-01 (1500 tokens) and 2026-02 (1500 tokens).
     _build_claude_compacted_store(
         tmp_path,
         monkeypatch,
         [
-            ("proj/jan.jsonl", [(dt.datetime(2026, 1, 10, 12, 0, tzinfo=dt.timezone.utc), "r-jan", 1000, 500)]),
-            ("proj/feb.jsonl", [(dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.timezone.utc), "r-feb", 1000, 500)]),
+            ("proj/jan.jsonl", [(dt.datetime(2026, 1, 10, 12, 0, tzinfo=dt.UTC), "r-jan", 1000, 500)]),
+            ("proj/feb.jsonl", [(dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.UTC), "r-feb", 1000, 500)]),
         ],
     )
 
@@ -1179,7 +1193,7 @@ def test_claude_cached_records_lane_aggregation_matches_per_request_usage_split(
     cache_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache_dir)
 
-    base_ts = int(dt.datetime(2026, 3, 15, 14, 10, tzinfo=dt.timezone.utc).timestamp())
+    base_ts = int(dt.datetime(2026, 3, 15, 14, 10, tzinfo=dt.UTC).timestamp())
     # Folded state with multiple requests sharing (day, hour, model) across standard,
     # long-context (>200K prompt), fast-mode, advisor, malformed non-dict, and negative-unsplit records.
     grouped: dict[str, list] = {
@@ -1212,11 +1226,11 @@ def test_claude_cached_records_lane_aggregation_matches_per_request_usage_split(
 
     got_rows = chmod._iter_claude_cached_records(dt.date(2026, 3, 1), dt.date(2026, 3, 31))
 
-    # Reference: per-request usage_split via _iter_claude_priced_parts.
+    # Reference: per-request usage_split via _iter_claude_attributed_priced_parts.
     folded_records, _ = lpmod._fold_claude_states([state])
     expected_rows = [
         (day_key, hour, split.tokens, split.cost, str(part_model))
-        for _t, day_key, hour, part_model, split in lpmod._iter_claude_priced_parts(
+        for _t, day_key, hour, part_model, split, _proj, _ppath, _sid in lpmod._iter_claude_attributed_priced_parts(
             folded_records, start_iso="2026-03-01", end_iso="2026-03-31"
         )
         if split.tokens > 0 or split.cost > 0.0
@@ -1250,9 +1264,9 @@ def test_collect_cost_history_rows_claude_multi_gap_loads_store_once_and_skips_s
         tmp_path,
         monkeypatch,
         [
-            ("proj/jan.jsonl", [(dt.datetime(2026, 1, 15, 12, 0, tzinfo=dt.timezone.utc), "r-jan", 1000, 500)]),
-            ("proj/feb.jsonl", [(dt.datetime(2026, 2, 15, 12, 0, tzinfo=dt.timezone.utc), "r-feb", 2000, 500)]),
-            ("proj/mar.jsonl", [(dt.datetime(2026, 3, 15, 12, 0, tzinfo=dt.timezone.utc), "r-mar", 3000, 500)]),
+            ("proj/jan.jsonl", [(dt.datetime(2026, 1, 15, 12, 0, tzinfo=dt.UTC), "r-jan", 1000, 500)]),
+            ("proj/feb.jsonl", [(dt.datetime(2026, 2, 15, 12, 0, tzinfo=dt.UTC), "r-feb", 2000, 500)]),
+            ("proj/mar.jsonl", [(dt.datetime(2026, 3, 15, 12, 0, tzinfo=dt.UTC), "r-mar", 3000, 500)]),
         ],
     )
     arc_path.write_text(json.dumps({
@@ -1290,7 +1304,7 @@ def test_collect_cost_history_rows_claude_multi_gap_loads_store_once_and_skips_s
         ["claude"],
         date_from=dt.date(2026, 1, 1),
         date_to=dt.date(2026, 3, 31),
-        now=dt.datetime(2026, 4, 15, 12, 0, tzinfo=dt.timezone.utc),
+        now=dt.datetime(2026, 4, 15, 12, 0, tzinfo=dt.UTC),
     )
 
     assert load_calls == 1
@@ -1310,7 +1324,7 @@ def test_query_cost_history_unsealed_claude_month_with_live_overlap_loads_store_
         tmp_path,
         monkeypatch,
         [
-            ("proj/feb.jsonl", [(dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.timezone.utc), "r-feb", 1000, 500)]),
+            ("proj/feb.jsonl", [(dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.UTC), "r-feb", 1000, 500)]),
         ],
     )
     arc_path.write_text(json.dumps({
@@ -1341,12 +1355,155 @@ def test_query_cost_history_unsealed_claude_month_with_live_overlap_loads_store_
         "claude",
         "month",
         dt.date(2026, 2, 15),
-        now=dt.datetime(2026, 6, 15, 12, 0, tzinfo=dt.timezone.utc),
+        now=dt.datetime(2026, 6, 15, 12, 0, tzinfo=dt.UTC),
     )
 
     assert load_calls == 1
     assert res["fromArchive"] is False
     assert res["partial"] is True
     assert res["totalTokens"] == 1500
+
+
+def test_claude_attributed_records_prunes_non_overlapping_shards(monkeypatch, tmp_path):
+    _build_claude_compacted_store(
+        tmp_path,
+        monkeypatch,
+        [
+            ("-home-alice-code-alpha/jan-sess.jsonl", [(dt.datetime(2026, 1, 15, 12, 0, tzinfo=dt.timezone.utc), "r-jan", 1000, 500)]),
+            ("-home-alice-code-beta/feb-sess.jsonl", [(dt.datetime(2026, 2, 15, 12, 0, tzinfo=dt.timezone.utc), "r-feb", 2000, 500)]),
+            ("-home-alice-code-alpha/mar-sess.jsonl", [(dt.datetime(2026, 3, 15, 12, 0, tzinfo=dt.timezone.utc), "r-mar", 3000, 500)]),
+        ],
+    )
+    monkeypatch.setattr(lpmod, "_claude_extra_roots", lambda _primary: (tmp_path / "projects",))
+
+    opened: list[str] = []
+    real_read = lpmod._ClaudeLogStore._read
+    monkeypatch.setattr(
+        lpmod._ClaudeLogStore,
+        "_read",
+        staticmethod(lambda path: (opened.append(Path(path).name), real_read(path))[1]),
+    )
+
+    rows = chmod._iter_claude_attributed_records(dt.date(2026, 2, 1), dt.date(2026, 2, 28))
+
+    shard_reads = {n for n in opened if n.startswith("claude_logs.m")}
+    assert shard_reads == {"claude_logs.m2026-02.json"}
+    assert len(rows) == 1
+    day_key, _hour, tokens, _cost, _model, project_name, _project_path, session_id = rows[0]
+    assert day_key == "2026-02-15"
+    assert tokens == 2500
+    assert project_name == "beta"
+    assert session_id == "feb-sess"
+
+
+def test_qml_live_chart_loader_watchdog_error_sanitization_and_retry():
+    main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    cost_qml = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    # 1. main.qml declares live chart loader state, sequence prefix, and watchdog.
+    for prop in (
+        "property bool chartHistoryLoading: false",
+        'property string chartHistoryError: ""',
+        "property int chartHistorySeq: 0",
+        'property string chartHistoryActiveSource: ""',
+        "id: chartWatchdog",
+    ):
+        assert prop in main_qml
+
+    cmd_fn = re.search(r"function\s+chartHistoryCommand\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert cmd_fn is not None
+    assert "TALLYBAR_CSEQ=" in cmd_fn.group(1)
+    assert "--chart-history" in cmd_fn.group(1)
+
+    load_fn = re.search(r"function\s+loadChartHistory\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert load_fn is not None
+    load_body = load_fn.group(1)
+    assert "++root.chartHistorySeq" in load_body
+    assert "root.chartHistoryLoading = true" in load_body
+    assert 'root.chartHistoryError = ""' in load_body
+    assert "chartWatchdog.restart()" in load_body
+
+    # 2. chartLoader ignores stale sources, stops watchdog, sanitizes stderr via extractExitError, and stores errors.
+    chart_ds = main_qml[main_qml.index("id: chartLoader"):main_qml.index("id: notifier")]
+    assert "sourceName !== root.chartHistoryActiveSource" in chart_ds
+    assert "chartWatchdog.stop()" in chart_ds
+    assert "root.extractExitError(" in chart_ds
+    assert "root.chartHistoryLoading = false" in chart_ds
+    extract_fn = re.search(r"function\s+extractExitError\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert extract_fn is not None
+    assert "UIHelpers.sanitizeStderr(stderr)" in extract_fn.group(1)
+
+    # 3. main.qml wires chartHistoryLoading, chartHistoryError, and retry signal into FullRepresentation.
+    full_block = main_qml[main_qml.index("fullRepresentation: FullRepresentation"):]
+    assert "chartHistoryLoading: root.chartHistoryLoading" in full_block
+    assert "chartHistoryError: root.chartHistoryError" in full_block
+    assert "onChartHistoryRetryRequested:" in full_block
+    assert "root.loadChartHistory()" in full_block
+
+    # 4. FullRepresentation & CostPopout expose unified loading/error state and preserve live footer.
+    assert "property bool chartHistoryLoading: false" in full_qml
+    assert 'property string chartHistoryError: ""' in full_qml
+    assert "signal chartHistoryRetryRequested()" in full_qml
+    assert "function retryChartHistory()" in full_qml
+    assert "readonly property bool showChartLoading:" in cost_qml
+    assert "readonly property bool showChartError:" in cost_qml
+    assert "readonly property string activeChartError:" in cost_qml
+    assert "visible: chartArea.showChartLoading" in cost_qml
+    assert "visible: chartArea.showChartError" in cost_qml
+    assert "text: chartArea.activeChartError" in cost_qml
+    assert "visible: !root.isViewingHistory()" in cost_qml
+
+    # 5. Periodic IPC still passes --omit-charts on backendCommand and lastSnapshotCommand.
+    backend_fn = re.search(r"function\s+backendCommand\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    snap_fn = re.search(r"function\s+lastSnapshotCommand\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert backend_fn is not None and "--omit-charts" in backend_fn.group(1)
+    assert snap_fn is not None and "--omit-charts" in snap_fn.group(1)
+
+
+def test_format_cost_csv_neutralizes_spreadsheet_formula_prefixes():
+    project_rows = [
+        {"provider": "=codex", "project": "=1+1", "path": "@SUM(1,2)", "tokens": 1200, "cost_usd": 0.125},
+        {"provider": "codex", "project": "+2+2", "path": "-3+4", "tokens": 500, "cost_usd": 0.05},
+        {"provider": "codex", "project": "\tcmd", "path": "\r/tmp/cr", "tokens": 100, "cost_usd": 0.01},
+        {"provider": "codex", "project": " =1+1", "path": "\n@SUM(1,2)", "tokens": 250, "cost_usd": 0.025},
+        {"provider": "claude", "project": "alpha-repo", "path": "/work/a+b@v1", "tokens": 3000, "cost_usd": 1.5},
+        {"provider": "", "project": "", "path": "", "tokens": 0, "cost_usd": 0.0},
+    ]
+    parsed_project = list(csv.reader(io.StringIO(chmod.format_cost_csv(project_rows, group_by="project"))))
+    assert parsed_project == [
+        ["provider", "project", "path", "tokens", "cost_usd"],
+        ["'=codex", "'=1+1", "'@SUM(1,2)", "1200", "0.125000"],
+        ["codex", "'+2+2", "'-3+4", "500", "0.050000"],
+        ["codex", "'\tcmd", "'\r/tmp/cr", "100", "0.010000"],
+        ["codex", "' =1+1", "'\n@SUM(1,2)", "250", "0.025000"],
+        ["claude", "alpha-repo", "/work/a+b@v1", "3000", "1.500000"],
+        ["", "", "", "0", "0.000000"],
+    ]
+
+    session_rows = [
+        {"provider": "codex", "project": "=proj", "session": "+2+2", "tokens": 900, "cost_usd": 0.09},
+        {"provider": "codex", "project": " -proj", "session": "\t@sess", "tokens": 400, "cost_usd": 0.04},
+        {"provider": "claude", "project": "normal-repo", "session": "sess-123", "tokens": 700, "cost_usd": 0.07},
+    ]
+    parsed_session = list(csv.reader(io.StringIO(chmod.format_cost_csv(session_rows, group_by="session"))))
+    assert parsed_session == [
+        ["provider", "project", "session", "tokens", "cost_usd"],
+        ["codex", "'=proj", "'+2+2", "900", "0.090000"],
+        ["codex", "' -proj", "'\t@sess", "400", "0.040000"],
+        ["claude", "normal-repo", "sess-123", "700", "0.070000"],
+    ]
+
+    provider_rows = [
+        {"date": "=2026-01-15", "provider": " @codex", "tokens": 1000, "cost_usd": 0.25},
+        {"date": "2026-01-16", "provider": "claude", "tokens": 2000, "cost_usd": 0.5},
+    ]
+    parsed_provider = list(csv.reader(io.StringIO(chmod.format_cost_csv(provider_rows, group_by="provider"))))
+    assert parsed_provider == [
+        ["date", "provider", "tokens", "cost_usd"],
+        ["'=2026-01-15", "' @codex", "1000", "0.250000"],
+        ["2026-01-16", "claude", "2000", "0.500000"],
+    ]
+
 
 

@@ -98,11 +98,11 @@ def test_relative_reset():
     assert parsers.relative_reset("invalid") == "invalid"
     
     import datetime as dt
-    future_time = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=2, hours=3)).isoformat()
+    future_time = (dt.datetime.now(dt.UTC) + dt.timedelta(days=2, hours=3)).isoformat()
     reset_str = parsers.relative_reset(future_time)
     assert "Resets in 2d" in reset_str
 
-    past_time = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=5)).isoformat()
+    past_time = (dt.datetime.now(dt.UTC) - dt.timedelta(minutes=5)).isoformat()
     assert parsers.relative_reset(past_time) == "Reset due"
 
 
@@ -453,7 +453,7 @@ def test_parse_claude_usage_not_dict():
 def test_parse_claude_usage_clamps_percentages_and_reset_fallbacks():
     import datetime as dt
 
-    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    now = dt.datetime.now(dt.UTC).replace(microsecond=0)
     session_reset = (now + dt.timedelta(hours=2)).isoformat()
     session_override = (now + dt.timedelta(hours=3)).isoformat()
     weekly_reset = (now + dt.timedelta(days=3)).isoformat()
@@ -628,7 +628,7 @@ def test_parse_google_one_credits_nan_and_infinity_returns_none():
 
 def test_relative_reset_minutes_hours_and_none():
     import datetime as dt
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
 
     # Minutes-only branch (under an hour).
     minutes = parsers.relative_reset((now + dt.timedelta(minutes=42)).isoformat())
@@ -944,7 +944,7 @@ def test_claude_unverified_ultra_still_shows_a_running_session():
 
 def _session_pace(percent, elapsed_minutes, window_minutes=300):
     import datetime as dt
-    reset = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=window_minutes - elapsed_minutes)
+    reset = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=window_minutes - elapsed_minutes)
     return parsers.usage_pace_detail(percent, reset.isoformat(), window_minutes)
 
 
@@ -987,3 +987,23 @@ def test_usage_pace_detail_emits_structured_fields_alongside_fallbacks():
     assert reserve["detailLeftText"] == "30% in reserve"
     assert reserve["runoutKind"] == "lasts"
     assert reserve["detailRightText"] == "Lasts to reset"
+
+
+def test_parse_antigravity_quota_summary_emits_sublabel_keys():
+    payload = {
+        "groups": [
+            {
+                "displayName": "Gemini Models",
+                "buckets": [
+                    {"window": "weekly", "remainingFraction": 0.75, "resetTime": "2099-01-08T00:00:00Z"},
+                    {"window": "5h", "remainingFraction": 0.58, "resetTime": "2099-01-01T05:00:00Z"},
+                ],
+            },
+        ],
+    }
+    lanes = parsers.parse_antigravity_quota_summary(payload)
+    assert len(lanes) == 2
+    assert lanes[0]["sublabel"] == "5-hour"
+    assert lanes[0]["sublabelKey"] == "5-hour"
+    assert lanes[1]["sublabel"] == "Weekly"
+    assert lanes[1]["sublabelKey"] == "weekly"

@@ -32,7 +32,9 @@ Item {
     function summaryText() {
         if (!row.hasLimit)
             return row.statusCue;
-        const label = String(row.primaryLimit.label || "").trim();
+        const label = (root && root.localizedLimitLabel)
+            ? String(root.localizedLimitLabel(row.primaryLimit) || "").trim()
+            : String(row.primaryLimit.label || "").trim();
         const pctText = UIHelpers.displayQuotaPercent(row.pct, row.showRemaining);
         const base = row.showRemaining
             ? (label.length > 0 ? i18n("%1 · %2% left", label, pctText) : i18n("%1% left", pctText))
@@ -117,10 +119,12 @@ Item {
         font.weight: Font.DemiBold
         textFormat: Text.PlainText
         text: row.providerLabel
-        width: Math.min(implicitWidth, Math.max(0, parent.width - providerIcon.width - 7
-            - (statusBadge.visible ? 16 : 0)
-            - (mutedBadge.visible ? 16 : 0)
-            - (resetLabel.text.length > 0 ? resetLabel.implicitWidth + 10 : 0)))
+        width: Math.min(implicitWidth, Math.max(
+            Math.min(implicitWidth, row.sp(72)),
+            parent.width - providerIcon.width - 7
+                - (statusBadge.visible ? 16 : 0)
+                - (mutedBadge.visible ? 16 : 0)
+                - (resetLabel.text.length > 0 ? resetLabel.width + 10 : 0)))
     }
 
     Kirigami.Icon {
@@ -165,6 +169,7 @@ Item {
         horizontalAlignment: Text.AlignRight
         textFormat: Text.PlainText
         text: row.resetText
+        width: Math.min(implicitWidth, Math.max(0, Math.round(parent.width * 0.42)))
     }
 
     UsageProgressBar {
@@ -225,7 +230,7 @@ Item {
         parent: row
         delay: 350
         text: row.statusTipText
-        coordinator: root
+        coordinator: root.tooltipCoordinator
         enabledCondition: row.statusBad && row.statusTipText.length > 0
         triggerHovered: rowMouse.containsMouse
         triggerFocused: rowMouse.activeFocus

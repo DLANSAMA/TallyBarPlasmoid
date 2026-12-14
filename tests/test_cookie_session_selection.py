@@ -458,3 +458,60 @@ def test_collect_browser_sessions_skips_unpinned_stores_but_lists_available(tmp_
     avail = {(s["browser"], s["profile"]) for s in diag["availableStores"]}
     assert avail == {("Chrome", "Profile 1"), ("Chrome", "Default"), ("Zen", "zen1.default")}
 
+
+def test_collect_browser_sessions_supports_multiple_stores_in_only_stores(tmp_path, monkeypatch):
+    import cookies
+
+    monkeypatch.setattr(cookies.Path, "home", classmethod(lambda cls: tmp_path))
+
+    def _make_chrome(profile: str, host: str, val: str):
+        p = tmp_path / ".config/google-chrome" / profile / "Cookies"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(p))
+        con.execute("create table cookies (host_key text, name text, path text, value text, encrypted_value blob, is_secure integer, expires_utc integer)")
+        con.execute("insert into cookies values (?, 'SID', '/', ?, x'', 1, 0)", (host, val))
+        con.commit()
+        con.close()
+
+    _make_chrome("Work", ".google.com", "chrome-work-val")
+    _make_chrome("Other", ".google.com", "chrome-other-val")
+
+    ff_db = tmp_path / ".mozilla/firefox/Personal/cookies.sqlite"
+    ff_db.parent.mkdir(parents=True)
+    con = sqlite3.connect(str(ff_db))
+    con.execute("create table moz_cookies (host text, name text, path text, value text, isSecure integer, expiry integer)")
+    con.execute("insert into moz_cookies values ('.claude.ai', 'sessionKey', '/', 'ff-personal-val', 1, 1999999999000)")
+    con.commit()
+    con.close()
+
+    class _NoopKWallet:
+        def __init__(self, background=False):
+            self.background = background
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+        def safe_storage_passwords(self):
+            return {}
+        def diagnostics(self, passwords=None):
+            return {"available": True, "status": "ok"}
+
+    monkeypatch.setattr(cookies, "KWalletClient", _NoopKWallet)
+
+    found, diag = asyncio.run(
+        cookies.collect_browser_sessions(
+            timeout=5.0,
+            background=True,
+            only_stores={("Chrome", "Work"), ("Firefox", "Personal")},
+        )
+    )
+    assert {(c.browser, c.profile, c.value) for c in found} == {
+        ("Chrome", "Work", "chrome-work-val"),
+        ("Firefox", "Personal", "ff-personal-val"),
+    }
+    assert {(s["browser"], s["profile"]) for s in diag["stores"]} == {
+        ("Chrome", "Work"),
+        ("Firefox", "Personal"),
+    }
+
+

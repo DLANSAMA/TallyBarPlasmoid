@@ -5,17 +5,28 @@ inside the ``.plasmoid`` package alongside ``backend.py``.
 """
 from __future__ import annotations
 
+import datetime as dt
 import html
 import json
 import math
 import os
 import sys
-from typing import Any, Sequence, TextIO
+from collections.abc import Sequence
+from typing import Any, TextIO
 
 from accounting.formatting import compact_token_count, compact_usd, numeric_value, parse_timestamp
+from display_projection import (
+    display_percent,
+    display_quota_percent,
+    has_active_incident,
+    is_remaining_usage_mode,
+    provider_primary_limit,
+    reset_text,
+    usage_limits,
+)
 from parsers import _TERMINAL_ESCAPE_RE, sanitize_terminal_text
 
-_DEFAULT_PROVIDER_ORDER = ("codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor")
+_DEFAULT_PROVIDER_ORDER = ("codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode")
 
 _ANSI_RE = _TERMINAL_ESCAPE_RE
 _ANSI_RESET = "\x1b[0m"
@@ -122,17 +133,20 @@ def _select_providers(
 
 
 def _primary_limits(pdata: dict[str, Any]) -> list[dict[str, Any]]:
-    raw_limits = pdata.get("limits")
-    if not isinstance(raw_limits, list):
-        return []
-    valid = [lim for lim in raw_limits if isinstance(lim, dict) and _finite_float(lim.get("percent")) is not None]
-    non_extra = [lim for lim in valid if not lim.get("isExtraUsage")]
-    return non_extra or valid
+    return [lim for lim in usage_limits(pdata.get("limits")) if _finite_float(lim.get("percent")) is not None]
 
 
-def _percent_text(value: float) -> str:
-    rounded = round(max(0.0, value))
-    return f"{rounded}%"
+def _percent_text(value: float, *, show_remaining: bool = False) -> str:
+    return f"{display_quota_percent(max(0.0, value), show_remaining)}%"
+
+
+def _incident_title(pdata: dict[str, Any]) -> str:
+    if not has_active_incident(pdata):
+        return ""
+    incident = pdata.get("incident")
+    if not isinstance(incident, dict):
+        return ""
+    return _sanitize_terminal_text(str(incident.get("title") or ""))
 
 
 def _color_percent(text: str, percent: float, *, color: bool) -> str:
@@ -156,7 +170,13 @@ def _format_reset(reset_raw: Any) -> str:
     return text
 
 
-def _extract_limit_cells(pdata: dict[str, Any], *, color: bool) -> tuple[str, str, str, float | None]:
+def _extract_limit_cells(
+    pdata: dict[str, Any],
+    *,
+    color: bool,
+    show_remaining: bool = False,
+    now: dt.datetime | None = None,
+) -> tuple[str, str, str, float | None]:
     """Return ``(session_cell, weekly_cell, reset_cell, max_percent)`` for a provider."""
     limits = _primary_limits(pdata)
     if not limits:
@@ -188,7 +208,7 @@ def _extract_limit_cells(pdata: dict[str, Any], *, color: bool) -> tuple[str, st
         if pct is None:
             return "-"
         label = _sanitize_terminal_text(str(lim.get("label") or ""))
-        pct_str = _percent_text(pct)
+        pct_str = _percent_text(pct, show_remaining=show_remaining)
         if label and label.lower() not in default_labels:
             display = f"{label} {pct_str}"
         else:
@@ -198,8 +218,8 @@ def _extract_limit_cells(pdata: dict[str, Any], *, color: bool) -> tuple[str, st
     session_cell = _render_limit(session_lim, default_labels=("session",))
     weekly_cell = _render_limit(weekly_lim, default_labels=("weekly",))
 
-    primary_for_reset = session_lim or weekly_lim or limits[0]
-    reset_cell = _format_reset(primary_for_reset.get("reset"))
+    primary_for_reset = provider_primary_limit(pdata) or session_lim or weekly_lim or limits[0]
+    reset_cell = _format_reset(reset_text(primary_for_reset, now=now))
 
     percents = [p for lim in limits if (p := _finite_float(lim.get("percent"))) is not None]
     max_pct = max(percents) if percents else None
@@ -233,7 +253,16 @@ def _provider_today_cost(pdata: dict[str, Any]) -> tuple[float | None, int | Non
     return None, tokens_today, "-"
 
 
-def _provider_active_block(pdata: dict[str, Any]) -> dict[str, Any] | None:
+def _resolve_now(now: dt.datetime | None) -> dt.datetime:
+    ref = now if now is not None else dt.datetime.now(dt.UTC)
+    return ref if ref.tzinfo is not None else ref.replace(tzinfo=dt.UTC)
+
+
+def _provider_active_block(
+    pdata: dict[str, Any],
+    *,
+    now: dt.datetime | None = None,
+) -> dict[str, Any] | None:
     cost = pdata.get("costSummary")
     if not isinstance(cost, dict):
         return None
@@ -244,7 +273,17 @@ def _provider_active_block(pdata: dict[str, Any]) -> dict[str, Any] | None:
     spend = _finite_float(block.get("cost")) or 0.0
     if tokens <= 0 and spend <= 0.0:
         return None
-    return block
+    end_dt = parse_timestamp(block.get("endTime"))
+    if end_dt is not None:
+        ref_now = _resolve_now(now)
+        remaining_seconds = (end_dt - ref_now).total_seconds()
+        if remaining_seconds <= 0:
+            return None
+        return {**block, "remainingMinutes": max(0, int(remaining_seconds // 60))}
+    fallback = _finite_float(block.get("remainingMinutes"))
+    if fallback is None or fallback <= 0:
+        return None
+    return dict(block)
 
 
 def _format_remaining_short(minutes: int) -> str:
@@ -291,14 +330,24 @@ def _truncate(text: str, limit: int = 52) -> str:
 
 def _format_status_cell(pdata: dict[str, Any], *, color: bool) -> str:
     status = _sanitize_terminal_text(str(pdata.get("status") or "unknown")) or "unknown"
+    has_incident = has_active_incident(pdata)
+    inc_title = _incident_title(pdata) if has_incident else ""
+    inc_text = f"incident: {_truncate(inc_title)}" if inc_title else ("incident" if has_incident else "")
+
     if status == "ok":
         if pdata.get("stale"):
-            return _style("ok (stale)", _ANSI_YELLOW, color=color)
+            label = f"ok (stale; {inc_text})" if inc_text else "ok (stale)"
+            return _style(label, _ANSI_YELLOW, color=color)
+        if inc_text:
+            label = f"ok (cached; {inc_text})" if pdata.get("cached") else f"ok ({inc_text})"
+            return _style(label, _ANSI_YELLOW, color=color)
         label = "ok (cached)" if pdata.get("cached") else "ok"
         return _style(label, _ANSI_GREEN, color=color)
 
     msg = _sanitize_terminal_text(str(pdata.get("message") or ""))
     detail = f"{status}: {_truncate(msg)}" if msg else status
+    if inc_text:
+        detail = f"{detail}; {inc_text}"
     tone = _ANSI_YELLOW if status in ("not-running", "api-empty", "partial") else _ANSI_RED
     return _style(detail, tone, color=color)
 
@@ -329,6 +378,7 @@ def format_table(
     *,
     provider: str | None = None,
     color: bool = False,
+    now: dt.datetime | None = None,
 ) -> str:
     """Format a telemetry snapshot as an aligned terminal table."""
     if not isinstance(snapshot, dict) or not snapshot:
@@ -340,7 +390,10 @@ def format_table(
             return f"Provider '{_sanitize_terminal_text(provider)}' not found in snapshot."
         return "No providers available in snapshot."
 
-    any_block = any(_provider_active_block(pdata) is not None for _, pdata in selected)
+    ref_now = _resolve_now(now)
+    show_remaining = is_remaining_usage_mode(snapshot)
+    blocks_by_key = {key: _provider_active_block(pdata, now=ref_now) for key, pdata in selected}
+    any_block = any(block is not None for block in blocks_by_key.values())
     headers: tuple[str, ...] = (
         ("Provider", "Plan", "Session", "Weekly", "Reset", "Today", "5h Block", "Status")
         if any_block
@@ -353,14 +406,16 @@ def format_table(
     for key, pdata in selected:
         label = _sanitize_terminal_text(str(pdata.get("label") or "")) or _sanitize_terminal_text(key.title()) or "-"
         tier = _sanitize_terminal_text(str(pdata.get("tier") or "")) or "-"
-        session_cell, weekly_cell, reset_cell, _ = _extract_limit_cells(pdata, color=color)
+        session_cell, weekly_cell, reset_cell, _ = _extract_limit_cells(
+            pdata, color=color, show_remaining=show_remaining, now=ref_now
+        )
         cost_today, _, today_cell = _provider_today_cost(pdata)
         if cost_today is not None:
             total_today += max(0.0, cost_today)
             any_cost = True
         status_cell = _format_status_cell(pdata, color=color)
         if any_block:
-            block_cell = _format_block_cell(_provider_active_block(pdata), color=color)
+            block_cell = _format_block_cell(blocks_by_key[key], color=color)
             rows.append((label, tier, session_cell, weekly_cell, reset_cell, today_cell, block_cell, status_cell))
         else:
             rows.append((label, tier, session_cell, weekly_cell, reset_cell, today_cell, status_cell))
@@ -408,6 +463,7 @@ def format_statusline(
     *,
     provider: str | None = None,
     color: bool = False,
+    now: dt.datetime | None = None,
 ) -> str:
     """Format a telemetry snapshot as a single compact statusline."""
     if not isinstance(snapshot, dict) or not snapshot:
@@ -418,6 +474,8 @@ def format_statusline(
         safe_provider = _sanitize_terminal_text(provider) if provider else ""
         return f"tallybar: no data ({safe_provider})" if safe_provider else "tallybar: no data"
 
+    ref_now = _resolve_now(now)
+    show_remaining = is_remaining_usage_mode(snapshot)
     segments: list[str] = []
     total_today = 0.0
     any_cost = False
@@ -433,34 +491,45 @@ def format_statusline(
         if cost_today is not None:
             total_today += max(0.0, cost_today)
             any_cost = True
-        block = _provider_active_block(pdata)
+        block = _provider_active_block(pdata, now=ref_now)
         if block is not None:
             any_block = True
             total_block_cost += max(0.0, _finite_float(block.get("cost")) or 0.0)
             total_block_burn += max(0.0, _finite_float(block.get("burnRatePerHour")) or 0.0)
             total_block_tokens += max(0, int(_finite_float(block.get("tokens")) or 0))
 
-        limits = _primary_limits(pdata)
+        primary_lim = provider_primary_limit(pdata)
+        primary_pct = _finite_float(primary_lim.get("percent")) if primary_lim is not None else None
         is_stale = bool(pdata.get("stale"))
+        has_incident = has_active_incident(pdata)
         if status == "ok":
-            if limits:
-                primary_pct = _finite_float(limits[0].get("percent"))
-                if primary_pct is not None:
-                    if is_stale:
-                        pct_txt = _style(f"{_percent_text(primary_pct)} (stale)", _ANSI_YELLOW, color=color)
-                    else:
-                        pct_txt = _color_percent(_percent_text(primary_pct), primary_pct, color=color)
-                    segments.append(f"{label} {pct_txt}")
+            if primary_pct is not None:
+                pct_str = _percent_text(primary_pct, show_remaining=show_remaining)
+                if is_stale and has_incident:
+                    pct_txt = _style(f"{pct_str} (stale, incident)", _ANSI_YELLOW, color=color)
+                elif is_stale:
+                    pct_txt = _style(f"{pct_str} (stale)", _ANSI_YELLOW, color=color)
+                elif has_incident:
+                    tone = _ANSI_RED if primary_pct >= 90.0 else _ANSI_YELLOW
+                    pct_txt = _style(f"{pct_str} (incident)", tone, color=color)
                 else:
-                    ok_txt = _style("ok (stale)", _ANSI_YELLOW, color=color) if is_stale else "ok"
-                    segments.append(f"{label} {ok_txt}")
+                    pct_txt = _color_percent(pct_str, primary_pct, color=color)
+                segments.append(f"{label} {pct_txt}")
             else:
-                ok_txt = _style("ok (stale)", _ANSI_YELLOW, color=color) if is_stale else "ok"
+                if is_stale and has_incident:
+                    ok_txt = _style("ok (stale, incident)", _ANSI_YELLOW, color=color)
+                elif is_stale:
+                    ok_txt = _style("ok (stale)", _ANSI_YELLOW, color=color)
+                elif has_incident:
+                    ok_txt = _style("ok (incident)", _ANSI_YELLOW, color=color)
+                else:
+                    ok_txt = "ok"
                 segments.append(f"{label} {ok_txt}")
         else:
             short = _short_status(status)
+            short_txt = f"{short} (incident)" if has_incident else short
             tone = _ANSI_YELLOW if status in ("not-running", "api-empty", "partial") else _ANSI_RED
-            segments.append(f"{label} {_style(short, tone, color=color)}")
+            segments.append(f"{label} {_style(short_txt, tone, color=color)}")
 
     if any_block:
         if total_block_cost > 0.0:
@@ -484,6 +553,7 @@ def format_blocks(
     *,
     provider: str | None = None,
     color: bool = False,
+    now: dt.datetime | None = None,
 ) -> str:
     """Format active 5-hour billing blocks as an aligned terminal table."""
     if not isinstance(snapshot, dict) or not snapshot:
@@ -495,6 +565,7 @@ def format_blocks(
             return f"Provider '{_sanitize_terminal_text(provider)}' not found in snapshot."
         return "No providers available in snapshot."
 
+    ref_now = _resolve_now(now)
     headers = ("Provider", "Window", "Left", "Spend", "Tokens", "Burn/hr", "Projected", "Source")
     rows: list[tuple[str, str, str, str, str, str, str, str]] = []
     total_cost = 0.0
@@ -504,7 +575,7 @@ def format_blocks(
     any_proj = False
 
     for key, pdata in selected:
-        block = _provider_active_block(pdata)
+        block = _provider_active_block(pdata, now=ref_now)
         if block is None:
             continue
         label = _sanitize_terminal_text(str(pdata.get("label") or "")) or _sanitize_terminal_text(key.title()) or "-"
@@ -568,6 +639,7 @@ def format_blocks_statusline(
     *,
     provider: str | None = None,
     color: bool = False,
+    now: dt.datetime | None = None,
 ) -> str:
     """Format active 5-hour billing blocks as a single compact statusline."""
     if not isinstance(snapshot, dict) or not snapshot:
@@ -576,9 +648,10 @@ def format_blocks_statusline(
     if not selected:
         safe_provider = _sanitize_terminal_text(provider) if provider else ""
         return f"tallybar: no active 5h blocks ({safe_provider})" if safe_provider else "tallybar: no active 5h blocks"
+    ref_now = _resolve_now(now)
     segments: list[str] = []
     for key, pdata in selected:
-        block = _provider_active_block(pdata)
+        block = _provider_active_block(pdata, now=ref_now)
         if block is None:
             continue
         label = _sanitize_terminal_text(str(pdata.get("label") or "")) or _sanitize_terminal_text(key.title()) or "-"
@@ -601,6 +674,7 @@ def format_waybar(
     snapshot: dict[str, Any],
     *,
     provider: str | None = None,
+    now: dt.datetime | None = None,
 ) -> str:
     """Format a telemetry snapshot as strict single-line Waybar custom-module JSON."""
     if not isinstance(snapshot, dict) or not snapshot:
@@ -626,18 +700,22 @@ def format_waybar(
         }
         return json.dumps(payload, separators=(",", ":"), allow_nan=False)
 
-    text = html.escape(format_statusline(snapshot, provider=provider, color=False), quote=False)
-    tooltip = f"<tt>{html.escape(format_table(snapshot, provider=provider, color=False), quote=False)}</tt>"
+    ref_now = _resolve_now(now)
+    text = html.escape(format_statusline(snapshot, provider=provider, color=False, now=ref_now), quote=False)
+    tooltip = f"<tt>{html.escape(format_table(snapshot, provider=provider, color=False, now=ref_now), quote=False)}</tt>"
 
     max_pct: float | None = None
     has_error = False
     has_stale = False
+    has_incident = False
     for _, pdata in selected:
         status = _sanitize_terminal_text(str(pdata.get("status") or "unknown"))
         if status != "ok":
             has_error = True
         elif pdata.get("stale"):
             has_stale = True
+        if has_active_incident(pdata):
+            has_incident = True
         for lim in _primary_limits(pdata):
             pct = _finite_float(lim.get("percent"))
             if pct is not None and (max_pct is None or pct > max_pct):
@@ -648,7 +726,7 @@ def format_waybar(
 
     if has_fatal or (max_pct is not None and max_pct >= 90.0):
         css_class = "critical"
-    elif has_error or has_stale or (max_pct is not None and max_pct >= 75.0):
+    elif has_error or has_stale or has_incident or (max_pct is not None and max_pct >= 75.0):
         css_class = "warning"
     else:
         css_class = "ok"
@@ -659,7 +737,7 @@ def format_waybar(
         "class": css_class,
     }
     if max_pct is not None:
-        payload["percentage"] = int(round(max(0.0, min(100.0, max_pct))))
+        payload["percentage"] = display_percent(max(0.0, min(100.0, max_pct)))
 
     return json.dumps(payload, separators=(",", ":"), allow_nan=False)
 
@@ -682,8 +760,10 @@ def _format_timestamp_value(ts_raw: Any) -> str | None:
     parsed = parse_timestamp(ts_raw)
     if parsed is not None:
         return parsed.strftime("%Y-%m-%d %H:%M:%S")
-    if isinstance(ts_raw, str) and ts_raw.strip():
-        return ts_raw.strip()
+    if isinstance(ts_raw, str):
+        clean = _sanitize_terminal_text(ts_raw)
+        if clean:
+            return clean
     return None
 
 
@@ -762,15 +842,19 @@ def format_cost_table(
     ordered_providers = _ordered_provider_entries(export.get("providers"))
     has_history = isinstance(export.get("history"), list)
     has_rows = isinstance(export.get("rows"), list)
+    raw_project_filter = export.get("projectFilter")
+    has_project_filter = isinstance(raw_project_filter, str) and bool(raw_project_filter.strip())
+    clean_project_filter = _sanitize_terminal_text(raw_project_filter) if isinstance(raw_project_filter, str) else ""
+    show_provider_summary = bool(ordered_providers) and not (has_project_filter and has_rows)
 
-    if ordered_providers:
+    if show_provider_summary:
         headers = ("Provider", "Today", "7d", "30d", "Burn/Day", "Est. Month")
         rows: list[tuple[str, ...]] = []
         sum_today = sum_7d = sum_30d = sum_burn = sum_proj = 0.0
         any_today = any_7d = any_30d = any_burn = any_proj = False
 
         for key, entry in ordered_providers:
-            label = key.title()
+            label = (_sanitize_terminal_text(key) or "unknown").title()
             if entry.get("stale"):
                 label = f"{label} (stale)"
             c_today = _finite_float(entry.get("costToday"))
@@ -840,7 +924,7 @@ def format_cost_table(
 
     if has_history:
         history = [r for r in export["history"] if isinstance(r, dict)]
-        if ordered_providers:
+        if show_provider_summary:
             lines.append("")
             lines.append(_style("History", _ANSI_BOLD, color=color))
         if not history:
@@ -857,8 +941,8 @@ def format_cost_table(
                 if cost is not None and cost > 0:
                     tot_cost += cost
                 hist_rows.append((
-                    str(item.get("date") or "-"),
-                    str(item.get("provider") or "-").title(),
+                    _sanitize_terminal_text(str(item.get("date") or "")) or "-",
+                    (_sanitize_terminal_text(str(item.get("provider") or "")) or "-").title(),
                     _format_token_cell(tok if tok is not None else 0),
                     _format_usd_cell(cost if cost is not None else 0.0),
                 ))
@@ -874,13 +958,12 @@ def format_cost_table(
 
     if has_rows:
         grouped_rows = [r for r in export["rows"] if isinstance(r, dict)]
-        group_by = str(export.get("groupBy") or "provider")
-        proj_filter = export.get("projectFilter")
-        if ordered_providers:
+        group_by = _sanitize_terminal_text(str(export.get("groupBy") or "")) or "provider"
+        if show_provider_summary:
             lines.append("")
         subtitle = f"Breakdown by {group_by}"
-        if isinstance(proj_filter, str) and proj_filter.strip():
-            subtitle += f" (filter: {proj_filter.strip()})"
+        if clean_project_filter:
+            subtitle += f" (filter: {clean_project_filter})"
         lines.append(_style(subtitle, _ANSI_BOLD, color=color))
         if not grouped_rows:
             lines.append("No matching cost rows.")
@@ -897,25 +980,30 @@ def format_cost_table(
                     tot_cost += cost
                 tok_cell = _format_token_cell(tok if tok is not None else 0)
                 cost_cell = _format_usd_cell(cost if cost is not None else 0.0)
-                prov_cell = str(item.get("provider") or "-").title()
+                prov_cell = (_sanitize_terminal_text(str(item.get("provider") or "")) or "-").title()
                 if group_by == "project":
+                    proj_cell = (
+                        _sanitize_terminal_text(str(item.get("project") or ""))
+                        or _sanitize_terminal_text(str(item.get("path") or ""))
+                        or "-"
+                    )
                     rendered_rows.append((
                         prov_cell,
-                        str(item.get("project") or item.get("path") or "-"),
+                        proj_cell,
                         tok_cell,
                         cost_cell,
                     ))
                 elif group_by == "session":
                     rendered_rows.append((
                         prov_cell,
-                        str(item.get("project") or "-"),
-                        str(item.get("session") or "-"),
+                        _sanitize_terminal_text(str(item.get("project") or "")) or "-",
+                        _sanitize_terminal_text(str(item.get("session") or "")) or "-",
                         tok_cell,
                         cost_cell,
                     ))
                 else:
                     rendered_rows.append((
-                        str(item.get("date") or "-"),
+                        _sanitize_terminal_text(str(item.get("date") or "")) or "-",
                         prov_cell,
                         tok_cell,
                         cost_cell,
@@ -945,7 +1033,7 @@ def format_cost_table(
             )
 
     if degraded:
-        reason = str(export.get("degradedReason") or "scan incomplete").replace("_", " ")
+        reason = _sanitize_terminal_text(str(export.get("degradedReason") or "").replace("_", " ")) or "scan incomplete"
         warning = f"Warning: Cost scan degraded ({reason}) — totals may be incomplete or stale."
         lines.append(_style(warning, _ANSI_RED, color=color))
 
@@ -962,14 +1050,14 @@ def format_cost_history_table(
         return "No cost history available."
 
     if result.get("ok") is False:
-        err = str(result.get("error") or "unknown error").strip()
+        err = _sanitize_terminal_text(str(result.get("error") or "")) or "unknown error"
         return _style(f"Error: {err}", _ANSI_RED, color=color)
 
-    prov = str(result.get("provider") or "unknown").strip().title()
-    mode = str(result.get("mode") or "week").strip().lower()
-    p_start = str(result.get("periodStart") or "").strip()
-    p_end = str(result.get("periodEnd") or "").strip()
-    anchor = str(result.get("date") or "").strip()
+    prov = (_sanitize_terminal_text(str(result.get("provider") or "")) or "unknown").title()
+    mode = (_sanitize_terminal_text(str(result.get("mode") or "")) or "week").lower()
+    p_start = _sanitize_terminal_text(str(result.get("periodStart") or ""))
+    p_end = _sanitize_terminal_text(str(result.get("periodEnd") or ""))
+    anchor = _sanitize_terminal_text(str(result.get("date") or ""))
     if p_start and p_end:
         period_desc = p_start if p_start == p_end else f"{p_start} to {p_end}"
     else:
@@ -1014,7 +1102,7 @@ def format_cost_history_table(
                 b_headers: tuple[str, ...] = ("Hour", "Tokens", "Cost")
                 b_rows: list[tuple[str, ...]] = [
                     (
-                        str(b.get("label") or f"{int(b.get('hour', 0)):02d}:00"),
+                        _sanitize_terminal_text(str(b.get("label") or "")) or f"{int(b.get('hour', 0)):02d}:00",
                         compact_token_count(_bucket_tokens(b)),
                         compact_usd(_bucket_cost(b)),
                     )
@@ -1026,8 +1114,8 @@ def format_cost_history_table(
                 b_headers = ("Date", "Day", "Tokens", "Cost")
                 b_rows = [
                     (
-                        str(b.get("date") or "-"),
-                        str(b.get("day") or "-"),
+                        _sanitize_terminal_text(str(b.get("date") or "")) or "-",
+                        _sanitize_terminal_text(str(b.get("day") or "")) or "-",
                         compact_token_count(_bucket_tokens(b)),
                         compact_usd(_bucket_cost(b)),
                     )
@@ -1039,7 +1127,7 @@ def format_cost_history_table(
                 b_headers = ("Date", "Tokens", "Cost")
                 b_rows = [
                     (
-                        str(b.get("date") or "-"),
+                        _sanitize_terminal_text(str(b.get("date") or "")) or "-",
                         compact_token_count(_bucket_tokens(b)),
                         compact_usd(_bucket_cost(b)),
                     )
@@ -1068,7 +1156,7 @@ def format_cost_history_table(
         lines.append(_style("Top models", _ANSI_BOLD, color=color))
         model_rows: list[tuple[str, ...]] = []
         for m in models:
-            m_name = str(m.get("model") or "unknown")
+            m_name = _sanitize_terminal_text(str(m.get("model") or "")) or "unknown"
             m_tok = _finite_float(m.get("tokens"))
             m_cost = _finite_float(m.get("cost"))
             model_rows.append((
@@ -1088,18 +1176,101 @@ def format_cost_history_table(
     return "\n".join(lines)
 
 
+def _doctor_status_badge(status: Any, *, color: bool) -> str:
+    clean = _sanitize_terminal_text(str(status or "warn")).lower()
+    if clean == "pass":
+        return _style("[PASS]", _ANSI_GREEN, color=color)
+    if clean == "fail":
+        return _style("[FAIL]", _ANSI_RED, color=color)
+    return _style("[WARN]", _ANSI_YELLOW, color=color)
+
+
+def _doctor_detail_cell(item: dict[str, Any]) -> str:
+    detail = _sanitize_terminal_text(str(item.get("detail") or ""))
+    hint = _sanitize_terminal_text(str(item.get("hint") or ""))
+    if detail and hint:
+        return f"{detail} — {hint}"
+    return detail or hint or "-"
+
+
+def format_doctor_table(
+    report: dict[str, Any],
+    *,
+    color: bool = False,
+) -> str:
+    """Format a ``build_doctor_report`` payload as grouped, aligned terminal tables."""
+    if not isinstance(report, dict) or not report:
+        return "No diagnostic report available."
+
+    ts_str = _format_timestamp_value(report.get("timestamp"))
+    version = _sanitize_terminal_text(str(report.get("version") or ""))
+    header_parts = ["TallyBar Doctor"]
+    if ts_str:
+        header_parts.append(ts_str)
+    title = " — ".join(header_parts)
+    if report.get("ok") is False:
+        title += " (blocking issues found)"
+    lines: list[str] = [_style(title, _ANSI_BOLD, color=color)]
+    if version:
+        lines.append(_style(version, _ANSI_DIM, color=color))
+
+    def _append_section(heading: str, col0: str, raw_items: Any) -> None:
+        items = [it for it in raw_items if isinstance(it, dict)] if isinstance(raw_items, list) else []
+        lines.append("")
+        lines.append(_style(heading, _ANSI_BOLD, color=color))
+        if not items:
+            lines.append("No checks reported.")
+            return
+        rows: list[tuple[str, ...]] = []
+        for item in items:
+            name = (
+                _sanitize_terminal_text(str(item.get("label") or ""))
+                or _sanitize_terminal_text(str(item.get("name") or ""))
+                or "-"
+            )
+            badge = _doctor_status_badge(item.get("status"), color=color)
+            detail = _doctor_detail_cell(item)
+            rows.append((name, badge, detail))
+        lines.extend(_render_aligned_table((col0, "Status", "Details"), rows, color=color))
+
+    _append_section("System Tools", "Tool", report.get("systemTools"))
+    _append_section("Keyring and Browsers", "Check", report.get("keyringAndBrowsers"))
+    _append_section("Providers", "Provider", report.get("providers"))
+    _append_section("Integrations", "Hook", report.get("integrations"))
+    _append_section("Pricing", "Check", report.get("pricing"))
+
+    summary = report.get("summary")
+    if isinstance(summary, dict):
+        n_pass = int(_finite_float(summary.get("pass")) or 0)
+        n_warn = int(_finite_float(summary.get("warn")) or 0)
+        n_fail = int(_finite_float(summary.get("fail")) or 0)
+        lines.append("")
+        summary_text = f"Summary: {n_pass} pass, {n_warn} warn, {n_fail} fail"
+        tone = _ANSI_RED if n_fail > 0 else (_ANSI_YELLOW if n_warn > 0 else _ANSI_GREEN)
+        lines.append(_style(summary_text, tone, color=color))
+
+    fatal = report.get("fatal")
+    if isinstance(fatal, str) and fatal.strip():
+        clean_fatal = _sanitize_terminal_text(fatal)
+        if clean_fatal:
+            lines.append(_style(f"Fatal: {clean_fatal}", _ANSI_RED, color=color))
+
+    return "\n".join(lines)
+
+
 def format_snapshot(
     snapshot: dict[str, Any],
     fmt: str,
     *,
     provider: str | None = None,
     color: bool = False,
+    now: dt.datetime | None = None,
 ) -> str:
     """Dispatch a telemetry snapshot to the requested CLI formatter."""
     if fmt == "table":
-        return format_table(snapshot, provider=provider, color=color)
+        return format_table(snapshot, provider=provider, color=color, now=now)
     if fmt == "statusline":
-        return format_statusline(snapshot, provider=provider, color=color)
+        return format_statusline(snapshot, provider=provider, color=color, now=now)
     if fmt == "waybar":
-        return format_waybar(snapshot, provider=provider)
+        return format_waybar(snapshot, provider=provider, now=now)
     raise ValueError(f"unsupported CLI format: {fmt!r}")

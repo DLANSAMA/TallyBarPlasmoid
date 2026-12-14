@@ -181,7 +181,9 @@ def test_local_ssl_context_caches_loopback_and_skips_default_ca_load(monkeypatch
             return _Resp()
 
     agmod._loopback_ssl_context.cache_clear()
+    agmod._http_local_opener.cache_clear()
     monkeypatch.setattr(agmod.urllib.request, "build_opener", lambda *h: _Opener(h))
+    http_calls: list[str] = []
     with patch.object(
         agmod.ssl,
         "create_default_context",
@@ -192,18 +194,23 @@ def test_local_ssl_context_caches_loopback_and_skips_default_ca_load(monkeypatch
         agmod._post_local_rpc("https://127.0.0.1:4321/rpc", "tok", {}, 1.0)
         agmod._post_local_rpc("https://localhost:4321/rpc", "tok", {}, 1.0)
 
+        http_opener = agmod._http_local_opener()
+        assert not any(isinstance(h, agmod.urllib.request.HTTPSHandler) for h in http_opener.handlers)
+        monkeypatch.setattr(
+            http_opener,
+            "open",
+            lambda req, timeout=None: (http_calls.append(req.full_url), _Resp())[1],
+        )
         agmod.post_local_json("http://127.0.0.1:4321/rpc", "tok", 1.0)
         agmod._post_local_rpc("http://127.0.0.1:4321/rpc", "tok", {}, 1.0)
 
-    loopback_contexts = seen_contexts[:4]
-    assert all(isinstance(ctx, ssl.SSLContext) for ctx in loopback_contexts)
-    assert all(ctx is loopback_contexts[0] for ctx in loopback_contexts)
-    assert loopback_contexts[0] is not None
-    assert loopback_contexts[0].check_hostname is False
-    assert loopback_contexts[0].verify_mode == ssl.CERT_NONE
-
-    http_contexts = seen_contexts[4:]
-    assert http_contexts == [None, None]
+    assert len(seen_contexts) == 4
+    assert all(isinstance(ctx, ssl.SSLContext) for ctx in seen_contexts)
+    assert all(ctx is seen_contexts[0] for ctx in seen_contexts)
+    assert seen_contexts[0] is not None
+    assert seen_contexts[0].check_hostname is False
+    assert seen_contexts[0].verify_mode == ssl.CERT_NONE
+    assert http_calls == ["http://127.0.0.1:4321/rpc", "http://127.0.0.1:4321/rpc"]
 
 
 def test_local_ssl_context_verifies_and_caches_non_loopback_https(monkeypatch):
@@ -891,3 +898,183 @@ def test_collect_antigravity_rpc_usage_port_fallback_skips_tried_daemon_pairs(mo
         f"https://127.0.0.1:35333{suffix}",
     ]
     agmod._reset_process_scan_cache()
+
+
+def test_antigravity_ports_prefers_proc_over_lsof_without_psutil(monkeypatch):
+    """When psutil is absent and /proc finds listening ports, lsof is never spawned."""
+    monkeypatch.setitem(sys.modules, "psutil", None)
+
+    proc_calls: list[int] = []
+
+    def fake_proc(pid: int) -> list[int]:
+        proc_calls.append(pid)
+        return [45183, 34663, 45183]
+
+    def fail_check_output(*args, **kwargs):
+        raise AssertionError("subprocess.check_output must not be called when /proc returns ports")
+
+    monkeypatch.setattr(agmod, "antigravity_ports_from_proc", fake_proc)
+    monkeypatch.setattr(agmod.shutil, "which", lambda name: "/usr/bin/lsof")
+    monkeypatch.setattr(agmod.subprocess, "check_output", fail_check_output)
+
+    ports, lsof_error = agmod.antigravity_ports(4242)
+    assert ports == [34663, 45183]
+    assert lsof_error == ""
+    assert proc_calls == [4242]
+
+
+def test_antigravity_ports_falls_back_to_lsof_when_proc_empty(monkeypatch):
+    """When psutil is absent and /proc returns [], lsof runs and parses listening ports."""
+    monkeypatch.setitem(sys.modules, "psutil", None)
+
+    call_order: list[str] = []
+
+    def fake_proc(pid: int) -> list[int]:
+        call_order.append("proc")
+        return []
+
+    def fake_check_output(cmd, **kwargs):
+        call_order.append("lsof")
+        assert cmd[:6] == ["/usr/bin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-a", "-p"]
+        assert cmd[6] == "4242"
+        return (
+            "COMMAND  PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n"
+            "ls      4242 user   10u  IPv4  12345      0t0  TCP 127.0.0.1:45183 (LISTEN)\n"
+            "ls      4242 user   11u  IPv6  12346      0t0  TCP [::1]:34663 (LISTEN)\n"
+            "ls      4242 user   12u  IPv4  12347      0t0  TCP 127.0.0.1:45183 (LISTEN)\n"
+        )
+
+    monkeypatch.setattr(agmod, "antigravity_ports_from_proc", fake_proc)
+    monkeypatch.setattr(agmod.shutil, "which", lambda name: "/usr/bin/lsof")
+    monkeypatch.setattr(agmod.subprocess, "check_output", fake_check_output)
+
+    ports, lsof_error = agmod.antigravity_ports(4242)
+    assert ports == [34663, 45183]
+    assert lsof_error == ""
+    assert call_order == ["proc", "lsof"]
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_error"),
+    [
+        (subprocess.TimeoutExpired(cmd=["lsof"], timeout=2), "timeout"),
+        (subprocess.CalledProcessError(1, ["lsof"]), "failed"),
+    ],
+)
+def test_antigravity_ports_reports_lsof_error_when_proc_empty(monkeypatch, exc, expected_error):
+    """When /proc returns [] and lsof fails or times out, lsof_error preserves the contract."""
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    monkeypatch.setattr(agmod, "antigravity_ports_from_proc", lambda pid: [])
+    monkeypatch.setattr(agmod.shutil, "which", lambda name: "/usr/bin/lsof")
+
+    def raising_check_output(*args, **kwargs):
+        raise exc
+
+    monkeypatch.setattr(agmod.subprocess, "check_output", raising_check_output)
+
+    ports, lsof_error = agmod.antigravity_ports(4242)
+    assert ports == []
+    assert lsof_error == expected_error
+
+
+def test_loopback_http_skips_default_ca_load_and_reuses_keepalive_session(monkeypatch):
+    """Plain HTTP local RPCs never call ssl.create_default_context, and run_antigravity_local
+    reuses one keep-alive TCP connection across GetUserStatus and RetrieveUserQuotaSummary."""
+    seen_paths: list[str] = []
+
+    class _CountingHTTPServer(http.server.ThreadingHTTPServer):
+        allow_reuse_address = True
+
+        def __init__(self, addr, handler_cls):
+            self.tcp_connections = 0
+            super().__init__(addr, handler_cls)
+
+        def get_request(self):
+            self.tcp_connections += 1
+            return super().get_request()
+
+    class _LocalStatusHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):  # noqa: N802
+            n = int(self.headers.get("Content-Length") or "0")
+            if n:
+                self.rfile.read(n)
+            seen_paths.append(self.path)
+            if self.path.endswith("/GetUserStatus"):
+                payload = {
+                    "userStatus": {
+                        "cascadeModelConfigData": {
+                            "clientModelConfigs": [
+                                {"label": "Gemini 3.1 Pro", "quotaInfo": {"remainingFraction": 0.75}},
+                            ]
+                        }
+                    }
+                }
+            elif self.path.endswith("/RetrieveUserQuotaSummary"):
+                payload = {
+                    "userQuotaSummary": {
+                        "modelQuotaInfos": [
+                            {"label": "Gemini 3.1 Pro", "remainingFraction": 0.75},
+                        ]
+                    }
+                }
+            else:
+                payload = {"ok": True}
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = _CountingHTTPServer(("127.0.0.1", 0), _LocalStatusHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    agmod._http_local_opener.cache_clear()
+    agmod._reset_process_scan_cache()
+    outer_session = agmod._LocalRpcSession()
+    prev_session = getattr(agmod._LOCAL_RPC_SESSION, "session", None)
+    try:
+        with patch.object(
+            agmod.ssl,
+            "create_default_context",
+            side_effect=AssertionError("create_default_context must not be called for local HTTP"),
+        ):
+            st1, d1 = agmod.post_local_json(f"http://127.0.0.1:{port}/ping", "tok", 2.0)
+            assert (st1, d1) == (200, {"ok": True})
+
+            st2, d2 = agmod._post_local_rpc(f"http://127.0.0.1:{port}/rpc", "tok", {"a": 1}, 2.0)
+            assert (st2, d2) == (200, {"ok": True})
+
+            standalone = agmod._probe_local_status(f"http://127.0.0.1:{port}", port, "tok", 2.0)
+            assert standalone is not None and standalone["status"] == "ok"
+
+            seen_paths.clear()
+            server.tcp_connections = 0
+            monkeypatch.setitem(agmod._daemon_endpoints, 8181, (("http", port),))
+            monkeypatch.setattr(agmod, "find_antigravity_process", lambda: (8181, "tok", "http"))
+            agmod._LOCAL_RPC_SESSION.session = outer_session
+
+            res = agmod.run_antigravity_local(2.0)
+
+            assert res["status"] == "ok"
+            assert res["source"] == f"local-antigravity:{port}"
+            assert seen_paths == [
+                f"{agmod._LS_RPC_BASE}/GetUserStatus",
+                f"{agmod._LS_RPC_BASE}/RetrieveUserQuotaSummary",
+            ]
+            assert server.tcp_connections == 1
+            assert getattr(agmod._LOCAL_RPC_SESSION, "session", None) is outer_session
+    finally:
+        agmod._LOCAL_RPC_SESSION.session = prev_session
+        outer_session.close()
+        agmod._reset_process_scan_cache()
+        server.shutdown()
+        server.server_close()

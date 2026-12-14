@@ -8,6 +8,7 @@ import org.kde.plasma.core as PlasmaCore
 import "components"
 import "lib/format.js" as Fmt
 import "lib/ui_helpers.js" as UIHelpers
+import "lib/popout_helpers.js" as PopoutHelpers
 
 PlasmaCore.PopupPlasmaWindow {
     id: settingsPopout
@@ -82,6 +83,8 @@ PlasmaCore.PopupPlasmaWindow {
         const info = root.integrationInfo(hookKey);
         if (info && typeof info.settingsPath === "string" && info.settingsPath.length > 0)
             return info.settingsPath;
+        if (hookKey === "mcpServer")
+            return "~/.claude.json / ~/.cursor/mcp.json";
         return hookKey === "claudeStatusline"
             ? "~/.claude/settings.json"
             : "~/.gemini/antigravity-cli/settings.json";
@@ -91,6 +94,16 @@ PlasmaCore.PopupPlasmaWindow {
         const info = root.integrationInfo(hookKey);
         if (info && typeof info.snippet === "string" && info.snippet.length > 0)
             return info.snippet;
+        if (hookKey === "mcpServer") {
+            return JSON.stringify({
+                "mcpServers": {
+                    "tallybar": {
+                        "command": "tallybar",
+                        "args": ["--mcp"]
+                    }
+                }
+            }, null, 2);
+        }
         const cmd = hookKey === "claudeStatusline"
             ? "/path/to/TallyBarPlasmoid/integrations/claude_code/statusline_capture.py"
             : "/path/to/TallyBarPlasmoid/integrations/antigravity_cli/cli_statusline_capture.py";
@@ -106,21 +119,30 @@ PlasmaCore.PopupPlasmaWindow {
     property string profileProvider: "claude"
     property bool manualCookieEditing: false
     property string manualCookieError: ""
+    property string openrouterKeyError: ""
+    property string lastManualCookieAction: ""
 
     onProfileProviderChanged: {
         settingsPopout.manualCookieEditing = false;
         settingsPopout.manualCookieError = "";
+        settingsPopout.lastManualCookieAction = "";
         manualCookieField.text = "";
+        if (root && root.clearManualCookieError)
+            root.clearManualCookieError();
     }
 
     function profileOptions() {
+        const globalProfile = root.browserProfileValue();
+        const autoLabel = globalProfile.length > 0
+            ? i18n("Default (%1)", root.browserProfileDisplayLabel(globalProfile))
+            : i18n("Auto");
         const opts = [{
             "auto": true,
             "manual": false,
             "browser": "",
             "profile": "",
             "displayName": "",
-            "label": i18n("Auto")
+            "label": autoLabel
         }];
         const stores = root.availableBrowserStores();
         const pin = root.cookieSourceFor(settingsPopout.profileProvider);
@@ -160,6 +182,8 @@ PlasmaCore.PopupPlasmaWindow {
     }
 
     function isProfileOptionSelected(opt) {
+        if (!opt)
+            return false;
         const cur = root.cookieSourceFor(settingsPopout.profileProvider);
         if (opt.auto)
             return cur === "auto" && !settingsPopout.manualCookieEditing;
@@ -178,17 +202,37 @@ PlasmaCore.PopupPlasmaWindow {
         return i18n("Saved · %1 cookies", st.cookieCount);
     }
 
+    function focusManualCookieChip() {
+        if (!settingsPopout.visible)
+            return;
+        for (let i = 0; i < browserProfileRepeater.count; ++i) {
+            const chip = browserProfileRepeater.itemAt(i);
+            if (chip && chip.opt && chip.opt.manual && chip.takeFocus) {
+                chip.takeFocus();
+                return;
+            }
+        }
+    }
+
     function startManualCookieEdit() {
         settingsPopout.manualCookieError = "";
+        settingsPopout.lastManualCookieAction = "";
+        if (root && root.clearManualCookieError)
+            root.clearManualCookieError();
         settingsPopout.manualCookieEditing = true;
         manualCookieField.text = "";
         manualCookieField.forceActiveFocus(Qt.OtherFocusReason);
     }
 
-    function cancelManualCookieEdit() {
+    function cancelManualCookieEdit(restoreFocus) {
         settingsPopout.manualCookieEditing = false;
         settingsPopout.manualCookieError = "";
+        settingsPopout.lastManualCookieAction = "";
         manualCookieField.text = "";
+        if (root && root.clearManualCookieError)
+            root.clearManualCookieError();
+        if (restoreFocus === true)
+            settingsPopout.focusManualCookieChip();
     }
 
     function saveManualCookie() {
@@ -196,6 +240,7 @@ PlasmaCore.PopupPlasmaWindow {
             return;
         const check = UIHelpers.validateManualCookieHeader(manualCookieField.text);
         if (!check.ok) {
+            settingsPopout.lastManualCookieAction = "";
             if (check.error === "too-large")
                 settingsPopout.manualCookieError = i18n("Cookie header exceeds 32 KiB limit.");
             else if (check.error === "control-chars")
@@ -207,15 +252,20 @@ PlasmaCore.PopupPlasmaWindow {
             return;
         }
         settingsPopout.manualCookieError = "";
-        manualCookieField.copyPlaintextToClipboard();
-        manualCookieField.text = "";
-        root.manualCookieImportRequested(settingsPopout.profileProvider);
+        settingsPopout.lastManualCookieAction = "save";
+        if (root && root.clearManualCookieError)
+            root.clearManualCookieError();
+        // Keep manualCookieField.text intact until backend confirms Save succeeded so draft survives failure.
+        root.manualCookieSaveRequested(settingsPopout.profileProvider, manualCookieField.text);
     }
 
     function importManualCookieFromClipboard() {
         if (root.configSaving)
             return;
         settingsPopout.manualCookieError = "";
+        settingsPopout.lastManualCookieAction = "import";
+        if (root && root.clearManualCookieError)
+            root.clearManualCookieError();
         manualCookieField.text = "";
         root.manualCookieImportRequested(settingsPopout.profileProvider);
     }
@@ -224,9 +274,55 @@ PlasmaCore.PopupPlasmaWindow {
         if (root.configSaving)
             return;
         settingsPopout.manualCookieError = "";
-        settingsPopout.manualCookieEditing = false;
-        manualCookieField.text = "";
+        settingsPopout.lastManualCookieAction = "clear";
+        if (root && root.clearManualCookieError)
+            root.clearManualCookieError();
         root.manualCookieClearRequested(settingsPopout.profileProvider);
+    }
+
+    function openrouterKeyStatusLabel() {
+        const st = root && root.openrouterKeyStatus ? root.openrouterKeyStatus() : null;
+        if (st && st.configured) {
+            if (st.source === "env")
+                return i18n("Status: Configured via OPENROUTER_API_KEY");
+            return i18n("Status: Saved locally (0600)");
+        }
+        return i18n("Status: Not configured");
+    }
+
+    function saveOpenRouterKey() {
+        if (root.configSaving)
+            return;
+        const raw = String(openrouterKeyField.text || "").trim();
+        if (raw.length === 0) {
+            settingsPopout.openrouterKeyError = i18n("Paste an OpenRouter API key to save.");
+            return;
+        }
+        settingsPopout.openrouterKeyError = "";
+        if (root && root.clearOpenRouterKeyError)
+            root.clearOpenRouterKeyError();
+        root.openRouterKeySaveRequested(raw);
+    }
+
+    function clearOpenRouterKey() {
+        if (root.configSaving)
+            return;
+        settingsPopout.openrouterKeyError = "";
+        openrouterKeyField.text = "";
+        if (root && root.clearOpenRouterKeyError)
+            root.clearOpenRouterKeyError();
+        root.openRouterKeyClearRequested();
+    }
+
+    function retryManualCookieAction() {
+        if (root.configSaving)
+            return;
+        if (settingsPopout.lastManualCookieAction === "save")
+            settingsPopout.saveManualCookie();
+        else if (settingsPopout.lastManualCookieAction === "import")
+            settingsPopout.importManualCookieFromClipboard();
+        else if (settingsPopout.lastManualCookieAction === "clear")
+            settingsPopout.clearManualCookie();
     }
 
     visualParent: anchorItem
@@ -241,33 +337,13 @@ PlasmaCore.PopupPlasmaWindow {
     // False until a key is used in this window: ActivateArea hides its focus ring until then,
     // so the control focused on open doesn't look like a selected chip to a mouse user.
     property bool keyNavigating: false
-    property var _tooltips: []
+    readonly property alias tooltipCoordinator: tooltipRegistry
     property string pendingReorderFocusKey: ""
     property int pendingReorderFocusDelta: 0
     property bool pendingScrollToBrowserProfiles: false
 
-    function registerTooltip(tip) {
-        if (tip && settingsPopout._tooltips.indexOf(tip) < 0)
-            settingsPopout._tooltips.push(tip);
-    }
-
-    function unregisterTooltip(tip) {
-        const idx = settingsPopout._tooltips.indexOf(tip);
-        if (idx >= 0)
-            settingsPopout._tooltips.splice(idx, 1);
-    }
-
-    function dismissActiveTooltips() {
-        let dismissedAny = false;
-        const list = settingsPopout._tooltips.slice();
-        for (let i = 0; i < list.length; ++i) {
-            const tip = list[i];
-            if (tip && (tip.visible || tip.shouldShow)) {
-                tip.dismiss();
-                dismissedAny = true;
-            }
-        }
-        return dismissedAny;
+    TooltipCoordinator {
+        id: tooltipRegistry
     }
 
     Connections {
@@ -283,6 +359,33 @@ PlasmaCore.PopupPlasmaWindow {
                 settingsPopout.pendingReorderFocusKey = "";
                 settingsPopout.pendingReorderFocusDelta = 0;
             }
+        }
+
+        function onManualCookieErrorChanged() {
+            if (root.manualCookieError.length > 0) {
+                if (root.manualCookieErrorProvider.length === 0
+                    || root.manualCookieErrorProvider === settingsPopout.profileProvider) {
+                    settingsPopout.manualCookieError = root.manualCookieError;
+                    settingsPopout.manualCookieEditing = true;
+                }
+            }
+        }
+
+        function onManualCookieSuccessSeqChanged() {
+            settingsPopout.manualCookieEditing = false;
+            settingsPopout.manualCookieError = "";
+            settingsPopout.lastManualCookieAction = "";
+            manualCookieField.text = "";
+        }
+
+        function onOpenrouterKeyErrorChanged() {
+            if (root.openrouterKeyError.length > 0)
+                settingsPopout.openrouterKeyError = root.openrouterKeyError;
+        }
+
+        function onOpenrouterKeySuccessSeqChanged() {
+            settingsPopout.openrouterKeyError = "";
+            openrouterKeyField.text = "";
         }
 
         function onSettingsTargetSectionChanged() {
@@ -315,8 +418,7 @@ PlasmaCore.PopupPlasmaWindow {
         if (visible) {
             if (root.cookieSourceProviderKeys.indexOf(root.selectedProvider) >= 0)
                 settingsPopout.profileProvider = root.selectedProvider;
-            settingsPopout.keyNavigating = root.settingsOpenedByKeyboard === true;
-            root.settingsOpenedByKeyboard = false;
+            PopoutHelpers.handoffPopoutOpen(settingsPopout, root, "settingsOpenedByKeyboard");
             const targetSection = root.settingsTargetSection;
             root.settingsTargetSection = "";
             if (root.settingsScrollToStatusLine) {
@@ -338,7 +440,10 @@ PlasmaCore.PopupPlasmaWindow {
             settingsPopout.budgetError = "";
             settingsPopout.manualCookieEditing = false;
             settingsPopout.manualCookieError = "";
+            settingsPopout.lastManualCookieAction = "";
             manualCookieField.text = "";
+            if (root && root.clearManualCookieError)
+                root.clearManualCookieError();
             settingsPopout.pendingReorderFocusKey = "";
             settingsPopout.pendingReorderFocusDelta = 0;
             if (root.configError.length === 0)
@@ -350,12 +455,7 @@ PlasmaCore.PopupPlasmaWindow {
             root.settingsTargetSection = "";
             // Hand focus back to the control that opened Settings (the footer button when
             // opened from the keyboard) or a visible fallback so the next Tab continues in order.
-            const opener = root.settingsOpener;
-            root.settingsOpener = null;
-            if (root && root.restoreFocusOrFallback)
-                root.restoreFocusOrFallback(opener);
-            else if (opener)
-                opener.forceActiveFocus(Qt.OtherFocusReason);
+            PopoutHelpers.restorePopoutOpener(root, "settingsOpener", Qt.OtherFocusReason);
         }
     }
 
@@ -391,7 +491,10 @@ PlasmaCore.PopupPlasmaWindow {
             settingsPopout.statusLineConfirming = false;
             settingsPopout.manualCookieEditing = false;
             settingsPopout.manualCookieError = "";
+            settingsPopout.lastManualCookieAction = "";
             manualCookieField.text = "";
+            if (root && root.clearManualCookieError)
+                root.clearManualCookieError();
         }
         settingsPopout.activeTab = tabId;
         settingsScroller.contentY = 0;
@@ -445,13 +548,8 @@ PlasmaCore.PopupPlasmaWindow {
     }
 
     function copyStatusLineJson() {
-        const snippet = settingsPopout.statusLineSnippet();
-        if (snippet.length === 0)
+        if (!root || !root.copyToClipboard(settingsPopout.statusLineSnippet()))
             return;
-        clipboardHelper.text = snippet;
-        clipboardHelper.selectAll();
-        clipboardHelper.copy();
-        clipboardHelper.deselect();
         settingsPopout.statusLineCopied = true;
         statusLineCopiedTimer.restart();
     }
@@ -483,8 +581,8 @@ PlasmaCore.PopupPlasmaWindow {
     }
 
     function focusFirstControl() {
-        const first = closeSettingsMouse.nextItemInFocusChain(true);
-        if (settingsPopout.visible && first && first !== closeSettingsMouse)
+        const first = closeSettingsButton.focusTarget.nextItemInFocusChain(true);
+        if (settingsPopout.visible && first && first !== closeSettingsButton.focusTarget)
             first.forceActiveFocus(Qt.TabFocusReason);
     }
 
@@ -546,25 +644,12 @@ PlasmaCore.PopupPlasmaWindow {
     }
 
     function inColumn(item) {
-        for (let it = item; it; it = it.parent) {
-            if (it === settingsColumn)
-                return true;
-        }
-        return false;
+        return PopoutHelpers.isDescendantOf(item, settingsColumn);
     }
 
     // Scroll the card so the focused control is on screen (the card is height-capped).
     function reveal(item) {
-        const view = settingsScroller;
-        // Focus lands on open before the window has sized the card; a 0-high view would
-        // scroll everything past the header.
-        if (view.height <= 0)
-            return;
-        const top = item.mapToItem(view.contentItem, 0, 0).y;
-        if (top < view.contentY)
-            view.contentY = Math.max(0, top - 8);
-        else if (top + item.height > view.contentY + view.height)
-            view.contentY = Math.min(Math.max(0, view.contentHeight - view.height), top + item.height - view.height + 8);
+        PopoutHelpers.revealItemInFlickable(settingsScroller, item, 0, 8);
     }
 
     onActiveFocusItemChanged: {
@@ -641,6 +726,8 @@ PlasmaCore.PopupPlasmaWindow {
             idleCursorShape: chip.controlCursorShape
             gridColumns: chip.gridColumns
             hoverEnabled: chip.controlEnabled
+            toggleable: chip.accessibleCheckable
+            checked: chip.accessibleChecked
             onActivated: {
                 if (chip.controlEnabled && !settingsPopout.root.configSaving)
                     chip.activated();
@@ -760,21 +847,26 @@ PlasmaCore.PopupPlasmaWindow {
     mainItem: Item {
         id: settingsCard
 
-        // Empty while the popout is hidden so background refreshes and config writes
-        // instantiate no provider delegates.
+        // Empty while the popout is hidden (or on an inactive tab) so background refreshes
+        // and config writes instantiate no hidden delegates or tooltips.
         readonly property var orderedKeys: settingsPopout.visible ? root.orderedProviderKeys() : []
-        readonly property var openOnKeys: settingsPopout.visible ? ["all"].concat(root.orderedProviderKeys()) : []
+        readonly property var openOnKeys: settingsPopout.visible ? root.openOnProviderKeys() : []
+        readonly property var muteProviderKeys: (settingsPopout.visible && settingsPopout.activeTab === "alerts")
+            ? root.providersValue() : []
+        readonly property var defaultBrowserProfileOptions: (settingsPopout.visible && settingsPopout.activeTab === "advanced")
+            ? root.browserProfileOptions() : []
+        readonly property var advancedProfileOptions: (settingsPopout.visible && settingsPopout.activeTab === "advanced")
+            ? settingsPopout.profileOptions() : []
 
         implicitWidth: root.settingsWidth
         // Content-sized (+ 14px top/bottom margins), CAPPED to the screen: a popout taller
         // than the screen makes PopupPlasmaWindow collapse to just the header (observed live
         // 2026-07-06 when the mute row pushed it over 1080p). Overflow scrolls instead.
-        implicitHeight: Math.min(settingsColumn.implicitHeight + 28,
-                                 (Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight : 1000) - 48)
+        implicitHeight: PopoutHelpers.cappedPopoutHeight(settingsColumn.implicitHeight + 28, Screen.desktopAvailableHeight)
         focus: true
 
         Keys.onEscapePressed: (event) => {
-            if (settingsPopout.dismissActiveTooltips()) {
+            if (settingsPopout.tooltipCoordinator.dismissActiveTooltips()) {
                 event.accepted = true;
                 return;
             }
@@ -792,14 +884,6 @@ PlasmaCore.PopupPlasmaWindow {
             interval: 1400
             repeat: false
             onTriggered: settingsPopout.statusLineCopied = false
-        }
-
-        // Hidden TextEdit clipboard helper (same pattern as CostPopout.qml).
-        TextEdit {
-            id: clipboardHelper
-            visible: false
-            width: 0
-            height: 0
         }
 
         Flickable {
@@ -863,26 +947,11 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("Saving…")
                 }
 
-                Text {
-                    Layout.preferredWidth: root.scaledPx(24)
-                    Layout.preferredHeight: root.scaledPx(24)
-                    color: closeSettingsMouse.containsMouse ? root.primaryTextColor() : root.mutedTextColor(0.7)
-                    font.family: root.uiFont
-                    font.pixelSize: root.scaledPx(21)
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    text: "×"
-
-                    ActivateArea {
-                        id: closeSettingsMouse
-                        ringRadius: 5
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        hoverEnabled: true
-                        onActivated: root.settingsDrawerOpen = false
-                        Accessible.role: Accessible.Button
-                        Accessible.name: i18n("Close settings")
-                    }
+                PopoutCloseButton {
+                    id: closeSettingsButton
+                    root: settingsPopout.root
+                    accessibleName: i18n("Close settings")
+                    onActivated: root.settingsDrawerOpen = false
                 }
             }
 
@@ -906,7 +975,7 @@ PlasmaCore.PopupPlasmaWindow {
                     parent: configErrorCard
                     delay: 300
                     text: root.configError
-                    coordinator: settingsPopout
+                    coordinator: settingsPopout.tooltipCoordinator
                     enabledCondition: configErrorCard.visible && root.configError.length > 0
                     triggerHovered: configErrorHover.hovered
                     triggerFocused: false
@@ -1155,37 +1224,41 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("PANEL ICON SHOWS")
                 }
 
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 6
+                AccessibleRadioGroup {
+                    accessibleName: i18n("Panel icon shows")
 
-                    Repeater {
-                        model: [{
-                            "m": "percent", "l": i18n("Bars")
-                        }, {
-                            "m": "reset", "l": i18n("Reset")
-                        }, {
-                            "m": "cost", "l": i18n("Cost")
-                        }, {
-                            "m": "pace", "l": i18n("Pace")
-                        }]
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
 
-                        delegate: OptionChip {
-                            required property var modelData
-                            readonly property bool modeAllowed: !settingsPopout.verticalPanel || modelData.m === "percent"
+                        Repeater {
+                            model: [{
+                                "m": "percent", "l": i18n("Bars")
+                            }, {
+                                "m": "reset", "l": i18n("Reset")
+                            }, {
+                                "m": "cost", "l": i18n("Cost")
+                            }, {
+                                "m": "pace", "l": i18n("Pace")
+                            }]
 
-                            width: settingsPopout.chipWidth(4, 58, 6)
-                            label: modelData.l
-                            selected: settingsPopout.verticalPanel
-                                ? (modelData.m === "percent")
-                                : (root.panelModeValue() === modelData.m)
-                            controlEnabled: modeAllowed
-                            controlCursorShape: modeAllowed ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            accessibleRole: Accessible.RadioButton
-                            accessibleName: i18n("Panel icon shows %1", modelData.l)
-                            onActivated: root.configChangeRequested({
-                                "panelDisplayMode": modelData.m
-                            })
+                            delegate: OptionChip {
+                                required property var modelData
+                                readonly property bool modeAllowed: !settingsPopout.verticalPanel || modelData.m === "percent"
+
+                                width: settingsPopout.chipWidth(4, 58, 6)
+                                label: modelData.l
+                                selected: settingsPopout.verticalPanel
+                                    ? (modelData.m === "percent")
+                                    : (root.panelModeValue() === modelData.m)
+                                controlEnabled: modeAllowed
+                                controlCursorShape: modeAllowed ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                accessibleRole: Accessible.RadioButton
+                                accessibleName: i18n("Panel icon shows %1", modelData.l)
+                                onActivated: root.configChangeRequested({
+                                    "panelDisplayMode": modelData.m
+                                })
+                            }
                         }
                     }
                 }
@@ -1208,34 +1281,39 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("PANEL TRACKS")
                 }
 
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 6
+                AccessibleRadioGroup {
+                    accessibleName: i18n("Panel tracks")
 
-                    Repeater {
-                        id: panelTracksRepeater
-                        model: settingsCard.openOnKeys.length
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
 
-                        delegate: OptionChip {
-                            id: panelProviderChip
-                            required property int index
-                            readonly property string targetKey: String(settingsCard.openOnKeys[index] || "all")
+                        Repeater {
+                            id: panelTracksRepeater
+                            model: settingsCard.openOnKeys.length
 
-                            // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
-                            // wrapping cleanly when system font scaling grows chip labels.
-                            width: settingsPopout.chipWidth(4, 54, 6)
-                            chipHeight: root.scaledPx(28)
-                            labelPixelSize: root.scaledPx(10)
-                            elideLabel: true
-                            label: panelProviderChip.targetKey === "all"
-                                ? i18n("All")
-                                : root.providerShortLabel(panelProviderChip.targetKey)
-                            selected: root.panelProviderValue() === panelProviderChip.targetKey
-                            accessibleRole: Accessible.RadioButton
-                            accessibleName: i18n("Panel tracks %1", panelProviderChip.label)
-                            onActivated: root.configChangeRequested({
-                                "panelProvider": panelProviderChip.targetKey
-                            })
+                            delegate: OptionChip {
+                                id: panelProviderChip
+                                required property int index
+                                readonly property string targetKey: String(settingsCard.openOnKeys[index] || "")
+
+                                // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
+                                // wrapping cleanly when system font scaling grows chip labels.
+                                width: settingsPopout.chipWidth(4, 54, 6)
+                                chipHeight: root.scaledPx(28)
+                                labelPixelSize: root.scaledPx(10)
+                                elideLabel: true
+                                label: panelProviderChip.targetKey === "all"
+                                    ? i18n("All")
+                                    : root.providerShortLabel(panelProviderChip.targetKey)
+                                selected: panelProviderChip.targetKey.length > 0
+                                    && root.panelProviderValue() === panelProviderChip.targetKey
+                                accessibleRole: Accessible.RadioButton
+                                accessibleName: i18n("Panel tracks %1", panelProviderChip.label)
+                                onActivated: root.configChangeRequested({
+                                    "panelProvider": panelProviderChip.targetKey
+                                })
+                            }
                         }
                     }
                 }
@@ -1245,28 +1323,32 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("QUOTA DISPLAY")
                 }
 
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 6
+                AccessibleRadioGroup {
+                    accessibleName: i18n("Quota display")
 
-                    Repeater {
-                        model: [{
-                            "m": "used", "l": i18n("Used")
-                        }, {
-                            "m": "remaining", "l": i18n("Remaining")
-                        }]
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
 
-                        delegate: OptionChip {
-                            required property var modelData
+                        Repeater {
+                            model: [{
+                                "m": "used", "l": i18n("Used")
+                            }, {
+                                "m": "remaining", "l": i18n("Remaining")
+                            }]
 
-                            width: settingsPopout.chipWidth(2, 90, 6)
-                            label: modelData.l
-                            selected: root.usageDisplayModeValue() === modelData.m
-                            accessibleRole: Accessible.RadioButton
-                            accessibleName: i18n("Quota display %1", modelData.l)
-                            onActivated: root.configChangeRequested({
-                                "usageDisplayMode": modelData.m
-                            })
+                            delegate: OptionChip {
+                                required property var modelData
+
+                                width: settingsPopout.chipWidth(2, 90, 6)
+                                label: modelData.l
+                                selected: root.usageDisplayModeValue() === modelData.m
+                                accessibleRole: Accessible.RadioButton
+                                accessibleName: i18n("Quota display %1", modelData.l)
+                                onActivated: root.configChangeRequested({
+                                    "usageDisplayMode": modelData.m
+                                })
+                            }
                         }
                     }
                 }
@@ -1276,82 +1358,30 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("REFRESH EVERY")
                 }
 
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 5
+                AccessibleRadioGroup {
+                    accessibleName: i18n("Refresh every")
 
-                    Repeater {
-                        model: root.refreshIntervalOptions
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 5
 
-                        delegate: OptionChip {
-                            id: refreshChip
-                            required property var modelData
+                        Repeater {
+                            model: root.refreshIntervalOptions
 
-                            width: settingsPopout.chipWidth(root.refreshIntervalOptions.length, 44, 5)
-                            label: i18nc("short minutes", "%1m", modelData)
-                            selected: Number(modelData) === root.effectiveRefreshInterval()
-                            accessibleRole: Accessible.RadioButton
-                            accessibleName: i18nc("accessible refresh interval", "%1, refresh interval", refreshChip.label)
-                            accessibleDescription: i18np("Refresh every %1 minute", "Refresh every %1 minutes", modelData)
-                            onActivated: root.selectRefreshInterval(Number(modelData))
-                        }
-                    }
-                }
+                            delegate: OptionChip {
+                                id: refreshChip
+                                required property var modelData
 
-                // --- Browser profile pinning -----------------------------------
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 2
-                    Layout.preferredHeight: 1
-                    color: root.separatorColor(0.12)
-                }
-
-                SectionHeader {
-                    text: i18n("BROWSER PROFILE")
-                }
-
-                Grid {
-                    Layout.fillWidth: true
-                    columns: 2
-                    columnSpacing: 6
-                    rowSpacing: 6
-
-                    Repeater {
-                        model: root.browserProfileOptions()
-
-                        delegate: OptionChip {
-                            id: profileChip
-                            required property var modelData
-
-                            width: (root.settingsWidth - 28 - 6) / 2
-                            chipHeight: 28
-                            elideLabel: true
-                            gridColumns: 2
-                            label: modelData.label
-                            selected: root.browserProfileValue() === modelData.id
-                            accessibleRole: Accessible.RadioButton
-                            accessibleName: modelData.id === ""
-                                ? i18n("Browser profile Auto")
-                                : i18n("Browser profile %1", modelData.label)
-                            onActivated: {
-                                if (root.browserProfileValue() !== modelData.id) {
-                                    root.configChangeRequested({
-                                        "browserProfile": modelData.id
-                                    });
-                                }
+                                width: settingsPopout.chipWidth(root.refreshIntervalOptions.length, 44, 5)
+                                label: i18nc("short minutes", "%1m", modelData)
+                                selected: Number(modelData) === root.effectiveRefreshInterval()
+                                accessibleRole: Accessible.RadioButton
+                                accessibleName: i18nc("accessible refresh interval", "%1, refresh interval", refreshChip.label)
+                                accessibleDescription: i18np("Refresh every %1 minute", "Refresh every %1 minutes", modelData)
+                                onActivated: root.selectRefreshInterval(Number(modelData))
                             }
                         }
                     }
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    color: root.mutedTextColor(0.55)
-                    font.family: root.uiFont
-                    font.pixelSize: root.scaledPx(10)
-                    wrapMode: Text.WordWrap
-                    textFormat: Text.PlainText
-                    text: root.browserProfileCaption()
                 }
 
                 Rectangle {
@@ -1476,35 +1506,39 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("OPENS ON")
                 }
 
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 6
+                AccessibleRadioGroup {
+                    accessibleName: i18n("Opens on")
 
-                    Repeater {
-                        id: openOnRepeater
-                        model: settingsCard.openOnKeys.length
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
 
-                        delegate: OptionChip {
-                            id: openChip
-                            required property int index
-                            readonly property string targetKey: String(settingsCard.openOnKeys[index] || "all")
+                        Repeater {
+                            id: openOnRepeater
+                            model: settingsCard.openOnKeys.length
 
-                            // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
-                            // wrapping cleanly when system font scaling grows chip labels.
-                            width: settingsPopout.chipWidth(4, 54, 6)
-                            chipHeight: root.scaledPx(28)
-                            labelPixelSize: root.scaledPx(10)
-                            elideLabel: true
-                            label: openChip.targetKey === "all" ? i18n("All") : root.providerShortLabel(openChip.targetKey)
-                            selected: root.defaultProviderValue() === openChip.targetKey
-                            accessibleRole: Accessible.RadioButton
-                            accessibleName: openChip.targetKey === "all"
-                                ? i18n("Open on All")
-                                : i18n("Open on %1", root.providerShortLabel(openChip.targetKey))
-                            // Clicking the chosen one again clears it.
-                            onActivated: root.configChangeRequested({
-                                "defaultProvider": openChip.selected ? "" : openChip.targetKey
-                            })
+                            delegate: OptionChip {
+                                id: openChip
+                                required property int index
+                                readonly property string targetKey: String(settingsCard.openOnKeys[index] || "")
+
+                                // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
+                                // wrapping cleanly when system font scaling grows chip labels.
+                                width: settingsPopout.chipWidth(4, 54, 6)
+                                chipHeight: root.scaledPx(28)
+                                labelPixelSize: root.scaledPx(10)
+                                elideLabel: true
+                                label: openChip.targetKey === "all" ? i18n("All") : root.providerShortLabel(openChip.targetKey)
+                                selected: openChip.targetKey.length > 0 && root.defaultProviderValue() === openChip.targetKey
+                                accessibleRole: Accessible.RadioButton
+                                accessibleName: openChip.targetKey === "all"
+                                    ? i18n("Open on All")
+                                    : i18n("Open on %1", root.providerShortLabel(openChip.targetKey))
+                                // Clicking the chosen one again clears it.
+                                onActivated: root.configChangeRequested({
+                                    "defaultProvider": openChip.selected ? "" : openChip.targetKey
+                                })
+                            }
                         }
                     }
                 }
@@ -1685,25 +1719,31 @@ PlasmaCore.PopupPlasmaWindow {
                     spacing: 6
 
                     Repeater {
-                        model: root.providersValue()
+                        id: muteAlertsRepeater
+                        model: settingsCard.muteProviderKeys.length
 
                         delegate: OptionChip {
-                            required property var modelData
+                            id: muteChip
+                            required property int index
+                            readonly property string providerKey: String(settingsCard.muteProviderKeys[index] || "")
 
                             // 4 chips per row at 100% scale (28px horizontal margins, 3×6px gaps),
                             // wrapping cleanly when system font scaling grows chip labels.
                             width: settingsPopout.chipWidth(4, 58, 6)
                             chipHeight: root.scaledPx(28)
                             elideLabel: true
-                            label: root.providerShortLabel(modelData)
+                            label: root.providerShortLabel(muteChip.providerKey)
                             // Muted reads as the "active" (highlighted) chip here.
-                            selected: root.providerMuted(modelData)
+                            selected: muteChip.providerKey.length > 0 && root.providerMuted(muteChip.providerKey)
                             activeColor: root.accentTintColor(0.24)
                             activeBorderColor: root.accentTintColor(0.45)
                             inactiveTextAlpha: 0.55
                             accessibleRole: Accessible.CheckBox
-                            accessibleName: i18n("Mute %1 alerts", root.providerShortLabel(modelData))
-                            onActivated: root.toggleMuted(modelData)
+                            accessibleName: i18n("Mute %1 alerts", root.providerShortLabel(muteChip.providerKey))
+                            onActivated: {
+                                if (muteChip.providerKey.length > 0)
+                                    root.toggleMuted(muteChip.providerKey);
+                            }
                         }
                     }
                 }
@@ -1744,28 +1784,32 @@ PlasmaCore.PopupPlasmaWindow {
                     text: i18n("MONTHLY BUDGET")
                 }
 
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 5
+                AccessibleRadioGroup {
+                    accessibleName: i18n("Monthly budget")
 
-                    Repeater {
-                        model: [{ "v": 0, "l": i18n("Off") }, { "v": 50, "l": "$50" },
-                                { "v": 100, "l": "$100" }, { "v": 250, "l": "$250" },
-                                { "v": 500, "l": "$500" }]
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 5
 
-                        delegate: OptionChip {
-                            required property var modelData
+                        Repeater {
+                            model: [{ "v": 0, "l": i18n("Off") }, { "v": 50, "l": "$50" },
+                                    { "v": 100, "l": "$100" }, { "v": 250, "l": "$250" },
+                                    { "v": 500, "l": "$500" }]
 
-                            width: settingsPopout.chipWidth(5, 48, 5)
-                            label: modelData.l
-                            selected: root.monthlyBudgetValue() === modelData.v
-                            accessibleRole: Accessible.RadioButton
-                            accessibleName: i18n("%1, monthly budget", modelData.l)
-                            accessibleDescription: modelData.v === 0 ? i18n("No monthly budget") : ""
-                            onActivated: {
-                                settingsPopout.budgetEditing = false;
-                                settingsPopout.budgetError = "";
-                                root.configChangeRequested({ "monthlyBudget": modelData.v });
+                            delegate: OptionChip {
+                                required property var modelData
+
+                                width: settingsPopout.chipWidth(5, 48, 5)
+                                label: modelData.l
+                                selected: root.monthlyBudgetValue() === modelData.v
+                                accessibleRole: Accessible.RadioButton
+                                accessibleName: i18n("%1, monthly budget", modelData.l)
+                                accessibleDescription: modelData.v === 0 ? i18n("No monthly budget") : ""
+                                onActivated: {
+                                    settingsPopout.budgetEditing = false;
+                                    settingsPopout.budgetError = "";
+                                    root.configChangeRequested({ "monthlyBudget": modelData.v });
+                                }
                             }
                         }
                     }
@@ -1804,7 +1848,7 @@ PlasmaCore.PopupPlasmaWindow {
                         spacing: 6
 
                         Keys.onEscapePressed: (event) => {
-                            if (settingsPopout.dismissActiveTooltips()) {
+                            if (settingsPopout.tooltipCoordinator.dismissActiveTooltips()) {
                                 event.accepted = true;
                                 return;
                             }
@@ -1851,7 +1895,7 @@ PlasmaCore.PopupPlasmaWindow {
                             onTextEdited: settingsPopout.budgetError = ""
                             onAccepted: budgetField.commit()
                             Keys.onEscapePressed: (event) => {
-                                if (settingsPopout.dismissActiveTooltips()) {
+                                if (settingsPopout.tooltipCoordinator.dismissActiveTooltips()) {
                                     event.accepted = true;
                                     return;
                                 }
@@ -1935,7 +1979,8 @@ PlasmaCore.PopupPlasmaWindow {
                             font.family: root.uiFont
                             font.pixelSize: root.scaledPx(11)
                             textFormat: Text.PlainText
-                            text: root.claudeStatusLineStatusText()
+                            text: (settingsPopout.visible && settingsPopout.activeTab === "advanced")
+                                ? root.claudeStatusLineStatusText() : ""
                         }
 
                         Text {
@@ -1985,7 +2030,8 @@ PlasmaCore.PopupPlasmaWindow {
                             accessibleDescription: settingsPopout.statusLineConfigured()
                                                    ? i18n("Review and remove TallyBar's statusLine hook from ~/.claude/settings.json")
                                                    : i18n("Review and apply TallyBar's statusLine hook to ~/.claude/settings.json")
-                            accessibleChecked: false
+                            accessibleCheckable: true
+                            accessibleChecked: settingsPopout.statusLineConfirming
                             onActivated: {
                                 if (settingsPopout.statusLineConfirming)
                                     settingsPopout.cancelStatusLineConfirm();
@@ -2007,7 +2053,7 @@ PlasmaCore.PopupPlasmaWindow {
                         border.color: Qt.rgba(1, 1, 1, 0.09)
 
                         Keys.onEscapePressed: (event) => {
-                            if (settingsPopout.dismissActiveTooltips()) {
+                            if (settingsPopout.tooltipCoordinator.dismissActiveTooltips()) {
                                 event.accepted = true;
                                 return;
                             }
@@ -2145,30 +2191,34 @@ PlasmaCore.PopupPlasmaWindow {
                             }
                         }
 
-                        Flow {
-                            id: claudeSourceRow
-                            Layout.fillWidth: true
-                            spacing: 5
+                        AccessibleRadioGroup {
+                            accessibleName: i18n("Claude data source")
 
-                            Repeater {
-                                model: [
-                                    { "v": "auto", "l": i18n("Auto") },
-                                    { "v": "browser", "l": i18n("Browser") },
-                                    { "v": "oauth", "l": i18n("OAuth") },
-                                    { "v": "statusline", "l": i18n("StatusLine") }
-                                ]
+                            Flow {
+                                id: claudeSourceRow
+                                Layout.fillWidth: true
+                                spacing: 5
 
-                                delegate: OptionChip {
-                                    required property var modelData
+                                Repeater {
+                                    model: [
+                                        { "v": "auto", "l": i18n("Auto") },
+                                        { "v": "browser", "l": i18n("Browser") },
+                                        { "v": "oauth", "l": i18n("OAuth") },
+                                        { "v": "statusline", "l": i18n("StatusLine") }
+                                    ]
 
-                                    width: settingsPopout.chipWidth(4, 58, 5)
-                                    chipHeight: root.scaledPx(28)
-                                    elideLabel: true
-                                    label: modelData.l
-                                    selected: root.providerSourceValue("claude") === modelData.v
-                                    accessibleRole: Accessible.RadioButton
-                                    accessibleName: i18n("Claude data source: %1", modelData.l)
-                                    onActivated: root.setProviderSource("claude", modelData.v)
+                                    delegate: OptionChip {
+                                        required property var modelData
+
+                                        width: settingsPopout.chipWidth(4, 58, 5)
+                                        chipHeight: root.scaledPx(28)
+                                        elideLabel: true
+                                        label: modelData.l
+                                        selected: root.providerSourceValue("claude") === modelData.v
+                                        accessibleRole: Accessible.RadioButton
+                                        accessibleName: i18n("Claude data source: %1", modelData.l)
+                                        onActivated: root.setProviderSource("claude", modelData.v)
+                                    }
                                 }
                             }
                         }
@@ -2196,29 +2246,33 @@ PlasmaCore.PopupPlasmaWindow {
                             text: i18n("Codex")
                         }
 
-                        Flow {
-                            id: codexSourceRow
-                            Layout.fillWidth: true
-                            spacing: 6
+                        AccessibleRadioGroup {
+                            accessibleName: i18n("Codex data source")
 
-                            Repeater {
-                                model: [
-                                    { "v": "auto", "l": i18n("Auto") },
-                                    { "v": "cli", "l": i18n("CLI") },
-                                    { "v": "browser", "l": i18n("Browser") }
-                                ]
+                            Flow {
+                                id: codexSourceRow
+                                Layout.fillWidth: true
+                                spacing: 6
 
-                                delegate: OptionChip {
-                                    required property var modelData
+                                Repeater {
+                                    model: [
+                                        { "v": "auto", "l": i18n("Auto") },
+                                        { "v": "cli", "l": i18n("CLI") },
+                                        { "v": "browser", "l": i18n("Browser") }
+                                    ]
 
-                                    width: settingsPopout.chipWidth(3, 68, 6)
-                                    chipHeight: root.scaledPx(28)
-                                    elideLabel: true
-                                    label: modelData.l
-                                    selected: root.providerSourceValue("codex") === modelData.v
-                                    accessibleRole: Accessible.RadioButton
-                                    accessibleName: i18n("Codex data source: %1", modelData.l)
-                                    onActivated: root.setProviderSource("codex", modelData.v)
+                                    delegate: OptionChip {
+                                        required property var modelData
+
+                                        width: settingsPopout.chipWidth(3, 68, 6)
+                                        chipHeight: root.scaledPx(28)
+                                        elideLabel: true
+                                        label: modelData.l
+                                        selected: root.providerSourceValue("codex") === modelData.v
+                                        accessibleRole: Accessible.RadioButton
+                                        accessibleName: i18n("Codex data source: %1", modelData.l)
+                                        onActivated: root.setProviderSource("codex", modelData.v)
+                                    }
                                 }
                             }
                         }
@@ -2237,30 +2291,34 @@ PlasmaCore.PopupPlasmaWindow {
                             text: i18n("Grok")
                         }
 
-                        Flow {
-                            id: grokSourceRow
-                            Layout.fillWidth: true
-                            spacing: 5
+                        AccessibleRadioGroup {
+                            accessibleName: i18n("Grok data source")
 
-                            Repeater {
-                                model: [
-                                    { "v": "auto", "l": i18n("Auto") },
-                                    { "v": "billing", "l": i18n("Billing") },
-                                    { "v": "local", "l": i18n("Local log") },
-                                    { "v": "grok-bot", "l": i18n("Grok Bot") }
-                                ]
+                            Flow {
+                                id: grokSourceRow
+                                Layout.fillWidth: true
+                                spacing: 5
 
-                                delegate: OptionChip {
-                                    required property var modelData
+                                Repeater {
+                                    model: [
+                                        { "v": "auto", "l": i18n("Auto") },
+                                        { "v": "billing", "l": i18n("Billing") },
+                                        { "v": "local", "l": i18n("Local log") },
+                                        { "v": "grok-bot", "l": i18n("Grok Bot") }
+                                    ]
 
-                                    width: settingsPopout.chipWidth(4, 58, 5)
-                                    chipHeight: root.scaledPx(28)
-                                    elideLabel: true
-                                    label: modelData.l
-                                    selected: root.providerSourceValue("grok") === modelData.v
-                                    accessibleRole: Accessible.RadioButton
-                                    accessibleName: i18n("Grok data source: %1", modelData.l)
-                                    onActivated: root.setProviderSource("grok", modelData.v)
+                                    delegate: OptionChip {
+                                        required property var modelData
+
+                                        width: settingsPopout.chipWidth(4, 58, 5)
+                                        chipHeight: root.scaledPx(28)
+                                        elideLabel: true
+                                        label: modelData.l
+                                        selected: root.providerSourceValue("grok") === modelData.v
+                                        accessibleRole: Accessible.RadioButton
+                                        accessibleName: i18n("Grok data source: %1", modelData.l)
+                                        onActivated: root.setProviderSource("grok", modelData.v)
+                                    }
                                 }
                             }
                         }
@@ -2274,142 +2332,293 @@ PlasmaCore.PopupPlasmaWindow {
                     color: root.separatorColor(0.12)
                 }
 
-                // --- Browser profiles (per-provider pinning) --------------------
+                // --- Browser profiles (default + per-provider override) ---------
                 SectionHeader {
                     id: browserProfilesHeader
                     text: i18n("BROWSER PROFILES")
                 }
 
-                Row {
+                Text {
                     Layout.fillWidth: true
-                    spacing: 6
+                    color: root.mutedTextColor(0.65)
+                    font.family: root.uiFont
+                    font.pixelSize: root.scaledPx(10)
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: i18n("Default profile (all Auto providers)")
+                }
 
-                    Repeater {
-                        model: root.cookieSourceProviderKeys
+                AccessibleRadioGroup {
+                    accessibleName: i18n("Default browser profile")
 
-                        delegate: Rectangle {
-                            required property string modelData
+                    Grid {
+                        id: defaultBrowserProfileGrid
+                        Layout.fillWidth: true
+                        columns: 2
+                        columnSpacing: 6
+                        rowSpacing: 6
 
-                            property bool sel: settingsPopout.profileProvider === modelData
+                        Repeater {
+                            id: defaultBrowserProfileRepeater
+                            model: settingsCard.defaultBrowserProfileOptions.length
 
-                            width: (root.settingsWidth - 28 - 12) / 3
-                            height: root.scaledPx(28)
-                            radius: 7
-                            color: sel ? root.tabAccentTintColor(modelData, 0.24) : (bpProvMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
-                            border.width: sel ? 1 : 0
-                            border.color: root.tabAccentTintColor(modelData, 0.45)
+                            delegate: Rectangle {
+                                id: defaultBpChip
+                                required property int index
+                                readonly property var opt: settingsCard.defaultBrowserProfileOptions[index] || null
+                                readonly property string optId: opt ? String(opt.id || "") : ""
+                                readonly property string optLabel: opt ? String(opt.label || "") : ""
 
-                            Text {
-                                anchors.centerIn: parent
-                                color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
-                                font.family: root.uiFont
-                                font.pixelSize: root.scaledPx(11)
-                                textFormat: Text.PlainText
-                                text: root.providerShortLabel(modelData)
-                            }
+                                property bool sel: opt !== null && root.browserProfileValue() === defaultBpChip.optId
 
-                            ActivateArea {
-                                id: bpProvMouse
-                                anchors.fill: parent
-                                busy: root.configSaving
-                                hoverEnabled: true
-                                onActivated: settingsPopout.profileProvider = modelData
-                                Accessible.role: Accessible.RadioButton
-                                Accessible.name: i18n("Browser profile for %1", root.providerShortLabel(modelData))
-                                Accessible.checked: parent.sel
+                                width: (root.settingsWidth - 28 - 6) / 2
+                                height: root.scaledPx(28)
+                                radius: 7
+                                color: sel ? root.accentTintColor(0.22) : (defaultBpChipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+                                border.width: sel ? 1 : 0
+                                border.color: root.accentTintColor(0.4)
+
+                                Text {
+                                    id: defaultBpChipLabel
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: 9
+                                    anchors.rightMargin: 9
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
+                                    elide: Text.ElideRight
+                                    font.family: root.uiFont
+                                    font.pixelSize: root.scaledPx(11)
+                                    textFormat: Text.PlainText
+                                    text: defaultBpChip.optLabel
+                                }
+
+                                PlainToolTip {
+                                    id: defaultBpChipTip
+                                    parent: defaultBpChip
+                                    delay: 350
+                                    text: defaultBpChip.optLabel
+                                    coordinator: settingsPopout.tooltipCoordinator
+                                    enabledCondition: defaultBpChip.optId.length > 0 || defaultBpChipLabel.truncated
+                                    triggerHovered: defaultBpChipMouse.containsMouse
+                                    triggerFocused: defaultBpChipMouse.activeFocus
+                                }
+
+                                ActivateArea {
+                                    id: defaultBpChipMouse
+                                    anchors.fill: parent
+                                    busy: root.configSaving
+                                    hoverEnabled: true
+                                    gridColumns: 2
+                                    onActivated: {
+                                        if (defaultBpChip.opt && root.browserProfileValue() !== defaultBpChip.optId) {
+                                            root.configChangeRequested({
+                                                "browserProfile": defaultBpChip.optId
+                                            });
+                                        }
+                                    }
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.name: defaultBpChip.optId === ""
+                                        ? i18n("Default browser profile Auto")
+                                        : i18n("Default browser profile %1", defaultBpChip.optLabel)
+                                    Accessible.checked: parent.sel
+                                }
                             }
                         }
                     }
                 }
 
-                Grid {
-                    id: browserProfileGrid
+                Rectangle {
                     Layout.fillWidth: true
-                    columns: 2
-                    columnSpacing: 6
-                    rowSpacing: 6
+                    Layout.topMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.12)
+                }
 
-                    Repeater {
-                        id: browserProfileRepeater
-                        model: settingsPopout.profileOptions()
+                Text {
+                    Layout.fillWidth: true
+                    color: root.mutedTextColor(0.65)
+                    font.family: root.uiFont
+                    font.pixelSize: root.scaledPx(10)
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: i18n("Per-provider override")
+                }
 
-                        delegate: Rectangle {
-                            id: bpChip
-                            required property var modelData
+                AccessibleRadioGroup {
+                    accessibleName: i18n("Browser profile provider")
 
-                            property bool sel: settingsPopout.isProfileOptionSelected(modelData)
+                    Row {
+                        Layout.fillWidth: true
+                        spacing: 6
 
-                            function takeFocus() {
-                                bpChipMouse.forceActiveFocus(Qt.OtherFocusReason);
-                            }
+                        Repeater {
+                            model: root.cookieSourceProviderKeys
 
-                            width: (root.settingsWidth - 28 - 6) / 2
-                            height: root.scaledPx(28)
-                            radius: 7
-                            color: sel ? root.tabAccentTintColor(settingsPopout.profileProvider, 0.24) : (bpChipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
-                            border.width: sel ? 1 : 0
-                            border.color: root.tabAccentTintColor(settingsPopout.profileProvider, 0.45)
+                            delegate: Rectangle {
+                                required property string modelData
 
-                            Text {
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.leftMargin: 9
-                                anchors.rightMargin: 9
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
-                                elide: Text.ElideRight
-                                font.family: root.uiFont
-                                font.pixelSize: root.scaledPx(11)
-                                textFormat: Text.PlainText
-                                text: modelData.label
-                            }
+                                property bool sel: settingsPopout.profileProvider === modelData
+                                property bool isCustom: root.cookieSourceFor(modelData) !== "auto"
 
-                            PlainToolTip {
-                                id: bpChipTip
-                                parent: bpChip
-                                delay: 350
-                                text: modelData.label
-                                coordinator: settingsPopout
-                                enabledCondition: !modelData.auto
-                                triggerHovered: bpChipMouse.containsMouse
-                                triggerFocused: bpChipMouse.activeFocus
-                            }
+                                width: (root.settingsWidth - 28 - 12) / 3
+                                height: root.scaledPx(28)
+                                radius: 7
+                                color: sel ? root.tabAccentTintColor(modelData, 0.24) : (bpProvMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+                                border.width: sel ? 1 : 0
+                                border.color: root.tabAccentTintColor(modelData, 0.45)
 
-                            ActivateArea {
-                                id: bpChipMouse
-                                anchors.fill: parent
-                                busy: root.configSaving
-                                hoverEnabled: true
-                                gridColumns: 2
-                                onActivated: {
-                                    if (modelData.manual) {
-                                        settingsPopout.startManualCookieEdit();
-                                    } else if (modelData.auto) {
-                                        settingsPopout.cancelManualCookieEdit();
-                                        const curSrc = root.cookieSourceFor(settingsPopout.profileProvider);
-                                        const st = root.manualCookieStatusFor(settingsPopout.profileProvider);
-                                        if (curSrc === "manual" || (st && st.configured))
-                                            root.manualCookieClearRequested(settingsPopout.profileProvider);
-                                        else
-                                            root.setCookieSource(settingsPopout.profileProvider, "auto");
-                                    } else {
-                                        settingsPopout.cancelManualCookieEdit();
-                                        root.setCookieSource(
-                                            settingsPopout.profileProvider,
-                                            {
-                                                "browser": modelData.browser,
-                                                "profile": modelData.profile
-                                            }
-                                        );
+                                Row {
+                                    anchors.centerIn: parent
+                                    spacing: 4
+
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: parent.parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
+                                        font.family: root.uiFont
+                                        font.pixelSize: root.scaledPx(11)
+                                        textFormat: Text.PlainText
+                                        text: root.providerShortLabel(modelData)
+                                    }
+
+                                    Rectangle {
+                                        visible: parent.parent.isCustom
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: customTagLabel.implicitWidth + 8
+                                        height: customTagLabel.implicitHeight + 4
+                                        radius: 4
+                                        color: root.tabAccentTintColor(modelData, 0.25)
+
+                                        Text {
+                                            id: customTagLabel
+                                            anchors.centerIn: parent
+                                            color: root.primaryTextColor(0.9)
+                                            font.family: root.uiFont
+                                            font.pixelSize: root.scaledPx(9)
+                                            textFormat: Text.PlainText
+                                            text: i18n("Custom")
+                                        }
                                     }
                                 }
-                                Accessible.role: Accessible.RadioButton
-                                Accessible.name: modelData.auto
-                                    ? i18n("Auto browser profile for %1", root.providerShortLabel(settingsPopout.profileProvider))
-                                    : (modelData.manual
-                                        ? i18n("Manual cookie header for %1", root.providerShortLabel(settingsPopout.profileProvider))
-                                        : i18n("Use %1 for %2", modelData.label, root.providerShortLabel(settingsPopout.profileProvider)))
-                                Accessible.checked: parent.sel
+
+                                ActivateArea {
+                                    id: bpProvMouse
+                                    anchors.fill: parent
+                                    busy: root.configSaving
+                                    hoverEnabled: true
+                                    onActivated: settingsPopout.profileProvider = modelData
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.name: parent.isCustom
+                                        ? i18n("Browser profile for %1 (Custom)", root.providerShortLabel(modelData))
+                                        : i18n("Browser profile for %1", root.providerShortLabel(modelData))
+                                    Accessible.checked: parent.sel
+                                }
+                            }
+                        }
+                    }
+                }
+
+                AccessibleRadioGroup {
+                    accessibleName: i18n("Browser profile selection")
+
+                    Grid {
+                        id: browserProfileGrid
+                        Layout.fillWidth: true
+                        columns: 2
+                        columnSpacing: 6
+                        rowSpacing: 6
+
+                        Repeater {
+                            id: browserProfileRepeater
+                            model: settingsCard.advancedProfileOptions.length
+
+                            delegate: Rectangle {
+                                id: bpChip
+                                required property int index
+                                readonly property var opt: settingsCard.advancedProfileOptions[index] || null
+                                readonly property string optLabel: opt ? String(opt.label || "") : ""
+                                readonly property bool isAuto: !!(opt && opt.auto)
+                                readonly property bool isManual: !!(opt && opt.manual)
+
+                                property bool sel: settingsPopout.isProfileOptionSelected(bpChip.opt)
+
+                                function takeFocus() {
+                                    bpChipMouse.forceActiveFocus(Qt.OtherFocusReason);
+                                }
+
+                                width: (root.settingsWidth - 28 - 6) / 2
+                                height: root.scaledPx(28)
+                                radius: 7
+                                color: sel ? root.tabAccentTintColor(settingsPopout.profileProvider, 0.24) : (bpChipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+                                border.width: sel ? 1 : 0
+                                border.color: root.tabAccentTintColor(settingsPopout.profileProvider, 0.45)
+
+                                Text {
+                                    id: bpChipLabel
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: 9
+                                    anchors.rightMargin: 9
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
+                                    elide: Text.ElideRight
+                                    font.family: root.uiFont
+                                    font.pixelSize: root.scaledPx(11)
+                                    textFormat: Text.PlainText
+                                    text: bpChip.optLabel
+                                }
+
+                                PlainToolTip {
+                                    id: bpChipTip
+                                    parent: bpChip
+                                    delay: 350
+                                    text: bpChip.optLabel
+                                    coordinator: settingsPopout.tooltipCoordinator
+                                    enabledCondition: (bpChip.opt !== null && !bpChip.isAuto && !bpChip.isManual) || bpChipLabel.truncated
+                                    triggerHovered: bpChipMouse.containsMouse
+                                    triggerFocused: bpChipMouse.activeFocus
+                                }
+
+                                ActivateArea {
+                                    id: bpChipMouse
+                                    anchors.fill: parent
+                                    busy: root.configSaving
+                                    hoverEnabled: true
+                                    gridColumns: 2
+                                    onActivated: {
+                                        const entry = bpChip.opt;
+                                        if (!entry)
+                                            return;
+                                        if (entry.manual) {
+                                            const curSrc = root.cookieSourceFor(settingsPopout.profileProvider);
+                                            const st = root.manualCookieStatusFor(settingsPopout.profileProvider);
+                                            if (curSrc !== "manual" && st && st.configured)
+                                                root.setCookieSource(settingsPopout.profileProvider, "manual");
+                                            settingsPopout.startManualCookieEdit();
+                                        } else if (entry.auto) {
+                                            settingsPopout.cancelManualCookieEdit(false);
+                                            root.setCookieSource(settingsPopout.profileProvider, "auto");
+                                        } else {
+                                            settingsPopout.cancelManualCookieEdit(false);
+                                            root.setCookieSource(
+                                                settingsPopout.profileProvider,
+                                                {
+                                                    "browser": entry.browser,
+                                                    "profile": entry.profile
+                                                }
+                                            );
+                                        }
+                                    }
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.name: bpChip.isAuto
+                                        ? (root.browserProfileValue().length > 0
+                                            ? i18n("Default browser profile (%1) for %2", root.browserProfileDisplayLabel(root.browserProfileValue()), root.providerShortLabel(settingsPopout.profileProvider))
+                                            : i18n("Auto browser profile for %1", root.providerShortLabel(settingsPopout.profileProvider)))
+                                        : (bpChip.isManual
+                                            ? i18n("Manual cookie header for %1", root.providerShortLabel(settingsPopout.profileProvider))
+                                            : i18n("Use %1 for %2", bpChip.optLabel, root.providerShortLabel(settingsPopout.profileProvider)))
+                                    Accessible.checked: parent.sel
+                                }
                             }
                         }
                     }
@@ -2453,9 +2662,28 @@ PlasmaCore.PopupPlasmaWindow {
                         onTextEdited: settingsPopout.manualCookieError = ""
                         onAccepted: settingsPopout.saveManualCookie()
                         Keys.onEscapePressed: (event) => {
-                            settingsPopout.cancelManualCookieEdit();
-                            event.accepted = true;
+                            if (settingsPopout.manualCookieEditing
+                                || manualCookieField.text.length > 0
+                                || settingsPopout.manualCookieError.length > 0) {
+                                settingsPopout.cancelManualCookieEdit(true);
+                                event.accepted = true;
+                            } else {
+                                event.accepted = false;
+                            }
                         }
+                    }
+
+                    OptionChip {
+                        id: manualCookieImportButton
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.scaledPx(28)
+                        chipHeight: root.scaledPx(28)
+                        label: i18n("Import from clipboard")
+                        accessibleRole: Accessible.Button
+                        accessibleName: i18n("Import cookie header from clipboard for %1", root.providerShortLabel(settingsPopout.profileProvider))
+                        accessibleDescription: i18n("Read the Cookie header from the system clipboard and save it")
+                        accessibleChecked: false
+                        onActivated: settingsPopout.importManualCookieFromClipboard()
                     }
 
                     RowLayout {
@@ -2464,25 +2692,14 @@ PlasmaCore.PopupPlasmaWindow {
                         spacing: 6
 
                         OptionChip {
-                            id: manualCookieImportButton
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: root.scaledPx(28)
-                            chipHeight: root.scaledPx(28)
-                            label: i18n("Import from clipboard")
-                            accessibleRole: Accessible.Button
-                            accessibleName: i18n("Import cookie header from clipboard for %1", root.providerShortLabel(settingsPopout.profileProvider))
-                            accessibleDescription: i18n("Read the Cookie header from the system clipboard and save it")
-                            accessibleChecked: false
-                            onActivated: settingsPopout.importManualCookieFromClipboard()
-                        }
-
-                        OptionChip {
                             id: manualCookieSaveButton
-                            Layout.preferredWidth: root.scaledPx(56)
+                            Layout.fillWidth: true
                             Layout.preferredHeight: root.scaledPx(28)
                             chipHeight: root.scaledPx(28)
                             label: i18n("Save")
                             selected: true
+                            activeColor: root.tabAccentTintColor(settingsPopout.profileProvider, 0.28)
+                            activeBorderColor: root.tabAccentTintColor(settingsPopout.profileProvider, 0.55)
                             accessibleRole: Accessible.Button
                             accessibleName: i18n("Save manual cookie header for %1", root.providerShortLabel(settingsPopout.profileProvider))
                             accessibleDescription: i18n("Validate and save the entered Cookie header")
@@ -2491,8 +2708,21 @@ PlasmaCore.PopupPlasmaWindow {
                         }
 
                         OptionChip {
+                            id: manualCookieCancelButton
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: root.scaledPx(28)
+                            chipHeight: root.scaledPx(28)
+                            label: i18n("Cancel")
+                            accessibleRole: Accessible.Button
+                            accessibleName: i18n("Cancel manual cookie edit for %1", root.providerShortLabel(settingsPopout.profileProvider))
+                            accessibleDescription: i18n("Discard unsaved input and exit manual cookie edit mode")
+                            accessibleChecked: false
+                            onActivated: settingsPopout.cancelManualCookieEdit(true)
+                        }
+
+                        OptionChip {
                             id: manualCookieClearButton
-                            Layout.preferredWidth: root.scaledPx(56)
+                            Layout.fillWidth: true
                             Layout.preferredHeight: root.scaledPx(28)
                             chipHeight: root.scaledPx(28)
                             label: i18n("Clear")
@@ -2504,26 +2734,164 @@ PlasmaCore.PopupPlasmaWindow {
                         }
                     }
 
-                    AccessibleAlertText {
-                        id: manualCookieErrorText
+                    RowLayout {
+                        id: manualCookieErrorRow
                         visible: manualCookieEditor.visible && settingsPopout.manualCookieError.length > 0
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        AccessibleAlertText {
+                            id: manualCookieErrorText
+                            visible: manualCookieEditor.visible && settingsPopout.manualCookieError.length > 0
+                            Layout.fillWidth: true
+                            color: "#ff665d"
+                            font.family: root.uiFont
+                            font.pixelSize: root.scaledPx(10)
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            text: settingsPopout.manualCookieError
+                        }
+
+                        OptionChip {
+                            id: manualCookieRetryButton
+                            visible: settingsPopout.lastManualCookieAction.length > 0
+                            Layout.preferredWidth: root.scaledPx(52)
+                            Layout.preferredHeight: root.scaledPx(24)
+                            chipHeight: root.scaledPx(24)
+                            labelPixelSize: root.scaledPx(10)
+                            label: i18n("Retry")
+                            selected: true
+                            activeColor: Qt.rgba(147 / 255, 0, 10 / 255, 0.45)
+                            activeBorderColor: Qt.rgba(242 / 255, 95 / 255, 108 / 255, 0.6)
+                            accessibleRole: Accessible.Button
+                            accessibleName: i18n("Retry manual cookie action for %1", root.providerShortLabel(settingsPopout.profileProvider))
+                            accessibleDescription: i18n("Retry the failed manual cookie request")
+                            accessibleChecked: false
+                            onActivated: settingsPopout.retryManualCookieAction()
+                        }
+                    }
+
+                    Text {
+                        id: manualCookieAutoNote
+                        Layout.fillWidth: true
+                        color: root.mutedTextColor(0.6)
+                        font.family: root.uiFont
+                        font.pixelSize: root.scaledPx(10)
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: i18n("Switching to Auto keeps your saved cookie. Use Clear to delete it.")
+                    }
+                }
+
+                Text {
+                    id: browserProfilesCaption
+                    Layout.fillWidth: true
+                    color: root.mutedTextColor(0.55)
+                    font.family: root.uiFont
+                    font.pixelSize: root.scaledPx(10)
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: root.browserProfileCaption()
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.12)
+                }
+
+                // --- OpenRouter API key (stored at mode 0600) ------------------
+                ColumnLayout {
+                    id: openrouterKeySection
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.primaryTextColor()
+                        font.family: root.uiFont
+                        font.pixelSize: root.scaledPx(11)
+                        font.weight: Font.Medium
+                        text: i18n("OpenRouter API key")
+                    }
+
+                    Text {
+                        id: openrouterKeyStatusText
+                        Layout.fillWidth: true
+                        color: root.mutedTextColor(0.65)
+                        font.family: root.uiFont
+                        font.pixelSize: root.scaledPx(10)
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        text: settingsPopout.openrouterKeyStatusLabel()
+                    }
+
+                    AccessibleTextField {
+                        id: openrouterKeyField
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.scaledPx(30)
+                        textScale: root.textScale
+                        echoMode: TextInput.Password
+                        textColor: root.primaryTextColor()
+                        fontFamily: root.uiFont
+                        fontPixelSize: root.scaledPx(12)
+                        placeholderText: i18n("Paste OpenRouter API key (sk-or-…)")
+                        placeholderColor: root.mutedTextColor(0.55)
+                        borderColor: settingsPopout.openrouterKeyError.length > 0 ? "#ff665d" : Qt.rgba(1, 1, 1, 0.14)
+                        accessibleName: i18n("OpenRouter API key")
+                        accessibleDescription: i18n("Enter an OpenRouter API key to monitor credit balance and key limits. Stored privately at mode 0600.")
+                        errorText: settingsPopout.openrouterKeyError
+                        onTextEdited: settingsPopout.openrouterKeyError = ""
+                        onAccepted: settingsPopout.saveOpenRouterKey()
+                    }
+
+                    RowLayout {
+                        id: openrouterKeyActionsRow
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        OptionChip {
+                            id: openrouterKeySaveButton
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: root.scaledPx(28)
+                            chipHeight: root.scaledPx(28)
+                            label: i18n("Save")
+                            selected: true
+                            activeColor: root.tabAccentTintColor("openrouter", 0.28)
+                            activeBorderColor: root.tabAccentTintColor("openrouter", 0.55)
+                            accessibleRole: Accessible.Button
+                            accessibleName: i18n("Save OpenRouter API key")
+                            accessibleDescription: i18n("Validate and save the OpenRouter API key to a private 0600 file")
+                            accessibleChecked: false
+                            onActivated: settingsPopout.saveOpenRouterKey()
+                        }
+
+                        OptionChip {
+                            id: openrouterKeyClearButton
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: root.scaledPx(28)
+                            chipHeight: root.scaledPx(28)
+                            label: i18n("Clear")
+                            accessibleRole: Accessible.Button
+                            accessibleName: i18n("Clear OpenRouter API key")
+                            accessibleDescription: i18n("Delete the saved OpenRouter API key file")
+                            accessibleChecked: false
+                            onActivated: settingsPopout.clearOpenRouterKey()
+                        }
+                    }
+
+                    AccessibleAlertText {
+                        id: openrouterKeyErrorText
+                        visible: settingsPopout.openrouterKeyError.length > 0
                         Layout.fillWidth: true
                         color: "#ff665d"
                         font.family: root.uiFont
                         font.pixelSize: root.scaledPx(10)
                         wrapMode: Text.WordWrap
                         textFormat: Text.PlainText
-                        text: settingsPopout.manualCookieError
+                        text: settingsPopout.openrouterKeyError
                     }
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    color: root.mutedTextColor(0.55)
-                    font.family: root.uiFont
-                    font.pixelSize: root.scaledPx(10)
-                    wrapMode: Text.WordWrap
-                    text: i18n("Pinned per provider. Never switches silently.")
                 }
 
                 Rectangle {
@@ -2577,7 +2945,7 @@ PlasmaCore.PopupPlasmaWindow {
                     color: root.separatorColor(0.12)
                 }
 
-                // --- Read-only statusLine integrations --------------------------
+                // --- Read-only integrations -------------------------------------
                 SectionHeader {
                     text: i18n("INTEGRATIONS")
                 }
@@ -2590,7 +2958,8 @@ PlasmaCore.PopupPlasmaWindow {
                     Repeater {
                         model: [
                             { "key": "claudeStatusline", "title": i18n("Claude Code statusLine") },
-                            { "key": "antigravityCliStatusline", "title": i18n("Antigravity CLI statusLine") }
+                            { "key": "antigravityCliStatusline", "title": i18n("Antigravity CLI statusLine") },
+                            { "key": "mcpServer", "title": i18n("TallyBar MCP server") }
                         ]
 
                         delegate: Rectangle {
@@ -2813,34 +3182,14 @@ PlasmaCore.PopupPlasmaWindow {
         }
         }
 
-        Rectangle {
-            // A sibling of the Flickable, not a child: children land in its contentItem and
-            // would scroll away with the content.
-            anchors.right: settingsScroller.right
-            anchors.rightMargin: 1
-            y: settingsScroller.y + Math.max(0, Math.min(settingsScroller.height - height, settingsScroller.visibleArea.yPosition * settingsScroller.height))
-            width: 3
-            height: Math.max(28, settingsScroller.visibleArea.heightRatio * settingsScroller.height)
-            radius: width / 2
-            visible: settingsScroller.interactive
-            color: Qt.rgba(1, 1, 1, (settingsScroller.moving || settingsHover.hovered) ? 0.32 : 0.24)
-            // Subtle overlay scrollbar: visible at rest whenever overflow makes the view
-            // interactive (e.g. high DPI scaling), brightening on scroll or hover.
-            opacity: (settingsScroller.moving || settingsHover.hovered) ? 0.85 : 0.35
-
-            Behavior on opacity {
-                NumberAnimation {
-                    duration: settingsScroller.moving ? 120 : 450
-                    easing.type: Easing.OutCubic
-                }
-            }
-
-            Behavior on color {
-                ColorAnimation {
-                    duration: 160
-                    easing.type: Easing.OutCubic
-                }
-            }
+        // A sibling of the Flickable, not a child: children land in its contentItem and
+        // would scroll away with the content. Subtle overlay scrollbar: visible at rest
+        // whenever overflow makes the view interactive (e.g. high DPI scaling), brightening
+        // on scroll or hover.
+        OverlayScrollBar {
+            flickable: settingsScroller
+            hovered: settingsHover.hovered
+            restingOpacity: 0.35
         }
     }
 }

@@ -11,7 +11,9 @@ import datetime as dt
 import io
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
+
+_BucketKey = TypeVar("_BucketKey")
 
 from accounting import (
     DEFAULT_MODEL_FOR_PROVIDER,
@@ -30,6 +32,7 @@ from accounting import (
 from accounting import log_parsers as _lp
 from accounting.pricing import (
     _ResolvedRates,
+    _claude_usage_lanes,
     _resolve_rates,
     _split_from_lanes,
     _usage_counts,
@@ -153,6 +156,36 @@ def _claude_has_zero_live_overlap(
     return True
 
 
+def _iter_claude_store_states(
+    store: _lp._ClaudeLogStore,
+    windows: Sequence[tuple[int | None, int | None]],
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Yield ``(key, state)`` for Claude cache entries whose bounds overlap any window."""
+    has_bounds = any(ws is not None or we is not None for ws, we in windows)
+    all_keys: list[str] = []
+    seen_keys: set[str] = set()
+    for source_keys in (store.index.keys(), store.hot_raw.keys(), store.legacy.keys()):
+        for k in source_keys:
+            if k not in seen_keys:
+                seen_keys.add(k)
+                all_keys.append(k)
+    for key in all_keys:
+        if has_bounds:
+            bounds = store.peek_bounds(key)
+            if bounds is not None:
+                lo, hi = bounds
+                if not any(_bounds_overlap_window(lo, hi, ws, we) for ws, we in windows):
+                    continue
+        entry = store.resolve(key)
+        if entry is None and key in store.legacy:
+            entry = store.from_legacy(key)
+        if not isinstance(entry, dict):
+            continue
+        state = entry.get("s")
+        if isinstance(state, dict):
+            yield key, state
+
+
 def _iter_claude_attributed_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
@@ -167,35 +200,10 @@ def _iter_claude_attributed_records(
 
     window_start, window_end_excl = _claude_window_bounds(start_date, end_date)
 
-    all_keys: list[str] = []
-    seen_keys: set[str] = set()
-    for source_keys in (store.index.keys(), store.hot_raw.keys(), store.legacy.keys()):
-        for k in source_keys:
-            if k not in seen_keys:
-                seen_keys.add(k)
-                all_keys.append(k)
-
     def _read_only_states() -> Iterator[tuple[dict[str, Any], str, str, str]]:
-        for key in all_keys:
-            if window_start is not None or window_end_excl is not None:
-                bounds = store.peek_bounds(key)
-                if bounds is not None:
-                    lo, hi = bounds
-                    if hi is None:
-                        continue
-                    if window_start is not None and hi < window_start:
-                        continue
-                    if window_end_excl is not None and lo is not None and lo >= window_end_excl:
-                        continue
-            entry = store.resolve(key)
-            if entry is None and key in store.legacy:
-                entry = store.from_legacy(key)
-            if not isinstance(entry, dict):
-                continue
-            state = entry.get("s")
-            if isinstance(state, dict):
-                project_name, project_path, session_id = _lp._claude_path_attribution(Path(key), all_roots)
-                yield state, project_name, project_path, session_id
+        for key, state in _iter_claude_store_states(store, [(window_start, window_end_excl)]):
+            project_name, project_path, session_id = _lp._claude_path_attribution(Path(key), all_roots)
+            yield state, project_name, project_path, session_id
 
     records, _estimated = _lp._fold_claude_states(
         _read_only_states(),
@@ -239,7 +247,6 @@ def _iter_claude_cached_records(
         )
         for g_start, g_end in effective_gaps
     ]
-    has_bounds = any(ws is not None or we is not None for ws, we in gap_windows)
     fold_window_start: int | None = (
         None
         if any(ws is None for ws, _ in gap_windows)
@@ -251,33 +258,8 @@ def _iter_claude_cached_records(
         else max(we for _, we in gap_windows if we is not None)
     )
 
-    all_keys: list[str] = []
-    seen_keys: set[str] = set()
-    for source_keys in (store.index.keys(), store.hot_raw.keys(), store.legacy.keys()):
-        for k in source_keys:
-            if k not in seen_keys:
-                seen_keys.add(k)
-                all_keys.append(k)
-
-    def _read_only_states() -> Iterator[dict[str, Any]]:
-        for key in all_keys:
-            if has_bounds:
-                bounds = store.peek_bounds(key)
-                if bounds is not None:
-                    lo, hi = bounds
-                    if not any(_bounds_overlap_window(lo, hi, ws, we) for ws, we in gap_windows):
-                        continue
-            entry = store.resolve(key)
-            if entry is None and key in store.legacy:
-                entry = store.from_legacy(key)
-            if not isinstance(entry, dict):
-                continue
-            state = entry.get("s")
-            if isinstance(state, dict):
-                yield state
-
     records, _estimated = _lp._fold_claude_states(
-        _read_only_states(),
+        (state for _key, state in _iter_claude_store_states(store, gap_windows)),
         window_start=fold_window_start,
         window_end_excl=fold_window_end_excl,
     )
@@ -343,12 +325,21 @@ def _iter_claude_cached_records(
             lanes[7] += n.cache_create_tokens
             lanes[8] += unsplit
 
+    local_slots_get = local_slots.get
+    rate_cache_get = rate_cache.get
+    groups_get = groups.get
+    fromtimestamp = dt.datetime.fromtimestamp
+    claude_lanes = _claude_usage_lanes
+    resolve_rates = _resolve_rates
+
     for rec in records:
-        usage, model, t, _out = rec[:4]
+        usage = rec[0]
+        model = rec[1]
+        t = rec[2]
         minute = t // 60
-        slot = local_slots.get(minute)
+        slot = local_slots_get(minute)
         if slot is None:
-            local = dt.datetime.fromtimestamp(minute * 60)
+            local = fromtimestamp(minute * 60)
             slot = local_slots[minute] = (local.date().isoformat(), local.hour)
         day_key, hour = slot
         if single_gap:
@@ -361,7 +352,39 @@ def _iter_claude_cached_records(
             for s, e in gap_iso_ranges
         ):
             continue
-        _accum_part(usage, model, day_key, hour)
+        parsed = claude_lanes(usage)
+        if parsed is not None:
+            in_tok, out_tok, cc_1h, cc_5m, cr_tok, cc_tok, fast = parsed
+            rate_key = (model, day_key)
+            rates = rate_cache_get(rate_key)
+            if rates is None:
+                rates = rate_cache[rate_key] = resolve_rates(model, day_key)
+            threshold = rates.threshold
+            is_long = threshold != 0.0 and (in_tok + cc_1h + cc_5m + cr_tok) > threshold
+            is_fast = fast and rates.is_claude
+            group_key = (day_key, hour, model, is_long, is_fast)
+            lanes = groups_get(group_key)
+            if lanes is None:
+                groups[group_key] = [
+                    in_tok,
+                    out_tok,
+                    0,
+                    cc_1h,
+                    cc_5m,
+                    cr_tok,
+                    0,
+                    cc_tok,
+                    0,
+                ]
+            else:
+                lanes[0] += in_tok
+                lanes[1] += out_tok
+                lanes[3] += cc_1h
+                lanes[4] += cc_5m
+                lanes[5] += cr_tok
+                lanes[7] += cc_tok
+        else:
+            _accum_part(usage, model, day_key, hour)
         if type(usage) is dict and "advisor" in usage:
             for part_usage, part_model in _lp._advisor_parts(usage, model):
                 _accum_part(part_usage, part_model, day_key, hour)
@@ -492,6 +515,29 @@ def _iter_gemini_attributed_records(
     return out_rows
 
 
+def _iter_opencode_attributed_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+) -> list[tuple[str, int, int, float, str, str, str, str]]:
+    opencode_root = _lp._opencode_data_root()
+    out_rows: list[tuple[str, int, int, float, str, str, str, str]] = []
+    for file_key, record, ts, day_key in _iter_parse_cache_records_with_keys(
+        "opencode_logs.json", _lp._OPENCODE_PARSE_VERSION, start_date, end_date, dedupe=True
+    ):
+        tokens_data = record.get("u")
+        if not isinstance(tokens_data, dict):
+            continue
+        model = record.get("m") or DEFAULT_MODEL_FOR_PROVIDER["opencode"]
+        split = usage_split(tokens_data, model, day_key)
+        if split.tokens > 0 or split.cost > 0.0:
+            project_name, project_path, session_id = _lp._opencode_path_attribution(Path(file_key), opencode_root)
+            out_rows.append((
+                day_key, ts.hour, split.tokens, split.cost, str(model),
+                project_name, project_path, session_id,
+            ))
+    return out_rows
+
+
 def _iter_grok_attributed_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
@@ -608,6 +654,8 @@ def _iter_provider_attributed_records(
         return _iter_gemini_attributed_records(start_date, end_date)
     if provider == "grok":
         return _iter_grok_attributed_records(start_date, end_date)
+    if provider == "opencode":
+        return _iter_opencode_attributed_records(start_date, end_date)
     if provider == "antigravity":
         return [
             (d, h, tok, c, m, "", "", "")
@@ -634,6 +682,11 @@ def _iter_provider_cached_records(
         return [
             (d, h, tok, c, m)
             for d, h, tok, c, m, _proj, _ppath, _sid in _iter_grok_attributed_records(start_date, end_date)
+        ]
+    if provider == "opencode":
+        return [
+            (d, h, tok, c, m)
+            for d, h, tok, c, m, _proj, _ppath, _sid in _iter_opencode_attributed_records(start_date, end_date)
         ]
     if provider == "antigravity":
         return _iter_antigravity_cached_records(start_date, end_date)
@@ -668,6 +721,27 @@ def _apply_archive_day(bucket: dict[str, Any], day_entry: dict[str, Any], defaul
             float(day_entry.get("cost") or 0.0),
             default_model,
         )
+
+
+def _apply_monthly_archive_days(
+    monthly: dict[str, dict[str, Any]],
+    arc_days: dict[str, Any],
+    default_model: str,
+) -> None:
+    for day_iso, day_entry in arc_days.items():
+        if (
+            isinstance(day_entry, dict)
+            and day_iso in monthly
+            and monthly[day_iso].get("inMonth")
+        ):
+            _apply_archive_day(monthly[day_iso], day_entry, default_model)
+
+
+def _clean_archive_models(source: dict[str, Any]) -> list[dict[str, Any]] | None:
+    models = source.get("models")
+    if isinstance(models, list) and models:
+        return _cost._clean_model_rows(models, limit=6)
+    return None
 
 
 def query_cost_history(
@@ -727,15 +801,8 @@ def query_cost_history(
                     from_archive = True
                     partial = bool(month_rec.get("partial"))
                     assert isinstance(arc_days, dict)
-                    for day_iso, day_entry in arc_days.items():
-                        if (
-                            isinstance(day_entry, dict)
-                            and day_iso in monthly
-                            and monthly[day_iso].get("inMonth")
-                        ):
-                            _apply_archive_day(monthly[day_iso], day_entry, default_model)
-                    if isinstance(prov_arc.get("models"), list) and prov_arc["models"]:
-                        archive_models = _cost._clean_model_rows(prov_arc["models"], limit=6)
+                    _apply_monthly_archive_days(monthly, arc_days, default_model)
+                    archive_models = _clean_archive_models(prov_arc)
 
     if not skip_live_scan:
         if (
@@ -780,17 +847,10 @@ def query_cost_history(
                         arc_days = prov_arc.get("days")
                         if isinstance(arc_days, dict) and arc_days:
                             monthly = empty_monthly_token_buckets(target_date)
-                            for day_iso, day_entry in arc_days.items():
-                                if (
-                                    isinstance(day_entry, dict)
-                                    and day_iso in monthly
-                                    and monthly[day_iso].get("inMonth")
-                                ):
-                                    _apply_archive_day(monthly[day_iso], day_entry, default_model)
+                            _apply_monthly_archive_days(monthly, arc_days, default_model)
                         else:
                             override_totals = (arc_tokens, arc_cost)
-                        if isinstance(prov_arc.get("models"), list) and prov_arc["models"]:
-                            archive_models = _cost._clean_model_rows(prov_arc["models"], limit=6)
+                        archive_models = _clean_archive_models(prov_arc)
         elif mode == "week" and daily is not None:
             for day_iso, bucket in daily.items():
                 if int(bucket.get("tokens") or 0) > 0:
@@ -823,8 +883,7 @@ def query_cost_history(
                                 int(day_entry.get("tokens") or 0),
                                 float(day_entry.get("cost") or 0.0),
                             )
-                            if isinstance(day_entry.get("models"), list) and day_entry["models"]:
-                                archive_models = _cost._clean_model_rows(day_entry["models"], limit=6)
+                            archive_models = _clean_archive_models(day_entry)
 
     if mode == "day" and hourly is not None:
         serialized = hourly_token_usage(hourly)
@@ -927,6 +986,20 @@ def _subtract_date_intervals(
     return gaps
 
 
+def _iter_live_summary_buckets(summary: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Yield ``(day_key, bucket)`` from a live summary's monthly (in-month) and weekly buckets."""
+    for key_name, require_in_month in (("monthlyTokenUsage", True), ("weeklyTokenUsage", False)):
+        for b in summary.get(key_name) or []:
+            if not isinstance(b, dict):
+                continue
+            if require_in_month and not b.get("inMonth"):
+                continue
+            day_key = b.get("date")
+            if not isinstance(day_key, str) or len(day_key) != 10:
+                continue
+            yield day_key, b
+
+
 def _covered_intervals_for_provider(
     prov: str,
     months_map: dict[str, Any],
@@ -961,22 +1034,81 @@ def _covered_intervals_for_provider(
         summary = live_summaries.get(prov)
         if isinstance(summary, dict) and not summary.get("stale"):
             live_dates: set[dt.date] = set()
-            for key_name, require_in_month in (("monthlyTokenUsage", True), ("weeklyTokenUsage", False)):
-                for b in summary.get(key_name) or []:
-                    if not isinstance(b, dict):
-                        continue
-                    if require_in_month and not b.get("inMonth"):
-                        continue
-                    raw_day_key = b.get("date")
-                    if not isinstance(raw_day_key, str) or len(raw_day_key) != 10:
-                        continue
-                    try:
-                        live_dates.add(dt.date.fromisoformat(raw_day_key))
-                    except ValueError:
-                        continue
+            for day_key, _bucket in _iter_live_summary_buckets(summary):
+                try:
+                    live_dates.add(dt.date.fromisoformat(day_key))
+                except ValueError:
+                    continue
             for d in live_dates:
                 intervals.append((d, d))
     return _merge_date_intervals(intervals)
+
+
+def _add_bucket_total(
+    totals: dict[_BucketKey, list[Any]],
+    key: _BucketKey,
+    tokens: int,
+    cost: float,
+) -> None:
+    slot = totals.get(key)
+    if slot is None:
+        totals[key] = [int(tokens), float(cost)]
+    else:
+        slot[0] += int(tokens)
+        slot[1] += float(cost)
+
+
+def _rollup_daily_to_monthly(
+    daily_totals: dict[tuple[str, str], list[Any]],
+    start_month: str | None,
+    end_month: str | None,
+) -> dict[tuple[str, str], list[Any]]:
+    monthly_totals: dict[tuple[str, str], list[Any]] = {}
+    for (day_key, prov), vals in daily_totals.items():
+        m_key = day_key[:7]
+        if start_month is not None and m_key < start_month:
+            continue
+        if end_month is not None and m_key > end_month:
+            continue
+        _add_bucket_total(monthly_totals, (m_key, prov), int(vals[0]), float(vals[1]))
+    return monthly_totals
+
+
+def _build_dated_rows(totals: dict[tuple[str, str], list[Any]]) -> list[dict[str, Any]]:
+    rows = [
+        {
+            "date": date_key,
+            "provider": prov,
+            "tokens": int(vals[0]),
+            "cost_usd": round(float(vals[1]), 6),
+        }
+        for (date_key, prov), vals in totals.items()
+        if int(vals[0]) > 0 or float(vals[1]) > 0.0
+    ]
+    rows.sort(key=lambda r: (r["date"], r["provider"]))
+    return rows
+
+
+def _iter_unseen_live_summary_rows(
+    provider_list: Sequence[str],
+    seen_provs: set[str],
+    live_summaries: dict[str, Any] | None,
+    date_from: dt.date | None,
+    date_to: dt.date | None,
+    key: str,
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Yield ``(provider, row)`` from ``live_summaries[provider][key]`` for unseen providers on unbounded queries."""
+    if not isinstance(live_summaries, dict) or date_from is not None or date_to is not None:
+        return
+    for prov in provider_list:
+        if prov in seen_provs:
+            continue
+        summary = live_summaries.get(prov)
+        if not isinstance(summary, dict):
+            continue
+        for row in summary.get(key) or []:
+            if isinstance(row, dict):
+                yield prov, row
 
 
 def collect_cost_history_rows(
@@ -1012,38 +1144,19 @@ def collect_cost_history_rows(
                 if not proj_name or not _project_matches(proj_name, proj_path, project):
                     continue
                 seen_provs.add(prov)
-                key = (prov, proj_name, proj_path or proj_name)
-                slot = proj_totals.get(key)
-                if slot is None:
-                    proj_totals[key] = [int(tokens), float(cost)]
-                else:
-                    slot[0] += int(tokens)
-                    slot[1] += float(cost)
-        if isinstance(live_summaries, dict) and date_from is None and date_to is None:
-            for prov in provider_list:
-                if prov in seen_provs:
-                    continue
-                summary = live_summaries.get(prov)
-                if not isinstance(summary, dict):
-                    continue
-                for row in summary.get("projectBreakdown") or []:
-                    if not isinstance(row, dict):
-                        continue
-                    proj_name = str(row.get("project") or "")
-                    proj_path = str(row.get("path") or proj_name)
-                    if not proj_name or not _project_matches(proj_name, proj_path, project):
-                        continue
-                    tok = int(row.get("tokens") or 0)
-                    cost_val = float(row.get("cost") or 0.0)
-                    if tok <= 0 and cost_val <= 0.0:
-                        continue
-                    key = (prov, proj_name, proj_path)
-                    slot = proj_totals.get(key)
-                    if slot is None:
-                        proj_totals[key] = [tok, cost_val]
-                    else:
-                        slot[0] += tok
-                        slot[1] += cost_val
+                _add_bucket_total(proj_totals, (prov, proj_name, proj_path or proj_name), tokens, cost)
+        for prov, row in _iter_unseen_live_summary_rows(
+            provider_list, seen_provs, live_summaries, date_from, date_to, "projectBreakdown"
+        ):
+            proj_name = str(row.get("project") or "")
+            proj_path = str(row.get("path") or proj_name)
+            if not proj_name or not _project_matches(proj_name, proj_path, project):
+                continue
+            tok = int(row.get("tokens") or 0)
+            cost_val = float(row.get("cost") or 0.0)
+            if tok <= 0 and cost_val <= 0.0:
+                continue
+            _add_bucket_total(proj_totals, (prov, proj_name, proj_path), tok, cost_val)
         rows: list[dict[str, Any]] = [
             {
                 "provider": prov,
@@ -1079,32 +1192,25 @@ def collect_cost_history_rows(
                         slot[0] = proj_name
                     if not slot[1] and proj_path:
                         slot[1] = proj_path
-        if isinstance(live_summaries, dict) and date_from is None and date_to is None:
-            for prov in provider_list:
-                if prov in seen_provs:
-                    continue
-                summary = live_summaries.get(prov)
-                if not isinstance(summary, dict):
-                    continue
-                for row in summary.get("sessionBreakdown") or []:
-                    if not isinstance(row, dict):
-                        continue
-                    sid = str(row.get("session") or "")
-                    proj_name = str(row.get("project") or "")
-                    proj_path = str(row.get("path") or proj_name)
-                    if not sid or not _project_matches(proj_name, proj_path, project):
-                        continue
-                    tok = int(row.get("tokens") or 0)
-                    cost_val = float(row.get("cost") or 0.0)
-                    if tok <= 0 and cost_val <= 0.0:
-                        continue
-                    skey = (prov, sid)
-                    slot = sess_totals.get(skey)
-                    if slot is None:
-                        sess_totals[skey] = [proj_name, proj_path, tok, cost_val]
-                    else:
-                        slot[2] += tok
-                        slot[3] += cost_val
+        for prov, row in _iter_unseen_live_summary_rows(
+            provider_list, seen_provs, live_summaries, date_from, date_to, "sessionBreakdown"
+        ):
+            sid = str(row.get("session") or "")
+            proj_name = str(row.get("project") or "")
+            proj_path = str(row.get("path") or proj_name)
+            if not sid or not _project_matches(proj_name, proj_path, project):
+                continue
+            tok = int(row.get("tokens") or 0)
+            cost_val = float(row.get("cost") or 0.0)
+            if tok <= 0 and cost_val <= 0.0:
+                continue
+            skey = (prov, sid)
+            slot = sess_totals.get(skey)
+            if slot is None:
+                sess_totals[skey] = [proj_name, proj_path, tok, cost_val]
+            else:
+                slot[2] += tok
+                slot[3] += cost_val
         rows = [
             {
                 "provider": prov,
@@ -1142,50 +1248,10 @@ def collect_cost_history_rows(
             ):
                 if not _project_matches(proj_name, proj_path, project):
                     continue
-                slot = daily_totals.get((day_key, prov))
-                if slot is None:
-                    daily_totals[(day_key, prov)] = [int(tokens), float(cost)]
-                else:
-                    slot[0] += int(tokens)
-                    slot[1] += float(cost)
+                _add_bucket_total(daily_totals, (day_key, prov), tokens, cost)
         if granularity == "day":
-            rows = [
-                {
-                    "date": day_key,
-                    "provider": prov,
-                    "tokens": int(vals[0]),
-                    "cost_usd": round(float(vals[1]), 6),
-                }
-                for (day_key, prov), vals in daily_totals.items()
-                if int(vals[0]) > 0 or float(vals[1]) > 0.0
-            ]
-            rows.sort(key=lambda r: (r["date"], r["provider"]))
-            return rows
-        proj_monthly: dict[tuple[str, str], list[Any]] = {}
-        for (day_key, prov), vals in daily_totals.items():
-            m_key = day_key[:7]
-            if start_month is not None and m_key < start_month:
-                continue
-            if end_month is not None and m_key > end_month:
-                continue
-            slot = proj_monthly.get((m_key, prov))
-            if slot is None:
-                proj_monthly[(m_key, prov)] = [int(vals[0]), float(vals[1])]
-            else:
-                slot[0] += int(vals[0])
-                slot[1] += float(vals[1])
-        rows = [
-            {
-                "date": m_key,
-                "provider": prov,
-                "tokens": int(vals[0]),
-                "cost_usd": round(float(vals[1]), 6),
-            }
-            for (m_key, prov), vals in proj_monthly.items()
-            if int(vals[0]) > 0 or float(vals[1]) > 0.0
-        ]
-        rows.sort(key=lambda r: (r["date"], r["provider"]))
-        return rows
+            return _build_dated_rows(daily_totals)
+        return _build_dated_rows(_rollup_daily_to_monthly(daily_totals, start_month, end_month))
 
     for prov in provider_list:
         covered = _covered_intervals_for_provider(
@@ -1200,21 +1266,11 @@ def collect_cost_history_rows(
             and _iter_provider_cached_records is _DEFAULT_ITER_PROVIDER_CACHED_RECORDS
         ):
             for day_key, _hour, tokens, cost, _model in _iter_claude_cached_records(None, None, gaps=gaps):
-                slot = daily_totals.get((day_key, prov))
-                if slot is None:
-                    daily_totals[(day_key, prov)] = [int(tokens), float(cost)]
-                else:
-                    slot[0] += int(tokens)
-                    slot[1] += float(cost)
+                _add_bucket_total(daily_totals, (day_key, prov), tokens, cost)
         elif len(gaps) == 1 or prov == "claude":
             for gap_start, gap_end in gaps:
                 for day_key, _hour, tokens, cost, _model in _iter_provider_cached_records(prov, gap_start, gap_end):
-                    slot = daily_totals.get((day_key, prov))
-                    if slot is None:
-                        daily_totals[(day_key, prov)] = [int(tokens), float(cost)]
-                    else:
-                        slot[0] += int(tokens)
-                        slot[1] += float(cost)
+                    _add_bucket_total(daily_totals, (day_key, prov), tokens, cost)
         else:
             # Non-Claude providers read a single flat cache file; scan the bounding span once
             # and skip days already covered by authoritative live summaries or sealed archives.
@@ -1222,12 +1278,7 @@ def collect_cost_history_rows(
             for day_key, _hour, tokens, cost, _model in _iter_provider_cached_records(prov, gaps[0][0], gaps[-1][1]):
                 if any(s <= day_key <= e for s, e in covered_iso):
                     continue
-                slot = daily_totals.get((day_key, prov))
-                if slot is None:
-                    daily_totals[(day_key, prov)] = [int(tokens), float(cost)]
-                else:
-                    slot[0] += int(tokens)
-                    slot[1] += float(cost)
+                _add_bucket_total(daily_totals, (day_key, prov), tokens, cost)
 
     # Merge any live summaries (e.g. from fresh build_snapshot or cached snapshot).
     if isinstance(live_summaries, dict):
@@ -1235,27 +1286,18 @@ def collect_cost_history_rows(
             summary = live_summaries.get(prov)
             if not isinstance(summary, dict):
                 continue
-            for key_name, require_in_month in (("monthlyTokenUsage", True), ("weeklyTokenUsage", False)):
-                for b in summary.get(key_name) or []:
-                    if not isinstance(b, dict):
-                        continue
-                    if require_in_month and not b.get("inMonth"):
-                        continue
-                    raw_day_key = b.get("date")
-                    if not isinstance(raw_day_key, str) or len(raw_day_key) != 10:
-                        continue
-                    day_key = raw_day_key
-                    if start_iso is not None and day_key < start_iso:
-                        continue
-                    if end_iso is not None and day_key > end_iso:
-                        continue
-                    tok = int(b.get("tokens") or 0)
-                    cost = float(b.get("cost") or 0.0)
-                    if tok <= 0 and cost <= 0.0:
-                        continue
-                    slot = daily_totals.get((day_key, prov))
-                    if slot is None or tok > slot[0]:
-                        daily_totals[(day_key, prov)] = [tok, cost]
+            for day_key, b in _iter_live_summary_buckets(summary):
+                if start_iso is not None and day_key < start_iso:
+                    continue
+                if end_iso is not None and day_key > end_iso:
+                    continue
+                tok = int(b.get("tokens") or 0)
+                cost = float(b.get("cost") or 0.0)
+                if tok <= 0 and cost <= 0.0:
+                    continue
+                slot = daily_totals.get((day_key, prov))
+                if slot is None or tok > slot[0]:
+                    daily_totals[(day_key, prov)] = [tok, cost]
 
     # Merge v2 per-day archive entries when missing or larger than pruned live data.
     for month_key, month_rec in months_map.items():
@@ -1284,33 +1326,10 @@ def collect_cost_history_rows(
                     daily_totals[(day_key, prov)] = [tok, cost]
 
     if granularity == "day":
-        rows = [
-            {
-                "date": day_key,
-                "provider": prov,
-                "tokens": int(vals[0]),
-                "cost_usd": round(float(vals[1]), 6),
-            }
-            for (day_key, prov), vals in daily_totals.items()
-            if int(vals[0]) > 0 or float(vals[1]) > 0.0
-        ]
-        rows.sort(key=lambda r: (r["date"], r["provider"]))
-        return rows
+        return _build_dated_rows(daily_totals)
 
     # Monthly granularity: roll up daily totals, then merge archive month totals (covers v1 too).
-    monthly_totals: dict[tuple[str, str], list[Any]] = {}
-    for (day_key, prov), vals in daily_totals.items():
-        m_key = day_key[:7]
-        if start_month is not None and m_key < start_month:
-            continue
-        if end_month is not None and m_key > end_month:
-            continue
-        slot = monthly_totals.get((m_key, prov))
-        if slot is None:
-            monthly_totals[(m_key, prov)] = [int(vals[0]), float(vals[1])]
-        else:
-            slot[0] += int(vals[0])
-            slot[1] += float(vals[1])
+    monthly_totals = _rollup_daily_to_monthly(daily_totals, start_month, end_month)
 
     for month_key, month_rec in months_map.items():
         if not isinstance(month_key, str) or len(month_key) != 7 or not isinstance(month_rec, dict):
@@ -1331,18 +1350,20 @@ def collect_cost_history_rows(
             if slot is None or tok > slot[0]:
                 monthly_totals[(month_key, prov)] = [tok, cost]
 
-    rows = [
-        {
-            "date": m_key,
-            "provider": prov,
-            "tokens": int(vals[0]),
-            "cost_usd": round(float(vals[1]), 6),
-        }
-        for (m_key, prov), vals in monthly_totals.items()
-        if int(vals[0]) > 0 or float(vals[1]) > 0.0
-    ]
-    rows.sort(key=lambda r: (r["date"], r["provider"]))
-    return rows
+    return _build_dated_rows(monthly_totals)
+
+
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@")
+
+
+def _neutralize_csv_cell(value: str) -> str:
+    """Prefix spreadsheet formula triggers so exported CSV text cells open as plain text."""
+    if not value:
+        return value
+    if value.startswith(_CSV_FORMULA_PREFIXES) or value.lstrip(" \t\r\n").startswith(_CSV_FORMULA_TRIGGERS):
+        return f"'{value}"
+    return value
 
 
 def format_cost_csv(rows: Iterable[dict[str, Any]], *, group_by: str = "provider") -> str:
@@ -1359,9 +1380,9 @@ def format_cost_csv(rows: Iterable[dict[str, Any]], *, group_by: str = "provider
         writer.writerow(["provider", "project", "path", "tokens", "cost_usd"])
         for row in rows:
             writer.writerow([
-                str(row.get("provider") or ""),
-                str(row.get("project") or ""),
-                str(row.get("path") or ""),
+                _neutralize_csv_cell(str(row.get("provider") or "")),
+                _neutralize_csv_cell(str(row.get("project") or "")),
+                _neutralize_csv_cell(str(row.get("path") or "")),
                 int(row.get("tokens") or 0),
                 f"{float(row.get('cost_usd') or 0.0):.6f}",
             ])
@@ -1370,9 +1391,9 @@ def format_cost_csv(rows: Iterable[dict[str, Any]], *, group_by: str = "provider
         writer.writerow(["provider", "project", "session", "tokens", "cost_usd"])
         for row in rows:
             writer.writerow([
-                str(row.get("provider") or ""),
-                str(row.get("project") or ""),
-                str(row.get("session") or ""),
+                _neutralize_csv_cell(str(row.get("provider") or "")),
+                _neutralize_csv_cell(str(row.get("project") or "")),
+                _neutralize_csv_cell(str(row.get("session") or "")),
                 int(row.get("tokens") or 0),
                 f"{float(row.get('cost_usd') or 0.0):.6f}",
             ])
@@ -1380,8 +1401,8 @@ def format_cost_csv(rows: Iterable[dict[str, Any]], *, group_by: str = "provider
     writer.writerow(["date", "provider", "tokens", "cost_usd"])
     for row in rows:
         writer.writerow([
-            str(row.get("date") or ""),
-            str(row.get("provider") or ""),
+            _neutralize_csv_cell(str(row.get("date") or "")),
+            _neutralize_csv_cell(str(row.get("provider") or "")),
             int(row.get("tokens") or 0),
             f"{float(row.get('cost_usd') or 0.0):.6f}",
         ])

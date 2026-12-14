@@ -6,9 +6,11 @@
 // beside the Cost row, never over the body. Auto-closes on focus-out.
 import QtQuick
 import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
 import org.kde.plasma.core as PlasmaCore
 import "components"
 import "lib/format.js" as Fmt
+import "lib/popout_helpers.js" as PopoutHelpers
 
 PlasmaCore.PopupPlasmaWindow {
     id: costPopout
@@ -32,30 +34,10 @@ PlasmaCore.PopupPlasmaWindow {
     // False until a key is used in this window: ActivateArea hides its focus ring until then,
     // so the tab focused on open doesn't show a focus ring to a mouse user.
     property bool keyNavigating: false
-    property var _tooltips: []
+    readonly property alias tooltipCoordinator: tooltipRegistry
 
-    function registerTooltip(tip) {
-        if (tip && costPopout._tooltips.indexOf(tip) < 0)
-            costPopout._tooltips.push(tip);
-    }
-
-    function unregisterTooltip(tip) {
-        const idx = costPopout._tooltips.indexOf(tip);
-        if (idx >= 0)
-            costPopout._tooltips.splice(idx, 1);
-    }
-
-    function dismissActiveTooltips() {
-        let dismissedAny = false;
-        const list = costPopout._tooltips.slice();
-        for (let i = 0; i < list.length; ++i) {
-            const tip = list[i];
-            if (tip && (tip.visible || tip.shouldShow)) {
-                tip.dismiss();
-                dismissedAny = true;
-            }
-        }
-        return dismissedAny;
+    TooltipCoordinator {
+        id: tooltipRegistry
     }
 
     // Close when the popout loses focus (click on the body/elsewhere) so it
@@ -157,6 +139,8 @@ PlasmaCore.PopupPlasmaWindow {
         property bool autoWidth: false
         required property string accessibleName
         property string accessibleDescription: ""
+        property bool toggleable: false
+        property bool checked: false
         property Item focusFallback: null
         readonly property alias hovered: controlArea.containsMouse
         readonly property alias controlFocused: controlArea.activeFocus
@@ -202,6 +186,8 @@ PlasmaCore.PopupPlasmaWindow {
             focusFallback: controlBtn.focusFallback
             hoverEnabled: true
             cursorShape: controlBtn.active ? Qt.PointingHandCursor : Qt.ArrowCursor
+            toggleable: controlBtn.toggleable
+            checked: controlBtn.checked
             Accessible.role: Accessible.Button
             Accessible.name: controlBtn.accessibleName
             Accessible.description: controlBtn.accessibleDescription
@@ -246,8 +232,7 @@ PlasmaCore.PopupPlasmaWindow {
 
     onVisibleChanged: {
         if (visible) {
-            costPopout.keyNavigating = root.costOpenedByKeyboard === true;
-            root.costOpenedByKeyboard = false;
+            PopoutHelpers.handoffPopoutOpen(costPopout, root, "costOpenedByKeyboard");
             chartArea.weekFocusIndex = 0;
             chartArea.hourFocusIndex = 0;
             chartArea.monthFocusIndex = -1;
@@ -258,12 +243,7 @@ PlasmaCore.PopupPlasmaWindow {
             copiedTimer.stop();
             // Hand focus back to the control that opened the popout (CostSection when opened
             // from the keyboard) or a visible fallback so the next Tab continues in order.
-            const opener = root.costOpener;
-            root.costOpener = null;
-            if (root && root.restoreFocusOrFallback)
-                root.restoreFocusOrFallback(opener);
-            else if (opener)
-                opener.forceActiveFocus(Qt.OtherFocusReason);
+            PopoutHelpers.restorePopoutOpener(root, "costOpener", Qt.OtherFocusReason);
         }
     }
 
@@ -275,22 +255,11 @@ PlasmaCore.PopupPlasmaWindow {
     }
 
     function inColumn(item) {
-        for (let it = item; it; it = it.parent) {
-            if (it === costColumn)
-                return true;
-        }
-        return false;
+        return PopoutHelpers.isDescendantOf(item, costColumn);
     }
 
     function reveal(item) {
-        const view = costScroller;
-        if (view.height <= 0 || !view.interactive)
-            return;
-        const top = item.mapToItem(view.contentItem, 0, 0).y;
-        if (top < view.contentY)
-            view.contentY = Math.max(0, top - 8);
-        else if (top + item.height > view.contentY + view.height)
-            view.contentY = Math.min(Math.max(0, view.contentHeight - view.height), top + item.height - view.height + 8);
+        PopoutHelpers.revealItemInFlickable(costScroller, item, 0, 8);
     }
 
     onActiveFocusItemChanged: {
@@ -327,12 +296,11 @@ PlasmaCore.PopupPlasmaWindow {
         readonly property string activeBreakdownTab: costPopout.visible ? root.effectiveCostBreakdownTab() : "models"
 
         implicitWidth: root.drawerWidth
-        implicitHeight: Math.min(root.drawerHeight,
-                                 (Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight : 1000) - 48)
+        implicitHeight: PopoutHelpers.cappedPopoutHeight(root.drawerHeight, Screen.desktopAvailableHeight)
         focus: true
 
         Keys.onEscapePressed: (event) => {
-            const dismissedRegistered = costPopout.dismissActiveTooltips();
+            const dismissedRegistered = costPopout.tooltipCoordinator.dismissActiveTooltips();
             if (dismissedRegistered || chartArea.tipShown || chartTipTimer.running || chartArea.expandedKey.length > 0 || hourStepperRow.anyTipActive) {
                 chartTipTimer.stop();
                 chartTipHideTimer.stop();
@@ -342,10 +310,6 @@ PlasmaCore.PopupPlasmaWindow {
                 chartArea.pendingTip = "";
                 chartArea.tipShown = false;
                 hourStepperRow.dismissTips();
-                event.accepted = true;
-                return;
-            }
-            if (costPopout.dismissActiveTooltips()) {
                 event.accepted = true;
                 return;
             }
@@ -368,22 +332,10 @@ PlasmaCore.PopupPlasmaWindow {
         }
 
         // Copy a bucket's full breakdown (date + total + per-model rows) to the
-        // clipboard on right-click. QML has no clipboard API, so route the text through an
-        // off-screen TextEdit and use its selectAll()/copy().
-        TextEdit {
-            id: clipboardHelper
-            visible: false
-            width: 0
-            height: 0
-        }
+        // clipboard via FullRepresentation's shared clipboardHelper.
         function copyBucketText(text) {
-            const s = String(text || "");
-            if (s.length === 0)
+            if (!root || !root.copyToClipboard(text))
                 return;
-            clipboardHelper.text = s;
-            clipboardHelper.selectAll();
-            clipboardHelper.copy();
-            clipboardHelper.deselect();
             copiedVisible = true;
             copiedTimer.restart();
         }
@@ -392,11 +344,53 @@ PlasmaCore.PopupPlasmaWindow {
             id: costScroller
 
             anchors.fill: parent
+            activeFocusOnTab: costScroller.interactive
+            Accessible.role: Accessible.Pane
+            Accessible.name: i18n("Token usage details")
             contentWidth: width
             contentHeight: Math.max(root.drawerHeight, costColumn.implicitHeight + 24)
+            flickableDirection: Flickable.VerticalFlick
             interactive: contentHeight > height
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+
+            onContentHeightChanged: {
+                const maxY = Math.max(0, contentHeight - height);
+                if (contentY > maxY)
+                    contentY = maxY;
+            }
+            onHeightChanged: {
+                const maxY = Math.max(0, contentHeight - height);
+                if (contentY > maxY)
+                    contentY = maxY;
+            }
+
+            Keys.onPressed: (event) => {
+                if (!costScroller.interactive)
+                    return;
+                const maxY = Math.max(0, costScroller.contentHeight - costScroller.height);
+                const step = 40;
+                const pageStep = Math.max(step, costScroller.height - 24);
+                if (event.key === Qt.Key_Up) {
+                    costScroller.contentY = Math.max(0, costScroller.contentY - step);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Down) {
+                    costScroller.contentY = Math.min(maxY, costScroller.contentY + step);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_PageUp) {
+                    costScroller.contentY = Math.max(0, costScroller.contentY - pageStep);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_PageDown) {
+                    costScroller.contentY = Math.min(maxY, costScroller.contentY + pageStep);
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Home) {
+                    costScroller.contentY = 0;
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_End) {
+                    costScroller.contentY = maxY;
+                    event.accepted = true;
+                }
+            }
 
             HoverHandler {
                 id: costHover
@@ -446,29 +440,12 @@ PlasmaCore.PopupPlasmaWindow {
 
                 }
 
-                Text {
-                    Layout.preferredWidth: root.scaledPx(24)
-                    Layout.preferredHeight: root.scaledPx(24)
-                    color: closeCostDrawerMouse.containsMouse ? root.primaryTextColor() : root.mutedTextColor(0.7)
-                    font.family: root.uiFont
-                    font.pixelSize: root.scaledPx(21)
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    text: "×"
-
-                    ActivateArea {
-                        id: closeCostDrawerMouse
-                        ringRadius: 5
-                        Accessible.role: Accessible.Button
-                        Accessible.name: i18n("Close token usage")
-                        Accessible.description: i18n("Close the token usage graph")
-
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        hoverEnabled: true
-                        onActivated: root.costDrawerOpen = false
-                    }
-
+                PopoutCloseButton {
+                    id: closeCostDrawerButton
+                    root: costPopout.root
+                    accessibleName: i18n("Close token usage")
+                    accessibleDescription: i18n("Close the token usage graph")
+                    onActivated: root.costDrawerOpen = false
                 }
 
 	                }
@@ -660,10 +637,11 @@ PlasmaCore.PopupPlasmaWindow {
                     readonly property real weekMaxTokens: weekHistory.length > 0 ? root.maxCostTokens(weekHistory, false) : 1
                     readonly property real hourMaxTokens: hourHistory.length > 0 ? root.maxCostTokens(hourHistory, false) : 1
                     readonly property real monthMaxTokens: monthHistory.length > 0 ? root.maxCostTokens(monthHistory, true) : 1
-                    readonly property bool showHistoryLoading: root.isViewingHistory() && root.costHistoryLoading
-                    readonly property bool showHistoryError: root.isViewingHistory() && !showHistoryLoading && root.costHistoryError.length > 0
-                    readonly property bool showArchivedAggregate: !showHistoryLoading && !showHistoryError && root.isHistoryAggregateOnly()
-                    readonly property bool hasInlineState: showHistoryLoading || showHistoryError || showArchivedAggregate
+                    readonly property bool showChartLoading: root.isViewingHistory() ? root.costHistoryLoading : root.chartHistoryLoading
+                    readonly property bool showChartError: !showChartLoading && (root.isViewingHistory() ? root.costHistoryError.length > 0 : root.chartHistoryError.length > 0)
+                    readonly property string activeChartError: root.isViewingHistory() ? root.costHistoryError : root.chartHistoryError
+                    readonly property bool showArchivedAggregate: !showChartLoading && !showChartError && root.isHistoryAggregateOnly()
+                    readonly property bool hasInlineState: showChartLoading || showChartError || showArchivedAggregate
                     readonly property bool isEmptyChart: !hasInlineState && (
                         (root.costGraphMode === "day" && hourHistory.length === 0)
                         || (root.costGraphMode === "week" && weekHistory.length === 0)
@@ -1287,12 +1265,12 @@ PlasmaCore.PopupPlasmaWindow {
                                 : i18n("No usage recorded this month"))
                     }
 
-                    // Mutually exclusive inline overlays for historical loading, query errors,
+                    // Mutually exclusive inline overlays for chart loading, errors,
                     // and archived aggregate-only periods (no per-bucket breakdown).
                     Rectangle {
                         id: historyLoadingOverlay
 
-                        visible: chartArea.showHistoryLoading
+                        visible: chartArea.showChartLoading
                         anchors.fill: parent
                         radius: 8
                         color: Qt.rgba(1, 1, 1, 0.03)
@@ -1305,15 +1283,29 @@ PlasmaCore.PopupPlasmaWindow {
                             spacing: 8
 
                             Rectangle {
+                                id: historyLoadingDot
+
+                                readonly property bool pulseActive: costPopout.visible
+                                    && historyLoadingOverlay.visible
+                                    && Kirigami.Units.longDuration > 0
+                                    && (!root || !root.warningPulseEnabledValue || root.warningPulseEnabledValue())
+
                                 Layout.alignment: Qt.AlignHCenter
                                 width: 8
                                 height: 8
                                 radius: 4
+                                opacity: 1.0
                                 color: root.accentColor()
 
                                 SequentialAnimation on opacity {
-                                    running: historyLoadingOverlay.visible
+                                    running: historyLoadingDot.pulseActive
                                     loops: Animation.Infinite
+
+                                    onRunningChanged: {
+                                        if (!running)
+                                            historyLoadingDot.opacity = 1.0;
+                                    }
+
                                     NumberAnimation { from: 0.35; to: 1.0; duration: 550; easing.type: Easing.InOutSine }
                                     NumberAnimation { from: 1.0; to: 0.35; duration: 550; easing.type: Easing.InOutSine }
                                 }
@@ -1329,7 +1321,8 @@ PlasmaCore.PopupPlasmaWindow {
                                 font.weight: Font.Medium
                                 horizontalAlignment: Text.AlignHCenter
                                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                                text: i18n("Loading historical usage…")
+                                textFormat: Text.PlainText
+                                text: root.isViewingHistory() ? i18n("Loading historical usage…") : i18n("Loading chart data…")
                             }
                         }
                     }
@@ -1337,7 +1330,7 @@ PlasmaCore.PopupPlasmaWindow {
                     Rectangle {
                         id: historyErrorOverlay
 
-                        visible: chartArea.showHistoryError
+                        visible: chartArea.showChartError
                         anchors.fill: parent
                         radius: 8
                         color: Qt.rgba(1, 1, 1, 0.03)
@@ -1363,7 +1356,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 elide: Text.ElideRight
                                 maximumLineCount: 4
                                 textFormat: Text.PlainText
-                                text: root.costHistoryError
+                                text: chartArea.activeChartError
                             }
 
                             Rectangle {
@@ -1398,8 +1391,8 @@ PlasmaCore.PopupPlasmaWindow {
                                     cursorShape: Qt.PointingHandCursor
                                     Accessible.role: Accessible.Button
                                     Accessible.name: i18n("Retry")
-                                    Accessible.description: i18n("Retry loading historical token usage")
-                                    onActivated: root.retryCostHistory()
+                                    Accessible.description: root.isViewingHistory() ? i18n("Retry loading historical token usage") : i18n("Retry loading live chart data")
+                                    onActivated: root.isViewingHistory() ? root.retryCostHistory() : root.retryChartHistory()
                                 }
                             }
                         }
@@ -1566,6 +1559,9 @@ PlasmaCore.PopupPlasmaWindow {
                     readonly property string activeHourLabel: (hasHours && activeBucket)
                         ? root.formatHourLong(activeBucket.hour)
                         : i18n("No hourly data")
+                    readonly property bool activeHourExpanded: hourStepperRow.hasHours
+                        && Boolean(hourStepperRow.activeBucket)
+                        && chartArea.expandedKey === ("h:" + String(hourStepperRow.activeBucket.hour))
                     readonly property bool anyHovered: prevHourButton.hovered
                         || inspectHourButton.hovered
                         || nextHourButton.hovered
@@ -1636,7 +1632,7 @@ PlasmaCore.PopupPlasmaWindow {
                             parent: prevHourButton
                             delay: 450
                             text: i18n("Previous hour")
-                            coordinator: costPopout
+                            coordinator: costPopout.tooltipCoordinator
                             triggerHovered: prevHourButton.hovered
                             triggerFocused: costPopout.keyNavigating && prevHourButton.controlFocused
                             enabledCondition: hourStepperRow.hasHours
@@ -1657,6 +1653,8 @@ PlasmaCore.PopupPlasmaWindow {
                             ? i18n("Inspect %1 breakdown", hourStepperRow.activeHourLabel)
                             : i18n("No hourly data")
                         accessibleDescription: i18n("Toggle the per-model breakdown for the selected hour")
+                        toggleable: hourStepperRow.hasHours
+                        checked: hourStepperRow.activeHourExpanded
                         onEntered: chartTipHideTimer.stop()
                         onExited: hourStepperRow.scheduleTipHideIfIdle()
                         onControlFocusedChanged: {
@@ -1677,7 +1675,7 @@ PlasmaCore.PopupPlasmaWindow {
                             parent: inspectHourButton
                             delay: 450
                             text: i18n("Inspect %1 breakdown", hourStepperRow.activeHourLabel)
-                            coordinator: costPopout
+                            coordinator: costPopout.tooltipCoordinator
                             triggerHovered: inspectHourButton.hovered
                             triggerFocused: costPopout.keyNavigating && inspectHourButton.controlFocused
                             enabledCondition: hourStepperRow.hasHours
@@ -1714,7 +1712,7 @@ PlasmaCore.PopupPlasmaWindow {
                             parent: nextHourButton
                             delay: 450
                             text: i18n("Next hour")
-                            coordinator: costPopout
+                            coordinator: costPopout.tooltipCoordinator
                             triggerHovered: nextHourButton.hovered
                             triggerFocused: costPopout.keyNavigating && nextHourButton.controlFocused
                             enabledCondition: hourStepperRow.hasHours
@@ -1750,7 +1748,7 @@ PlasmaCore.PopupPlasmaWindow {
                             parent: copyHourButton
                             delay: 450
                             text: i18n("Copy hourly breakdown")
-                            coordinator: costPopout
+                            coordinator: costPopout.tooltipCoordinator
                             triggerHovered: copyHourButton.hovered
                             triggerFocused: costPopout.keyNavigating && copyHourButton.controlFocused
                             enabledCondition: hourStepperRow.hasHours
@@ -1923,7 +1921,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         Text {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: root.scaledPx(13)
+                            Layout.preferredHeight: root.scaledPx(16)
                             color: costPopout.visible ? root.accentTextColor() : root.primaryTextColor(0.86)
                             elide: Text.ElideRight
                             font.family: root.uiFont
@@ -1976,10 +1974,27 @@ PlasmaCore.PopupPlasmaWindow {
                     // Budget pace: active provider's projected share + scoped All-AI calendar pace vs budget.
                     RowLayout {
                         id: budgetPaceRow
+
                         Layout.fillWidth: true
                         Layout.preferredHeight: root.costBudgetPaceRowHeight  // mirrored in drawerHeightFor()
                         spacing: 10
                         visible: root.monthlyBudgetValue() > 0
+
+                        HoverHandler {
+                            id: budgetPaceHover
+                            enabled: budgetPaceRow.visible && budgetPaceValue.text.length > 0
+                        }
+
+                        PlainToolTip {
+                            id: budgetPaceTip
+                            parent: budgetPaceRow
+                            delay: 300
+                            text: budgetPaceValue.text
+                            coordinator: costPopout.tooltipCoordinator
+                            enabledCondition: budgetPaceRow.visible && budgetPaceValue.text.length > 0
+                            triggerHovered: budgetPaceHover.hovered
+                            triggerFocused: false
+                        }
 
                         Text {
                             Layout.minimumWidth: root.scaledPx(64)
@@ -1993,6 +2008,7 @@ PlasmaCore.PopupPlasmaWindow {
                         }
 
                         Text {
+                            id: budgetPaceValue
                             Layout.fillWidth: true
                             Layout.minimumWidth: root.scaledPx(80)
                             color: {
@@ -2147,6 +2163,9 @@ PlasmaCore.PopupPlasmaWindow {
                 RowLayout {
                     id: breakdownHeaderRow
 
+                    Accessible.role: Accessible.PageTabList
+                    Accessible.name: i18n("Cost breakdown")
+
                     Layout.fillWidth: true
                     Layout.preferredHeight: root.costModelHeaderHeight  // mirrored in drawerHeightFor()
                     spacing: 4
@@ -2170,7 +2189,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         visible: !root.isViewingHistory()
                         Layout.preferredHeight: root.costModelHeaderHeight
-                        Layout.preferredWidth: breakdownModelsLabel.implicitWidth + 10
+                        Layout.preferredWidth: Math.max(root.minPointerTargetSize, breakdownModelsLabel.implicitWidth + 10)
                         radius: 4
                         color: selected ? Qt.rgba(1, 1, 1, 0.16) : (breakdownModelsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.09) : "transparent")
 
@@ -2203,7 +2222,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         visible: tokenCard.hasProjectTab
                         Layout.preferredHeight: root.costModelHeaderHeight
-                        Layout.preferredWidth: breakdownProjectsLabel.implicitWidth + 10
+                        Layout.preferredWidth: Math.max(root.minPointerTargetSize, breakdownProjectsLabel.implicitWidth + 10)
                         radius: 4
                         color: selected ? Qt.rgba(1, 1, 1, 0.16) : (breakdownProjectsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.09) : "transparent")
 
@@ -2236,7 +2255,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         visible: tokenCard.hasSessionTab
                         Layout.preferredHeight: root.costModelHeaderHeight
-                        Layout.preferredWidth: breakdownSessionsLabel.implicitWidth + 10
+                        Layout.preferredWidth: Math.max(root.minPointerTargetSize, breakdownSessionsLabel.implicitWidth + 10)
                         radius: 4
                         color: selected ? Qt.rgba(1, 1, 1, 0.16) : (breakdownSessionsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.09) : "transparent")
 
@@ -2285,51 +2304,69 @@ PlasmaCore.PopupPlasmaWindow {
                 Repeater {
                     model: tokenCard.modelRows.length
 
-                    delegate: RowLayout {
+                    delegate: Item {
                         id: modelRow
 
                         required property int index
                         readonly property var row: tokenCard.modelRows[index] || ({})
                         readonly property string tipText: root.costBreakdownRowTooltip(modelRow.row)
+                        readonly property string rowLabel: root.costBreakdownRowLabel(modelRow.row)
+                        readonly property string rowMetrics: root.compactUsd(Number(modelRow.row.cost || 0)) + " · "
+                            + i18n("%1 tok", Fmt.compactCount(Number(modelRow.row.tokens || 0)))
 
                         Layout.fillWidth: true
                         Layout.preferredHeight: root.costModelRowHeight  // mirrored in drawerHeightFor()
-                        spacing: 10
-
-                        HoverHandler {
-                            id: breakdownRowHover
-                            enabled: modelRow.tipText.length > 0
-                        }
 
                         PlainToolTip {
                             id: breakdownRowTip
                             parent: modelRow
                             delay: 300
                             text: modelRow.tipText
-                            coordinator: costPopout
+                            coordinator: costPopout.tooltipCoordinator
                             enabledCondition: modelRow.tipText.length > 0
-                            triggerHovered: breakdownRowHover.hovered
-                            triggerFocused: false
+                            triggerHovered: breakdownRowArea.containsMouse
+                            triggerFocused: breakdownRowArea.keyboardFocused
                         }
 
-                        Text {
-                            Layout.fillWidth: true
-                            color: root.primaryTextColor(0.86)
-                            elide: Text.ElideRight
-                            font.family: root.uiFont
-                            font.pixelSize: root.scaledPx(11)
-                            textFormat: Text.PlainText
-                            text: root.costBreakdownRowLabel(modelRow.row)
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: 10
+
+                            Text {
+                                Layout.fillWidth: true
+                                color: root.primaryTextColor(0.86)
+                                elide: Text.ElideRight
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(11)
+                                textFormat: Text.PlainText
+                                text: modelRow.rowLabel
+                            }
+
+                            Text {
+                                color: root.mutedTextColor(0.72)
+                                font.family: root.uiFont
+                                font.pixelSize: root.scaledPx(11)
+                                horizontalAlignment: Text.AlignRight
+                                textFormat: Text.PlainText
+                                text: modelRow.rowMetrics
+                            }
                         }
 
-                        Text {
-                            color: root.mutedTextColor(0.72)
-                            font.family: root.uiFont
-                            font.pixelSize: root.scaledPx(11)
-                            horizontalAlignment: Text.AlignRight
-                            textFormat: Text.PlainText
-                            text: root.compactUsd(Number(modelRow.row.cost || 0)) + " · "
-                                + i18n("%1 tok", Fmt.compactCount(Number(modelRow.row.tokens || 0)))
+                        ActivateArea {
+                            id: breakdownRowArea
+
+                            anchors.fill: parent
+                            ringRadius: 4
+                            enabled: modelRow.tipText.length > 0
+                            activeFocusOnTab: modelRow.tipText.length > 0
+                            hoverEnabled: modelRow.tipText.length > 0
+                            idleCursorShape: Qt.ArrowCursor
+                            stepRow: false
+                            focusOnPress: false
+                            Accessible.ignored: modelRow.tipText.length === 0
+                            Accessible.role: modelRow.tipText.length > 0 ? Accessible.ListItem : Accessible.NoRole
+                            Accessible.name: modelRow.tipText.length > 0 ? (modelRow.rowLabel + ", " + modelRow.rowMetrics) : ""
+                            Accessible.description: modelRow.tipText.replace(/\n/g, ", ")
                         }
                     }
                 }
@@ -2348,34 +2385,27 @@ PlasmaCore.PopupPlasmaWindow {
             }
 
         }
+
+            Rectangle {
+                x: 0
+                y: costScroller.contentY
+                width: costScroller.width
+                height: costScroller.height
+                radius: 8
+                color: "transparent"
+                border.width: 2
+                border.color: root.accentColor()
+                visible: costScroller.activeFocus
+                z: 10
+            }
         }
 
-        Rectangle {
-            // A sibling of the Flickable, not a child: children land in its contentItem and
-            // would scroll away with the content.
-            anchors.right: costScroller.right
-            anchors.rightMargin: 1
-            y: costScroller.y + Math.max(0, Math.min(costScroller.height - height, costScroller.visibleArea.yPosition * costScroller.height))
-            width: 3
-            height: Math.max(28, costScroller.visibleArea.heightRatio * costScroller.height)
-            radius: width / 2
-            visible: costScroller.interactive
-            color: Qt.rgba(1, 1, 1, (costScroller.moving || costHover.hovered) ? 0.32 : 0.24)
-            opacity: (costScroller.moving || costHover.hovered) ? 0.85 : 0
-
-            Behavior on opacity {
-                NumberAnimation {
-                    duration: costScroller.moving ? 120 : 450
-                    easing.type: Easing.OutCubic
-                }
-            }
-
-            Behavior on color {
-                ColorAnimation {
-                    duration: 160
-                    easing.type: Easing.OutCubic
-                }
-            }
+        // A sibling of the Flickable, not a child: children land in its contentItem and
+        // would scroll away with the content.
+        OverlayScrollBar {
+            flickable: costScroller
+            hovered: costHover.hovered
+            restingOpacity: 0
         }
 
         // Transient confirmation badge for right-click bucket copy. Lives outside

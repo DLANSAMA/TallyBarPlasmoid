@@ -1546,6 +1546,51 @@ def test_compute_notifications_lock_contention_raises_timeout(tmp_path, monkeypa
         backend.compute_notifications(providers, {"notificationThresholds": [90]})
 
 
+def test_update_config_values_lock_contention_raises_timeout_and_passes_int_fd(tmp_path, monkeypatch):
+    cfg_path = tmp_path / ".tallybar" / "config.json"
+    monkeypatch.setattr(backend, "CONFIG_PATH", cfg_path)
+    backend.update_config_values({"notificationsEnabled": False})
+
+    seen: list[tuple[object, float]] = []
+
+    def _contended(fd, budget):
+        seen.append((fd, budget))
+        return False
+
+    monkeypatch.setattr(backend, "flock_with_timeout", _contended)
+    with pytest.raises(TimeoutError, match="could not acquire config lock"):
+        backend.update_config_values({"notificationsEnabled": True})
+    assert len(seen) == 1
+    assert isinstance(seen[0][0], int)
+    assert seen[0][1] == 5.0
+    assert backend.load_config()["notificationsEnabled"] is False
+
+
+def test_compute_notifications_tightens_parent_dir_and_passes_int_fd(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    notify_dir = tmp_path / "notify_dir"
+    notify_dir.mkdir(mode=0o755)
+    os.chmod(notify_dir, 0o755)
+    monkeypatch.setattr(backend, "NOTIFY_STATE_PATH", notify_dir / "notify_state.json")
+
+    real_flock = backend.flock_with_timeout
+    seen: list[tuple[object, float]] = []
+
+    def _spy(fd, budget):
+        seen.append((fd, budget))
+        return real_flock(fd, budget)
+
+    monkeypatch.setattr(backend, "flock_with_timeout", _spy)
+    providers = {"codex": {"label": "Codex", "limits": [{"label": "Session", "percent": 95.0}]}}
+    backend.compute_notifications(providers, {"notificationThresholds": [90]})
+    assert len(seen) == 1
+    assert isinstance(seen[0][0], int)
+    assert seen[0][1] == 5.0
+    assert stat.S_IMODE(notify_dir.stat().st_mode) == 0o700
+
+
 # ---------------------------------------------------------------------------
 # carry_forward_partial_antigravity_lanes (main-tree unique)
 # ---------------------------------------------------------------------------
@@ -1604,7 +1649,7 @@ def test_partial_carry_forward_leaves_other_statuses_untouched():
 # ---------------------------------------------------------------------------
 
 def _iso(offset_seconds: float = 0.0) -> str:
-    ts = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=offset_seconds)
+    ts = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=offset_seconds)
     return ts.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
@@ -2075,7 +2120,7 @@ def test_public_config_pre_catalog_list_gains_a_provider_added_since_but_keeps_r
     # Saved before the catalog existed, with Grok switched off by the user.
     old = {"providers": ["codex", "claude", "gemini", "antigravity"]}
     assert backend.public_config(old)["providers"] == [
-        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "newprov",
+        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "openrouter", "opencode", "newprov",
     ]
 
 
@@ -2103,7 +2148,7 @@ def test_update_config_values_settles_the_old_list_before_stamping_the_catalog(t
     out = backend.update_config_values({"notificationsEnabled": False})
     assert out["providerCatalog"] == list(backend.PROVIDER_ORDER)
     assert out["providers"] == [
-        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "newprov",
+        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "openrouter", "opencode", "newprov",
     ]
     # Now the user turns it off: it stays off.
     out = backend.update_config_values({"providers": ["codex", "claude", "gemini", "antigravity"]})
@@ -2496,8 +2541,10 @@ async def test_corrupt_price_cache_timestamp_degrades_to_built_in(fetched_at):
     pricing_data.invalidate_cache()
     cache = pricing_data.PRICING_CACHE_PATH
     cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text('{"version": %d, "fetchedAt": %s, "pricing": [["m", {"input": 1.0}]]}'
-                     % (pricing_data.PRICING_CACHE_VERSION, fetched_at), encoding="utf-8")
+    cache.write_text(
+        f'{{"version": {pricing_data.PRICING_CACHE_VERSION:d}, "fetchedAt": {fetched_at}, "pricing": [["m", {{"input": 1.0}}]]}}',
+        encoding="utf-8",
+    )
     assert pricing_data.catalog_age_days() is None
 
     async def failing(*a, **k):
@@ -2542,8 +2589,10 @@ def _write_price_cache(fetched_at_json):
     pricing_data.invalidate_cache()
     cache = pricing_data.PRICING_CACHE_PATH
     cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text('{"version": %d, "fetchedAt": %s, "pricing": [["m", {"input": 1.0}]]}'
-                     % (pricing_data.PRICING_CACHE_VERSION, fetched_at_json), encoding="utf-8")
+    cache.write_text(
+        f'{{"version": {pricing_data.PRICING_CACHE_VERSION:d}, "fetchedAt": {fetched_at_json}, "pricing": [["m", {{"input": 1.0}}]]}}',
+        encoding="utf-8",
+    )
 
 
 def test_old_cache_age_survives_the_cost_scan_loading_it():
@@ -3145,6 +3194,7 @@ async def test_cookie_timeout_isolates_non_cookie_providers():
         "_run_grok_bot",
         "run_copilot_api",
         "run_cursor_api",
+        "run_openrouter_api",
         "run_codex_rpc",
     }
     for name, elapsed in non_cookie_done_at.items():
@@ -3475,6 +3525,102 @@ async def test_build_snapshot_forwards_pinned_browser_profile_to_cookies_and_pro
     }
 
 
+def test_pinned_cookie_stores_unions_global_default_and_per_provider_pins():
+    cfg = {
+        "providers": ["claude", "gemini"],
+        "browserProfile": "Chrome:Work",
+        "cookieSources": {
+            "claude": {"browser": "Firefox", "profile": "Personal"},
+            "gemini": "auto",
+        },
+    }
+    assert backend._pinned_cookie_stores_for_snapshot(cfg, {"claude", "gemini"}) == {
+        ("Chrome", "Work"),
+        ("Firefox", "Personal"),
+    }
+
+    # Global Auto + one pinned + one Auto still scans all stores (None).
+    cfg_auto = {**cfg, "browserProfile": ""}
+    assert backend._pinned_cookie_stores_for_snapshot(cfg_auto, {"claude", "gemini"}) is None
+
+    # All targeted providers on manual skips browser scan even when global browserProfile is set.
+    cfg_manual = {
+        "providers": ["claude"],
+        "browserProfile": "Chrome:Work",
+        "cookieSources": {"claude": "manual"},
+    }
+    assert backend._pinned_cookie_stores_for_snapshot(cfg_manual, {"claude"}) == set()
+
+
+@pytest.mark.asyncio
+async def test_build_snapshot_collects_unioned_stores_for_mixed_global_and_provider_pins():
+    import time
+    from cookies import BrowserCookie, select_session_cookies
+
+    seen_only_stores: list[object] = []
+    received: dict[str, list[str]] = {}
+    now_ts = time.time()
+
+    work_gemini = BrowserCookie(
+        browser="Chrome", profile="Work", host=".google.com", name="SID",
+        path="/", value="chrome-work-sid", secure=True,
+        expires_unix=now_ts + 3600, last_used_unix=now_ts - 10,
+    )
+    ff_claude = BrowserCookie(
+        browser="Firefox", profile="Personal", host=".claude.ai", name="sessionKey",
+        path="/", value="ff-personal-key", secure=True,
+        expires_unix=now_ts + 3600, last_used_unix=now_ts - 20,
+    )
+
+    async def fake_collect(timeout, background=False, only_stores=None, preferred_profile=None):
+        seen_only_stores.append((only_stores, preferred_profile))
+        all_cookies = [work_gemini, ff_claude]
+        if only_stores is not None:
+            filtered = [c for c in all_cookies if (c.browser, c.profile) in only_stores]
+        else:
+            filtered = all_cookies
+        return filtered, {"status": "ok", "stores": [], "availableStores": []}
+
+    async def fake_claude(cookies, timeout, prev=None, pinned_store=None, preferred_profile=None):
+        picked = select_session_cookies(
+            cookies, ("claude.ai",), pinned_store=pinned_store, preferred_profile=preferred_profile
+        )
+        received["claude"] = [c.value for c in picked]
+        return {"label": "Claude", "status": "ok", "source": "browser-api", "limits": []}
+
+    def fake_gemini(cookies, timeout, preferred_or_pin=None):
+        kw = {"pinned_store": preferred_or_pin} if isinstance(preferred_or_pin, tuple) else {"preferred_profile": preferred_or_pin}
+        picked = select_session_cookies(cookies, ("google.com",), **kw)
+        received["gemini"] = [c.value for c in picked]
+        return {"label": "Gemini", "status": "ok", "source": "gemini-web", "limits": []}
+
+    args = argparse.Namespace(no_network=False, timeout=2.0, background=True, provider=None, cost=False)
+    cfg = {
+        "providers": ["claude", "gemini"],
+        "providerCatalog": list(backend.PROVIDER_ORDER),
+        "browserProfile": "Chrome:Work",
+        "cookieSources": {
+            "claude": {"browser": "Firefox", "profile": "Personal"},
+            "gemini": "auto",
+        },
+    }
+    with patch("backend.load_config", return_value=cfg), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", side_effect=fake_collect), \
+         patch("backend.run_claude_api", side_effect=fake_claude), \
+         patch("backend.run_gemini_web", side_effect=fake_gemini), \
+         patch("backend.compute_local_cost_summaries", side_effect=lambda deadline=None: {}):
+        snap = await backend.build_snapshot(args)
+
+    assert seen_only_stores == [({("Chrome", "Work"), ("Firefox", "Personal")}, None)]
+    assert received == {
+        "claude": ["ff-personal-key"],
+        "gemini": ["chrome-work-sid"],
+    }
+    assert snap["providers"]["claude"]["status"] == "ok"
+    assert snap["providers"]["gemini"]["status"] == "ok"
+
+
 # --- Slim periodic IPC (--omit-charts, --chart-history, _dump_json) ---------------
 
 def _sample_snapshot_with_charts():
@@ -3593,6 +3739,7 @@ def test_chart_history_reads_exact_arrays_from_snapshot_path(tmp_path, monkeypat
     assert backend.main() == 0
     res = json.loads(capsys.readouterr().out)
     assert res["ok"] is True
+    assert res["snapshotState"] == "ok"
     assert res["timestamp"] == snap["timestamp"]
     assert set(res["charts"].keys()) == {"claude"}
     expected_cost = snap["providers"]["claude"]["costSummary"]
@@ -3600,11 +3747,51 @@ def test_chart_history_reads_exact_arrays_from_snapshot_path(tmp_path, monkeypat
     assert res["charts"]["claude"]["monthlyTokenUsage"] == expected_cost["monthlyTokenUsage"]
     assert res["charts"]["claude"]["hourlyTokenUsage"] == expected_cost["hourlyTokenUsage"]
 
-    # Missing snapshot still returns valid empty JSON.
+    # Missing snapshot still returns valid empty JSON with snapshotState="missing".
     snap_path.unlink()
     assert backend.main() == 0
     empty = json.loads(capsys.readouterr().out)
-    assert empty == {"ok": True, "timestamp": "", "charts": {}}
+    assert empty == {"ok": True, "timestamp": "", "charts": {}, "snapshotState": "missing"}
+
+
+def test_load_snapshot_with_status_and_corrupt_chart_history(tmp_path, monkeypatch, capsys):
+    snap_path = tmp_path / "last_snapshot.json"
+    monkeypatch.setattr(backend, "SNAPSHOT_PATH", snap_path)
+
+    # Missing snapshot file on cold start.
+    assert backend.load_snapshot_with_status() == ({}, "missing")
+
+    # Valid snapshot dict.
+    snap = _sample_snapshot_with_charts()
+    backend.save_snapshot(snap)
+    loaded, state = backend.load_snapshot_with_status()
+    assert state == "ok"
+    assert loaded["timestamp"] == snap["timestamp"]
+
+    # Corrupt (invalid JSON) snapshot file.
+    snap_path.write_text("{truncated json", encoding="utf-8")
+    assert backend.load_snapshot_with_status() == ({}, "corrupt")
+
+    for argv in (["backend.py", "--chart-history"], ["backend.py", "--chart-history", "--pretty"]):
+        monkeypatch.setattr(sys, "argv", argv)
+        assert backend.main() == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["ok"] is False
+        assert out["snapshotState"] == "corrupt"
+        assert out["charts"] == {}
+        assert out["timestamp"] == ""
+        assert isinstance(out["error"], str) and len(out["error"]) > 0
+        assert str(tmp_path) not in out["error"]
+        assert "Traceback" not in out["error"]
+
+    # Non-dict JSON is also treated as corrupt.
+    snap_path.write_text("[]", encoding="utf-8")
+    assert backend.load_snapshot_with_status() == ({}, "corrupt")
+    monkeypatch.setattr(sys, "argv", ["backend.py", "--chart-history"])
+    assert backend.main() == 0
+    out_list = json.loads(capsys.readouterr().out)
+    assert out_list["ok"] is False
+    assert out_list["snapshotState"] == "corrupt"
 
 
 def test_dump_json_fast_path_and_non_finite_fallback(monkeypatch):
@@ -3847,3 +4034,125 @@ async def test_build_snapshot_single_provider_codex_worst_case_respects_bound():
     assert snap["ok"] is True
     assert snap["diagnostics"]["browser"]["status"] == "timeout"
     assert elapsed <= backend.refresh_worst_case_seconds(args.timeout) + 0.5, elapsed
+
+
+def test_set_provider_status_and_status_notification_placeholder_guard():
+    from accounting import default_provider, set_provider_status
+
+    p = default_provider("Grok", "local")
+    assert p["messageKey"] == "no-usage-data"
+    set_provider_status(p, "unauthorized", "Renew sign-in", "grok-cli-expired", signInHint="terminal")
+    assert p["status"] == "unauthorized"
+    assert p["message"] == "Renew sign-in"
+    assert p["messageKey"] == "grok-cli-expired"
+    assert p["signInHint"] == "terminal"
+
+    set_provider_status(p, "ok", "Grok usage")
+    assert p["status"] == "ok"
+    assert "messageKey" not in p
+
+    # _status_notification never forwards stale no-usage-data or mismatched missing-cookies keys.
+    n_stale = backend._status_notification(
+        "grok", "Grok", "api-error", {"status": "api-error", "message": "Boom", "messageKey": "no-usage-data"},
+    )
+    assert "messageKey" not in n_stale
+
+    n_mismatch = backend._status_notification(
+        "claude", "Claude", "wallet-locked", {"status": "wallet-locked", "message": "Locked", "messageKey": "missing-cookies"},
+    )
+    assert "messageKey" not in n_mismatch
+
+    n_valid_missing = backend._status_notification(
+        "claude", "Claude", "missing-cookies", {"status": "missing-cookies", "message": "Missing", "messageKey": "missing-cookies"},
+    )
+    assert n_valid_missing["messageKey"] == "missing-cookies"
+
+    n_grok_expired = backend._status_notification(
+        "grok", "Grok", "unauthorized", {"status": "unauthorized", "message": "Expired", "messageKey": "grok-cli-expired"},
+    )
+    assert n_grok_expired["messageKey"] == "grok-cli-expired"
+
+
+@pytest.mark.asyncio
+async def test_cookie_relabeling_blocks_replace_missing_cookies_message_key():
+    # 1. wallet-locked & wallet-state-unknown
+    res_locked = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", wallet_status="wallet-locked")
+    assert res_locked["providers"]["claude"]["status"] == "wallet-locked"
+    assert res_locked["providers"]["claude"]["messageKey"] == "wallet-locked"
+    assert res_locked["providers"]["gemini"]["messageKey"] == "wallet-locked"
+
+    res_unknown = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", wallet_status="wallet-state-unknown")
+    assert res_unknown["providers"]["claude"]["status"] == "wallet-state-unknown"
+    assert res_unknown["providers"]["claude"]["messageKey"] == "wallet-state-unknown"
+
+    # 2. missing-dependency
+    res_dep = await _build_snapshot_walletlocked(
+        "missing-cookies", "missing-cookies", browser_stats=_pygobject_missing_browser(".claude.ai", missing=True),
+    )
+    assert res_dep["providers"]["claude"]["status"] == "missing-dependency"
+    assert res_dep["providers"]["claude"]["messageKey"] == "missing-dependency"
+    assert res_dep["providers"]["gemini"]["status"] == "missing-cookies"
+
+    # 3. cookie-decrypt-failed
+    res_dec = await _build_snapshot_walletlocked(
+        "missing-cookies", "missing-cookies", browser_stats=_pygobject_missing_browser(".claude.ai", missing=False),
+    )
+    assert res_dec["providers"]["claude"]["status"] == "cookie-decrypt-failed"
+    assert res_dec["providers"]["claude"]["messageKey"] == "cookie-decrypt-failed"
+
+    # 4. browser cookie collection timeout & error
+    res_to = await _build_snapshot_walletlocked(
+        "missing-cookies", "missing-cookies", browser_stats={"status": "timeout"},
+    )
+    assert res_to["providers"]["claude"]["status"] == "timeout"
+    assert res_to["providers"]["claude"]["messageKey"] == "cookie-collection-timeout"
+
+    res_err = await _build_snapshot_walletlocked(
+        "missing-cookies", "missing-cookies", browser_stats={"status": "error"},
+    )
+    assert res_err["providers"]["claude"]["status"] == "timeout"
+    assert res_err["providers"]["claude"]["messageKey"] == "cookie-collection-error"
+
+
+@pytest.mark.asyncio
+async def test_offline_and_task_failure_paths_never_retain_stale_placeholder_keys():
+    import time as _time
+
+    # Offline --no-network updates: cookies-ready clears missing-cookies, idle sets network-skipped.
+    args_off = argparse.Namespace(no_network=True, timeout=1.0, background=False, provider=None)
+    now_ts = int(_time.time())
+    gemini_cookie = backend.BrowserCookie(
+        browser="Chrome", profile="Default", host=".google.com", name="SID",
+        path="/", value="tok", secure=True, expires_unix=now_ts + 3600,
+        last_used_unix=now_ts - 10,
+    )
+    with patch("backend.load_config", return_value={"providerSources": {"claude": "oauth"}}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", return_value=([gemini_cookie], {"stores": []})), \
+         patch("backend.run_antigravity_local", return_value={"label": "Antigravity", "status": "not-running", "source": "local", "message": "not running", "limits": []}), \
+         patch("backend.run_codex_rpc", return_value={"label": "Codex", "status": "not-running", "source": "cli", "message": "not running", "limits": []}), \
+         patch("backend.run_grok_local", return_value={"label": "Grok", "status": "idle", "source": "local-grok-build", "message": "Network skipped (--no-network)", "messageKey": "network-skipped", "limits": []}), \
+         patch("backend.compute_local_cost_summaries", return_value={}):
+        snap_off = await backend.build_snapshot(args_off)
+
+    assert snap_off["providers"]["gemini"]["status"] == "cookies-ready"
+    assert "messageKey" not in snap_off["providers"]["gemini"]
+    assert snap_off["providers"]["claude"]["status"] == "idle"
+    assert snap_off["providers"]["claude"]["messageKey"] == "network-skipped"
+    assert snap_off["providers"]["copilot"]["messageKey"] == "network-skipped"
+    assert snap_off["providers"]["cursor"]["messageKey"] == "network-skipped"
+
+    # Task exception in get_task_result() must clear inherited no-usage-data.
+    args_err = argparse.Namespace(no_network=False, timeout=0.5, background=True, provider="codex")
+
+    async def boom_codex(timeout):
+        raise RuntimeError("boom")
+
+    with patch("backend.load_config", return_value={"codexSource": "cli"}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.run_codex_rpc", side_effect=boom_codex):
+        snap_err = await backend.build_snapshot(args_err)
+
+    assert snap_err["providers"]["codex"]["status"] == "api-error"
+    assert snap_err["providers"]["codex"].get("messageKey") != "no-usage-data"
+

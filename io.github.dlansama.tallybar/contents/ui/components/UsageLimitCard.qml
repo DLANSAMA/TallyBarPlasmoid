@@ -31,7 +31,7 @@ Item {
     Layout.preferredHeight: (root && root.rowMetricHeight) ? root.rowMetricHeight(modelData) : 0  // single source, mirrored in metricsBodyHeight()
     clip: false
 
-    Text {
+    AccessibleHeading {
         id: label
 
         anchors.left: parent.left
@@ -42,7 +42,6 @@ Item {
         font.family: (root && root.uiFont) ? root.uiFont : ""
         font.pixelSize: row.sp(13)
         font.weight: Font.DemiBold
-        textFormat: Text.PlainText
         text: ((root && root.localizedLimitLabel) ? root.localizedLimitLabel(modelData) : ((modelData && modelData.label) ? modelData.label : "")) || i18n("Usage")
         width: Math.min(implicitWidth, parent.width)
     }
@@ -60,7 +59,9 @@ Item {
         font.pixelSize: row.sp(11)
         font.weight: Font.Normal
         textFormat: Text.PlainText
-        text: String(row.modelData && row.modelData.sublabel ? row.modelData.sublabel : "")
+        text: (root && root.localizedLimitSublabel)
+            ? root.localizedLimitSublabel(row.modelData)
+            : String(row.modelData && row.modelData.sublabel ? row.modelData.sublabel : "")
         width: Math.min(implicitWidth, Math.max(0, parent.width - label.width - 7))
     }
 

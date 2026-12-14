@@ -12,6 +12,7 @@ DEFAULT_MODEL_FOR_PROVIDER = {
     "codex":  "gpt-5",
     "gemini": "gemini-2.5-pro",
     "grok":   "grok-build",
+    "opencode": "claude-sonnet-4",
 }
 
 
@@ -511,6 +512,85 @@ _CLAUDE_USAGE_SCALAR_FIELDS = frozenset({
     "cache_read_input_tokens",
 })
 _NON_CLAUDE_USAGE_SCALAR_FIELDS = _USAGE_SCALAR_FIELDS - _CLAUDE_USAGE_SCALAR_FIELDS
+_NON_CLAUDE_USAGE_SCALAR_DISJOINT = _NON_CLAUDE_USAGE_SCALAR_FIELDS.isdisjoint
+
+
+def _claude_usage_lanes(usage: Any) -> tuple[int, int, int, int, int, int, bool] | None:
+    """Direct lane extraction for canonical Claude usage dicts.
+
+    Returns ``(input_tokens, output_tokens, cache_create_1h, cache_create_5m,
+    cache_read_separate, cache_create_tokens, fast)`` when ``usage`` is a dict
+    carrying no non-Claude scalar aliases (shared ``_NON_CLAUDE_USAGE_SCALAR_FIELDS``
+    guard), or ``None`` so callers fall back to ``_usage_counts`` / ``usage_split``.
+    """
+    if type(usage) is not dict and not isinstance(usage, dict):
+        return None
+    if not _NON_CLAUDE_USAGE_SCALAR_DISJOINT(usage):
+        return None
+
+    get = usage.get
+
+    v = get("input_tokens")
+    if type(v) is int:
+        in_tok = v if v > 0 else 0
+    elif v and isinstance(v, (int, float)) and v > 0:
+        in_tok = int(v)
+    else:
+        in_tok = 0
+
+    v = get("output_tokens")
+    if type(v) is int:
+        out_tok = v if v > 0 else 0
+    elif v and isinstance(v, (int, float)) and v > 0:
+        out_tok = int(v)
+    else:
+        out_tok = 0
+
+    v = get("cache_creation_input_tokens")
+    if type(v) is int:
+        cc_tok = v if v > 0 else 0
+    elif v and isinstance(v, (int, float)) and v > 0:
+        cc_tok = int(v)
+    else:
+        cc_tok = 0
+
+    v = get("cache_read_input_tokens")
+    if type(v) is int:
+        cr_tok = v if v > 0 else 0
+    elif v and isinstance(v, (int, float)) and v > 0:
+        cr_tok = int(v)
+    else:
+        cr_tok = 0
+
+    cc_detail = get("cache_creation")
+    if cc_detail is None:
+        cc_1h = 0
+        cc_5m = cc_tok
+    elif type(cc_detail) is dict or isinstance(cc_detail, dict):
+        v1 = cc_detail.get("ephemeral_1h_input_tokens")
+        if type(v1) is int:
+            eph_1h = v1 if v1 > 0 else 0
+        elif v1 and isinstance(v1, (int, float)) and v1 > 0:
+            eph_1h = int(v1)
+        else:
+            eph_1h = 0
+        cc_total = cc_tok
+        if cc_total == 0:
+            v5 = cc_detail.get("ephemeral_5m_input_tokens")
+            if type(v5) is int:
+                eph_5m = v5 if v5 > 0 else 0
+            elif v5 and isinstance(v5, (int, float)) and v5 > 0:
+                eph_5m = int(v5)
+            else:
+                eph_5m = 0
+            cc_total = eph_1h + eph_5m
+        cc_1h = eph_1h if eph_1h < cc_total else cc_total
+        cc_5m = cc_total - cc_1h
+    else:
+        cc_1h = 0
+        cc_5m = cc_tok
+
+    return (in_tok, out_tok, cc_1h, cc_5m, cr_tok, cc_tok, get("speed") == "fast")
 
 
 def _copy_usage_extras(usage: dict[str, Any], out: dict[str, Any]) -> None:

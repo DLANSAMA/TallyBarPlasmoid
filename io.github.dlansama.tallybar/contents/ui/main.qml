@@ -59,6 +59,7 @@ PlasmoidItem {
     readonly property int popupRefreshDebounceMs: 20000
     property string lastError: ""
     property bool configSaving: false
+    property bool configRetrying: false
     property bool refreshAfterConfigSave: false
     property bool pendingConfigHadCookieSources: false
     // Provider key (or "all") queued for refresh when --set-config finishes while root.loading is true.
@@ -67,7 +68,16 @@ PlasmoidItem {
     // runs as soon as the active fetch finishes or hits the watchdog timeout.
     property bool pendingRefreshAfterLoad: false
     property string configError: ""
+    property string manualCookieError: ""
+    property string manualCookieErrorProvider: ""
+    property int manualCookieSuccessSeq: 0
+    property string openrouterKeyError: ""
+    property int openrouterKeySuccessSeq: 0
+    property string _pendingOpenRouterKey: ""
     property string pendingManualRefreshProvider: ""
+    property string _pendingManualCookieProvider: ""
+    property string _pendingManualCookieHeader: ""
+    property var _pendingManualCookieXhr: null
     property string notifyError: ""
     // Last attempted config write so Retry can replay it after a failure without re-toggling.
     property var lastConfigWrite: null
@@ -94,6 +104,15 @@ PlasmoidItem {
     property var providerOrder: UIHelpers.ALL_PROVIDER_KEYS
     property var activeProviders: activeProviderTabs()
     property var chartHistory: ({})
+    property string chartHistoryTimestamp: ""
+    property bool chartHistoryLoaded: false
+    property bool chartHistoryLoading: false
+    property bool chartHistoryPendingReload: false
+    property string chartHistoryInFlightTimestamp: ""
+    property string chartHistoryError: ""
+    property int chartHistorySeq: 0
+    property string chartHistoryActiveSource: ""
+    readonly property int chartWatchdogMs: 10000
     property var telemetry: ({
         "ok": false,
         "timestamp": "",
@@ -138,6 +157,18 @@ PlasmoidItem {
                 "label": "Cursor",
                 "status": "loading",
                 "source": "cursor-api",
+                "limits": []
+            },
+            "openrouter": {
+                "label": "OpenRouter",
+                "status": "loading",
+                "source": "openrouter-api",
+                "limits": []
+            },
+            "opencode": {
+                "label": "OpenCode",
+                "status": "loading",
+                "source": "local-opencode-logs",
                 "limits": []
             }
         }
@@ -190,13 +221,36 @@ PlasmoidItem {
         return root.pythonExec + " " + root.shellQuote(backend) + " --last-snapshot --omit-charts";
     }
 
-    function chartHistoryCommand() {
+    function chartHistoryCommand(seq) {
         const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
-        return root.pythonExec + " " + root.shellQuote(backend) + " --chart-history";
+        const s = seq !== undefined ? seq : root.chartHistorySeq;
+        return "TALLYBAR_CSEQ=" + s + " " + root.pythonExec + " " + root.shellQuote(backend) + " --chart-history";
     }
 
-    function loadChartHistory() {
-        chartLoader.exec(root.chartHistoryCommand());
+    function loadChartHistory(force) {
+        const targetTs = String((root.telemetry && root.telemetry.timestamp) || "").trim();
+        if (root.chartHistoryLoading) {
+            if (force || (targetTs.length > 0 && targetTs !== root.chartHistoryInFlightTimestamp))
+                root.chartHistoryPendingReload = true;
+            return;
+        }
+        if (!force && !UIHelpers.shouldLoadChartHistory(
+                targetTs, root.chartHistoryTimestamp, root.chartHistoryLoading, root.chartHistoryLoaded)) {
+            return;
+        }
+        if (root.chartHistoryActiveSource.length > 0) {
+            chartLoader.disconnectSource(root.chartHistoryActiveSource);
+            root.chartHistoryActiveSource = "";
+        }
+        const seq = ++root.chartHistorySeq;
+        const cmd = root.chartHistoryCommand(seq);
+        root.chartHistoryActiveSource = cmd;
+        root.chartHistoryInFlightTimestamp = targetTs;
+        root.chartHistoryPendingReload = false;
+        root.chartHistoryLoading = true;
+        root.chartHistoryError = "";
+        chartWatchdog.restart();
+        chartLoader.exec(cmd);
     }
 
     function telemetryWithConfig(config) {
@@ -225,7 +279,8 @@ PlasmoidItem {
         root.lastConfigWrite = { "kind": "claudeStatusLine", "action": action };
         root.configSaving = true;
         root.pendingConfigHadCookieSources = false;
-        root.configError = "";
+        if (!root.configRetrying)
+            root.configError = "";
         configWatchdog.restart();
         configExecutable.exec(root.claudeStatusLineCommand(action));
     }
@@ -238,7 +293,8 @@ PlasmoidItem {
         root.configSaving = true;
         root.refreshAfterConfigSave = false;
         root.pendingConfigHadCookieSources = false;
-        root.configError = "";
+        if (!root.configRetrying)
+            root.configError = "";
         configWatchdog.restart();
         configExecutable.exec(root.configCommand(minutes));
     }
@@ -258,13 +314,26 @@ PlasmoidItem {
         root.configSaving = true;
         root.refreshAfterConfigSave = !!(obj && obj.browserProfile !== undefined);
         root.pendingConfigHadCookieSources = !!(obj && obj.cookieSources !== undefined);
-        root.configError = "";
+        if (!root.configRetrying)
+            root.configError = "";
         root.pendingManualRefreshProvider = "";
         configWatchdog.restart();
         configExecutable.exec(root.setConfigCommand(obj));
     }
 
     // Manual cookie IPC never passes raw cookie values in command arguments (/proc/<pid>/cmdline).
+    function prepareManualCookieHandoffCommand() {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend) + " --prepare-manual-cookie-handoff";
+    }
+
+    function setManualCookieFromFileCommand(provider, handoffPath) {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend)
+            + " --set-manual-cookie --provider " + provider
+            + " --from-file " + root.shellQuote(handoffPath);
+    }
+
     function setManualCookieFromClipboardCommand(provider) {
         const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
         return root.pythonExec + " " + root.shellQuote(backend)
@@ -277,6 +346,51 @@ PlasmoidItem {
             + " --clear-manual-cookie --provider " + provider;
     }
 
+    function saveManualCookie(provider, rawHeader) {
+        if (root.configSaving)
+            return;
+        if (provider !== "claude" && provider !== "gemini" && provider !== "codex")
+            return;
+        root.lastConfigWrite = { "kind": "manual-save", "provider": provider };
+        root.configSaving = true;
+        root.manualCookieError = "";
+        root.manualCookieErrorProvider = "";
+        root.pendingManualRefreshProvider = provider;
+        root._pendingManualCookieProvider = provider;
+        root._pendingManualCookieHeader = String(rawHeader || "");
+        configWatchdog.restart();
+        configExecutable.exec(root.prepareManualCookieHandoffCommand());
+    }
+
+    function _completeManualCookieHandoff(provider, port, token, handoffPath) {
+        const header = root._pendingManualCookieHeader;
+        root._pendingManualCookieHeader = "";
+        const xhr = new XMLHttpRequest();
+        root._pendingManualCookieXhr = xhr;
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return;
+            root._pendingManualCookieXhr = null;
+            if (!root.configSaving)
+                return;
+            if (xhr.status === 200) {
+                configExecutable.exec(root.setManualCookieFromFileCommand(provider, handoffPath));
+            } else {
+                configWatchdog.stop();
+                root.configSaving = false;
+                root.configRetrying = false;
+                root.pendingManualRefreshProvider = "";
+                root._pendingManualCookieProvider = "";
+                root.manualCookieErrorProvider = provider;
+                root.manualCookieError = i18n("Could not hand off cookie header to backend.");
+            }
+        };
+        xhr.open("POST", "http://127.0.0.1:" + port + "/handoff");
+        xhr.setRequestHeader("Content-Type", "text/plain; charset=utf-8");
+        xhr.setRequestHeader("X-TallyBar-Handoff-Token", token);
+        xhr.send(header);
+    }
+
     function importManualCookieFromClipboard(provider) {
         if (root.configSaving)
             return;
@@ -284,7 +398,8 @@ PlasmoidItem {
             return;
         root.lastConfigWrite = { "kind": "manual-import", "provider": provider };
         root.configSaving = true;
-        root.configError = "";
+        root.manualCookieError = "";
+        root.manualCookieErrorProvider = "";
         root.pendingManualRefreshProvider = provider;
         configWatchdog.restart();
         configExecutable.exec(root.setManualCookieFromClipboardCommand(provider));
@@ -297,29 +412,103 @@ PlasmoidItem {
             return;
         root.lastConfigWrite = { "kind": "manual-clear", "provider": provider };
         root.configSaving = true;
-        root.configError = "";
+        root.manualCookieError = "";
+        root.manualCookieErrorProvider = "";
         root.pendingManualRefreshProvider = provider;
         configWatchdog.restart();
         configExecutable.exec(root.clearManualCookieCommand(provider));
     }
 
+    function clearManualCookieError() {
+        root.manualCookieError = "";
+        root.manualCookieErrorProvider = "";
+    }
+
+    function setOpenRouterKeyFromFileCommand(handoffPath) {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend)
+            + " --set-openrouter-key --from-file " + root.shellQuote(handoffPath);
+    }
+
+    function clearOpenRouterKeyCommand() {
+        const backend = root.localPath(Qt.resolvedUrl("../code/backend.py"));
+        return root.pythonExec + " " + root.shellQuote(backend) + " --clear-openrouter-key";
+    }
+
+    function saveOpenRouterKey(rawKey) {
+        if (root.configSaving)
+            return;
+        root.lastConfigWrite = { "kind": "openrouter-key-save", "provider": "openrouter" };
+        root.configSaving = true;
+        root.openrouterKeyError = "";
+        root.pendingManualRefreshProvider = "openrouter";
+        root._pendingOpenRouterKey = String(rawKey || "");
+        configWatchdog.restart();
+        configExecutable.exec(root.prepareManualCookieHandoffCommand());
+    }
+
+    function _completeOpenRouterKeyHandoff(port, token, handoffPath) {
+        const apiKey = root._pendingOpenRouterKey;
+        root._pendingOpenRouterKey = "";
+        const xhr = new XMLHttpRequest();
+        root._pendingManualCookieXhr = xhr;
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE)
+                return;
+            root._pendingManualCookieXhr = null;
+            if (!root.configSaving)
+                return;
+            if (xhr.status === 200) {
+                configExecutable.exec(root.setOpenRouterKeyFromFileCommand(handoffPath));
+            } else {
+                configWatchdog.stop();
+                root.configSaving = false;
+                root.pendingManualRefreshProvider = "";
+                root.openrouterKeyError = i18n("Could not hand off OpenRouter API key to backend.");
+            }
+        };
+        xhr.open("POST", "http://127.0.0.1:" + port + "/handoff");
+        xhr.setRequestHeader("Content-Type", "text/plain; charset=utf-8");
+        xhr.setRequestHeader("X-TallyBar-Handoff-Token", token);
+        xhr.send(apiKey);
+    }
+
+    function clearOpenRouterKey() {
+        if (root.configSaving)
+            return;
+        root.lastConfigWrite = { "kind": "openrouter-key-clear", "provider": "openrouter" };
+        root.configSaving = true;
+        root.openrouterKeyError = "";
+        root.pendingManualRefreshProvider = "openrouter";
+        configWatchdog.restart();
+        configExecutable.exec(root.clearOpenRouterKeyCommand());
+    }
+
+    function clearOpenRouterKeyError() {
+        root.openrouterKeyError = "";
+    }
+
     function retryLastConfigWrite() {
         if (root.configSaving || !root.lastConfigWrite)
             return ;
-        if (root.lastConfigWrite.kind === "interval")
+        const kind = root.lastConfigWrite.kind;
+        if (kind === "interval" || kind === "config" || kind === "claudeStatusLine")
+            root.configRetrying = true;
+        if (kind === "interval")
             root.writeRefreshInterval(root.lastConfigWrite.minutes);
-        else if (root.lastConfigWrite.kind === "config")
+        else if (kind === "config")
             root.writeConfig(root.lastConfigWrite.payload);
-        else if (root.lastConfigWrite.kind === "manual-import")
+        else if (kind === "manual-import")
             root.importManualCookieFromClipboard(root.lastConfigWrite.provider);
-        else if (root.lastConfigWrite.kind === "manual-clear")
+        else if (kind === "manual-clear")
             root.clearManualCookie(root.lastConfigWrite.provider);
-        else if (root.lastConfigWrite.kind === "claudeStatusLine")
+        else if (kind === "claudeStatusLine")
             root.runClaudeStatusLineAction(root.lastConfigWrite.action);
     }
 
     function clearConfigError() {
         root.configError = "";
+        root.configRetrying = false;
     }
 
     function clearNotifyError() {
@@ -335,6 +524,18 @@ PlasmoidItem {
             + " --date " + root.shellQuote(dateIso);
     }
 
+    function cancelPendingCostHistory() {
+        historyDebounceTimer.stop();
+        root.costHistoryPendingProvider = "";
+        root.costHistoryPendingMode = "";
+        root.costHistoryPendingDate = "";
+        historyWatchdog.stop();
+        if (root.costHistoryActiveSource.length > 0) {
+            historyExecutable.disconnectSource(root.costHistoryActiveSource);
+            root.costHistoryActiveSource = "";
+        }
+    }
+
     function requestCostHistory(provider, mode, dateIso) {
         if (root.providerOrder.indexOf(provider) < 0)
             return;
@@ -345,15 +546,7 @@ PlasmoidItem {
         const today = UIHelpers.localIsoDate();
         const cached = UIHelpers.costHistoryCacheGet(root.costHistoryCache, provider, mode, dateIso, today);
         if (cached !== null) {
-            historyDebounceTimer.stop();
-            root.costHistoryPendingProvider = "";
-            root.costHistoryPendingMode = "";
-            root.costHistoryPendingDate = "";
-            historyWatchdog.stop();
-            if (root.costHistoryActiveSource.length > 0) {
-                historyExecutable.disconnectSource(root.costHistoryActiveSource);
-                root.costHistoryActiveSource = "";
-            }
+            root.cancelPendingCostHistory();
             ++root.costHistorySeq;
             root.costHistoryData = cached;
             root.costHistoryError = "";
@@ -370,15 +563,7 @@ PlasmoidItem {
 
     function clearCostHistory() {
         ++root.costHistorySeq;
-        historyDebounceTimer.stop();
-        root.costHistoryPendingProvider = "";
-        root.costHistoryPendingMode = "";
-        root.costHistoryPendingDate = "";
-        historyWatchdog.stop();
-        if (root.costHistoryActiveSource.length > 0) {
-            historyExecutable.disconnectSource(root.costHistoryActiveSource);
-            root.costHistoryActiveSource = "";
-        }
+        root.cancelPendingCostHistory();
         root.costHistoryLoading = false;
         root.costHistoryError = "";
         root.costHistoryData = null;
@@ -404,6 +589,23 @@ PlasmoidItem {
                 "parsed": null
             };
         }
+    }
+
+    function extractExitError(stdout, stderr, fallbackMessage) {
+        let errMsg = "";
+        const trimmedOut = String(stdout || "").trim();
+        if (trimmedOut.length > 0) {
+            try {
+                const parsedErr = JSON.parse(trimmedOut);
+                if (parsedErr && parsedErr.error !== undefined && parsedErr.error !== null)
+                    errMsg = String(parsedErr.error).trim();
+            } catch (e) {
+                // Fall back to sanitized stderr or exit-code message below.
+            }
+        }
+        if (errMsg.length === 0)
+            errMsg = UIHelpers.sanitizeStderr(stderr);
+        return errMsg.length > 0 ? errMsg : fallbackMessage;
     }
 
     // backend.py's main() has three fallback paths (BaseException from build_snapshot,
@@ -548,23 +750,6 @@ PlasmoidItem {
         );
     }
 
-    function providerStatusText(providerKey, p) {
-        if (!p)
-            return i18n("No usage data");
-        const keyMsg = root.localizedStatusKey(providerKey, p.messageKey, p.label);
-        if (keyMsg.length > 0)
-            return keyMsg;
-        const s = String(p.status || "");
-        const label = UIHelpers.localizedStatusLabel(
-            s,
-            { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
-            i18n
-        );
-        if (label.length > 0)
-            return label;
-        return String(p.message || "") || s || i18n("No usage data");
-    }
-
     function formatResetText(limit) {
         const _ = root.tooltipTick;
         return UIHelpers.formatResetText(limit, Date.now(), i18n);
@@ -572,31 +757,6 @@ PlasmoidItem {
 
     function showRemainingUsage() {
         return UIHelpers.isRemainingUsageMode(root.telemetry);
-    }
-
-    function statusLabel(status) {
-        switch (UIHelpers.statusLabelKey(status)) {
-        case "sign-in":
-            return i18n("Sign-in needed");
-        case "cookie-error":
-            return i18n("Cookie decryption failed");
-        case "not-installed":
-            return i18n("Not installed");
-        case "missing-dependency":
-            return i18n("PyGObject missing");
-        case "wallet-locked":
-            return i18n("KWallet locked");
-        case "not-running":
-            return i18n("Not running");
-        case "timed-out":
-            return i18n("Timed out");
-        case "partial":
-            return i18n("Partial data");
-        case "unavailable":
-            return i18n("Unavailable");
-        default:
-            return "";
-        }
     }
 
     function tooltipText() {
@@ -611,15 +771,21 @@ PlasmoidItem {
                 const key = tabs[i];
                 const p = root.providerData(key);
                 const primary = UIHelpers.providerPrimaryLimit(p);
-                const incTitle = UIHelpers.hasActiveIncident(p) ? String(p.incident.title || "").trim() : "";
+                const attention = UIHelpers.providerAttentionState(p, false, false);
                 if (!primary) {
                     const keyMsg = root.localizedStatusKey ? root.localizedStatusKey(key, p.messageKey, p.label) : "";
                     const msg = keyMsg || String(p.message || "").trim();
-                    const statusText = root.statusLabel(String(p.status || ""));
-                    const extra = msg.length > 0 ? msg : statusText;
-                    const fallback = incTitle.length > 0
-                        ? (extra.length > 0 ? i18n("%1 · %2", incTitle, extra) : incTitle)
-                        : (extra.length > 0 ? extra : i18n("No usage data"));
+                    const attentionMsg = UIHelpers.formatAttentionMessage(
+                        p,
+                        {
+                            statusDetail: msg,
+                            secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring())
+                        },
+                        i18n
+                    );
+                    const fallback = attentionMsg.length > 0
+                        ? attentionMsg
+                        : (msg.length > 0 ? msg : i18n("No usage data"));
                     lines.push((p.label || key) + ": " + fallback);
                     continue;
                 }
@@ -634,8 +800,8 @@ PlasmoidItem {
                     line = i18n("%1 · %2", line, reset);
                 if (p.stale === true)
                     line = i18n("%1 (cached)", line);
-                if (incTitle.length > 0)
-                    line = i18n("%1 · %2", line, incTitle);
+                if (attention.hasIncident)
+                    line = i18n("%1 · %2", line, attention.incidentTitle);
                 lines.push(line);
             }
             if (root.loading) {
@@ -648,18 +814,24 @@ PlasmoidItem {
         const provider = root.providerData(target);
         const limits = provider.limits || [];
         const isRefreshing = root.loading && (root.refreshingProvider === "" || root.refreshingProvider === target);
-        const incTitle = UIHelpers.hasActiveIncident(provider) ? String(provider.incident.title || "").trim() : "";
+        const attention = UIHelpers.providerAttentionState(provider, false, false);
 
         if (limits.length === 0) {
             if (isRefreshing)
                 return i18n("Refreshing %1 usage", provider.label);
             const keyMsg = root.localizedStatusKey ? root.localizedStatusKey(target, provider.messageKey, provider.label) : "";
             const msg = keyMsg || String(provider.message || "").trim();
-            const statusText = root.statusLabel(String(provider.status || ""));
-            const extra = msg.length > 0 ? msg : statusText;
-            const detail = incTitle.length > 0
-                ? (extra.length > 0 ? i18n("%1 · %2", incTitle, extra) : incTitle)
-                : (extra.length > 0 ? extra : i18n("No usage data"));
+            const attentionMsg = UIHelpers.formatAttentionMessage(
+                provider,
+                {
+                    statusDetail: msg,
+                    secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring())
+                },
+                i18n
+            );
+            const detail = attentionMsg.length > 0
+                ? attentionMsg
+                : (msg.length > 0 ? msg : i18n("No usage data"));
             return provider.label + ": " + detail;
         }
 
@@ -682,8 +854,8 @@ PlasmoidItem {
                 line += " · " + reset;
             lines.push(line);
         }
-        if (incTitle.length > 0)
-            lines.push(incTitle);
+        if (attention.hasIncident)
+            lines.push(attention.incidentTitle);
         // A carried-forward / logged reading says how old it really is.
         if (provider.stale === true) {
             const age = UIHelpers.readingAgeSeconds(provider, root.telemetry ? root.telemetry.timestamp : "", Date.now());
@@ -837,11 +1009,32 @@ PlasmoidItem {
         onTriggered: () => {
             if (root.configSaving) {
                 console.warn("io.github.dlansama.tallybar config watchdog fired; forcing configSaving=false");
+                if (root._pendingManualCookieXhr) {
+                    try {
+                        root._pendingManualCookieXhr.abort();
+                    } catch (e) {
+                    }
+                    root._pendingManualCookieXhr = null;
+                }
+                root._pendingManualCookieHeader = "";
+                root._pendingManualCookieProvider = "";
+                const wasRetrying = root.configRetrying;
                 root.configSaving = false;
+                root.configRetrying = false;
                 root.refreshAfterConfigSave = false;
                 root.pendingConfigHadCookieSources = false;
-                if (root.configError === "")
+                root.pendingManualRefreshProvider = "";
+                const isManualWrite = !!(root.lastConfigWrite
+                    && (root.lastConfigWrite.kind === "manual-save"
+                        || root.lastConfigWrite.kind === "manual-import"
+                        || root.lastConfigWrite.kind === "manual-clear"));
+                if (isManualWrite) {
+                    root.manualCookieErrorProvider = String(root.lastConfigWrite.provider || "");
+                    if (root.manualCookieError === "")
+                        root.manualCookieError = i18n("Backend did not respond in time");
+                } else if (root.configError === "" || wasRetrying) {
                     root.configError = i18n("Backend did not respond in time");
+                }
                 // Same as refreshWatchdog: onNewData never fired, so drop the hung
                 // source(s) to keep Plasma's source dedup from reusing a dead source.
                 const sources = configExecutable.connectedSources.slice();
@@ -891,6 +1084,26 @@ PlasmoidItem {
                     root.costHistoryLoading = false;
                     root.costHistoryError = i18n("History query timed out");
                 }
+            }
+        }
+    }
+
+    Timer {
+        id: chartWatchdog
+        interval: root.chartWatchdogMs
+        repeat: false
+        onTriggered: () => {
+            if (root.chartHistoryLoading) {
+                console.warn("io.github.dlansama.tallybar chart loader watchdog fired; forcing chartHistoryLoading=false");
+                ++root.chartHistorySeq;
+                root.chartHistoryActiveSource = "";
+                const sources = chartLoader.connectedSources.slice();
+                for (let i = 0; i < sources.length; ++i)
+                    chartLoader.disconnectSource(sources[i]);
+                root.chartHistoryInFlightTimestamp = "";
+                root.chartHistoryPendingReload = false;
+                root.chartHistoryLoading = false;
+                root.chartHistoryError = i18n("Chart loader timed out");
             }
         }
     }
@@ -1013,8 +1226,14 @@ PlasmoidItem {
                             root.lastRefreshMs = Date.now();
                     }
                     root.syncActiveProviders();
-                    if (fullRepresentationItem && fullRepresentationItem.costDrawerOpen)
+                    const refreshSkipped = Boolean(parsed.diagnostics && parsed.diagnostics.refresh_skipped);
+                    if (UIHelpers.shouldReloadChartHistoryAfterRefresh(
+                            Boolean(fullRepresentationItem && fullRepresentationItem.costDrawerOpen),
+                            wasSingleProvider,
+                            degradedReason,
+                            refreshSkipped)) {
                         root.loadChartHistory();
+                    }
                     // Threshold notifications: the backend already de-duped these (only
                     // newly-crossed limits arrive here) and attaches them ONLY to the live
                     // --once stdout, never the cached snapshot — so this can't re-fire on
@@ -1075,19 +1294,60 @@ PlasmoidItem {
         engine: "executable"
         connectedSources: []
         onNewData: (sourceName, data) => {
-            const stdout = data["stdout"] || "";
+            const stdout = String(data["stdout"] || "");
+            const stderr = String(data["stderr"] || "");
             const exitCode = Number(data["exit code"] || 0);
             chartLoader.disconnectSource(sourceName);
-            if (exitCode !== 0)
-                return ;
+            // Ignore stale responses when a newer chart load or watchdog superseded this run.
+            if (sourceName !== root.chartHistoryActiveSource)
+                return;
+            chartWatchdog.stop();
+            root.chartHistoryActiveSource = "";
+            root.chartHistoryInFlightTimestamp = "";
+            if (exitCode !== 0) {
+                root.chartHistoryError = root.extractExitError(
+                    stdout,
+                    stderr,
+                    i18n("Chart loader failed (exit %1)", exitCode)
+                );
+                root.chartHistoryLoading = false;
+                const retryAfterError = root.chartHistoryPendingReload;
+                root.chartHistoryPendingReload = false;
+                if (retryAfterError && fullRepresentationItem && fullRepresentationItem.costDrawerOpen)
+                    root.loadChartHistory();
+                return;
+            }
 
             try {
                 const parsed = JSON.parse(stdout);
-                if (parsed && parsed.ok && parsed.charts)
-                    root.chartHistory = parsed.charts;
+                if (parsed && parsed.ok && parsed.charts && typeof parsed.charts === "object") {
+                    const returnedTs = String(parsed.timestamp || "").trim();
+                    const sameTimestamp = root.chartHistoryLoaded
+                        && returnedTs.length > 0
+                        && returnedTs === root.chartHistoryTimestamp;
+                    if (!sameTimestamp) {
+                        root.chartHistory = parsed.charts;
+                        root.chartHistoryTimestamp = returnedTs;
+                        root.chartHistoryLoaded = true;
+                    }
+                    root.chartHistoryError = "";
+                } else {
+                    const backendErr = parsed && parsed.error !== undefined && parsed.error !== null
+                        ? String(parsed.error).trim()
+                        : "";
+                    root.chartHistoryError = backendErr.length > 0
+                        ? backendErr
+                        : i18n("Chart loader returned an invalid response");
+                }
             } catch (e) {
                 console.error("io.github.dlansama.tallybar: failed to parse/process chart history JSON in chartLoader: " + e + "\n" + e.stack);
+                root.chartHistoryError = i18n("Invalid chart JSON: %1", e.message);
             }
+            root.chartHistoryLoading = false;
+            const shouldFollowUp = root.chartHistoryPendingReload;
+            root.chartHistoryPendingReload = false;
+            if (shouldFollowUp && fullRepresentationItem && fullRepresentationItem.costDrawerOpen)
+                root.loadChartHistory();
         }
     }
 
@@ -1285,22 +1545,11 @@ PlasmoidItem {
                 return;
             }
             if (exitCode !== 0) {
-                let errMsg = "";
-                const trimmedOut = stdout.trim();
-                if (trimmedOut.length > 0) {
-                    try {
-                        const parsedErr = JSON.parse(trimmedOut);
-                        if (parsedErr && parsedErr.error !== undefined && parsedErr.error !== null)
-                            errMsg = String(parsedErr.error).trim();
-                    } catch (e) {
-                        // Fall back to stderr or exit-code message below.
-                    }
-                }
-                if (errMsg.length === 0)
-                    errMsg = stderr.trim();
-                root.costHistoryError = errMsg.length > 0
-                    ? errMsg
-                    : i18n("History query failed (exit %1)", exitCode);
+                root.costHistoryError = root.extractExitError(
+                    stdout,
+                    stderr,
+                    i18n("History query failed (exit %1)", exitCode)
+                );
                 root.costHistoryLoading = false;
                 return;
             }
@@ -1337,18 +1586,88 @@ PlasmoidItem {
             const exitCode = Number(data["exit code"] || 0);
             const hadCookieSources = root.pendingConfigHadCookieSources;
             const prevConfig = root.telemetry && root.telemetry.config ? root.telemetry.config : null;
-            configWatchdog.stop();
             configExecutable.disconnectSource(sourceName);
+
+            const isManualWrite = !!(root.lastConfigWrite
+                && (root.lastConfigWrite.kind === "manual-save"
+                    || root.lastConfigWrite.kind === "manual-import"
+                    || root.lastConfigWrite.kind === "manual-clear"));
+            const isOpenRouterKeyWrite = !!(root.lastConfigWrite
+                && (root.lastConfigWrite.kind === "openrouter-key-save"
+                    || root.lastConfigWrite.kind === "openrouter-key-clear"));
+            const manualProv = isManualWrite ? String(root.lastConfigWrite.provider || "") : "";
+            const result = root.parseBackendResponse("config", exitCode, stdout, stderr);
+
+            // Step 1 of private manual-cookie Save: receiver started and returned loopback port + token + 0600 file path.
+            if (isManualWrite
+                && root.lastConfigWrite.kind === "manual-save"
+                && root._pendingManualCookieHeader.length > 0
+                && result.error === ""
+                && exitCode === 0
+                && result.parsed
+                && result.parsed.port
+                && result.parsed.token
+                && result.parsed.handoffPath) {
+                root._completeManualCookieHandoff(
+                    manualProv,
+                    Number(result.parsed.port),
+                    String(result.parsed.token),
+                    String(result.parsed.handoffPath)
+                );
+                return;
+            }
+
+            if (isOpenRouterKeyWrite
+                && root.lastConfigWrite.kind === "openrouter-key-save"
+                && root._pendingOpenRouterKey.length > 0
+                && result.error === ""
+                && exitCode === 0
+                && result.parsed
+                && result.parsed.port
+                && result.parsed.token
+                && result.parsed.handoffPath) {
+                root._completeOpenRouterKeyHandoff(
+                    Number(result.parsed.port),
+                    String(result.parsed.token),
+                    String(result.parsed.handoffPath)
+                );
+                return;
+            }
+
+            configWatchdog.stop();
             const shouldRefresh = root.refreshAfterConfigSave;
             root.refreshAfterConfigSave = false;
             root.configSaving = false;
+            root.configRetrying = false;
             root.pendingConfigHadCookieSources = false;
-            
-            const result = root.parseBackendResponse("config", exitCode, stdout, stderr);
+            root._pendingManualCookieHeader = "";
+            root._pendingManualCookieProvider = "";
+            root._pendingOpenRouterKey = "";
+
             const refreshProv = root.pendingManualRefreshProvider;
             root.pendingManualRefreshProvider = "";
-            root.configError = result.error;
-            if (root.configError === "" && exitCode === 0 && result.parsed) {
+            if (isManualWrite) {
+                if (result.error.length > 0 || exitCode !== 0 || !result.parsed) {
+                    root.manualCookieErrorProvider = manualProv;
+                    root.manualCookieError = result.error.length > 0
+                        ? result.error
+                        : i18n("Could not update manual cookie.");
+                    return;
+                }
+                root.manualCookieError = "";
+                root.manualCookieErrorProvider = "";
+            } else if (isOpenRouterKeyWrite) {
+                if (result.error.length > 0 || exitCode !== 0 || !result.parsed) {
+                    root.openrouterKeyError = result.error.length > 0
+                        ? result.error
+                        : i18n("Could not update OpenRouter API key.");
+                    return;
+                }
+                root.openrouterKeyError = "";
+            } else {
+                root.configError = result.error;
+            }
+            if ((isManualWrite || isOpenRouterKeyWrite || root.configError === "") && exitCode === 0 && result.parsed) {
                 try {
                     const parsed = result.parsed;
                     if (parsed && parsed.config) {
@@ -1356,6 +1675,10 @@ PlasmoidItem {
                         const nextSources = JSON.stringify(parsed.config.providerSources || ({}));
                         root.telemetry = root.telemetryWithConfig(parsed.config);
                         root.configWriteSeq++;
+                        if (isManualWrite)
+                            root.manualCookieSuccessSeq++;
+                        if (isOpenRouterKeyWrite)
+                            root.openrouterKeySuccessSeq++;
                         root.lastConfigWrite = null;
                         if (parsed.config.notificationsEnabled === false)
                             root.notifyError = "";
@@ -1364,18 +1687,7 @@ PlasmoidItem {
                         // selectedProvider to a visible tab so the body/tab/popout/icon
                         // follow immediately instead of orphaning until the next refresh.
                         root.syncActiveProviders();
-                        if (prevSources !== nextSources) {
-                            if (root.loading) {
-                                root.pendingRefreshAfterLoad = true;
-                            } else {
-                                Qt.callLater(function() {
-                                    if (root.loading)
-                                        root.pendingRefreshAfterLoad = true;
-                                    else
-                                        root.refresh();
-                                });
-                            }
-                        } else if (shouldRefresh) {
+                        if (prevSources !== nextSources || shouldRefresh) {
                             if (root.loading) {
                                 root.pendingRefreshAfterLoad = true;
                             } else {
@@ -1399,7 +1711,12 @@ PlasmoidItem {
                     }
                 } catch (e) {
                     console.error("io.github.dlansama.tallybar: failed to parse/process config JSON in configExecutable: " + e + "\n" + e.stack);
-                    root.configError = i18n("JSON processing failed: %1", e.message);
+                    if (isManualWrite) {
+                        root.manualCookieErrorProvider = manualProv;
+                        root.manualCookieError = i18n("JSON processing failed: %1", e.message);
+                    } else {
+                        root.configError = i18n("JSON processing failed: %1", e.message);
+                    }
                 }
             }
         }
@@ -1421,6 +1738,7 @@ PlasmoidItem {
 
     compactRepresentation: CompactRepresentation {
         vertical: Plasmoid.formFactor === PlasmaCore.Types.Vertical
+        expanded: root.expanded
         selectedProvider: root.panelProvider
         activeProviders: root.activeProviders
         telemetry: root.telemetry
@@ -1460,6 +1778,11 @@ PlasmoidItem {
         telemetry: root.telemetry
         nowTick: root.popupTick
         chartHistory: root.chartHistory
+        chartHistoryLoading: root.chartHistoryLoading
+        chartHistoryError: root.chartHistoryError
+        onChartHistoryRetryRequested: () => {
+            root.loadChartHistory(true);
+        }
         loading: root.loading
         onCostDrawerOpenChanged: {
             if (fullRepresentationItem.costDrawerOpen)
@@ -1473,7 +1796,13 @@ PlasmoidItem {
             root.settingsRequested = false;
         }
         configSaving: root.configSaving
+        configRetrying: root.configRetrying
         configError: root.configError
+        manualCookieError: root.manualCookieError
+        manualCookieErrorProvider: root.manualCookieErrorProvider
+        manualCookieSuccessSeq: root.manualCookieSuccessSeq
+        openrouterKeyError: root.openrouterKeyError
+        openrouterKeySuccessSeq: root.openrouterKeySuccessSeq
         notifyError: root.notifyError
         costHistoryLoading: root.costHistoryLoading
         costHistoryError: root.costHistoryError
@@ -1505,11 +1834,26 @@ PlasmoidItem {
         onConfigChangeRequested: (changes) => {
             root.writeConfig(changes);
         }
+        onManualCookieSaveRequested: (provider, rawHeader) => {
+            root.saveManualCookie(provider, rawHeader);
+        }
         onManualCookieImportRequested: (provider) => {
             root.importManualCookieFromClipboard(provider);
         }
         onManualCookieClearRequested: (provider) => {
             root.clearManualCookie(provider);
+        }
+        onClearManualCookieErrorRequested: () => {
+            root.clearManualCookieError();
+        }
+        onOpenRouterKeySaveRequested: (rawKey) => {
+            root.saveOpenRouterKey(rawKey);
+        }
+        onOpenRouterKeyClearRequested: () => {
+            root.clearOpenRouterKey();
+        }
+        onClearOpenRouterKeyErrorRequested: () => {
+            root.clearOpenRouterKeyError();
         }
         onClaudeStatusLineActionRequested: (action) => {
             root.runClaudeStatusLineAction(action);

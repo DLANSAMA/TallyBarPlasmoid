@@ -48,6 +48,8 @@ def test_tab_label():
     assert _run_js_fn("tabLabel", "grok") == "Grok"
     assert _run_js_fn("tabLabel", "copilot") == "Copilot"
     assert _run_js_fn("tabLabel", "cursor") == "Cursor"
+    assert _run_js_fn("tabLabel", "openrouter") == "OpenRouter"
+    assert _run_js_fn("tabLabel", "opencode") == "OpenCode"
     assert _run_js_fn("tabLabel", "unknown") == "Codex"
 
 
@@ -57,6 +59,8 @@ def test_provider_short_label():
     assert _run_js_fn("providerShortLabel", "codex") == "Codex"
     assert _run_js_fn("providerShortLabel", "copilot") == "Copilot"
     assert _run_js_fn("providerShortLabel", "cursor") == "Cursor"
+    assert _run_js_fn("providerShortLabel", "openrouter") == "OpenRouter"
+    assert _run_js_fn("providerShortLabel", "opencode") == "OpenCode"
     assert _run_js_fn("providerShortLabel", "custom") == "custom"
 
 
@@ -64,12 +68,15 @@ def test_provider_login_site_and_url():
     assert _run_js_fn("providerLoginSite", "claude") == "claude.ai"
     assert _run_js_fn("providerLoginSite", "copilot") == "github.com"
     assert _run_js_fn("providerLoginSite", "cursor") == "cursor.com"
+    assert _run_js_fn("providerLoginSite", "openrouter") == "openrouter.ai"
     assert _run_js_fn("providerLoginUrl", "claude") == "https://claude.ai/login"
     assert _run_js_fn("providerLoginUrl", "antigravity") == ""
-    # Grok, Copilot, and Cursor sign in locally (CLI/editor/app), not via browser cookies.
+    # Grok, Copilot, Cursor, OpenRouter, and OpenCode do not sign in via browser cookies.
     assert _run_js_fn("providerLoginUrl", "grok") == ""
     assert _run_js_fn("providerLoginUrl", "copilot") == ""
     assert _run_js_fn("providerLoginUrl", "cursor") == ""
+    assert _run_js_fn("providerLoginUrl", "openrouter") == ""
+    assert _run_js_fn("providerLoginUrl", "opencode") == ""
 
 
 def test_dashboard_and_status_urls():
@@ -81,6 +88,10 @@ def test_dashboard_and_status_urls():
     assert _run_js_fn("statusUrl", "copilot") == "https://www.githubstatus.com/"
     assert _run_js_fn("dashboardUrl", "cursor") == "https://www.cursor.com/settings"
     assert _run_js_fn("statusUrl", "cursor") == "https://status.cursor.com/"
+    assert _run_js_fn("dashboardUrl", "openrouter") == "https://openrouter.ai/activity"
+    assert _run_js_fn("statusUrl", "openrouter") == "https://status.openrouter.ai/"
+    assert _run_js_fn("dashboardUrl", "opencode") == "https://opencode.ai/"
+    assert _run_js_fn("statusUrl", "opencode") == "https://opencode.ai/"
 
 
 def test_not_running_never_raises_tray_attention():
@@ -101,6 +112,8 @@ def test_safe_incident_url():
     assert _run_js_fn("safeIncidentUrl", "https://stspg.io/copilot1", "copilot") == "https://stspg.io/copilot1"
     assert _run_js_fn("safeIncidentUrl", "https://status.cursor.com/incidents/1", "cursor") == "https://status.cursor.com/incidents/1"
     assert _run_js_fn("safeIncidentUrl", "https://stspg.io/cursor1", "cursor") == "https://stspg.io/cursor1"
+    assert _run_js_fn("safeIncidentUrl", "https://status.openrouter.ai/incidents/1", "openrouter") == "https://status.openrouter.ai/incidents/1"
+    assert _run_js_fn("safeIncidentUrl", "https://openrouter.ai/status", "openrouter") == "https://openrouter.ai/status"
 
     # Untrusted domains, spoofing, cross-provider hosts, non-standard ports, and control chars fall back
     claude_fallback = "https://status.claude.com/"
@@ -312,6 +325,23 @@ def test_recovery_actions_specific_mappings():
     assert _run_js_fn("recoveryActionsFor", "api-empty", "claude", "") == ["retry", "status-page"]
     assert _run_js_fn("recoveryActionsFor", "not-running", "claude", "", "claude-statusline") == ["retry", "settings"]
     assert _run_js_fn("recoveryActionsFor", "unauthorized", "grok", "terminal", "grok-billing-api") == ["retry", "settings"]
+
+
+def test_recovery_actions_cookie_mode_manual_and_backward_compat():
+    # Manual cookie mode switches missing-cookies and unauthorized to Open Settings + Retry.
+    assert _run_js_fn("recoveryActionsFor", "missing-cookies", "claude", "", "", "manual") == ["settings", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "unauthorized", "claude", "", "", "manual") == ["settings", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "missing-cookies", "codex", "", "", "manual") == ["settings", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "unauthorized", "gemini", "", "", "manual") == ["settings", "retry"]
+    # Omitting cookieMode or passing non-manual modes preserves browser Sign in + Retry.
+    assert _run_js_fn("recoveryActionsFor", "missing-cookies", "claude", "", "") == ["signin", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "unauthorized", "claude", "", "") == ["signin", "retry"]
+    for mode in ("", "auto", "provider-pin", "global-default", "none"):
+        assert _run_js_fn("recoveryActionsFor", "missing-cookies", "claude", "", "", mode) == ["signin", "retry"]
+        assert _run_js_fn("recoveryActionsFor", "unauthorized", "claude", "", "", mode) == ["signin", "retry"]
+    # Other statuses are unaffected by manual cookie mode.
+    assert _run_js_fn("recoveryActionsFor", "timeout", "claude", "", "", "manual") == ["retry", "status-page"]
+    assert _run_js_fn("recoveryActionsFor", "wallet-locked", "claude", "", "", "manual") == ["unlock", "retry"]
 
 
 def test_install_command_for():
@@ -784,6 +814,24 @@ def test_localized_limit_label(limit_or_key, fallback, expected):
         assert _run_js_fn("localizedLimitLabel", limit_or_key) == expected
 
 
+@pytest.mark.parametrize("limit_or_key, fallback, expected", [
+    ({"sublabelKey": "5-hour", "sublabel": "Custom"}, None, "5-hour"),
+    ({"sublabelKey": "weekly", "sublabel": "Custom"}, None, "Weekly"),
+    ({"sublabel": "5-hour"}, None, "5-hour"),
+    ({"sublabel": "Weekly"}, None, "Weekly"),
+    ({"sublabel": "Claude Code 80% · Chats 15%"}, None, "Claude Code 80% · Chats 15%"),
+    ("5-hour", None, "5-hour"),
+    ("weekly", None, "Weekly"),
+    ("", "Weekly", "Weekly"),
+    ("", "Claude · GPT", "Claude · GPT"),
+    (None, None, ""),
+])
+def test_localized_limit_sublabel(limit_or_key, fallback, expected):
+    assert _run_js_fn("localizedLimitSublabel", limit_or_key, fallback) == expected
+    if fallback is None:
+        assert _run_js_fn("localizedLimitSublabel", limit_or_key) == expected
+
+
 @pytest.mark.parametrize("provider, key, label, opts, expected", [
     ("claude", "no-usage-data", "Claude", None, "No usage data"),
     ("claude", "missing-cookies", "Claude", None, "No matching browser cookies"),
@@ -800,12 +848,54 @@ def test_localized_limit_label(limit_or_key, fallback, expected):
     ("grok", "wallet-locked", "Grok", {"secretServiceKeyring": True}, "Desktop keyring is locked — unlock it to read the Grok Bot sign-in"),
     ("grok", "wallet-state-unknown", "Grok", None, "KWallet couldn't be checked, so the Grok Bot sign-in is unreadable"),
     ("grok", "wallet-state-unknown", "Grok", {"secretServiceKeyring": True}, "Desktop keyring couldn't be checked, so the Grok Bot sign-in is unreadable"),
+    ("claude", "wallet-locked", "Claude", None, "KWallet is locked — unlock it to read browser cookies"),
+    ("gemini", "wallet-locked", "Gemini", {"secretServiceKeyring": True}, "Desktop keyring is locked — unlock it to read browser cookies"),
+    ("codex", "wallet-state-unknown", "Codex", None, "KWallet couldn't be checked, so browser cookies are unreadable"),
+    ("claude", "wallet-state-unknown", "Claude", {"secretServiceKeyring": True}, "Desktop keyring couldn't be checked, so browser cookies are unreadable"),
+    ("claude", "missing-dependency", "Claude", None, "System keyring tools aren't installed, so TallyBar can't read your browser cookies."),
+    ("grok", "missing-dependency", "Grok", None, "System keyring tools aren't installed, so TallyBar can't read your Grok Bot sign-in."),
+    ("claude", "cookie-decrypt-failed", "Claude", None, "Browser cookies couldn't be decrypted — check your keyring and browser profile, then retry."),
+    ("gemini", "cookie-collection-timeout", "Gemini", None, "Browser cookie collection timed out — try again in a moment."),
+    ("codex", "cookie-collection-error", "Codex", None, "Browser cookies couldn't be read this refresh — try again in a moment."),
+    ("copilot", "network-skipped", "Copilot", None, "Network skipped (--no-network)"),
+    ("grok", "grok-not-set-up", "Grok", None, "Grok Build isn't set up yet — install and sign in to Grok Build to see usage."),
+    ("grok", "grok-not-authenticated", "Grok", None, "Grok Build installed but not authenticated"),
+    ("grok", "grok-cli-expired", "Grok", None, "Grok CLI sign-in expired — run grok in a terminal to renew it"),
+    ("grok", "grok-live-billing-error", "Grok", None, "Couldn't read live Grok billing usage"),
+    ("grok", "grok-no-recent-usage", "Grok", None, "No recent Grok Build usage yet."),
+    ("grok", "grok-signed-in-no-usage", "Grok", None, "Signed in to Grok Build, but no recent usage was found yet."),
+    ("grok", "grok-sign-in-required", "Grok", None, "Sign in to Grok Build to see your usage."),
+    ("grok", "grok-unreadable-usage", "Grok", None, "Couldn't read recent Grok Build usage — try again after your next session."),
     ("grok", "grok-bot-not-signed-in", "Grok", None, "Open Grok Bot and sign in to see its weekly usage"),
     ("grok", "grok-bot-sign-in-again", "Grok", None, "Grok Bot rejected its saved sign-in — open Grok Bot and sign in again"),
     ("grok", "grok-bot-undecryptable", "Grok", None, "Couldn't decrypt the Grok Bot sign-in"),
     ("grok", "grok-bot-store-error", "Grok", None, "Couldn't read Grok Bot's sign-in store"),
     ("grok", "grok-bot-pooled-allowance", "Grok", None, "This account uses your team's pooled Grok Bot allowance"),
     ("grok", "grok-bot-no-weekly", "Grok", None, "Grok Bot reported no weekly usage figure for this account"),
+    ("copilot", "rate-limited", "Copilot", None, "Copilot API rate limited"),
+    ("cursor", "no-local-credentials", "Cursor", None, "No local Cursor credentials found"),
+    ("claude", "claude-oauth-expired", "Claude", None, "Claude Code sign-in expired — open Claude Code to renew it"),
+    ("claude", "claude-statusline-missing", "Claude", None, "No Claude Code statusLine capture found — configure the hook in Settings and run Claude Code."),
+    ("claude", "claude-statusline-invalid-timestamp", "Claude", None, "Claude Code statusLine capture has no valid timestamp — run Claude Code to refresh it."),
+    ("claude", "claude-statusline-expired", "Claude", None, "Claude Code statusLine capture has expired — run Claude Code to refresh it."),
+    ("claude", "claude-statusline-reset", "Claude", None, "Claude Code statusLine windows have reset — run Claude Code to refresh them."),
+    ("codex", "codex-not-installed", "Codex", None, "Codex CLI not installed — install it, then run codex login."),
+    ("codex", "codex-signed-out", "Codex", None, "Not signed in to Codex — run codex login in a terminal."),
+    ("codex", "codex-api-key-sign-in", "Codex", None, "Codex is signed in with an API key, which has no plan limits — run codex login in a terminal to sign in with ChatGPT."),
+    ("codex", "codex-cli-error", "Codex", None, "Couldn't read usage from Codex CLI"),
+    ("codex", "codex-cli-unreachable", "Codex", None, "Couldn't reach Codex CLI"),
+    ("copilot", "copilot-unauthorized", "Copilot", None, "GitHub Copilot sign-in was rejected — sign in again in your editor or run gh auth login."),
+    ("cursor", "cursor-unauthorized", "Cursor", None, "Cursor sign-in was rejected — open Cursor and sign in again."),
+    ("antigravity", "antigravity-no-saved-sign-in", "Antigravity", None, "No saved Antigravity sign-in found"),
+    ("antigravity", "antigravity-sign-in-incomplete", "Antigravity", None, "Antigravity sign-in is incomplete — open Antigravity or sign in again."),
+    ("antigravity", "antigravity-sign-in-expired", "Antigravity", None, "Antigravity sign-in expired — open Antigravity or sign in again."),
+    ("antigravity", "antigravity-unauthorized", "Antigravity", None, "Antigravity sign-in was rejected — sign in again to restore usage."),
+    ("antigravity", "antigravity-sign-in-unavailable", "Antigravity", None, "Antigravity sign-in isn't available — sign in again to restore usage."),
+    ("antigravity", "antigravity-partial-unavailable", "Antigravity", None, "Full Antigravity session limits are temporarily unavailable — try again soon."),
+    ("antigravity", "antigravity-not-installed", "Antigravity", None, "Antigravity isn't installed — install the app or the agy CLI from antigravity.google."),
+    ("antigravity", "antigravity-not-running", "Antigravity", None, "Antigravity isn't running — open the app or run agy to read live usage."),
+    ("antigravity", "antigravity-connecting", "Antigravity", None, "Antigravity is running, but TallyBar couldn't connect to it yet. Wait a moment and retry."),
+    ("antigravity", "antigravity-no-response", "Antigravity", None, "Antigravity didn't respond with usage data. Try again in a moment."),
     ("claude", "unknown-key", "Claude", None, ""),
     (None, None, None, None, ""),
     ("claude", "", "Claude", None, ""),
@@ -857,11 +947,10 @@ def test_qml_localization_wrappers_delegate_to_ui_helpers():
     checks = [
         ("main.qml", "localizedLimitLabel", "UIHelpers.localizedLimitLabel("),
         ("main.qml", "localizedStatusKey", "UIHelpers.localizedMessageKey("),
-        ("main.qml", "providerStatusText", "UIHelpers.localizedStatusLabel("),
         ("FullRepresentation.qml", "localizedLimitLabel", "UIHelpers.localizedLimitLabel("),
+        ("FullRepresentation.qml", "localizedLimitSublabel", "UIHelpers.localizedLimitSublabel("),
         ("FullRepresentation.qml", "localizedMessageKey", "UIHelpers.localizedMessageKey("),
         ("FullRepresentation.qml", "overviewStatusCue", "UIHelpers.localizedStatusLabel("),
-        ("FullRepresentation.qml", "providerStatusSummary", "UIHelpers.localizedStatusLabel("),
         ("CompactRepresentation.qml", "statusTextFor", "UIHelpers.localizedStatusLabel("),
     ]
     for filename, fn_name, expected_call in checks:
@@ -921,4 +1010,238 @@ def test_manual_cookie_ui_helpers_source_status_and_validation():
     assert _run_js_fn("validateManualCookieHeader", "not-a-cookie")["error"] == "malformed"
     assert _run_js_fn("validateManualCookieHeader", "a=1\r\nX-Test: 1")["error"] == "control-chars"
     assert _run_js_fn("validateManualCookieHeader", "a=" + ("x" * 33000))["error"] == "too-large"
+
+
+def test_sanitize_stderr_collapses_python_traceback_to_single_line():
+    traceback_stderr = (
+        "Traceback (most recent call last):\n"
+        '  File "/home/user/.local/share/plasma/plasmoids/io.github.dlansama.tallybar/contents/code/backend.py", line 3520, in main\n'
+        "    res = query_cost_history(provider, mode, date)\n"
+        '  File "/home/user/.local/share/plasma/plasmoids/io.github.dlansama.tallybar/contents/code/cost_history.py", line 114, in query_cost_history\n'
+        "    raise RuntimeError('corrupt archive index')\n"
+        "RuntimeError: corrupt archive index\n"
+    )
+    cleaned = _run_js_fn("sanitizeStderr", traceback_stderr)
+    assert cleaned == "RuntimeError: corrupt archive index"
+    assert "Traceback" not in cleaned
+    assert "/home/user/" not in cleaned
+    assert "\n" not in cleaned
+
+    assert _run_js_fn("sanitizeStderr", "  single   line   error  \n") == "single line error"
+    assert _run_js_fn("sanitizeStderr", "\n   \n") == ""
+    assert _run_js_fn("sanitizeStderr", None) == ""
+
+
+def test_provider_and_panel_attention_state_separate_unreachable_from_incidents():
+    assert _run_js_fn("activeIncidentTitle", {"incident": {"title": "  Elevated API errors  "}}) == "Elevated API errors"
+    assert _run_js_fn("activeIncidentTitle", {"incident": {"title": "   "}}) == ""
+    assert _run_js_fn("activeIncidentTitle", None) == ""
+
+    healthy = {"status": "ok", "limits": [{"percent": 68}]}
+    incident_only = {"status": "ok", "limits": [{"percent": 68}], "incident": {"title": "Elevated API errors"}}
+    unreachable_only = {"status": "timeout", "limits": []}
+    both = {"status": "api-error", "limits": [], "incident": {"title": "Service outage"}}
+
+    assert _run_js_fn("providerAttentionState", healthy, False, False) == {
+        "unreachable": False, "hasIncident": False, "incidentTitle": "", "needsAttention": False,
+    }
+    assert _run_js_fn("providerAttentionState", incident_only, False, False) == {
+        "unreachable": False, "hasIncident": True, "incidentTitle": "Elevated API errors", "needsAttention": True,
+    }
+    assert _run_js_fn("providerAttentionState", unreachable_only, False, False) == {
+        "unreachable": True, "hasIncident": False, "incidentTitle": "", "needsAttention": True,
+    }
+    assert _run_js_fn("providerAttentionState", both, False, False) == {
+        "unreachable": True, "hasIncident": True, "incidentTitle": "Service outage", "needsAttention": True,
+    }
+    # Muted or never-worked providers suppress both unreachable and incident flags.
+    assert _run_js_fn("providerAttentionState", both, True, False) == {
+        "unreachable": False, "hasIncident": False, "incidentTitle": "", "needsAttention": False,
+    }
+    assert _run_js_fn("providerAttentionState", both, False, True) == {
+        "unreachable": False, "hasIncident": False, "incidentTitle": "", "needsAttention": False,
+    }
+
+    providers = {
+        "claude": incident_only,
+        "gemini": healthy,
+        "codex": unreachable_only,
+    }
+    # Pinned incident-only provider: needsAttention + hasIncident, not unreachable.
+    assert _run_js_fn("panelAttentionState", providers, "claude", ["claude", "gemini"], [], []) == {
+        "unreachableKeys": [],
+        "incidentKeys": ["claude"],
+        "attentionKeys": ["claude"],
+        "unreachable": False,
+        "hasIncident": True,
+        "needsAttention": True,
+    }
+    # All mode with one healthy provider having an incident: not unreachable.
+    assert _run_js_fn("panelAttentionState", providers, "all", ["claude", "gemini"], [], []) == {
+        "unreachableKeys": [],
+        "incidentKeys": ["claude"],
+        "attentionKeys": ["claude"],
+        "unreachable": False,
+        "hasIncident": True,
+        "needsAttention": True,
+    }
+    # All mode with both incident and unreachable providers preserves enabled order.
+    assert _run_js_fn("panelAttentionState", providers, "all", ["claude", "gemini", "codex"], [], []) == {
+        "unreachableKeys": ["codex"],
+        "incidentKeys": ["claude"],
+        "attentionKeys": ["claude", "codex"],
+        "unreachable": True,
+        "hasIncident": True,
+        "needsAttention": True,
+    }
+    # Muted and never-worked suppression in both pinned and All modes.
+    assert _run_js_fn("panelAttentionState", providers, "claude", ["claude"], ["claude"], [])["needsAttention"] is False
+    assert _run_js_fn("panelAttentionState", providers, "claude", ["claude"], [], ["claude"])["needsAttention"] is False
+    assert _run_js_fn("panelAttentionState", providers, "all", ["claude", "codex"], ["claude"], ["codex"]) == {
+        "unreachableKeys": [],
+        "incidentKeys": [],
+        "attentionKeys": [],
+        "unreachable": False,
+        "hasIncident": False,
+        "needsAttention": False,
+    }
+
+
+def test_format_attention_message_never_falls_back_to_unavailable_for_healthy_statuses():
+    # Healthy provider with active incident: returns incident title only, never "unavailable".
+    inc_ok = {"status": "ok", "incident": {"title": "Elevated API errors"}}
+    assert _run_js_fn("formatAttentionMessage", inc_ok) == "Elevated API errors"
+    assert _run_js_fn("formatAttentionMessage", inc_ok, {"lowercase": True}) == "Elevated API errors"
+
+    # Healthy provider without incident: returns empty string even with lowercase=True.
+    assert _run_js_fn("formatAttentionMessage", {"status": "ok"}, {"lowercase": True}) == ""
+    assert _run_js_fn("formatAttentionMessage", {"status": "idle"}, {"lowercase": True}) == ""
+    assert _run_js_fn("formatAttentionMessage", None, {"lowercase": True}) == ""
+
+    # Unreachable provider without incident: returns localized bad-status label or statusDetail.
+    assert _run_js_fn("formatAttentionMessage", {"status": "timeout"}, {"lowercase": True}) == "timed out"
+    assert _run_js_fn("formatAttentionMessage", {"status": "wallet-locked"}, {"secretServiceKeyring": True}) == "Keyring locked"
+    assert _run_js_fn("formatAttentionMessage", {"status": "timeout"}, {"statusDetail": "Request timed out"}) == "Request timed out"
+
+    # Unreachable provider with active incident: joins incident title and bad-status label with middle dot.
+    inc_bad = {"status": "timeout", "incident": {"title": "Elevated API errors"}}
+    assert _run_js_fn("formatAttentionMessage", inc_bad, {"lowercase": True}) == "Elevated API errors · timed out"
+    assert _run_js_fn("formatAttentionMessage", inc_bad, {"statusDetail": "Custom timeout"}) == "Elevated API errors · Custom timeout"
+
+
+@pytest.mark.parametrize(
+    "target_ts, loaded_ts, is_loading, has_cache, expected",
+    [
+        # First open before any load -> fetch even when snapshot timestamp is present or empty.
+        ("2026-12-13T15:00:00Z", "", False, False, True),
+        ("", "", False, False, True),
+        # Matching non-empty timestamp with cached charts -> skip subprocess.
+        ("2026-12-13T15:00:00Z", "2026-12-13T15:00:00Z", False, True, False),
+        (" 2026-12-13T15:00:00Z ", "2026-12-13T15:00:00Z", False, True, False),
+        # Matching timestamp without has_cache (e.g. never successfully loaded) -> fetch.
+        ("2026-12-13T15:00:00Z", "2026-12-13T15:00:00Z", False, False, True),
+        # Empty target timestamp (cold start before first snapshot) -> preserve fallback fetch.
+        ("", "2026-12-13T15:00:00Z", False, True, True),
+        ("", "", False, True, True),
+        (None, "2026-12-13T15:00:00Z", False, True, True),
+        # Loaded timestamp empty (e.g. previous disk snapshot was missing) -> fetch when real ts arrives.
+        ("2026-12-13T15:05:00Z", "", False, True, True),
+        # Snapshot timestamp advanced -> fetch fresh charts.
+        ("2026-12-13T15:05:00Z", "2026-12-13T15:00:00Z", False, True, True),
+        # In-flight load always suppresses overlapping subprocesses.
+        ("2026-12-13T15:00:00Z", "", True, False, False),
+        ("2026-12-13T15:05:00Z", "2026-12-13T15:00:00Z", True, True, False),
+        ("", "", True, False, False),
+    ],
+)
+def test_should_load_chart_history(target_ts, loaded_ts, is_loading, has_cache, expected):
+    assert _run_js_fn("shouldLoadChartHistory", target_ts, loaded_ts, is_loading, has_cache) is expected
+
+
+@pytest.mark.parametrize(
+    "drawer_open, was_single_provider, degraded_reason, refresh_skipped, expected",
+    [
+        # Full live refresh while CostPopout is open -> reload charts.
+        (True, False, "", False, True),
+        (True, False, "   ", False, True),
+        (True, False, None, False, True),
+        # Drawer closed -> never reload.
+        (False, False, "", False, False),
+        # Single-provider refresh skips local cost scans -> skip reload.
+        (True, True, "", False, False),
+        # Degraded snapshot reprints cached data -> skip reload.
+        (True, False, "backend failed: timeout", False, False),
+        # Screen-locked or skipped refresh -> skip reload.
+        (True, False, "", True, False),
+    ],
+)
+def test_should_reload_chart_history_after_refresh(
+    drawer_open, was_single_provider, degraded_reason, refresh_skipped, expected
+):
+    assert (
+        _run_js_fn(
+            "shouldReloadChartHistoryAfterRefresh",
+            drawer_open,
+            was_single_provider,
+            degraded_reason,
+            refresh_skipped,
+        )
+        is expected
+    )
+
+
+def test_main_qml_chart_history_timestamp_cache_and_gating():
+    import re
+
+    main_qml = (UI_HELPERS_JS.parent.parent / "main.qml").read_text(encoding="utf-8")
+
+    # 1. State properties for timestamp cache and in-flight coalescing exist.
+    for prop in (
+        'property string chartHistoryTimestamp: ""',
+        "property bool chartHistoryLoaded: false",
+        "property bool chartHistoryLoading: false",
+        "property bool chartHistoryPendingReload: false",
+        'property string chartHistoryInFlightTimestamp: ""',
+    ):
+        assert prop in main_qml
+
+    # 2. loadChartHistory gates on in-flight state and UIHelpers.shouldLoadChartHistory.
+    load_fn = re.search(r"function\s+loadChartHistory\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert load_fn is not None
+    load_body = load_fn.group(1)
+    assert "if (root.chartHistoryLoading)" in load_body
+    assert "root.chartHistoryPendingReload = true" in load_body
+    assert "UIHelpers.shouldLoadChartHistory(" in load_body
+    assert "root.chartHistoryInFlightTimestamp = targetTs" in load_body
+    assert "root.chartHistoryPendingReload = false" in load_body
+    # In-flight guard must return before spawning chartLoader.exec.
+    assert load_body.index("if (root.chartHistoryLoading)") < load_body.index("chartLoader.exec(")
+
+    # 3. chartLoader.onNewData records parsed.timestamp, skips redundant chartHistory replacement,
+    #    and runs at most one follow-up fetch when chartHistoryPendingReload is set and drawer is open.
+    chart_ds = main_qml[main_qml.index("id: chartLoader"):main_qml.index("id: notifier")]
+    assert "parsed.timestamp" in chart_ds
+    assert "root.chartHistoryTimestamp = returnedTs" in chart_ds
+    assert "root.chartHistoryLoaded = true" in chart_ds
+    assert "sameTimestamp" in chart_ds
+    assert "root.chartHistoryPendingReload" in chart_ds
+    assert "fullRepresentationItem.costDrawerOpen" in chart_ds
+    # Failed loads must not clear root.chartHistory.
+    assert "root.chartHistory = ({})" not in chart_ds
+    assert "root.chartHistory = {}" not in chart_ds
+
+    # 4. executable.onNewData gates post-refresh chart reloads via shouldReloadChartHistoryAfterRefresh.
+    exec_ds = main_qml[main_qml.index("id: executable"):main_qml.index("id: cacheLoader")]
+    assert "UIHelpers.shouldReloadChartHistoryAfterRefresh(" in exec_ds
+    assert "wasSingleProvider" in exec_ds
+    assert "degradedReason" in exec_ds
+    assert "refresh_skipped" in exec_ds
+
+    # 5. chartWatchdog resets loading, in-flight timestamp, and pending reload flag.
+    watchdog = main_qml[main_qml.index("id: chartWatchdog"):main_qml.index("Plasmoid.backgroundHints")]
+    assert "root.chartHistoryLoading = false" in watchdog
+    assert 'root.chartHistoryInFlightTimestamp = ""' in watchdog
+    assert "root.chartHistoryPendingReload = false" in watchdog
+
+
 

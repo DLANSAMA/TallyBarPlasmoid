@@ -92,7 +92,7 @@ def transcript():
     """One Claude message from today, so the claude summary exists."""
     path = Path.home() / ".claude" / "projects" / "p" / "s.jsonl"
     path.parent.mkdir(parents=True)
-    stamp = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    stamp = dt.datetime.now(dt.UTC).isoformat().replace("+00:00", "Z")
     path.write_text(json.dumps({
         "type": "assistant", "timestamp": stamp, "uuid": "u1",
         "message": {"id": "m1", "model": "claude-sonnet-4-5",
@@ -119,7 +119,7 @@ def _wait_for(predicate, seconds=10.0):
 
 
 def _iso():
-    return dt.datetime.now(dt.timezone.utc).isoformat()
+    return dt.datetime.now(dt.UTC).isoformat()
 
 
 def _cached_with_cost():
@@ -237,7 +237,7 @@ def test_a_cut_scan_records_the_rest_as_pending(monkeypatch):
     doc = _result()
     assert doc["incomplete"] is True and doc["finishedAt"] is not None
     assert doc["summaries"] == {"codex": {"cost30d": 1.0}, "gemini": None}
-    assert doc["pending"] == ["grok", "antigravity", "claude"]
+    assert doc["pending"] == ["grok", "opencode", "antigravity", "claude"]
     assert doc["errors"] == {"gemini": "ValueError: bad"}
 
 
@@ -565,8 +565,8 @@ def test_worker_fsyncs_only_on_finish_while_publishing_partials(monkeypatch):
     def fake_scan(deadline, on_provider_done=None, order=None):
         assert fsync_calls == []  # initial write skipped fsync
         assert len(write_calls) == 1
-        # Complete four providers out of COST_SCAN_ORDER; they coalesce into one partial write.
-        for name, cost in (("antigravity", 4.0), ("grok", 3.0), ("gemini", 2.0), ("codex", 1.0)):
+        # Complete five providers out of COST_SCAN_ORDER; they coalesce into one partial write.
+        for name, cost in (("antigravity", 4.0), ("opencode", 3.5), ("grok", 3.0), ("gemini", 2.0), ("codex", 1.0)):
             on_provider_done(name, {"cost30d": cost}, None)
         # Immediately after rapid completions, no partial write has fired yet.
         assert len(write_calls) == 1
@@ -576,7 +576,7 @@ def test_worker_fsyncs_only_on_finish_while_publishing_partials(monkeypatch):
         partial_fsync, partial_doc = write_calls[1]
         assert partial_fsync is False
         assert fsync_calls == []
-        assert list(partial_doc["summaries"]) == ["codex", "gemini", "grok", "antigravity"]
+        assert list(partial_doc["summaries"]) == ["codex", "gemini", "grok", "opencode", "antigravity"]
         assert partial_doc["pending"] == ["claude"]
         assert partial_doc["finishedAt"] is None
         on_provider_done("claude", {"cost30d": 5.0}, None)
@@ -666,6 +666,7 @@ def test_compute_local_cost_summaries_runs_providers_concurrently_and_preserves_
         "codex": 0.06,
         "gemini": 0.09,
         "grok": 0.03,
+        "opencode": 0.05,
         "antigravity": 0.18,
         "claude": 0.12,
     }
@@ -684,7 +685,7 @@ def test_compute_local_cost_summaries_runs_providers_concurrently_and_preserves_
                     active -= 1
         return _run
 
-    for name in ("codex", "claude", "gemini", "grok"):
+    for name in ("codex", "claude", "gemini", "grok", "opencode"):
         monkeypatch.setattr(accounting, f"local_{name}_token_summary", make_runner(name))
     monkeypatch.setattr(costmod, "antigravity_ledger_cost_summary", make_runner("antigravity"))
 

@@ -273,30 +273,61 @@ def test_settings_popout_gates_hidden_repeaters_and_uses_indexed_delegates():
 
     for prop, gate in (
         ("orderedKeys", r"settingsPopout\.visible\s*\?\s*root\.orderedProviderKeys\(\)\s*:\s*\[\]"),
-        ("openOnKeys", r'settingsPopout\.visible\s*\?\s*\["all"\]\.concat\(root\.orderedProviderKeys\(\)\)\s*:\s*\[\]'),
+        ("openOnKeys", r"settingsPopout\.visible\s*\?\s*root\.openOnProviderKeys\(\)\s*:\s*\[\]"),
+        (
+            "muteProviderKeys",
+            r'\(settingsPopout\.visible\s*&&\s*settingsPopout\.activeTab\s*===\s*"alerts"\)\s*\?\s*root\.providersValue\(\)\s*:\s*\[\]',
+        ),
+        (
+            "defaultBrowserProfileOptions",
+            r'\(settingsPopout\.visible\s*&&\s*settingsPopout\.activeTab\s*===\s*"advanced"\)\s*\?\s*root\.browserProfileOptions\(\)\s*:\s*\[\]',
+        ),
+        (
+            "advancedProfileOptions",
+            r'\(settingsPopout\.visible\s*&&\s*settingsPopout\.activeTab\s*===\s*"advanced"\)\s*\?\s*settingsPopout\.profileOptions\(\)\s*:\s*\[\]',
+        ),
     ):
         assert re.search(rf"readonly\s+property\s+var\s+{prop}\s*:\s*{gate}", code), (
             f"SettingsPopout.qml missing visibility-gated property `{prop}`"
         )
 
-    for model_expr in (
-        "settingsCard.orderedKeys.length",
-        "settingsCard.openOnKeys.length",
+    for model_expr, expected_count in (
+        ("settingsCard.orderedKeys.length", 1),
+        ("settingsCard.openOnKeys.length", 2),
+        ("settingsCard.muteProviderKeys.length", 1),
+        ("settingsCard.defaultBrowserProfileOptions.length", 1),
+        ("settingsCard.advancedProfileOptions.length", 1),
     ):
-        m = re.search(r"Repeater\s*\{(?:\s*id:\s*\w+\s*)?\s*model:\s*" + re.escape(model_expr) + r"\b", code)
-        assert m, f"Repeater with `model: {model_expr}` not found in SettingsPopout.qml"
-        brace = code.index("{", m.start())
-        body = _extract_block(code, brace)
-        assert "required property int index" in body, (
-            f"Repeater `{model_expr}` delegate must declare `required property int index`"
+        matches = list(
+            re.finditer(r"Repeater\s*\{(?:\s*id:\s*\w+\s*)?\s*model:\s*" + re.escape(model_expr) + r"\b", code)
         )
-        assert "required property var modelData" not in body, (
-            f"Repeater `{model_expr}` delegate must index into its list instead of using `modelData`"
+        assert len(matches) == expected_count, (
+            f"Expected {expected_count} Repeater(s) with `model: {model_expr}` in SettingsPopout.qml, found {len(matches)}"
         )
+        for m in matches:
+            brace = code.index("{", m.start())
+            body = _extract_block(code, brace)
+            assert "required property int index" in body, (
+                f"Repeater `{model_expr}` delegate must declare `required property int index`"
+            )
+            assert "required property var modelData" not in body, (
+                f"Repeater `{model_expr}` delegate must index into its list instead of using `modelData`"
+            )
+            assert "modelData" not in body, (
+                f"Repeater `{model_expr}` delegate must not reference `modelData`"
+            )
 
     assert not re.search(r"model:\s*root\.orderedProviderKeys\(\)", code)
-    assert not re.search(r"model:\s*root\.providerReorderButtons\(\)", code)
     assert not re.search(r'model:\s*\["all"\]\.concat\(', code)
+    assert not re.search(r"model:\s*root\.providersValue\(\)", code)
+    assert not re.search(r"model:\s*root\.browserProfileOptions\(\)", code)
+    assert not re.search(r"model:\s*settingsPopout\.profileOptions\(\)", code)
+
+    assert re.search(
+        r'text:\s*\(settingsPopout\.visible\s*&&\s*settingsPopout\.activeTab\s*===\s*"advanced"\)\s*\?\s*root\.claudeStatusLineStatusText\(\)\s*:\s*""',
+        code,
+    ), "SettingsPopout.qml must gate root.claudeStatusLineStatusText() on visible && activeTab === 'advanced'"
+    assert code.count("root.claudeStatusLineStatusText(") == 1
 
 
 def test_action_footer_gates_breakdown_and_reuses_quick_action_delegates():
@@ -390,9 +421,21 @@ def test_settings_and_action_footer_runtime_probe_hidden_repeaters_and_delegate_
         if (settingsPops.length !== 1) return { error: "settingsPopout not found: " + settingsPops.length };
         const spop = settingsPops[0];
         const spRepeaters = findAll(spop.mainItem, (o) => o.count !== undefined && o.itemAt !== undefined, []);
-        // Repeaters 5 and 6 are SHOW PROVIDERS (with paired reorder buttons) and OPENS ON (after the settings tab bar and PANEL PROVIDER).
-        const gatedSettingsRepeaters = spRepeaters.slice(5, 7);
+        // Dynamic gated repeaters in tree order:
+        // [2] panelTracksRepeater, [5] showProvidersRepeater, [6] openOnRepeater,
+        // [8] muteAlertsRepeater, [13] defaultBrowserProfileRepeater, [15] browserProfileRepeater.
+        const panelTracks = spRepeaters[2];
+        const showProviders = spRepeaters[5];
+        const openOn = spRepeaters[6];
+        const muteAlerts = spRepeaters[8];
+        const defaultBrowserProfiles = spRepeaters[13];
+        const advancedProfiles = spRepeaters[15];
+        const gatedSettingsRepeaters = [
+            panelTracks, showProviders, openOn, muteAlerts, defaultBrowserProfiles, advancedProfiles
+        ];
         const spCounts = () => gatedSettingsRepeaters.map((r) => r.count);
+        const tooltipCount = () => (spop.tooltipCoordinator && spop.tooltipCoordinator._tooltips)
+            ? spop.tooltipCoordinator._tooltips.length : -1;
 
         const breakdowns = findAll(root, (o) => o.entries !== undefined && o.spacing === 0 && o.visible !== undefined, []);
         if (breakdowns.length !== 1) return { error: "allAiBreakdown not found: " + breakdowns.length };
@@ -402,11 +445,14 @@ def test_settings_and_action_footer_runtime_probe_hidden_repeaters_and_delegate_
         if (strips.length !== 1) return { error: "quickActionStrip not found: " + strips.length };
         const qaRepeater = findAll(strips[0], (o) => o.count !== undefined && o.itemAt !== undefined, [])[0];
 
-        // 1. Hidden SettingsPopout and collapsed allAiBreakdown stay at 0 delegates across refresh.
+        // 1. Hidden SettingsPopout and collapsed allAiBreakdown stay at 0 delegates across refresh,
+        //    with zero browser-profile PlainToolTip registrations (only static configErrorTip = 1).
         const settingsHiddenInit = spCounts();
+        const tooltipsHiddenInit = tooltipCount();
         const breakdownHiddenInit = bdRepeater.count;
         root.telemetry = JSON.parse(JSON.stringify(root.telemetry));
         const settingsHiddenAfterRefresh = spCounts();
+        const tooltipsHiddenAfterRefresh = tooltipCount();
         const breakdownHiddenAfterRefresh = bdRepeater.count;
 
         // 2. Quick-action delegates reuse object identity across provider tab switches.
@@ -420,23 +466,74 @@ def test_settings_and_action_footer_runtime_probe_hidden_repeaters_and_delegate_
             && qaBefore.every((item, idx) => item !== null && item === qaAfterSwitch[idx]);
         root.selectedProvider = "claude";
 
-        // 3. Opening SettingsPopout populates delegates and reuses them across refresh.
+        // 3. Open SettingsPopout on Display tab: Display repeaters populate and reuse across refresh,
+        //    while Alerts and Advanced repeaters (and their tooltips) stay at 0.
         root.settingsDrawerOpen = true;
-        const settingsOpenCounts = spCounts();
-        const openBefore = gatedSettingsRepeaters.map((r) => r.itemAt(0));
+        const displayOpenCounts = spCounts();
+        const displayTooltips = tooltipCount();
+        const displayBefore = [panelTracks, showProviders, openOn].map((r) => r.itemAt(0));
         root.telemetry = JSON.parse(JSON.stringify(root.telemetry));
-        const openAfter = gatedSettingsRepeaters.map((r) => r.itemAt(0));
-        const settingsReused = openBefore.every((item, idx) => item !== null && item === openAfter[idx]);
+        const displayAfter = [panelTracks, showProviders, openOn].map((r) => r.itemAt(0));
+        const displayReused = displayBefore.every((item, idx) => item !== null && item === displayAfter[idx]);
+
+        // 4. Switch to Alerts tab: muteAlertsRepeater populates and reuses across refresh,
+        //    while Advanced browser profile repeaters and tooltips stay at 0.
+        spop.activeTab = "alerts";
+        const alertsOpenCounts = spCounts();
+        const alertsTooltips = tooltipCount();
+        const muteBefore = muteAlerts.itemAt(0);
+        root.telemetry = JSON.parse(JSON.stringify(root.telemetry));
+        const muteReused = (muteBefore !== null && muteBefore === muteAlerts.itemAt(0));
+
+        // 5. Switch to Advanced tab: browser profile repeaters populate, muteAlertsRepeater drops to 0,
+        //    and delegates + tooltips reuse across telemetry refresh and profileProvider switch.
+        spop.activeTab = "advanced";
+        const advancedOpenCounts = spCounts();
+        const advancedTooltipsBefore = tooltipCount();
+        const defaultBpBefore = defaultBrowserProfiles.itemAt(0);
+        const advBpBefore = advancedProfiles.itemAt(0);
+        root.telemetry = JSON.parse(JSON.stringify(root.telemetry));
+        const defaultBpReused = (defaultBpBefore !== null && defaultBpBefore === defaultBrowserProfiles.itemAt(0));
+        const advBpReusedOnRefresh = (advBpBefore !== null && advBpBefore === advancedProfiles.itemAt(0));
+        const advancedTooltipsAfterRefresh = tooltipCount();
+
+        const prevProvider = spop.profileProvider;
+        const nextProvider = prevProvider === "claude" ? "codex" : "claude";
+        const advCountBeforeSwitch = advancedProfiles.count;
+        spop.profileProvider = nextProvider;
+        const advBpReusedOnProviderSwitch = (advancedProfiles.count === advCountBeforeSwitch)
+            ? (advBpBefore !== null && advBpBefore === advancedProfiles.itemAt(0))
+            : true;
+        const advancedTooltipsAfterSwitch = tooltipCount();
+        spop.profileProvider = prevProvider;
+
         root.settingsDrawerOpen = false;
+        const settingsAfterClose = spCounts();
+        const tooltipsAfterClose = tooltipCount();
 
         return {
             settingsHiddenInit: settingsHiddenInit,
             settingsHiddenAfterRefresh: settingsHiddenAfterRefresh,
+            tooltipsHiddenInit: tooltipsHiddenInit,
+            tooltipsHiddenAfterRefresh: tooltipsHiddenAfterRefresh,
             breakdownHiddenInit: breakdownHiddenInit,
             breakdownHiddenAfterRefresh: breakdownHiddenAfterRefresh,
             qaReused: qaReused,
-            settingsOpenCounts: settingsOpenCounts,
-            settingsReused: settingsReused
+            displayOpenCounts: displayOpenCounts,
+            displayTooltips: displayTooltips,
+            displayReused: displayReused,
+            alertsOpenCounts: alertsOpenCounts,
+            alertsTooltips: alertsTooltips,
+            muteReused: muteReused,
+            advancedOpenCounts: advancedOpenCounts,
+            advancedTooltipsBefore: advancedTooltipsBefore,
+            defaultBpReused: defaultBpReused,
+            advBpReusedOnRefresh: advBpReusedOnRefresh,
+            advancedTooltipsAfterRefresh: advancedTooltipsAfterRefresh,
+            advBpReusedOnProviderSwitch: advBpReusedOnProviderSwitch,
+            advancedTooltipsAfterSwitch: advancedTooltipsAfterSwitch,
+            settingsAfterClose: settingsAfterClose,
+            tooltipsAfterClose: tooltipsAfterClose
         };
     })(item)"""
 
@@ -453,13 +550,31 @@ def test_settings_and_action_footer_runtime_probe_hidden_repeaters_and_delegate_
     assert "TypeError" not in proc.stderr and "ReferenceError" not in proc.stderr, proc.stderr[-600:]
     res = json.loads(lines[-1].split("PROBE ", 1)[1])[0]
     assert "error" not in res, res
-    assert res["settingsHiddenInit"] == [0, 0]
-    assert res["settingsHiddenAfterRefresh"] == [0, 0]
+    assert res["settingsHiddenInit"] == [0, 0, 0, 0, 0, 0]
+    assert res["settingsHiddenAfterRefresh"] == [0, 0, 0, 0, 0, 0]
+    assert res["tooltipsHiddenInit"] == 1
+    assert res["tooltipsHiddenAfterRefresh"] == 1
     assert res["breakdownHiddenInit"] == 0
     assert res["breakdownHiddenAfterRefresh"] == 0
     assert res["qaReused"] is True
-    assert all(c > 0 for c in res["settingsOpenCounts"])
-    assert res["settingsReused"] is True
+    assert all(c > 0 for c in res["displayOpenCounts"][:3])
+    assert res["displayOpenCounts"][3:] == [0, 0, 0]
+    assert res["displayTooltips"] == 1
+    assert res["displayReused"] is True
+    assert res["alertsOpenCounts"][3] > 0
+    assert res["alertsOpenCounts"][4:] == [0, 0]
+    assert res["alertsTooltips"] == 1
+    assert res["muteReused"] is True
+    assert res["advancedOpenCounts"][3] == 0
+    assert all(c > 0 for c in res["advancedOpenCounts"][4:])
+    assert res["advancedTooltipsBefore"] == 1 + res["advancedOpenCounts"][4] + res["advancedOpenCounts"][5]
+    assert res["defaultBpReused"] is True
+    assert res["advBpReusedOnRefresh"] is True
+    assert res["advancedTooltipsAfterRefresh"] == res["advancedTooltipsBefore"]
+    assert res["advBpReusedOnProviderSwitch"] is True
+    assert res["advancedTooltipsAfterSwitch"] == res["advancedTooltipsBefore"]
+    assert res["settingsAfterClose"] == [0, 0, 0, 0, 0, 0]
+    assert res["tooltipsAfterClose"] == 1
 
 
 def test_main_qml_demand_gated_timer_and_surface_scoped_ticks():

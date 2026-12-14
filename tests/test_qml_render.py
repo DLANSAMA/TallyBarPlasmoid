@@ -358,12 +358,16 @@ def test_every_audited_control_uses_activate_area_with_accessibility(rel_path, m
 def test_cost_popout_focus_lifecycle_and_checked_tabs():
     popout = (UI / "CostPopout.qml").read_text(encoding="utf-8")
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    helpers = (UI / "lib" / "popout_helpers.js").read_text(encoding="utf-8")
     assert "property Item costOpener: null" in full
-    assert "root.costOpener = win ? win.activeFocusItem : null" in full
+    assert "function captureOpener(" in full
+    assert "const opener = win ? win.activeFocusItem : null;" in full
+    assert "root.costOpener = captured.opener;" in full
     assert "property bool keyNavigating: false" in full
     assert "property bool keyNavigating: false" in popout
     assert "Qt.callLater(costPopout.focusSelectedTab)" in popout
-    assert "const opener = root.costOpener;" in popout
+    assert 'PopoutHelpers.restorePopoutOpener(root, "costOpener"' in popout
+    assert "const opener = root[openerProp];" in helpers
     assert "selected: parent.selected" in popout
     assert "gridColumns: 7" in popout
     assert "readonly property bool inMonthCell: Boolean(monthCell.bucket && monthCell.bucket.inMonth === true)" in popout
@@ -455,14 +459,40 @@ def test_cost_popout_tooltip_wrapping_copy_feedback_and_baseline_rule():
 
 
 def test_settings_popout_has_overlay_scrollbar_and_clamped_anchor():
+    scrollbar = (UI / "components" / "OverlayScrollBar.qml").read_text(encoding="utf-8")
+    assert "required property Flickable flickable" in scrollbar
+    assert "property real restingOpacity: 0" in scrollbar
+    assert "property bool siblingOfFlickable: true" in scrollbar
+    assert "visible: bar.flickable.interactive" in scrollbar
+    assert "bar.flickable.visibleArea.yPosition" in scrollbar
+    assert "bar.flickable.visibleArea.heightRatio" in scrollbar
+    assert "opacity: bar.active ? 0.85 : bar.restingOpacity" in scrollbar
+    assert "Easing.OutCubic" in scrollbar
+
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert "HoverHandler {" in settings
-    assert "visible: settingsScroller.interactive" in settings
-    assert "settingsScroller.visibleArea.yPosition" in settings
-    assert "settingsScroller.visibleArea.heightRatio" in settings
+    settings_sb = _qml_block(settings, r"OverlayScrollBar\s*\{")
+    assert "flickable: settingsScroller" in settings_sb
+    assert "hovered: settingsHover.hovered" in settings_sb
+    assert "restingOpacity: 0.35" in settings_sb
+    assert "id: clipboardHelper" not in settings
+    assert "root.copyToClipboard(" in settings
     assert not re.search(r"\bMouseArea\s*\{", settings)
 
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    cost_sb = _qml_block(cost, r"OverlayScrollBar\s*\{")
+    assert "flickable: costScroller" in cost_sb
+    assert "hovered: costHover.hovered" in cost_sb
+    assert "restingOpacity: 0" in cost_sb
+    assert "id: clipboardHelper" not in cost
+    assert "root.copyToClipboard(" in cost
+
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    full_sb = _qml_block(full, r"OverlayScrollBar\s*\{")
+    assert "flickable: metricsScroller" in full_sb
+    assert "hovered: metricsHover.hovered" in full_sb
+    assert "restingOpacity: 0" in full_sb
+    assert "siblingOfFlickable: false" in full_sb
     flyout = re.search(r"id:\s*flyoutAnchor(.*?)\n    \}", full, re.S)
     anchor = re.search(r"id:\s*settingsAnchor(.*?)\n    \}", full, re.S)
     assert flyout and "anchors.verticalCenterOffset: 160" in flyout.group(1)
@@ -505,10 +535,12 @@ def test_overview_provider_row_uses_provider_accent_and_emits_provider_requested
 
 def test_settings_has_reorder_controls_and_all_opens_on_chip():
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     assert "root.moveProvider(" in settings
     assert 'i18n("Move %1 left"' in settings
     assert 'i18n("Move %1 right"' in settings
-    assert '["all"].concat(' in settings
+    assert "root.openOnProviderKeys()" in settings
+    assert '["all"].concat(' in full
     assert 'i18n("Open on All")' in settings
 
 
@@ -715,6 +747,26 @@ def test_warning_pulses_respect_reduced_motion_and_settings_toggle():
     assert 'label: i18n("Warning pulse animation")' in toggle
     assert '"warningPulseEnabled": !pulseToggle.checked' in toggle
 
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    assert "import org.kde.kirigami as Kirigami" in cost
+    loading_dot = _object_block_for_id(cost, "historyLoadingDot")
+    assert "opacity: 1.0" in loading_dot
+    assert re.search(
+        r"readonly property bool pulseActive:.*costPopout\.visible.*historyLoadingOverlay\.visible.*Kirigami\.Units\.longDuration\s*>\s*0.*warningPulseEnabledValue",
+        loading_dot,
+        re.S,
+    )
+    assert re.search(
+        r"SequentialAnimation\s+on\s+opacity\s*\{.*?running:\s*historyLoadingDot\.pulseActive",
+        loading_dot,
+        re.S,
+    )
+    assert re.search(
+        r"onRunningChanged:\s*\{\s*if\s*\(\s*!running\s*\)\s*historyLoadingDot\.opacity\s*=\s*1\.0\s*;",
+        loading_dot,
+        re.S,
+    )
+
 
 def test_usage_limit_card_gates_pulse_animation_on_host_expanded():
     # Static, so it runs in CI (which has no QtQuick modules).
@@ -756,7 +808,7 @@ def test_every_cost_popout_control_is_keyboard_reachable():
     assert src.count("ChartBucketMouse {") == 3
     assert src.count("CostControlButton {") == 8
     assert src.count("UsageChartBar {") == 2
-    assert src.count("activeFocusOnTab:") == 3
+    assert src.count("activeFocusOnTab:") == 5
 
     area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
     assert "property int gridColumns: 0" in area
@@ -766,7 +818,8 @@ def test_every_cost_popout_control_is_keyboard_reachable():
 
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     assert "property Item costOpener: null" in full
-    assert "root.costOpener = win ? win.activeFocusItem : null" in full
+    assert "function captureOpener(" in full
+    assert "root.costOpener = captured.opener;" in full
 
 
 def test_cost_popout_keyboard_navigation_and_copy(tmp_path):
@@ -908,25 +961,20 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
     min_target = int(min_target_m.group(1))
     assert min_target >= 24, f"minPointerTargetSize ({min_target}) < 24"
 
-    # Close buttons: the Text parent of closeCostDrawerMouse / closeSettingsMouse owns the size.
-    for name, src, mouse_id in [
-        ("CostPopout close button", cost, "closeCostDrawerMouse"),
-        ("SettingsPopout close button", settings, "closeSettingsMouse"),
+    # Close buttons: shared PopoutCloseButton component owns the 24x24 minimum size
+    # and is used by both CostPopout and SettingsPopout.
+    close_btn_path = UI / "components" / "PopoutCloseButton.qml"
+    assert close_btn_path.is_file(), "PopoutCloseButton.qml must exist under ui/components/"
+    close_btn = close_btn_path.read_text(encoding="utf-8")
+    assert _layout_int(close_btn, "preferredWidth") >= min_target, f"PopoutCloseButton width < {min_target}"
+    assert _layout_int(close_btn, "preferredHeight") >= min_target, f"PopoutCloseButton height < {min_target}"
+    for name, src, btn_id in [
+        ("CostPopout close button", cost, "closeCostDrawerButton"),
+        ("SettingsPopout close button", settings, "closeSettingsButton"),
     ]:
-        # Walk one block out from the MouseArea/ActivateArea to its enclosing Text.
-        m = re.search(rf"\bid\s*:\s*{mouse_id}\b", src)
-        assert m, f"{name}: {mouse_id} missing"
-        # Find the Text { ... } enclosing this mouse area.
-        text_matches = [tm for tm in re.finditer(r"\bText\s*\{", src[:m.start()])]
-        assert text_matches, f"{name}: enclosing Text not found"
-        start = text_matches[-1].end()
-        depth, i = 1, start
-        while i < len(src) and depth:
-            depth += {"{": 1, "}": -1}.get(src[i], 0)
-            i += 1
-        block = src[start:i - 1]
-        assert _layout_int(block, "preferredWidth") >= min_target, f"{name} width < {min_target}"
-        assert _layout_int(block, "preferredHeight") >= min_target, f"{name} height < {min_target}"
+        assert re.search(rf"PopoutCloseButton\s*\{{\s*id\s*:\s*{btn_id}\b", src), (
+            f"{name}: PopoutCloseButton ({btn_id}) missing"
+        )
 
     # Shared ToggleSwitch component enforces 24 px defaults and Layout minimums.
     toggle_comp = _qml_block(settings, r"component\s+ToggleSwitch\s*:\s*Rectangle")
@@ -1007,7 +1055,10 @@ def test_popout_close_buttons_and_toggles_meet_minimum_target_size():
             f"{chevron_id} must be a StepTargetButton inside dockLayout"
         )
         ch_block = _object_block_for_id(dock_layout, chevron_id)
-        assert re.search(r"\bLayout\.preferredWidth\s*:\s*root\.minPointerTargetSize\b", ch_block)
+        assert re.search(
+            r"\bLayout\.preferredWidth\s*:\s*Math\.max\(\s*root\.minPointerTargetSize\s*,\s*root\.scaledPx\(\s*24\s*\)\s*\)",
+            ch_block,
+        )
         assert _layout_int(ch_block, "preferredHeight") >= min_target
         assert re.search(r"\bvisible\s*:\s*providerDock\.overflows\b", ch_block)
         assert re.search(rf"\bcontrolEnabled\s*:\s*providerDock\.{can_scroll_prop}\b", ch_block)
@@ -1208,7 +1259,7 @@ def test_empty_state_section_uses_activate_area_for_link_and_buttons():
     src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
     assert not re.search(r"\b(?:HoverHandler|TapHandler)\s*\{", src)
     for area_id in ("emptyStateLinkArea", "actionMouse", "compactHideTabMouse", "fullHideTabMouse"):
-        assert re.search(r"ActivateArea\s*\{\s*id:\s*%s\b" % area_id, src), area_id
+        assert re.search(rf"ActivateArea\s*\{{\s*id:\s*{area_id}\b", src), area_id
     assert "enabled: emptyStateText.isLink" in src
     assert "visible: emptyStateText.isLink" in src
     assert "activeFocusOnTab: emptyStateText.isLink" in src
@@ -1220,16 +1271,34 @@ def test_empty_state_section_uses_activate_area_for_link_and_buttons():
     assert "Qt.openUrlExternally" not in src
 
 
+def test_empty_state_link_is_always_underlined_at_rest():
+    """WCAG 2.2 SC 1.4.1 / F73 / G182: sign-in links must be underlined at rest, not only on hover/focus."""
+    src = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+    text_block = _qml_block(src, r"Text\s*\{\s*id:\s*emptyStateText\b")
+    underline_lines = [
+        line.strip()
+        for line in text_block.splitlines()
+        if "font.underline:" in line.split("//", 1)[0]
+    ]
+    assert underline_lines == ["font.underline: isLink"], underline_lines
+    assert "containsMouse" not in underline_lines[0]
+    assert "keyboardFocused" not in underline_lines[0]
+    assert (
+        "font.weight: isLink && (emptyStateLinkArea.containsMouse || emptyStateLinkArea.keyboardFocused)"
+        " ? Font.Medium : Font.Normal"
+    ) in text_block
+
+
 def test_action_footer_uses_activate_area_for_all_controls():
     src = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
     assert not re.search(r"\bMouseArea\s*\{", src)
     assert src.count("ActivateArea {") == 4
     for area_id in ("allAiMouse", "entryMouse", "quickActionMouse", "actionMouse"):
-        assert re.search(r"ActivateArea\s*\{\s*id:\s*%s\b" % area_id, src), area_id
+        assert re.search(rf"ActivateArea\s*\{{\s*id:\s*{area_id}\b", src), area_id
     assert src.count("stepWithArrows: false") == 3
     assert src.count("focusOnPress: false") == 4
     assert src.count("keyboardOnlyRing: true") == 4
-    assert src.count("coordinator: root") == 2
+    assert src.count("coordinator: root.tooltipCoordinator") == 2
     assert "Qt.Key_Escape" not in src
 
 
@@ -1351,10 +1420,7 @@ Window {{
         function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
         function emptyStateHint() {{ return ""; }}
         function emptyStateMessage() {{ return "Sign in to Gemini"; }}
-        function emptyStateShowsUnlock() {{ return false; }}
         function emptyStateShowsSignIn() {{ return false; }}
-        function emptyStateShowsRetry() {{ return false; }}
-        function emptyStateShowsHide() {{ return false; }}
         function emptyStateRecoveryActions() {{ return []; }}
         function emptyStateShowsHideTab() {{ return false; }}
         function emptyStateActionLabel() {{ return ""; }}
@@ -1483,7 +1549,8 @@ def test_system_font_scaling_static_invariants():
     # CostPopout caps height to available screen height and wraps content in a Flickable.
     assert "id: costScroller" in cost
     assert "Screen.desktopAvailableHeight" in cost
-    assert "visible: costScroller.interactive" in cost
+    assert "OverlayScrollBar {" in cost
+    assert "flickable: costScroller" in cost
 
     # AccessibleTextField scales typography, inner padding, and implicitHeight with textScale.
     assert "property real textScale: 1.0" in field
@@ -1569,7 +1636,8 @@ def test_settings_popout_tabs_mute_scope_and_rest_scrollbar():
         assert label in alerts_sec, f"{label} missing from Alerts & Budget tab"
 
     mute_row = _qml_block(src, r"Flow\s*\{\s*id:\s*muteAlertsRow\b")
-    assert "model: root.providersValue()" in mute_row
+    assert "model: settingsCard.muteProviderKeys.length" in mute_row
+    assert "root.providersValue()" in src
     assert "model: root.allProviderKeys" not in mute_row
 
     mute_helper = _qml_block(src, r"Text\s*\{\s*id:\s*muteScopeHelper\b")
@@ -1582,7 +1650,10 @@ def test_settings_popout_tabs_mute_scope_and_rest_scrollbar():
     assert 'i18n("Claude Code sign-in fallback")' in advanced_sec
     assert 'i18n("DIAGNOSTICS")' in advanced_sec
 
-    assert "opacity: (settingsScroller.moving || settingsHover.hovered) ? 0.85 : 0.35" in src
+    settings_sb = _qml_block(src, r"OverlayScrollBar\s*\{")
+    assert "flickable: settingsScroller" in settings_sb
+    assert "hovered: settingsHover.hovered" in settings_sb
+    assert "restingOpacity: 0.35" in settings_sb
 
 
 def test_plain_tooltip_hover_persistence_and_host_escape_dismissal(tmp_path):
@@ -1614,34 +1685,14 @@ Window {{
             id: host
             anchors.fill: parent
             focus: true
-            property var _tooltips: []
+            readonly property alias tooltipCoordinator: tooltipRegistry
 
-            function registerTooltip(tip) {{
-                if (tip && host._tooltips.indexOf(tip) < 0)
-                    host._tooltips.push(tip);
-            }}
-
-            function unregisterTooltip(tip) {{
-                const idx = host._tooltips.indexOf(tip);
-                if (idx >= 0)
-                    host._tooltips.splice(idx, 1);
-            }}
-
-            function dismissActiveTooltips() {{
-                let dismissedAny = false;
-                const list = host._tooltips.slice();
-                for (let i = 0; i < list.length; ++i) {{
-                    const tip = list[i];
-                    if (tip && (tip.visible || tip.shouldShow)) {{
-                        tip.dismiss();
-                        dismissedAny = true;
-                    }}
-                }}
-                return dismissedAny;
+            Comp.TooltipCoordinator {{
+                id: tooltipRegistry
             }}
 
             Keys.onEscapePressed: (event) => {{
-                if (host.dismissActiveTooltips())
+                if (host.tooltipCoordinator.dismissActiveTooltips())
                     event.accepted = true;
             }}
 
@@ -1655,7 +1706,7 @@ Window {{
                     parent: trigger
                     delay: 0
                     text: "Full diagnostic detail"
-                    coordinator: host
+                    coordinator: host.tooltipCoordinator
                     enabledCondition: true
                     triggerHovered: trigger.hovered
                     triggerFocused: false
@@ -1673,7 +1724,7 @@ Window {{
     Timer {{
         interval: 200; running: true; repeat: false
         onTriggered: {{
-            console.log("registered=" + host._tooltips.length);
+            console.log("registered=" + host.tooltipCoordinator._tooltips.length);
             trigger.hovered = true;
             console.log("hoverShow visible=" + tip.visible + " shouldShow=" + tip.shouldShow + " latched=" + tip.hoverLatched);
             // Pointer leaves trigger toward tooltip: hoverLatched keeps it open across the gap.
@@ -1743,13 +1794,15 @@ def test_popout_keyboard_modality_propagation_and_pointer_open_ring_suppression(
     assert "function toggleSettingsPopout(fromKeyboard)" in full
     assert "root.settingsOpenedByKeyboard = false;" in full
 
+    helpers = (UI / "lib" / "popout_helpers.js").read_text(encoding="utf-8")
+    assert "popout.keyNavigating = fromKeyboard;" in helpers
+    assert "root[keyboardFlagProp] = false;" in helpers
+
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
-    assert "settingsPopout.keyNavigating = root.settingsOpenedByKeyboard === true;" in settings
-    assert "root.settingsOpenedByKeyboard = false;" in settings
+    assert 'PopoutHelpers.handoffPopoutOpen(settingsPopout, root, "settingsOpenedByKeyboard")' in settings
 
     cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
-    assert "costPopout.keyNavigating = root.costOpenedByKeyboard === true;" in cost
-    assert "root.costOpenedByKeyboard = false;" in cost
+    assert 'PopoutHelpers.handoffPopoutOpen(costPopout, root, "costOpenedByKeyboard")' in cost
 
     cost_sec = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
     assert "root.toggleCostPopout(costMouse.lastActivatedByKeyboard)" in cost_sec
@@ -1783,11 +1836,13 @@ def test_activate_area_soft_busy_and_settings_save_focus_continuity():
 def test_settings_provider_repeaters_use_stable_count_models_and_reorder_focus():
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert "model: root.orderedProviderKeys()" not in settings
-    assert "model: root.providerReorderButtons()" not in settings
     assert 'model: ["all"].concat(root.orderedProviderKeys())' not in settings
 
     assert "model: settingsCard.orderedKeys.length" in settings
     assert "model: settingsCard.openOnKeys.length" in settings
+    assert "readonly property var openOnKeys: settingsPopout.visible ? root.openOnProviderKeys() : []" in settings
+    assert 'String(settingsCard.openOnKeys[index] || "all")' not in settings
+    assert 'String(settingsCard.openOnKeys[index] || "")' in settings
     assert "function focusMovedProviderButton()" in settings
     assert "showProvidersRepeater.itemAt(i)" in settings
     assert "function onTelemetryChanged()" in settings
@@ -1802,11 +1857,14 @@ def test_safe_opener_restoration_and_view_switch_focus_handoff():
     assert "providerDock.focusSelectedTab()" in full
     assert "heroPanel.focusRefreshButton()" in full
 
+    helpers = (UI / "lib" / "popout_helpers.js").read_text(encoding="utf-8")
+    assert "root.restoreFocusOrFallback(opener)" in helpers
+
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
-    assert "root.restoreFocusOrFallback(opener)" in settings
+    assert 'PopoutHelpers.restorePopoutOpener(root, "settingsOpener"' in settings
 
     cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
-    assert "root.restoreFocusOrFallback(opener)" in cost
+    assert 'PopoutHelpers.restorePopoutOpener(root, "costOpener"' in cost
 
     tab_bar = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
     assert "function focusSelectedTab()" in tab_bar
@@ -1852,12 +1910,14 @@ def test_busy_triggers_use_activate_area_without_dropping_focus():
     assert "activeFocusOnTab: !quickAction.isBusy" not in qa_block
 
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
-    for mouse_id in ("degradedActionMouse", "bannerRetryMouse"):
+    for mouse_id, btn_id in (("degradedActionMouse", "degradedActionButton"), ("bannerRetryMouse", "bannerActionButton")):
         deg_block = _object_block_for_id(full, mouse_id)
-        assert "busy: root.loading" in deg_block
-        assert 'i18n("Refreshing…")' in deg_block
+        assert f"busy: {btn_id}.actionBusy" in deg_block
+        assert f"root.degradedActionBusyLabel({btn_id}.actionKind)" in deg_block
         assert "enabled: !root.loading" not in deg_block
         assert "activeFocusOnTab: !root.loading" not in deg_block
+        assert f"enabled: !{btn_id}.actionBusy" not in deg_block
+        assert f"activeFocusOnTab: !{btn_id}.actionBusy" not in deg_block
 
 
 def test_activate_area_soft_busy_and_modality_qml_probe(tmp_path):
@@ -2106,7 +2166,7 @@ def test_popup_keyboard_shortcuts_and_arrow_navigation_static():
     assert "stepWithArrows: false" not in qa_body
     assert "onActivated:" in qa_body
     assert "Qt.Key_Escape" not in qa_body
-    assert "coordinator: root" in footer
+    assert "coordinator: root.tooltipCoordinator" in footer
 
 
 def test_popup_keyboard_shortcuts_and_escape_order(tmp_path):
@@ -2509,10 +2569,20 @@ def test_settings_option_chips_quota_display_and_custom_budget_a11y():
 def test_settings_manual_cookie_editor_toggles_validates_and_never_passes_argv_secrets():
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+    text_field = (UI / "components" / "AccessibleTextField.qml").read_text(encoding="utf-8")
+
+    # Save must never stage plaintext secrets through the desktop clipboard.
+    assert "copyPlaintextToClipboard" not in text_field
+    assert "copyPlaintextToClipboard" not in settings
 
     # BROWSER PROFILES includes a Manual cookie chip alongside Auto.
     assert 'i18n("Manual cookie")' in settings
     assert "settingsPopout.startManualCookieEdit()" in settings
+
+    # Auto chip switches to "auto" without deleting saved manual cookies.
+    auto_branch = _qml_block(settings, r"else\s+if\s*\(\s*entry\.auto\s*\)")
+    assert 'root.setCookieSource(settingsPopout.profileProvider, "auto")' in auto_branch
+    assert "manualCookieClearRequested" not in auto_branch
 
     # Inline editor toggles visibility, displays non-secret saved status, and masks input.
     editor = _qml_block(settings, r"ColumnLayout\s*\{\s*id:\s*manualCookieEditor\b")
@@ -2530,18 +2600,24 @@ def test_settings_manual_cookie_editor_toggles_validates_and_never_passes_argv_s
     assert 'onTextEdited: settingsPopout.manualCookieError = ""' in field
     assert "accessibleName:" in field
     assert "accessibleDescription:" in field
+    assert "settingsPopout.cancelManualCookieEdit(true)" in field
+    assert "event.accepted = false" in field
 
-    # Validation error alert text is wired and uses PlainText.
+    # Validation and backend error alert text is wired inline with PlainText and Retry.
     err_txt = _qml_block(settings, r"AccessibleAlertText\s*\{\s*id:\s*manualCookieErrorText\b")
     assert "textFormat: Text.PlainText" in err_txt
     assert "text: settingsPopout.manualCookieError" in err_txt
     assert "UIHelpers.validateManualCookieHeader(manualCookieField.text)" in settings
+    assert "function onManualCookieErrorChanged()" in settings
+    assert "function onManualCookieSuccessSeqChanged()" in settings
 
     # Action buttons use OptionChip (ActivateArea) with accessible metadata.
     for btn_id, expected_label in (
         ("manualCookieImportButton", 'i18n("Import from clipboard")'),
         ("manualCookieSaveButton", 'i18n("Save")'),
+        ("manualCookieCancelButton", 'i18n("Cancel")'),
         ("manualCookieClearButton", 'i18n("Clear")'),
+        ("manualCookieRetryButton", 'i18n("Retry")'),
     ):
         btn = _qml_block(settings, rf"OptionChip\s*\{{\s*id:\s*{btn_id}\b")
         assert expected_label in btn
@@ -2554,23 +2630,30 @@ def test_settings_manual_cookie_editor_toggles_validates_and_never_passes_argv_s
     assert 'settingsPopout.manualCookieError = ""' in vis_block
     assert 'manualCookieField.text = ""' in vis_block
 
-    # main.qml must NEVER pass raw cookie values as command-line arguments.
+    # main.qml uses private handoff for Save, --from-clipboard only for Import, and routes errors inline.
+    assert "--prepare-manual-cookie-handoff" in main_qml
+    assert "--from-file " in main_qml
     assert "--set-manual-cookie --provider " in main_qml
     assert "--from-clipboard" in main_qml
     assert "--clear-manual-cookie --provider " in main_qml
+    assert "onManualCookieSaveRequested" in main_qml
     assert "onManualCookieImportRequested" in main_qml
     assert "onManualCookieClearRequested" in main_qml
+    assert "root.manualCookieError" in main_qml
 
 
 def test_metrics_scroller_focus_reveal_keyboard_scroll_and_overview_focus_ring():
     full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
 
     # Focus-reveal helpers and window activeFocusItem tracking.
+    helpers = (UI / "lib" / "popout_helpers.js").read_text(encoding="utf-8")
     assert "function inMetricsContent(item)" in full
     assert "function revealMetricsItem(item)" in full
-    assert "metricsScroller.height <= 0" in full
-    assert "top - 8" in full
-    assert "top + item.height - metricsScroller.height + 8" in full
+    assert "PopoutHelpers.isDescendantOf(item, metricsContent)" in full
+    assert "PopoutHelpers.revealItemInFlickable(metricsScroller, item, 8, 8)" in full
+    assert "view.height <= 0 || !view.interactive" in helpers
+    assert "top - pad" in helpers
+    assert "top + itemHeight - view.height + pad" in helpers
     assert re.search(
         r"Connections\s*\{[^}]*target:\s*root\.Window\.window[^}]*function\s+onActiveFocusItemChanged\s*\(\)",
         full,
@@ -2606,6 +2689,51 @@ def test_metrics_scroller_focus_reveal_keyboard_scroll_and_overview_focus_ring()
     assert row_mouse, "OverviewProviderRow ActivateArea rowMouse not found"
     assert "anchors.fill: parent" in row_mouse.group(1)
     assert "anchors.fill: rowSurface" not in row_mouse.group(1)
+
+
+def test_cost_scroller_keyboard_scroll_and_focusable_breakdown_tooltips():
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    # costScroller accessibility, Tab focusability, contentY clamping, keyboard scroll keys, and focus ring.
+    scroller = re.search(
+        r"Flickable\s*\{\s*id:\s*costScroller\b(.*?)\n        \}\n\n        // A sibling of the Flickable",
+        cost,
+        re.S,
+    )
+    assert scroller, "costScroller block not found"
+    body = scroller.group(1)
+    assert "activeFocusOnTab: costScroller.interactive" in body
+    assert "flickableDirection: Flickable.VerticalFlick" in body
+    assert "Accessible.role: Accessible.Pane" in body
+    assert 'Accessible.name: i18n("Token usage details")' in body
+    assert "onContentHeightChanged:" in body
+    assert "onHeightChanged:" in body
+    for key in ("Qt.Key_Up", "Qt.Key_Down", "Qt.Key_PageUp", "Qt.Key_PageDown", "Qt.Key_Home", "Qt.Key_End"):
+        assert key in body, f"costScroller missing {key} handler"
+    assert "Math.max(0, costScroller.contentHeight - costScroller.height)" in body
+    assert "border.width: 2" in body
+    assert "border.color: root.accentColor()" in body
+    assert "visible: costScroller.activeFocus" in body
+
+    # modelRow wraps its RowLayout inside a delegate Item with a sibling ActivateArea and focusable PlainToolTip.
+    model_row = _qml_block(cost, r"delegate:\s*Item\s*\{\s*id:\s*modelRow\b")
+    assert "RowLayout {" in model_row
+    assert "anchors.fill: parent" in model_row
+    row_area = _qml_block(model_row, r"ActivateArea\s*\{\s*id:\s*breakdownRowArea\b")
+    assert "enabled: modelRow.tipText.length > 0" in row_area
+    assert "activeFocusOnTab: modelRow.tipText.length > 0" in row_area
+    assert "idleCursorShape: Qt.ArrowCursor" in row_area
+    assert "stepRow: false" in row_area
+    assert "focusOnPress: false" in row_area
+    assert "Accessible.name:" in row_area
+    assert "Accessible.description:" in row_area
+
+    row_tip = _qml_block(model_row, r"PlainToolTip\s*\{\s*id:\s*breakdownRowTip\b")
+    assert "triggerHovered: breakdownRowArea.containsMouse" in row_tip
+    assert "triggerFocused: breakdownRowArea.keyboardFocused" in row_tip
+    assert "triggerFocused: false" not in row_tip
+    assert "coordinator: costPopout.tooltipCoordinator" in row_tip
+    assert "enabledCondition: modelRow.tipText.length > 0" in row_tip
 
 
 def test_usage_progress_bar_uses_qqc2_progress_bar_and_is_reused():
@@ -2663,6 +2791,10 @@ def test_tab_strips_expose_page_tab_list_and_provider_tab_session_usage():
     assert "Accessible.role: Accessible.PageTabList" in period_row
     assert re.search(r"Accessible\.name:\s*i18n\(", period_row)
 
+    breakdown_row = _object_block_for_id(cost, "breakdownHeaderRow")
+    assert "Accessible.role: Accessible.PageTabList" in breakdown_row
+    assert re.search(r"Accessible\.name:\s*i18n\(", breakdown_row)
+
 
 def test_accessible_heading_component_and_all_headings():
     heading = (UI / "components" / "AccessibleHeading.qml").read_text(encoding="utf-8")
@@ -2674,11 +2806,10 @@ def test_accessible_heading_component_and_all_headings():
     settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
     assert re.search(r"\bcomponent\s+SectionHeader\s*:\s*AccessibleHeading\s*\{", settings)
     section_headers = re.findall(r"\bSectionHeader\s*\{", settings)
-    assert len(section_headers) == 16, f"expected 16 SectionHeader uses in SettingsPopout.qml, got {len(section_headers)}"
+    assert len(section_headers) == 15, f"expected 15 SectionHeader uses in SettingsPopout.qml, got {len(section_headers)}"
     for expected in (
         'i18n("PANEL TRACKS")',
         'i18n("QUOTA DISPLAY")',
-        'i18n("BROWSER PROFILE")',
         'i18n("CLAUDE CODE STATUSLINE")',
         'i18n("BROWSER PROFILES")',
         'i18n("KEYBOARD SHORTCUTS")',
@@ -2702,6 +2833,79 @@ def test_accessible_heading_component_and_all_headings():
     provider_headings = re.findall(r"\bAccessibleHeading\s*\{", header)
     assert len(provider_headings) == 1
     assert re.search(r"AccessibleHeading\s*\{[^}]*text:\s*root\.headerTitleText\(\)", header, re.S)
+
+    for rel_path, title_id in (
+        ("components/UsageLimitCard.qml", "label"),
+        ("components/ExtraUsageSection.qml", "extraTitle"),
+        ("components/CostSection.qml", "costTitle"),
+    ):
+        card = (UI / rel_path).read_text(encoding="utf-8")
+        card_headings = re.findall(r"\bAccessibleHeading\s*\{", card)
+        assert len(card_headings) == 1, f"expected 1 AccessibleHeading in {rel_path}, got {len(card_headings)}"
+        assert re.search(rf"AccessibleHeading\s*\{{\s*id:\s*{title_id}\b", card), (
+            f"{rel_path} must use AccessibleHeading for id: {title_id}"
+        )
+        assert not re.search(rf"\bText\s*\{{\s*id:\s*{title_id}\b", card), (
+            f"{rel_path} must not use plain Text for id: {title_id}"
+        )
+
+
+def test_accessible_radio_group_component_and_settings_groups():
+    group_comp = (UI / "components" / "AccessibleRadioGroup.qml").read_text(encoding="utf-8")
+    assert re.search(r"\bColumnLayout\s*\{", group_comp)
+    assert "required property string accessibleName" in group_comp
+    assert "Layout.fillWidth: true" in group_comp
+    assert "spacing: 0" in group_comp
+    assert "Accessible.role: Accessible.Grouping" in group_comp
+    assert "Accessible.name: accessibleName" in group_comp
+
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+
+    # Collect every AccessibleRadioGroup { ... } block in SettingsPopout.qml.
+    blocks = []
+    for m in re.finditer(r"\bAccessibleRadioGroup\s*\{", settings):
+        brace = settings.index("{", m.start())
+        depth, i = 1, brace + 1
+        while i < len(settings) and depth:
+            depth += {"{": 1, "}": -1}.get(settings[i], 0)
+            i += 1
+        blocks.append(settings[brace:i])
+
+    assert len(blocks) == 12, f"expected 12 AccessibleRadioGroup blocks in SettingsPopout.qml, got {len(blocks)}"
+
+    found_names = []
+    for block in blocks:
+        name_match = re.search(r'accessibleName:\s*i18n\("([^"]+)"\)', block)
+        assert name_match and name_match.group(1).strip(), f"AccessibleRadioGroup missing non-empty i18n accessibleName:\n{block[:200]}"
+        found_names.append(name_match.group(1))
+        child_match = re.search(r"\b([A-Z][A-Za-z0-9_]*)\s*\{", block[1:])
+        assert child_match and child_match.group(1) in {"Flow", "Grid", "Row"}, (
+            f"AccessibleRadioGroup direct child must be Flow/Grid/Row for ActivateArea.siblingAreas(), got {child_match.group(1) if child_match else None}"
+        )
+        assert re.search(r"(?:accessibleRole|Accessible\.role):\s*Accessible\.RadioButton\b", block), (
+            f"AccessibleRadioGroup '{name_match.group(1)}' must contain an Accessible.RadioButton"
+        )
+        assert "showProvidersRepeater" not in block, "Show providers CheckBox group must not be wrapped in AccessibleRadioGroup"
+
+    expected_names = [
+        "Panel icon shows",
+        "Panel tracks",
+        "Quota display",
+        "Refresh every",
+        "Opens on",
+        "Monthly budget",
+        "Claude data source",
+        "Codex data source",
+        "Grok data source",
+        "Default browser profile",
+        "Browser profile provider",
+        "Browser profile selection",
+    ]
+    assert found_names == expected_names
+
+    # Every RadioButton group usage in SettingsPopout.qml must be accounted for by the 12 wrappers.
+    radio_usages = re.findall(r"^\s*(?:accessibleRole|Accessible\.role):\s*Accessible\.RadioButton\b", settings, re.M)
+    assert len(radio_usages) == 12, f"expected 12 RadioButton group usages in SettingsPopout.qml, got {len(radio_usages)}"
 
 
 def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
@@ -2730,11 +2934,11 @@ def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
         ("rightChevron", "rightChevronTip", "Scroll provider tabs right"),
     ]:
         block = _object_block_for_id(tab_bar, chevron_id)
-        assert "Layout.preferredWidth: root.minPointerTargetSize" in block
+        assert "Layout.preferredWidth: Math.max(root.minPointerTargetSize, root.scaledPx(24))" in block
         assert "PlainToolTip {" in block
         assert f"id: {tip_id}" in block
         assert f'i18n("{label}")' in block
-        assert "coordinator: root" in block
+        assert "coordinator: root.tooltipCoordinator" in block
         assert f"triggerHovered: {chevron_id}.hovered" in block
         assert f"triggerFocused: {chevron_id}.keyboardFocused" in block
         assert "Qt.Key_Escape" not in block
@@ -2749,11 +2953,13 @@ def test_provider_tab_bar_inline_add_button_chevron_gutters_and_focus_reveal():
     assert "onActiveFocusChanged:" in add_mouse and "providerDock.ensureItemVisible(addProviderButton)" in add_mouse
 
     # Vertical focus-reveal helper in FullRepresentation.qml wired to Window.activeFocusItemChanged.
+    helpers = (UI / "lib" / "popout_helpers.js").read_text(encoding="utf-8")
     in_metrics = _qml_block(full, r"function\s+inMetricsContent\s*\(\s*item\s*\)")
-    assert "metricsContent" in in_metrics
+    assert "PopoutHelpers.isDescendantOf(item, metricsContent)" in in_metrics
     reveal_metrics = _qml_block(full, r"function\s+revealMetricsItem\s*\(\s*item\s*\)")
-    assert "metricsScroller.contentItem" in reveal_metrics
-    assert "metricsScroller.contentY" in reveal_metrics
+    assert "PopoutHelpers.revealItemInFlickable(metricsScroller, item, 8, 8)" in reveal_metrics
+    assert "view.contentItem" in helpers
+    assert "view.contentY" in helpers
     assert "target: root.Window.window" in full
     assert "function onActiveFocusItemChanged()" in full
     assert "root.inMetricsContent(item)" in full
@@ -3413,4 +3619,219 @@ Window {{
     assert "DISMISS focus=true fallbacks=1" in err, err
     assert "DISABLE focus=true ring=true" in err, err
     assert "PROGRAMMATIC input=true prev=false" in err, err
+
+
+def test_popup_chrome_controls_scale_and_cost_popout_targets_and_tooltips():
+    """Verify scaled chrome controls, single-sourced strip height mirror, 24px breakdown tabs,
+    burn-rate line clearance, and budget pace hover tooltip."""
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    header = (UI / "components" / "ProviderHeader.qml").read_text(encoding="utf-8")
+    tab_bar = (UI / "components" / "ProviderTabBar.qml").read_text(encoding="utf-8")
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+
+    # ProviderHeader.qml: refresh button and icon scale with root.scaledPx().
+    refresh_btn = _object_block_for_id(header, "refreshProviderButton")
+    assert "width: root.scaledPx(26)" in refresh_btn
+    assert "height: root.scaledPx(26)" in refresh_btn
+    assert "width: root.scaledPx(14)" in refresh_btn
+    assert "height: root.scaledPx(14)" in refresh_btn
+
+    # ProviderTabBar.qml + FullRepresentation.qml: add button, chevrons, and scrollBy step scale.
+    assert "readonly property int switcherAddButtonWidth: root.scaledPx(34)" in full
+    add_surface = _object_block_for_id(tab_bar, "addSurface")
+    assert "width: root.scaledPx(34)" in add_surface
+    assert "height: root.scaledPx(34)" in add_surface
+    assert "width: root.scaledPx(16)" in add_surface
+    assert "height: root.scaledPx(16)" in add_surface
+
+    left_ch = _object_block_for_id(tab_bar, "leftChevron")
+    right_ch = _object_block_for_id(tab_bar, "rightChevron")
+    for ch, sign in ((left_ch, "-"), (right_ch, "")):
+        assert "Layout.preferredWidth: Math.max(root.minPointerTargetSize, root.scaledPx(24))" in ch
+        assert "Layout.preferredHeight: root.scaledPx(36)" in ch
+        assert f"providerDock.scrollBy({sign}root.scaledPx(64))" in ch
+
+    # ActionFooter.qml + FullRepresentation.qml: quickActionStripHeight single-sourced and scaled.
+    assert "readonly property int quickActionStripHeight: root.scaledPx(44)" in full
+    footer_fn = _qml_block(full, r"function\s+actionFooterHeight\s*\(\)")
+    assert "root.quickActionStripHeight" in footer_fn
+
+    strip = _object_block_for_id(footer, "quickActionStrip")
+    assert "Layout.preferredHeight: root.quickActionStripHeight" in strip
+    assert "height: root.scaledPx(34)" in strip
+    assert "width: root.scaledPx(38)" in strip
+    assert "width: root.scaledPx(16)" in strip
+    assert "height: root.scaledPx(16)" in strip
+
+    action_row = _object_block_for_id(footer, "actionRow")
+    assert "Layout.preferredWidth: visible ? root.scaledPx(18) : 0" in action_row
+    assert "Layout.preferredHeight: root.scaledPx(18)" in action_row
+
+    # CostPopout.qml + FullRepresentation.qml: breakdown tabs >= 24px inside PageTabList.
+    assert "readonly property int costModelHeaderHeight: Math.max(root.minPointerTargetSize, root.scaledPx(24))" in full
+    breakdown_row = _object_block_for_id(cost, "breakdownHeaderRow")
+    assert "Accessible.role: Accessible.PageTabList" in breakdown_row
+    assert re.search(r"Accessible\.name:\s*i18n\(", breakdown_row)
+    for tab_id in ("breakdownModelsTab", "breakdownProjectsTab", "breakdownSessionsTab"):
+        tab_block = _object_block_for_id(cost, tab_id)
+        assert "Layout.preferredHeight: root.costModelHeaderHeight" in tab_block
+        assert "root.minPointerTargetSize" in tab_block
+
+    # Active block burn-rate line-box clearance mirrored in costActiveBlockRowHeight.
+    assert "readonly property int costActiveBlockRowHeight: root.scaledPx(47)" in full
+    active_block = _object_block_for_id(cost, "activeBlockSection")
+    assert "Layout.preferredHeight: root.scaledPx(16)" in active_block
+    assert "Layout.preferredHeight: root.scaledPx(13)" not in active_block
+
+    # Budget pace row exposes full budgetPaceText() via PlainToolTip on hover.
+    pace_row = _object_block_for_id(cost, "budgetPaceRow")
+    assert "PlainToolTip {" in pace_row
+    assert "id: budgetPaceTip" in pace_row
+    assert "parent: budgetPaceRow" in pace_row
+    assert "coordinator: costPopout" in pace_row
+    assert "triggerHovered: budgetPaceHover.hovered" in pace_row
+    assert "root.budgetPaceText()" in pace_row
+
+
+def test_toggleable_state_api_across_disclosure_controls():
+    """Shared ActivateArea toggleable/checked API wires statusLineConfigureChip,
+    inspectHourButton, and compactArea without affecting non-toggle buttons."""
+    area = (UI / "components" / "ActivateArea.qml").read_text(encoding="utf-8")
+    settings = (UI / "SettingsPopout.qml").read_text(encoding="utf-8")
+    cost = (UI / "CostPopout.qml").read_text(encoding="utf-8")
+    compact = (UI / "CompactRepresentation.qml").read_text(encoding="utf-8")
+    main_qml = (UI / "main.qml").read_text(encoding="utf-8")
+
+    # 1. ActivateArea defines optional toggleable/checked properties and binds them to Accessible.
+    assert "property bool toggleable: false" in area
+    assert "property bool checked: false" in area
+    m = re.search(r"Accessible\.checkable\s*:\s*([^\n]+(?:\n\s+\|\|[^\n]+)*)", area)
+    assert m and "area.toggleable" in m.group(1)
+    assert "Accessible.checked: area.checked" in area
+
+    # 2. OptionChip forwards toggleable/checked and statusLineConfigureChip tracks statusLineConfirming.
+    _, _, option_chip = _inline_component_block(settings, "OptionChip")
+    chip_area = _qml_block(option_chip, r"ActivateArea\s*\{\s*id:\s*chipArea\b")
+    assert "toggleable: chip.accessibleCheckable" in chip_area
+    assert "checked: chip.accessibleChecked" in chip_area
+
+    status_chip = _qml_block(settings, r"OptionChip\s*\{\s*id:\s*statusLineConfigureChip\b")
+    assert "accessibleRole: Accessible.Button" in status_chip
+    assert "accessibleCheckable: true" in status_chip
+    assert "accessibleChecked: settingsPopout.statusLineConfirming" in status_chip
+    for btn_id in ("statusLineCopyChip", "statusLineApplyChip", "statusLineCancelChip"):
+        btn = _qml_block(settings, rf"OptionChip\s*\{{\s*id:\s*{btn_id}\b")
+        assert "accessibleRole: Accessible.Button" in btn
+        assert "accessibleCheckable: true" not in btn
+
+    # 3. CostControlButton forwards toggleable/checked and inspectHourButton tracks activeHourExpanded.
+    _, _, control_btn = _inline_component_block(cost, "CostControlButton")
+    assert "property bool toggleable: false" in control_btn
+    assert "property bool checked: false" in control_btn
+    control_area = _qml_block(control_btn, r"ActivateArea\s*\{\s*id:\s*controlArea\b")
+    assert "toggleable: controlBtn.toggleable" in control_area
+    assert "checked: controlBtn.checked" in control_area
+
+    stepper = _object_block_for_id(cost, "hourStepperRow")
+    assert re.search(
+        r'readonly\s+property\s+bool\s+activeHourExpanded\s*:\s*hourStepperRow\.hasHours\s*'
+        r'&&\s*Boolean\(hourStepperRow\.activeBucket\)\s*'
+        r'&&\s*chartArea\.expandedKey\s*===\s*\("h:"\s*\+\s*String\(hourStepperRow\.activeBucket\.hour\)\)',
+        stepper,
+    ), "hourStepperRow must compute activeHourExpanded from hasHours, activeBucket, and expandedKey"
+
+    inspect_btn = _object_block_for_id(cost, "inspectHourButton")
+    assert "toggleable: hourStepperRow.hasHours" in inspect_btn
+    assert "checked: hourStepperRow.activeHourExpanded" in inspect_btn
+    for btn_id in ("prevHourButton", "nextHourButton", "copyHourButton"):
+        btn = _object_block_for_id(cost, btn_id)
+        assert "toggleable:" not in btn
+
+    # 4. CompactRepresentation exposes expanded and wires compactArea; main.qml binds root.expanded.
+    assert "property bool expanded: false" in compact
+    compact_area = _object_block_for_id(compact, "compactArea")
+    assert "toggleable: true" in compact_area
+    assert "checked: root.expanded" in compact_area
+    compact_inst = _qml_block(main_qml, r"compactRepresentation:\s*CompactRepresentation\s*\{")
+    assert "expanded: root.expanded" in compact_inst
+
+    # 5. Existing direct Accessible.checkable/checked bindings remain intact.
+    footer = (UI / "components" / "ActionFooter.qml").read_text(encoding="utf-8")
+    cost_section = (UI / "components" / "CostSection.qml").read_text(encoding="utf-8")
+    all_ai = _object_block_for_id(footer, "allAiMouse")
+    assert "Accessible.checkable: true" in all_ai
+    assert "Accessible.checked: root.allAiExpanded" in all_ai
+    cost_mouse = _object_block_for_id(cost_section, "costMouse")
+    assert "Accessible.checkable: true" in cost_mouse
+    assert "Accessible.checked: root.costDrawerOpen" in cost_mouse
+    _, _, bucket_mouse = _inline_component_block(cost, "ChartBucketMouse")
+    assert "Accessible.checkable: bucketMouse.interactive" in bucket_mouse
+    assert "Accessible.checked: bucketMouse.interactive && bucketMouse.chartHost.expandedKey === bucketMouse.bucketKey" in bucket_mouse
+
+
+def test_activate_area_toggleable_state_and_override_qml_probe(tmp_path):
+    comp_url = (UI / "components").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "activate_toggleable", f"""
+import QtQuick
+import QtQuick.Window
+import "{comp_url}" as Comp
+
+Window {{
+    id: win
+    width: 240; height: 120; visible: true
+    property bool expandedState: false
+    property bool overrideChecked: false
+
+    Comp.ActivateArea {{
+        id: plainBtn
+        width: 40; height: 24
+        Accessible.role: Accessible.Button
+        Accessible.name: "Plain"
+    }}
+
+    Comp.ActivateArea {{
+        id: toggleBtn
+        width: 40; height: 24
+        toggleable: true
+        checked: win.expandedState
+        Accessible.role: Accessible.Button
+        Accessible.name: "Toggle"
+    }}
+
+    Comp.ActivateArea {{
+        id: overrideBtn
+        width: 40; height: 24
+        Accessible.role: Accessible.Button
+        Accessible.name: "Override"
+        Accessible.checkable: true
+        Accessible.checked: win.overrideChecked
+    }}
+
+    Timer {{
+        interval: 80; running: true; repeat: false
+        onTriggered: {{
+            console.log("PLAIN " + plainBtn.Accessible.checkable + " " + plainBtn.Accessible.checked);
+            console.log("TOGGLE_OFF " + toggleBtn.Accessible.checkable + " " + toggleBtn.Accessible.checked);
+            win.expandedState = true;
+            console.log("TOGGLE_ON " + toggleBtn.Accessible.checkable + " " + toggleBtn.Accessible.checked);
+            toggleBtn.toggleable = false;
+            win.expandedState = false;
+            console.log("TOGGLE_DISABLED " + toggleBtn.Accessible.checkable + " " + toggleBtn.Accessible.checked);
+            console.log("OVERRIDE_OFF " + overrideBtn.Accessible.checkable + " " + overrideBtn.Accessible.checked);
+            win.overrideChecked = true;
+            console.log("OVERRIDE_ON " + overrideBtn.Accessible.checkable + " " + overrideBtn.Accessible.checked);
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "PLAIN false false" in err, err
+    assert "TOGGLE_OFF true false" in err, err
+    assert "TOGGLE_ON true true" in err, err
+    assert "TOGGLE_DISABLED false false" in err, err
+    assert "OVERRIDE_OFF true false" in err, err
+    assert "OVERRIDE_ON true true" in err, err
+
+
 

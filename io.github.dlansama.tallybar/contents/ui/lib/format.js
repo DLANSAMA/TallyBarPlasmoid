@@ -90,6 +90,8 @@ function providerAccent(providerKey) {
     if (providerKey === "grok") return "#1d9bf0";
     if (providerKey === "copilot") return "#a78bfa";
     if (providerKey === "cursor") return "#38bdf8";
+    if (providerKey === "openrouter") return "#2dd4bf";
+    if (providerKey === "opencode") return "#8b5cf6";
     return "#218df4";
 }
 
@@ -167,29 +169,43 @@ function _rgbToHex(r, g, b) {
 const _accentTextColorCache = {};
 let _accentTextColorCacheSize = 0;
 
-// Adjust an accent hex color toward #ffffff (dark surfaces) or #000000 (light surfaces,
-// luminance > 0.5) until it reaches minContrast against surfaceHex (default #232629,
-// Breeze Dark) so normal-size accent text stays WCAG AA legible at 1.0 and 0.82 opacity.
-// → tests/test_enforced_rules.py::test_accent_text_color_meets_wcag_contrast
-function accentTextColor(hexColor, minContrast, surfaceHex) {
+function _compositeRgb(fgR, fgG, fgB, bgRgb, alpha) {
+    const inv = 1.0 - alpha;
+    return [
+        fgR * alpha + bgRgb[0] * inv,
+        fgG * alpha + bgRgb[1] * inv,
+        fgB * alpha + bgRgb[2] * inv
+    ];
+}
+
+function _adjustAccentColor(hexColor, surfaceHex, minContrast, defaultDarkTarget, defaultLightTarget, alpha) {
     if (typeof hexColor !== "string") return hexColor;
-    const surfaceKey = (typeof surfaceHex === "string"
+    const rawSurface = (typeof surfaceHex === "string"
         ? surfaceHex.trim().toLowerCase()
-        : (surfaceHex !== undefined && surfaceHex !== null ? String(surfaceHex).trim().toLowerCase() : "")) || "#232629";
-    const surfaceRgb = _parseHexRgb(surfaceKey) || [0x23, 0x26, 0x29];
+        : (surfaceHex !== undefined && surfaceHex !== null ? String(surfaceHex).trim().toLowerCase() : ""));
+    const parsedSurface = _parseHexRgb(rawSurface);
+    const surfaceRgb = parsedSurface || [0x23, 0x26, 0x29];
+    const surfaceKey = parsedSurface ? rawSurface : "#232629";
     const bgLum = _relativeLuminance(surfaceRgb[0], surfaceRgb[1], surfaceRgb[2]);
-    const defaultTarget = bgLum > 0.5 ? 7.0 : 6.2;
+    const defaultTarget = bgLum > 0.5 ? defaultLightTarget : defaultDarkTarget;
     const rawTarget = Number(minContrast);
     const target = (minContrast !== undefined && minContrast !== null && minContrast !== "" && isFinite(rawTarget) && rawTarget > 0)
         ? rawTarget : defaultTarget;
-    const cacheKey = hexColor.trim().toLowerCase() + "|" + target + "|" + surfaceKey;
+    const rawAlpha = Number(alpha);
+    const effectiveAlpha = (alpha === undefined || alpha === null || alpha === "" || !isFinite(rawAlpha) || rawAlpha <= 0)
+        ? 1.0 : Math.min(1.0, rawAlpha);
+    const cacheKey = hexColor.trim().toLowerCase() + "|" + target + "|" + surfaceKey + "|" + effectiveAlpha;
     if (Object.prototype.hasOwnProperty.call(_accentTextColorCache, cacheKey))
         return _accentTextColorCache[cacheKey];
 
     const rgb = _parseHexRgb(hexColor);
     if (!rgb) return hexColor;
+    const needsComposite = effectiveAlpha < 1.0;
+    const initRgb = needsComposite
+        ? _compositeRgb(rgb[0], rgb[1], rgb[2], surfaceRgb, effectiveAlpha)
+        : rgb;
     let result;
-    if (_contrastRatio(_relativeLuminance(rgb[0], rgb[1], rgb[2]), bgLum) >= target) {
+    if (_contrastRatio(_relativeLuminance(initRgb[0], initRgb[1], initRgb[2]), bgLum) >= target) {
         result = _rgbToHex(rgb[0], rgb[1], rgb[2]);
     } else {
         const goal = bgLum > 0.5 ? 0 : 255;
@@ -200,7 +216,14 @@ function accentTextColor(hexColor, minContrast, surfaceHex) {
             const r = Math.round(rgb[0] + (goal - rgb[0]) * mid);
             const g = Math.round(rgb[1] + (goal - rgb[1]) * mid);
             const b = Math.round(rgb[2] + (goal - rgb[2]) * mid);
-            if (_contrastRatio(_relativeLuminance(r, g, b), bgLum) >= target)
+            let lum;
+            if (needsComposite) {
+                const comp = _compositeRgb(r, g, b, surfaceRgb, effectiveAlpha);
+                lum = _relativeLuminance(comp[0], comp[1], comp[2]);
+            } else {
+                lum = _relativeLuminance(r, g, b);
+            }
+            if (_contrastRatio(lum, bgLum) >= target)
                 hi = mid;
             else
                 lo = mid;
@@ -222,6 +245,22 @@ function accentTextColor(hexColor, minContrast, surfaceHex) {
     _accentTextColorCache[cacheKey] = result;
     _accentTextColorCacheSize += 1;
     return result;
+}
+
+// Adjust an accent hex color toward #ffffff (dark surfaces) or #000000 (light surfaces,
+// luminance > 0.5) until it reaches minContrast against surfaceHex (default #232629,
+// Breeze Dark) so normal-size accent text stays WCAG AA legible at 1.0 and 0.82 opacity.
+// → tests/test_enforced_rules.py::test_accent_text_color_meets_wcag_contrast
+function accentTextColor(hexColor, minContrast, surfaceHex) {
+    return _adjustAccentColor(hexColor, surfaceHex, minContrast, 6.2, 7.0, 1.0);
+}
+
+// Adjust a fill hex color toward #ffffff (dark surfaces) or #000000 (light surfaces,
+// luminance > 0.5) until alpha-composited over surfaceHex at alpha it reaches minContrast
+// (default 3.0 for WCAG 2.2 SC 1.4.11 non-text contrast).
+// → tests/test_enforced_rules.py::test_accent_fill_color_meets_wcag_nontext_contrast
+function accentFillColor(hexColor, surfaceHex, minContrast, alpha) {
+    return _adjustAccentColor(hexColor, surfaceHex, minContrast, 3.0, 3.0, alpha);
 }
 
 // Pick #ffffff or #000000 for higher WCAG contrast against fillHex alpha-composited
@@ -269,6 +308,7 @@ if (typeof module !== 'undefined') {
     module.exports = { compactCount: compactCount, trimDecimals: trimDecimals,
                        providerAccent: providerAccent, pickFont: pickFont,
                        accentTextColor: accentTextColor,
+                       accentFillColor: accentFillColor,
                        contrastTextColor: contrastTextColor,
                        textScale: textScale, scaledPx: scaledPx };
 }

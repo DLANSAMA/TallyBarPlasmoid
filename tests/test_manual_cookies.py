@@ -100,6 +100,47 @@ def test_clear_manual_cookie_deletes_header_and_resets_source_to_auto():
     assert "g_secret_2" not in raw_disk
 
 
+def test_set_manual_cookie_lock_contention_raises_timeout(monkeypatch):
+    seen: list[tuple[object, float]] = []
+
+    def _contended(fd, budget):
+        seen.append((fd, budget))
+        return False
+
+    monkeypatch.setattr(backend, "flock_with_timeout", _contended)
+    with pytest.raises(TimeoutError, match="Timed out waiting for manual cookie lock"):
+        backend.set_manual_cookie("claude", "sessionKey=sk-ant-blocked-123")
+    assert len(seen) == 1
+    assert isinstance(seen[0][0], int)
+    assert seen[0][1] == 2.0
+    assert not backend.MANUAL_COOKIES_PATH.exists()
+
+
+def test_clear_manual_cookie_lock_contention_raises_timeout(monkeypatch):
+    backend.set_manual_cookie("gemini", "__Secure-1PSID=g_keep_1")
+    seen: list[tuple[object, float]] = []
+
+    def _contended(fd, budget):
+        seen.append((fd, budget))
+        return False
+
+    monkeypatch.setattr(backend, "flock_with_timeout", _contended)
+    with pytest.raises(TimeoutError, match="Timed out waiting for manual cookie lock"):
+        backend.clear_manual_cookie("gemini")
+    assert len(seen) == 1
+    assert isinstance(seen[0][0], int)
+    assert seen[0][1] == 2.0
+    assert backend.manual_cookie_status()["gemini"]["configured"] is True
+
+
+def test_clear_manual_cookie_skips_missing_parent_dir(tmp_path, monkeypatch):
+    missing_dir = tmp_path / "does_not_exist"
+    monkeypatch.setattr(backend, "MANUAL_COOKIES_PATH", missing_dir / "manual_cookies.json")
+    cfg = backend.clear_manual_cookie("claude")
+    assert isinstance(cfg, dict)
+    assert not missing_dir.exists()
+
+
 # --- CLI commands ------------------------------------------------------------
 
 def test_cli_set_and_clear_manual_cookie_via_stdin(monkeypatch, capsys):
@@ -141,6 +182,151 @@ def test_cli_set_manual_cookie_from_clipboard(monkeypatch, capsys):
     assert secret not in json.dumps(out)
 
 
+def test_cli_set_manual_cookie_from_clipboard_clears_clipboard_and_klipper_history(monkeypatch, capsys):
+    secret = "sk-ant-clipboard-clear-99"
+    cookie_text = f"Cookie: sessionKey={secret}"
+    klipper_history = [cookie_text, "unrelated-user-text"]
+    calls: list[tuple[list[str], str | None]] = []
+
+    tools = {"wl-paste", "wl-copy", "xclip", "xsel", "qdbus6"}
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}" if name in tools else None)
+
+    def fake_run(cmd, **kwargs):
+        calls.append((list(cmd), kwargs.get("input")))
+        if cmd[0] == "wl-paste":
+            return subprocess.CompletedProcess(cmd, 0, stdout=cookie_text, stderr="")
+        if cmd[:4] == ["qdbus6", "org.kde.klipper", "/klipper", "getClipboardHistoryItem"]:
+            idx = int(cmd[4])
+            if 0 <= idx < len(klipper_history):
+                return subprocess.CompletedProcess(cmd, 0, stdout=klipper_history[idx] + "\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if cmd[:4] == ["qdbus6", "org.kde.klipper", "/klipper", "removeClipboardHistoryItem"]:
+            idx = int(cmd[4])
+            if 0 <= idx < len(klipper_history):
+                klipper_history.pop(idx)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr("sys.argv", ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-clipboard"])
+    rc = backend.main()
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+    assert secret not in json.dumps(out)
+
+    cmds = [c for c, _ in calls]
+    assert ["wl-copy", "--clear"] in cmds
+    assert (["xclip", "-i", "-selection", "clipboard"], "") in calls
+    assert ["xsel", "--clipboard", "--clear"] in cmds
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "clearClipboardContents"] in cmds
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "removeClipboardHistoryItem", "0"] in cmds
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "saveClipboardHistory"] in cmds
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "clearClipboardHistory"] not in cmds
+    assert klipper_history == ["unrelated-user-text"]
+
+
+def test_cli_set_manual_cookie_from_clipboard_klipper_falls_back_to_clear_history(monkeypatch, capsys):
+    cookie_text = "sessionKey=sk-ant-klipper-fallback-11"
+    calls: list[list[str]] = []
+
+    tools = {"wl-paste", "qdbus6"}
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}" if name in tools else None)
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[0] == "wl-paste":
+            return subprocess.CompletedProcess(cmd, 0, stdout=cookie_text, stderr="")
+        if cmd[:4] == ["qdbus6", "org.kde.klipper", "/klipper", "getClipboardHistoryItem"]:
+            if cmd[4] == "0":
+                return subprocess.CompletedProcess(cmd, 0, stdout=cookie_text + "\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if cmd[:4] == ["qdbus6", "org.kde.klipper", "/klipper", "removeClipboardHistoryItem"]:
+            return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="Cannot find method")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr("sys.argv", ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-clipboard"])
+    assert backend.main() == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "clearClipboardHistory"] in calls
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "saveClipboardHistory"] in calls
+
+
+def test_cli_set_manual_cookie_from_clipboard_clears_on_validation_error(monkeypatch, capsys):
+    bad_cookie = "not_a_valid_cookie_secret_777"
+    calls: list[list[str]] = []
+
+    tools = {"wl-paste", "wl-copy", "qdbus6"}
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}" if name in tools else None)
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[0] == "wl-paste":
+            return subprocess.CompletedProcess(cmd, 0, stdout=bad_cookie, stderr="")
+        if cmd[:4] == ["qdbus6", "org.kde.klipper", "/klipper", "getClipboardHistoryItem"]:
+            if cmd[4] == "0":
+                return subprocess.CompletedProcess(cmd, 0, stdout=bad_cookie + "\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr("sys.argv", ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-clipboard"])
+    rc = backend.main()
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "Malformed cookie header" in err
+    assert "secret_777" not in err
+    assert ["wl-copy", "--clear"] in calls
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "clearClipboardContents"] in calls
+    assert ["qdbus6", "org.kde.klipper", "/klipper", "removeClipboardHistoryItem", "0"] in calls
+
+
+def test_cli_set_manual_cookie_from_clipboard_skips_clear_when_clipboard_changed(monkeypatch, capsys):
+    cookie_text = "sessionKey=sk-ant-original-55"
+    reads = iter([cookie_text, "user-copied-something-else"])
+    calls: list[list[str]] = []
+
+    tools = {"wl-paste", "wl-copy", "xclip", "xsel", "qdbus6"}
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}" if name in tools else None)
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[0] == "wl-paste":
+            return subprocess.CompletedProcess(cmd, 0, stdout=next(reads), stderr="")
+        raise AssertionError(f"Unexpected clear helper invoked when clipboard changed: {cmd}")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr("sys.argv", ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-clipboard"])
+    rc = backend.main()
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert calls == [["wl-paste", "--no-newline"], ["wl-paste", "--no-newline"]]
+
+
+def test_cli_set_manual_cookie_from_clipboard_ignores_clear_helper_errors(monkeypatch, capsys):
+    cookie_text = "sessionKey=sk-ant-best-effort-33"
+    tools = {"wl-paste", "wl-copy", "xclip", "xsel", "qdbus6"}
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}" if name in tools else None)
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "wl-paste":
+            return subprocess.CompletedProcess(cmd, 0, stdout=cookie_text, stderr="")
+        if cmd[0] == "wl-copy":
+            raise subprocess.TimeoutExpired(cmd, 2.0)
+        if cmd[0] == "xclip":
+            raise OSError("xclip unavailable")
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="not running")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr("sys.argv", ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-clipboard"])
+    rc = backend.main()
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+    assert out["config"]["manualCookieStatus"]["claude"]["configured"] is True
+
+
 def test_cli_set_manual_cookie_rejects_invalid_provider_and_malformed_input(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["backend.py", "--set-manual-cookie", "--provider", "grok"])
     assert backend.main() == 2
@@ -152,6 +338,175 @@ def test_cli_set_manual_cookie_rejects_invalid_provider_and_malformed_input(monk
     err = capsys.readouterr().err
     assert "Malformed cookie header" in err
     assert "not_valid_cookie" not in err
+
+
+def test_cli_set_manual_cookie_from_file_ingests_0600_and_unlinks(tmp_path, monkeypatch, capsys):
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(mode=0o700)
+    os.chmod(runtime_dir, 0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+
+    secret = "sk-ant-sid01-PRIVATE_HANDOFF_SECRET_12345"
+    handoff = backend.create_manual_cookie_handoff_file()
+    assert stat.S_IMODE(handoff.stat().st_mode) == 0o600
+    handoff.write_text(f"Cookie: sessionKey={secret}; __cf_bm=cf_handoff_99", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-file", str(handoff)],
+    )
+    rc = backend.main()
+    assert rc == 0
+    assert not handoff.exists(), "transient handoff file must be unlinked immediately after read"
+
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+    assert out["config"]["cookieSources"]["claude"] == "manual"
+    assert out["config"]["manualCookieStatus"]["claude"]["configured"] is True
+    assert out["config"]["manualCookieStatus"]["claude"]["cookieCount"] == 2
+    assert secret not in json.dumps(out)
+    assert stat.S_IMODE(backend.MANUAL_COOKIES_PATH.stat().st_mode) == 0o600
+
+
+def test_cli_set_manual_cookie_from_file_unlinks_on_error(tmp_path, monkeypatch, capsys):
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(mode=0o700)
+    os.chmod(runtime_dir, 0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+
+    handoff = backend.create_manual_cookie_handoff_file()
+    handoff.write_text("malformed_cookie_without_equals_sk-ant-sid01-SECRET999", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-file", str(handoff)],
+    )
+    rc = backend.main()
+    assert rc == 2
+    assert not handoff.exists(), "transient handoff file must be unlinked even when validation fails"
+    err = capsys.readouterr().err
+    assert "SECRET999" not in err
+
+
+def test_read_and_unlink_manual_cookie_handoff_refuses_symlinks(tmp_path, monkeypatch, capsys):
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(mode=0o700)
+    os.chmod(runtime_dir, 0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("sessionKey=should_never_be_read", encoding="utf-8")
+    os.chmod(outside, 0o600)
+    link = runtime_dir / "handoff-symlink.tmp"
+    os.symlink(outside, link)
+
+    with pytest.raises(ValueError, match="symlink"):
+        backend.read_and_unlink_manual_cookie_handoff(str(link))
+    assert outside.exists(), "symlink target must not be deleted"
+    assert link.is_symlink()
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-file", str(link)],
+    )
+    assert backend.main() == 2
+    assert "symlink" in capsys.readouterr().err.lower()
+    assert outside.exists()
+
+
+def test_read_and_unlink_manual_cookie_handoff_rejects_outside_runtime_dir_and_bad_mode(tmp_path, monkeypatch, capsys):
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(mode=0o700)
+    os.chmod(runtime_dir, 0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+
+    outside = tmp_path / "not_in_runtime.tmp"
+    outside.write_text("sessionKey=abc", encoding="utf-8")
+    os.chmod(outside, 0o600)
+    with pytest.raises(ValueError, match="XDG_RUNTIME_DIR"):
+        backend.read_and_unlink_manual_cookie_handoff(str(outside))
+    assert outside.exists()
+
+    world_readable = runtime_dir / "handoff-badmode.tmp"
+    world_readable.write_text("sessionKey=abc", encoding="utf-8")
+    os.chmod(world_readable, 0o644)
+    with pytest.raises(ValueError, match="0600"):
+        backend.read_and_unlink_manual_cookie_handoff(str(world_readable))
+    assert not world_readable.exists(), "bad-mode file inside XDG_RUNTIME_DIR should still be unlinked"
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["backend.py", "--set-manual-cookie", "--provider", "claude", "--from-clipboard", "--from-file", str(outside)],
+    )
+    assert backend.main() == 2
+    assert "cannot be combined" in capsys.readouterr().err
+
+
+def test_prepare_manual_cookie_handoff_roundtrip_and_token_auth(tmp_path, monkeypatch, capsys):
+    import urllib.error
+    import urllib.request
+
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(mode=0o700)
+    os.chmod(runtime_dir, 0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+
+    info = backend.prepare_manual_cookie_handoff()
+    assert info["ok"] is True
+    handoff_path = info["handoffPath"]
+    assert os.path.exists(handoff_path)
+    assert stat.S_IMODE(os.stat(handoff_path).st_mode) == 0o600
+
+    url = f"http://127.0.0.1:{info['port']}/handoff"
+    bad_req = urllib.request.Request(
+        url,
+        data=b"__Secure-1PSID=bad",
+        headers={"X-TallyBar-Handoff-Token": "0" * 64},
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        urllib.request.urlopen(bad_req, timeout=3.0)
+    assert exc_info.value.code == 403
+
+    secret = "g_handoff_roundtrip_secret_987"
+    good_req = urllib.request.Request(
+        url,
+        data=f"__Secure-1PSID={secret}".encode("utf-8"),
+        headers={"X-TallyBar-Handoff-Token": info["token"]},
+        method="POST",
+    )
+    with urllib.request.urlopen(good_req, timeout=3.0) as resp:
+        assert resp.status == 200
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["backend.py", "--set-manual-cookie", "--provider", "gemini", "--from-file", handoff_path],
+    )
+    assert backend.main() == 0
+    assert not os.path.exists(handoff_path)
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+    assert out["config"]["cookieSources"]["gemini"] == "manual"
+    assert out["config"]["manualCookieStatus"]["gemini"]["configured"] is True
+    assert secret not in json.dumps(out)
+
+
+def test_cli_manual_cookie_error_scrubs_credentials_when_lazy_symbol_unloaded(monkeypatch, capsys):
+    # Regression guard: isolated CLI invocations must lazy-load scrub_credentials before error formatting.
+    monkeypatch.delitem(backend.__dict__, "scrub_credentials", raising=False)
+    leaked_token = "sk-ant-sid01-ABCDEFGHIJKLMNOPQRSTUVWX123456"
+    monkeypatch.setattr(
+        backend,
+        "set_manual_cookie",
+        lambda _p, _raw: (_ for _ in ()).throw(ValueError(f"backend rejected Bearer {leaked_token}")),
+    )
+    monkeypatch.setattr("sys.stdin", io.StringIO("sessionKey=valid_cookie_123\n"))
+    monkeypatch.setattr("sys.argv", ["backend.py", "--set-manual-cookie", "--provider", "claude"])
+    rc = backend.main()
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert leaked_token not in err
+    assert "[REDACTED]" in err
 
 
 # --- build_snapshot orchestration --------------------------------------------
