@@ -579,6 +579,116 @@ function anyStatusBad(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
     return badStatusProviderKeys(providers, enabledKeys, mutedKeys, neverWorkedKeys).length > 0;
 }
 
+// Canonical panel health and staleness state shared by CompactRepresentation and
+// main.qml's tooltipText(). Returns one state ("refresh-failed", "status-bad", "stale",
+// or "healthy") plus stale-age metadata.
+function panelHealthState(opts) {
+    const o = opts || {};
+    const telemetry = o.telemetry && typeof o.telemetry === "object" ? o.telemetry : {};
+    const providers = telemetry.providers && typeof telemetry.providers === "object" ? telemetry.providers : {};
+    const cfg = telemetry.config && typeof telemetry.config === "object" ? telemetry.config : null;
+    const diag = telemetry.diagnostics && typeof telemetry.diagnostics === "object" ? telemetry.diagnostics : null;
+    const selected = String(o.selectedProvider || "all");
+    const loading = Boolean(o.loading);
+    const liveLoaded = o.liveLoaded !== false;
+    const nowMs = (typeof o.nowMs === "number" && isFinite(o.nowMs)) ? o.nowMs : Date.now();
+    const snapshotTimestamp = String(telemetry.timestamp || "").trim();
+
+    let enabled = Array.isArray(o.enabledProviders) && o.enabledProviders.length > 0
+        ? o.enabledProviders
+        : (cfg && Array.isArray(cfg.providers) && cfg.providers.length > 0
+            ? cfg.providers
+            : Object.keys(providers));
+    if (!enabled || enabled.length === 0)
+        enabled = ALL_PROVIDER_KEYS;
+
+    const muted = Array.isArray(o.mutedProviders) ? o.mutedProviders : mutedProviders(telemetry);
+    const neverWorked = Array.isArray(o.neverWorkedProviders) ? o.neverWorkedProviders : neverWorkedProviders(telemetry);
+
+    const rawMinutes = cfg ? Number(cfg.refreshIntervalMinutes) : 0;
+    const refreshMinutes = (isFinite(rawMinutes) && rawMinutes > 0) ? rawMinutes : 5;
+    const staleThresholdSeconds = refreshMinutes * 2 * 60;
+
+    const lastError = String(o.lastError || "").trim();
+    const diagError = diag ? String(diag.fatal || diag.post_snapshot_error || "").trim() : "";
+    const refreshError = lastError.length > 0 ? lastError : diagError;
+    const refreshFailed = refreshError.length > 0;
+    const isTimeoutError = refreshFailed && refreshError.indexOf("Backend did not respond") >= 0;
+
+    const attention = panelAttentionState(providers, selected, enabled, muted, neverWorked);
+    const badStatusKeys = attention.attentionKeys;
+
+    const staleProviderKeys = [];
+    let hasCachedData = snapshotTimestamp.length > 0;
+    let ageSeconds = -1;
+
+    if (selected === "all") {
+        let maxStaleAge = -1;
+        let maxAnyAge = -1;
+        for (let i = 0; i < enabled.length; ++i) {
+            const key = enabled[i];
+            if (!key || muted.indexOf(key) >= 0)
+                continue;
+            const p = providers[key];
+            if (!p)
+                continue;
+            if ((Array.isArray(p.limits) && p.limits.length > 0) || p.fetchedAt || p.stale === true)
+                hasCachedData = true;
+            const age = readingAgeSeconds(p, snapshotTimestamp, nowMs);
+            if (age >= 0 && age > maxAnyAge)
+                maxAnyAge = age;
+            if (p.stale === true) {
+                staleProviderKeys.push(key);
+                if (age >= 0 && age > maxStaleAge)
+                    maxStaleAge = age;
+            }
+        }
+        if (staleProviderKeys.length > 0)
+            ageSeconds = maxStaleAge >= 0 ? maxStaleAge : readingAgeSeconds(null, snapshotTimestamp, nowMs);
+        else
+            ageSeconds = maxAnyAge >= 0 ? maxAnyAge : readingAgeSeconds(null, snapshotTimestamp, nowMs);
+    } else {
+        const p = providers[selected] || null;
+        if (p) {
+            if ((Array.isArray(p.limits) && p.limits.length > 0) || p.fetchedAt || p.stale === true)
+                hasCachedData = true;
+            if (p.stale === true)
+                staleProviderKeys.push(selected);
+        }
+        ageSeconds = readingAgeSeconds(p, snapshotTimestamp, nowMs);
+    }
+
+    const coldCache = !liveLoaded && hasCachedData;
+    const agedStale = !loading && ageSeconds >= 0 && ageSeconds > staleThresholdSeconds;
+    const isStale = coldCache || staleProviderKeys.length > 0 || agedStale;
+
+    let state = "healthy";
+    if (refreshFailed)
+        state = "refresh-failed";
+    else if (badStatusKeys.length > 0)
+        state = "status-bad";
+    else if (isStale)
+        state = "stale";
+
+    return {
+        "state": state,
+        "statusBad": state === "status-bad" || state === "refresh-failed",
+        "statusUnreachable": state === "refresh-failed" || attention.unreachable,
+        "hasActiveIncident": attention.hasIncident,
+        "attention": attention,
+        "readingStale": state === "stale",
+        "refreshFailed": state === "refresh-failed",
+        "isTimeoutError": isTimeoutError,
+        "refreshError": refreshError,
+        "badStatusKeys": badStatusKeys,
+        "staleProviderKeys": staleProviderKeys,
+        "coldCache": coldCache,
+        "agedStale": agedStale,
+        "ageSeconds": ageSeconds,
+        "staleThresholdSeconds": staleThresholdSeconds
+    };
+}
+
 // Escape text for a desktop-notification BODY. The freedesktop Notifications spec treats
 // the body as markup (<b>, <a href>, <img>) and Plasma renders it, while the summary is
 // plain text — so only the body is escaped. Bodies carry provider/API error messages
@@ -1835,6 +1945,166 @@ function formatPeriodCsv(providerKey, mode, buckets, dateIso, aggregateSummary) 
     return lines.join("\r\n") + "\r\n";
 }
 
+const MAX_ACCOUNTS_PER_PROVIDER = 5;
+
+function providerAccounts(telemetry, providerKey) {
+    const cfg = telemetry && telemetry.config ? telemetry.config : null;
+    const cfgMap = cfg && cfg.accounts && typeof cfg.accounts === "object" ? cfg.accounts : null;
+    const list = cfgMap && Array.isArray(cfgMap[providerKey]) ? cfgMap[providerKey] : null;
+    if (list && list.length > 0)
+        return list;
+    const providers = telemetry && telemetry.providers ? telemetry.providers : null;
+    const pdata = providers && providers[providerKey] ? providers[providerKey] : null;
+    if (pdata && Array.isArray(pdata.accounts) && pdata.accounts.length > 0)
+        return pdata.accounts;
+    const legacy = cookieSourceForProvider(telemetry, providerKey);
+    if (legacy === "manual")
+        return [{ "id": "default", "label": "Default", "sourceMode": "manual" }];
+    if (legacy && typeof legacy === "object" && legacy.browser && legacy.profile)
+        return [{ "id": "default", "label": "Default", "sourceMode": "profile", "browser": legacy.browser, "profile": legacy.profile }];
+    return [{ "id": "default", "label": "Default", "sourceMode": "auto" }];
+}
+
+function activeAccountIdForProvider(telemetry, providerKey) {
+    const list = providerAccounts(telemetry, providerKey);
+    const cfg = telemetry && telemetry.config ? telemetry.config : null;
+    const activeMap = cfg && cfg.activeAccountId && typeof cfg.activeAccountId === "object" ? cfg.activeAccountId : null;
+    let candidate = activeMap && typeof activeMap[providerKey] === "string" ? activeMap[providerKey] : "";
+    if (!candidate) {
+        const providers = telemetry && telemetry.providers ? telemetry.providers : null;
+        const pdata = providers && providers[providerKey] ? providers[providerKey] : null;
+        if (pdata && typeof pdata.activeAccountId === "string")
+            candidate = pdata.activeAccountId;
+    }
+    for (let i = 0; i < list.length; ++i) {
+        if (list[i] && list[i].id === candidate)
+            return candidate;
+    }
+    return list.length > 0 && list[0] && list[0].id ? String(list[0].id) : "default";
+}
+
+function activeAccountData(telemetry, providerKey) {
+    const list = providerAccounts(telemetry, providerKey);
+    const activeId = activeAccountIdForProvider(telemetry, providerKey);
+    for (let i = 0; i < list.length; ++i) {
+        if (list[i] && list[i].id === activeId)
+            return list[i];
+    }
+    return list.length > 0 ? list[0] : { "id": "default", "label": "Default", "sourceMode": "auto" };
+}
+
+function snapshotAccountsForProvider(telemetry, providerKey) {
+    const configured = providerAccounts(telemetry, providerKey);
+    const providers = telemetry && telemetry.providers ? telemetry.providers : null;
+    const pdata = providers && providers[providerKey] ? providers[providerKey] : null;
+    const snapList = pdata && Array.isArray(pdata.accounts) ? pdata.accounts : [];
+    const byId = {};
+    for (let i = 0; i < snapList.length; ++i) {
+        if (snapList[i] && snapList[i].id)
+            byId[String(snapList[i].id)] = snapList[i];
+    }
+    const out = [];
+    for (let i = 0; i < configured.length; ++i) {
+        const cfgAcct = configured[i];
+        if (!cfgAcct || !cfgAcct.id)
+            continue;
+        const snap = byId[String(cfgAcct.id)] || null;
+        out.push({
+            "id": String(cfgAcct.id),
+            "label": String(cfgAcct.label || cfgAcct.id),
+            "sourceMode": String(cfgAcct.sourceMode || "auto"),
+            "browser": cfgAcct.browser ? String(cfgAcct.browser) : "",
+            "profile": cfgAcct.profile ? String(cfgAcct.profile) : "",
+            "status": snap && snap.status ? String(snap.status) : "",
+            "limits": snap && Array.isArray(snap.limits) ? snap.limits : []
+        });
+    }
+    return out;
+}
+
+function accountPrimaryUsageText(accountReading, remainingMode) {
+    if (!accountReading || !Array.isArray(accountReading.limits) || accountReading.limits.length === 0)
+        return "";
+    const primary = providerPrimaryLimit(accountReading);
+    if (!primary || primary.percent === undefined || primary.percent === null)
+        return "";
+    const num = Number(primary.percent);
+    if (!isFinite(num))
+        return "";
+    const shown = displayQuotaPercent(num, !!remainingMode);
+    return remainingMode ? (shown + "% left") : (shown + "% used");
+}
+
+function manualCookieStatusForAccount(telemetry, providerKey, accountId) {
+    const cfg = telemetry && telemetry.config ? telemetry.config : null;
+    const statusMap = cfg && cfg.manualCookieStatus && typeof cfg.manualCookieStatus === "object"
+        ? cfg.manualCookieStatus : null;
+    const acct = String(accountId || "").trim() || "default";
+    const key = String(providerKey || "") + ":" + acct;
+    const entry = statusMap && statusMap[key] && typeof statusMap[key] === "object"
+        ? statusMap[key]
+        : (acct === "default" && statusMap && statusMap[providerKey] && typeof statusMap[providerKey] === "object"
+            ? statusMap[providerKey] : null);
+    return {
+        "configured": !!(entry && entry.configured === true),
+        "cookieCount": entry && isFinite(Number(entry.cookieCount)) ? Math.max(0, Math.round(Number(entry.cookieCount))) : 0,
+        "updatedAt": entry && typeof entry.updatedAt === "string" ? entry.updatedAt : ""
+    };
+}
+
+function _accountSourceSignature(list) {
+    if (!Array.isArray(list))
+        return "";
+    const parts = [];
+    for (let i = 0; i < list.length; ++i) {
+        const a = list[i];
+        if (!a || typeof a !== "object")
+            continue;
+        parts.push([
+            String(a.id || ""),
+            String(a.sourceMode || "auto"),
+            String(a.browser || ""),
+            String(a.profile || "")
+        ].join("|"));
+    }
+    return parts.join(";");
+}
+
+function changedAccountProviders(prevConfig, nextConfig) {
+    const prevMap = prevConfig && prevConfig.accounts && typeof prevConfig.accounts === "object"
+        ? prevConfig.accounts : ({});
+    const nextMap = nextConfig && nextConfig.accounts && typeof nextConfig.accounts === "object"
+        ? nextConfig.accounts : ({});
+    const providers = ["claude", "gemini", "codex"];
+    const changed = [];
+    for (let i = 0; i < providers.length; ++i) {
+        const p = providers[i];
+        if (_accountSourceSignature(prevMap[p]) !== _accountSourceSignature(nextMap[p]))
+            changed.push(p);
+    }
+    return changed;
+}
+
+function slugifyAccountId(label, existingIds) {
+    let base = String(label || "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|[-_]+$/g, "");
+    if (base.length === 0 || !/^[a-z0-9]/.test(base))
+        base = "account";
+    base = base.slice(0, 26);
+    const taken = {};
+    if (Array.isArray(existingIds)) {
+        for (let i = 0; i < existingIds.length; ++i)
+            taken[String(existingIds[i] || "").toLowerCase()] = true;
+    }
+    if (!taken[base])
+        return base;
+    for (let n = 2; n < 100; ++n) {
+        const candidate = base.slice(0, 26) + "-" + n;
+        if (!taken[candidate])
+            return candidate;
+    }
+    return base.slice(0, 20) + "-" + String(Date.now()).slice(-6);
+}
+
 // Decide whether main.qml needs to run `backend.py --chart-history` for the target
 // telemetry snapshot. Empty targetTimestamp falls through so cold-start drawer opens
 // before the first snapshot still fetch any charts already on disk.
@@ -1860,6 +2130,7 @@ function shouldReloadChartHistoryAfterRefresh(drawerOpen, wasSingleProvider, deg
 if (typeof module !== 'undefined') {
     module.exports = {
         ALL_PROVIDER_KEYS: ALL_PROVIDER_KEYS,
+        MAX_ACCOUNTS_PER_PROVIDER: MAX_ACCOUNTS_PER_PROVIDER,
         isRemainingUsageMode: isRemainingUsageMode,
         mutedProviders: mutedProviders,
         neverWorkedProviders: neverWorkedProviders,
@@ -1891,6 +2162,7 @@ if (typeof module !== 'undefined') {
         anyNeedsAttention: anyNeedsAttention,
         badStatusProviderKeys: badStatusProviderKeys,
         anyStatusBad: anyStatusBad,
+        panelHealthState: panelHealthState,
         escapeNotificationMarkup: escapeNotificationMarkup,
         normalizedCostLine: normalizedCostLine,
         costLineValue: costLineValue,
@@ -1924,6 +2196,14 @@ if (typeof module !== 'undefined') {
         manualCookieStatusForProvider: manualCookieStatusForProvider,
         validateManualCookieHeader: validateManualCookieHeader,
         changedCookieSourceProviders: changedCookieSourceProviders,
+        providerAccounts: providerAccounts,
+        activeAccountIdForProvider: activeAccountIdForProvider,
+        activeAccountData: activeAccountData,
+        snapshotAccountsForProvider: snapshotAccountsForProvider,
+        accountPrimaryUsageText: accountPrimaryUsageText,
+        manualCookieStatusForAccount: manualCookieStatusForAccount,
+        changedAccountProviders: changedAccountProviders,
+        slugifyAccountId: slugifyAccountId,
         availableBrowserStores: availableBrowserStores,
         formatBrowserProfile: formatBrowserProfile,
         formatBrowserChipLabel: formatBrowserChipLabel,
