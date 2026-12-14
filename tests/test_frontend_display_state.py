@@ -2866,6 +2866,101 @@ def test_live_chart_loading_and_error_subtitle_csv_and_overlay_state():
     assert "visible: !root.isViewingHistory()" in live_footer
 
 
+def test_grok_and_relabeled_cookie_message_keys_render_across_popup_tooltips_and_notifications():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+
+    # 1. Expired Grok CLI renders terminal renewal guidance across panel tooltip, tab tooltip, and notification.
+    grok_expired = {
+        "grok": {
+            "label": "Grok",
+            "status": "unauthorized",
+            "source": "grok-billing-api",
+            "signInHint": "terminal",
+            "message": "Grok CLI sign-in expired — run grok in a terminal to renew it",
+            "messageKey": "grok-cli-expired",
+            "limits": [],
+        },
+    }
+    tip = _eval_main_tooltip({
+        "selectedProvider": "grok",
+        "loading": False,
+        "telemetry": {"timestamp": "", "providers": grok_expired},
+    })
+    assert "run grok in a terminal" in tip
+    assert "No usage data" not in tip
+    tab = _eval_full_tab_status(grok_expired, ["grok"], [], [], "grok")
+    assert tab["bad"] is True
+    assert "run grok in a terminal" in tab["msg"]
+
+    # 2. Locked keyring on Claude/Gemini/Codex uses browser-cookie copy (never Grok Bot or missing-cookies).
+    secret_diag = {"browser": {"keyring": {"backend": "secret-service"}}}
+    kwallet_diag = {"browser": {"keyring": {"backend": "kwallet"}}}
+    for key, label in (("claude", "Claude"), ("gemini", "Gemini"), ("codex", "Codex")):
+        prov = {
+            key: {
+                "label": label,
+                "status": "wallet-locked",
+                "message": "KWallet is locked; background refresh skipped credential access",
+                "messageKey": "wallet-locked",
+                "limits": [],
+            },
+        }
+        tip_kw = _eval_main_tooltip({
+            "selectedProvider": key,
+            "loading": False,
+            "telemetry": {"timestamp": "", "diagnostics": kwallet_diag, "providers": prov},
+        })
+        assert tip_kw == f"{label}: KWallet is locked — unlock it to read browser cookies"
+        assert "Grok Bot" not in tip_kw
+        assert "No matching browser cookies" not in tip_kw
+
+        tab_ss = _eval_full_tab_status(prov, [key], [], [], key, diagnostics=secret_diag)
+        assert tab_ss["msg"] == "Desktop keyring is locked — unlock it to read browser cookies"
+        assert "Grok Bot" not in tab_ss["msg"]
+
+    # 3. Relabeled missing-dependency tooltip uses plain language (no PyGObject/libsecret).
+    dep_prov = {
+        "claude": {
+            "label": "Claude",
+            "status": "missing-dependency",
+            "message": "PyGObject and libsecret tools are not installed",
+            "messageKey": "missing-dependency",
+            "limits": [],
+        },
+    }
+    dep_tip = _eval_main_tooltip({
+        "selectedProvider": "claude",
+        "loading": False,
+        "telemetry": {"timestamp": "", "providers": dep_prov},
+    })
+    assert "System keyring tools aren't installed" in dep_tip
+    assert "PyGObject" not in dep_tip
+    assert "libsecret" not in dep_tip
+
+    # 4. formatNotification() in main.qml uses grok-cli-expired copy for Grok unauthorized alerts.
+    status_key_fn = _extract_qml_function(UI / "main.qml", "localizedStatusKey")
+    limit_label_fn = _extract_qml_function(UI / "main.qml", "localizedLimitLabel")
+    format_notif_fn = _extract_qml_function(UI / "main.qml", "formatNotification")
+    js = "\n".join([
+        "const UIHelpers = require('./io.github.dlansama.tallybar/contents/ui/lib/ui_helpers.js');",
+        "function i18n(s, ...args) { let out = String(s); args.forEach((a, i) => { out = out.replace('%' + (i + 1), String(a)); }); return out; }",
+        "const root = { isSecretServiceKeyring() { return false; } };",
+        limit_label_fn,
+        status_key_fn,
+        format_notif_fn,
+        "root.localizedLimitLabel = localizedLimitLabel;",
+        "root.localizedStatusKey = localizedStatusKey;",
+        "const notif = formatNotification({kind: 'status', provider: 'grok', providerLabel: 'Grok', status: 'unauthorized', messageKey: 'grok-cli-expired'});",
+        "process.stdout.write(JSON.stringify(notif));",
+    ])
+    proc = subprocess.run([node, "-e", js], cwd=REPO, capture_output=True, text=True, check=True)
+    notif_out = json.loads(proc.stdout)
+    assert notif_out["title"] == "Grok: sign-in needed"
+    assert notif_out["body"] == "Grok CLI sign-in expired — run grok in a terminal to renew it"
+
+
 def _eval_compact_attention_view(state: dict):
     node = shutil.which("node")
     if node is None:

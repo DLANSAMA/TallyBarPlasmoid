@@ -277,6 +277,26 @@ def missing_cookie_provider(label: str, source: str = "browser") -> dict[str, An
     }
 
 
+def set_provider_status(
+    provider: dict[str, Any],
+    status: str,
+    message: str,
+    message_key: str | None = None,
+    **extra: Any,
+) -> dict[str, Any]:
+    """Update a provider payload's status and message, syncing or clearing messageKey."""
+    provider["status"] = status
+    provider["message"] = message
+    key = str(message_key or "").strip()
+    if key:
+        provider["messageKey"] = key
+    else:
+        provider.pop("messageKey", None)
+    if extra:
+        provider.update(extra)
+    return provider
+
+
 def _is_weekly_metric(limit: dict[str, Any]) -> bool:
     return str(limit.get("label") or "").strip().lower() == "weekly"
 

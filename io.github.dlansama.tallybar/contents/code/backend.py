@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     import cost_worker
     import pricing_data
     import providers.claude as _claude_provider
-    from accounting import default_provider, enrich_ui_formatting, now_iso
+    from accounting import default_provider, enrich_ui_formatting, now_iso, set_provider_status
     from claude_statusline import (
         inspect_claude_statusline,
         install_claude_statusline,
@@ -111,6 +111,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
     "default_provider": ("accounting", "default_provider"),
     "enrich_ui_formatting": ("accounting", "enrich_ui_formatting"),
     "now_iso": ("accounting", "now_iso"),
+    "set_provider_status": ("accounting", "set_provider_status"),
     "inspect_claude_statusline": ("claude_statusline", "inspect_claude_statusline"),
     "install_claude_statusline": ("claude_statusline", "install_claude_statusline"),
     "remove_claude_statusline": ("claude_statusline", "remove_claude_statusline"),
@@ -1979,7 +1980,9 @@ def _status_notification(pkey: str, plabel: str, status: str, provider: dict[str
         "body": body,
     }
     message_key = str(provider.get("messageKey") or "").strip()
-    if message_key:
+    if message_key and message_key != "no-usage-data" and (
+        message_key != "missing-cookies" or status == "missing-cookies"
+    ):
         notif["messageKey"] = message_key
     return notif
 
@@ -3516,10 +3519,19 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             if task.cancelled():
                 status = "timeout" if expired else "api-error"
                 msg = f"{label} request timed out" if expired else f"{label} refresh was interrupted"
-                return {**fallback, "status": status, "message": msg}
+                return set_provider_status(
+                    dict(fallback),
+                    status,
+                    msg,
+                    "timeout" if expired else None,
+                )
             exc = task.exception()
             if exc is not None:
-                return {**fallback, "status": "api-error", "message": f"Couldn't load {label} usage"}
+                return set_provider_status(
+                    dict(fallback),
+                    "api-error",
+                    f"Couldn't load {label} usage",
+                )
             return task.result()
 
         if "antigravity" in target_providers:
@@ -3737,21 +3749,25 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                         )
                     )
                     reading = copy.deepcopy(providers[provider])
-                    reading.update(
-                        status="cookies-ready" if count else "missing-cookies",
-                        source="manual-cookies" if is_manual else "browser-cookies",
-                        message=(
+                    set_provider_status(
+                        reading,
+                        "cookies-ready" if count else "missing-cookies",
+                        (
                             f"{count} manual cookies ready" if (is_manual and count)
                             else ("No manual cookie configured" if is_manual
                                   else (f"{count} matching cookies decrypted" if count else "No matching browser cookies"))
                         ),
+                        None if (count or is_manual) else "missing-cookies",
+                        source="manual-cookies" if is_manual else "browser-cookies",
                     )
                     account_readings[provider][acct["id"]] = reading
             if "claude" in target_providers and claude_source == "oauth":
-                providers["claude"].update(
-                    status="idle",
+                set_provider_status(
+                    providers["claude"],
+                    "idle",
+                    "Network skipped (--no-network)",
+                    "network-skipped",
                     source="claude-oauth",
-                    message="Network skipped (--no-network)",
                 )
             # Google One credits need the network; drop the misleading plan-status
             # credit figures so they aren't shown with stale/wrong numbers offline.
@@ -3759,13 +3775,13 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 apply_google_one_credits(providers["antigravity"], None)
             # Grok Bot, Copilot, and Cursor have no local quota data; they were never scheduled.
             if "grok" in target_providers:
-                providers["grokbot"].update(status="idle", message="Network skipped (--no-network)")
+                set_provider_status(providers["grokbot"], "idle", "Network skipped (--no-network)", "network-skipped")
             if "copilot" in target_providers:
-                providers["copilot"].update(status="idle", message="Network skipped (--no-network)")
+                set_provider_status(providers["copilot"], "idle", "Network skipped (--no-network)", "network-skipped")
             if "cursor" in target_providers:
-                providers["cursor"].update(status="idle", message="Network skipped (--no-network)")
+                set_provider_status(providers["cursor"], "idle", "Network skipped (--no-network)", "network-skipped")
             if "openrouter" in target_providers:
-                providers["openrouter"].update(status="idle", message="Network skipped (--no-network)")
+                set_provider_status(providers["openrouter"], "idle", "Network skipped (--no-network)", "network-skipped")
 
         if "claude" in target_providers and claude_source == "statusline":
             providers["claude"] = read_claude_statusline_provider(
@@ -3818,6 +3834,9 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         browser_timed_out_or_err = (
             isinstance(browser_diag, dict) and browser_diag.get("status") in ("timeout", "error")
         )
+        is_cookie_timeout = (
+            isinstance(browser_diag, dict) and browser_diag.get("status") == "timeout"
+        )
 
         for provider, provider_domains in cookie_provider_domains:
             if provider not in target_providers:
@@ -3831,20 +3850,37 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 pin = _account_cookie_pin(provider, acct)
                 if browser_status in ("wallet-locked", "wallet-state-unknown"):
                     if pin is None or pin not in gecko_keys:
-                        acct_reading.update(status=browser_status, message=relabel_message)
+                        set_provider_status(
+                            acct_reading,
+                            browser_status,
+                            relabel_message,
+                            browser_status,
+                        )
                         continue
                 if pygobject_blocks_cookies(diagnostics.get("browser"), provider_domains, pinned_store=pin):
-                    acct_reading.update(status="missing-dependency", message=MISSING_PYGOBJECT_MESSAGE)
+                    set_provider_status(
+                        acct_reading,
+                        "missing-dependency",
+                        MISSING_PYGOBJECT_MESSAGE,
+                        "missing-dependency",
+                    )
                     continue
                 if has_undecrypted_cookies(diagnostics.get("browser"), provider_domains, pinned_store=pin):
-                    acct_reading.update(status="cookie-decrypt-failed", message=decrypt_failed_message)
+                    set_provider_status(
+                        acct_reading,
+                        "cookie-decrypt-failed",
+                        decrypt_failed_message,
+                        "cookie-decrypt-failed",
+                    )
                     continue
                 if browser_timed_out_or_err:
-                    acct_reading.update(
-                        status="timeout",
-                        message=("Browser cookie collection timed out; keeping the last reading"
-                                 if browser_diag.get("status") == "timeout"
-                                 else "Browser cookies could not be read this refresh"),
+                    set_provider_status(
+                        acct_reading,
+                        "timeout",
+                        ("Browser cookie collection timed out; keeping the last reading"
+                         if is_cookie_timeout
+                         else "Browser cookies could not be read this refresh"),
+                        "cookie-collection-timeout" if is_cookie_timeout else "cookie-collection-error",
                     )
 
         # Bounded last-known-good carry-forward for the network providers. A transient blip
@@ -4756,6 +4792,7 @@ _ACCOUNT_MIRROR_FIELDS: tuple[str, ...] = (
     "status",
     "source",
     "message",
+    "messageKey",
     "plan",
     "limits",
     "fetchedAt",
