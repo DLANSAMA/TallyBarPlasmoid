@@ -4,7 +4,7 @@ decrypt_chromium_value's CBC/GCM decrypt-and-retry logic (test_cookies_schema.py
 fixtures seed the `value` column non-empty/plaintext, so `read_chromium_cookies`'s
 `if not value and encrypted:` guard never fires and decrypt_chromium_value is never
 called even indirectly), plus the cookie-store discovery/collection orchestration
-(discover_cookie_stores, discover_firefox_cookie_stores, cookiejar_for_domains,
+(discover_cookie_stores, discover_gecko_cookie_stores, cookiejar_for_domains,
 _collect_keyring_passwords, collect_browser_sessions) which previously had
 zero direct test coverage (test_backend.py only ever patches collect_browser_sessions
 wholesale).
@@ -33,7 +33,7 @@ from cookies import (  # noqa: E402
     cookiejar_for_domains,
     decrypt_chromium_value,
     discover_cookie_stores,
-    discover_firefox_cookie_stores,
+    discover_gecko_cookie_stores,
 )
 from crypto import LINUX_IV, SALT, OpenSslEvp  # noqa: E402
 
@@ -104,7 +104,7 @@ def test_decrypt_chromium_value_no_matching_password_returns_none():
     assert result is None
 
 
-# --- discover_cookie_stores / discover_firefox_cookie_stores -----------------------
+# --- discover_cookie_stores / discover_gecko_cookie_stores -------------------------
 
 def test_discover_cookie_stores_finds_and_dedupes(tmp_path):
     home = tmp_path
@@ -151,7 +151,7 @@ def test_discover_cookie_stores_finds_and_dedupes(tmp_path):
     assert len(paths) == len(set(paths))
 
 
-def test_discover_firefox_cookie_stores_finds_profiles(tmp_path):
+def test_discover_gecko_cookie_stores_finds_profiles(tmp_path):
     home = tmp_path
     profile = home / ".mozilla" / "firefox" / "abc123.default-release"
     profile.mkdir(parents=True)
@@ -162,12 +162,12 @@ def test_discover_firefox_cookie_stores_finds_profiles(tmp_path):
     decoy.mkdir(parents=True)
     (decoy / "cookies.sqlite").mkdir()
 
-    paths = discover_firefox_cookie_stores(home)
-    assert paths == [profile / "cookies.sqlite"]
+    stores = discover_gecko_cookie_stores(home)
+    assert [store.path for store in stores] == [profile / "cookies.sqlite"]
 
 
 def test_discover_sandboxed_and_additional_linux_browsers(tmp_path):
-    from cookies import chromium_key_candidates, discover_gecko_cookie_stores
+    from cookies import chromium_key_candidates
 
     home = tmp_path
     expected_chromium = [
@@ -701,7 +701,7 @@ def test_discover_cookie_stores_finds_native_flatpak_and_snap_without_duplicates
     assert len(paths) == len(set(paths))
 
 
-def test_discover_firefox_cookie_stores_finds_native_flatpak_and_snap(tmp_path):
+def test_discover_gecko_cookie_stores_finds_native_flatpak_and_snap(tmp_path):
     home = tmp_path
     native = home / ".mozilla" / "firefox" / "p1.default-release" / "cookies.sqlite"
     flatpak = home / ".var" / "app" / "org.mozilla.firefox" / ".mozilla" / "firefox" / "p2.default-release" / "cookies.sqlite"
@@ -710,7 +710,8 @@ def test_discover_firefox_cookie_stores_finds_native_flatpak_and_snap(tmp_path):
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(b"sqlite-stub")
 
-    paths = discover_firefox_cookie_stores(home)
+    stores = discover_gecko_cookie_stores(home)
+    paths = [store.path for store in stores]
     assert set(paths) == {native, flatpak, snap}
     assert len(paths) == len(set(paths))
 
