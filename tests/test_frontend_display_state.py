@@ -727,14 +727,19 @@ def test_degraded_banner_expands_inline_with_untruncated_error_and_actions():
     # Expanded primary action reuses degradedAction()/triggerDegradedAction() and hides on informational banners.
     assert "RowLayout {" in body
     assert "readonly property string actionKind: root.degradedAction()" in body
+    assert "readonly property bool actionBusy: root.degradedActionBusy(actionKind)" in body
     assert "visible: actionKind.length > 0" in body
     assert "onActivated: root.triggerDegradedAction()" in body
     assert "root.refreshRequested()" not in body
     assert 'actionKind === "unlock"' in body
     assert 'actionKind === "dismiss-notify"' in body
     assert 'actionKind === "retry-config"' in body
-    assert 'i18n("Refreshing…")' in body
+    assert "root.degradedActionBusyLabel(bannerActionButton.actionKind)" in body
+    assert "root.degradedActionBusyDescription(bannerActionButton.actionKind)" in body
     assert "Accessible.description:" in body
+
+    # Context-aware copy label switches between Copy details (informational) and Copy error.
+    assert 'root.degradedIsInformational() ? i18n("Copy details") : i18n("Copy error")' in body
 
     # Visible Collapse button with upward chevron aligned right in RowLayout, preserving focus handoff.
     assert 'text: "▴"' in body
@@ -744,10 +749,14 @@ def test_degraded_banner_expands_inline_with_untruncated_error_and_actions():
     assert "keyNavHost: root" in body
     assert "focusFallback: degradedBannerToggle" in body
     assert "onActivated: root.degradedBannerExpanded = false" in body
-    assert 'Accessible.name: i18n("Collapse error details")' in body
+    assert 'Accessible.name: root.degradedIsInformational() ? i18n("Collapse notice details") : i18n("Collapse error details")' in body
 
     pot_src = (REPO / "po" / "plasma_applet_io.github.dlansama.tallybar.pot").read_text(encoding="utf-8")
     assert 'msgid "Collapse"' in pot_src
+    assert 'msgid "Saving…"' in pot_src
+    assert 'msgid "Copy details"' in pot_src
+    assert 'msgid "Expand notice details"' in pot_src
+    assert 'msgid "Collapse notice details"' in pot_src
 
 
 def test_settings_popout_displays_config_error_and_diagnostics_copy():
@@ -1374,9 +1383,135 @@ def test_degraded_banner_action_chip_disabled_while_loading():
     src = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     chip = re.search(r"ActivateArea\s*\{\s*id:\s*degradedActionMouse\b(.*?)\n                    \}", src, re.S)
     assert chip, "degradedActionMouse ActivateArea block not found"
-    assert "busy: root.loading" in chip.group(1)
+    assert "busy: degradedActionButton.actionBusy" in chip.group(1)
     assert "enabled: !root.loading" not in chip.group(1)
     assert "activeFocusOnTab: !root.loading" not in chip.group(1)
+    assert "enabled: !degradedActionButton.actionBusy" not in chip.group(1)
+    assert "activeFocusOnTab: !degradedActionButton.actionBusy" not in chip.group(1)
+
+
+def test_degraded_banner_scoped_busy_chevron_and_informational_copy_contracts():
+    full = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    main = (UI / "main.qml").read_text(encoding="utf-8")
+
+    # Scoped busy helpers and informational classifier exist with expected branches.
+    busy_fn = re.search(r"function degradedActionBusy\(actionKind\)\s*\{(.*?)\n    \}", full, re.S)
+    assert busy_fn, "degradedActionBusy helper not found"
+    assert 'actionKind === "retry" || actionKind === "unlock"' in busy_fn.group(1)
+    assert "return root.loading;" in busy_fn.group(1)
+    assert 'actionKind === "retry-config"' in busy_fn.group(1)
+    assert "return root.configSaving;" in busy_fn.group(1)
+    assert "return false;" in busy_fn.group(1)
+
+    label_fn = re.search(r"function degradedActionBusyLabel\(actionKind\)\s*\{(.*?)\n    \}", full, re.S)
+    assert label_fn, "degradedActionBusyLabel helper not found"
+    assert 'i18n("Saving…")' in label_fn.group(1)
+    assert 'i18n("Refreshing…")' in label_fn.group(1)
+
+    desc_fn = re.search(r"function degradedActionBusyDescription\(actionKind\)\s*\{(.*?)\n    \}", full, re.S)
+    assert desc_fn, "degradedActionBusyDescription helper not found"
+    assert 'actionKind === "retry-config"' in desc_fn.group(1)
+    assert 'i18n("A refresh is already in progress")' in desc_fn.group(1)
+
+    info_fn = re.search(r"function degradedIsInformational\(\)\s*\{(.*?)\n    \}", full, re.S)
+    assert info_fn, "degradedIsInformational helper not found"
+    assert "root.degradedText().length > 0 && root.degradedAction().length === 0" in info_fn.group(1)
+
+    # Collapsed banner includes a disclosure chevron and context-aware expand description.
+    chevron = re.search(r"Text\s*\{\s*id:\s*degradedBannerChevron\b(.*?)\n                        \}", full, re.S)
+    assert chevron, "degradedBannerChevron Text block not found"
+    assert 'text: "▾"' in chevron.group(1)
+    assert "textFormat: Text.PlainText" in chevron.group(1)
+    assert "font.pixelSize: root.scaledPx(10)" in chevron.group(1)
+
+    toggle = re.search(r"ActivateArea\s*\{\s*id:\s*degradedBannerToggle\b(.*?)\n                    \}", full, re.S)
+    assert toggle, "degradedBannerToggle ActivateArea block not found"
+    assert 'Accessible.description: root.degradedIsInformational() ? i18n("Expand notice details") : i18n("Expand error details")' in toggle.group(1)
+
+    # Collapsed action chip binds opacity, hover color, label, and busy to actionBusy.
+    collapsed_btn = re.search(r"Rectangle\s*\{\s*id:\s*degradedActionButton\b(.*?)\n                \}", full, re.S)
+    assert collapsed_btn, "degradedActionButton block not found"
+    cbody = collapsed_btn.group(1)
+    assert "readonly property bool actionBusy: root.degradedActionBusy(actionKind)" in cbody
+    assert "opacity: degradedActionButton.actionBusy ? 0.5 : 1.0" in cbody
+    assert "!degradedActionButton.actionBusy && degradedActionMouse.containsMouse" in cbody
+    assert "degradedActionButton.actionBusy ? root.degradedActionBusyLabel(degradedActionButton.actionKind) : degradedActionButton.actionLabel" in cbody
+
+    # main.qml tracks configRetrying and keeps configError during an active retry.
+    assert "property bool configRetrying: false" in main
+    assert "configRetrying: root.configRetrying" in main
+    retry_fn = re.search(r"function retryLastConfigWrite\(\)\s*\{(.*?)\n    \}", main, re.S)
+    assert retry_fn and "root.configRetrying = true;" in retry_fn.group(1)
+    assert "if (!root.configRetrying)" in main
+    assert "if ((root.configSaving && !root.configRetrying) || root.configError.length === 0)" in full
+    assert "((!root.configSaving || root.configRetrying) && root.configError.length > 0)" in full
+
+
+def test_probe_degraded_banner_scoped_busy_retry_and_informational(tmp_path):
+    snap = _snapshot()
+    snap["config"]["notificationsEnabled"] = True
+    # 1. dismiss-notify and retry-config stay unblocked while root.loading is true.
+    res = _probe(
+        tmp_path,
+        snap,
+        [
+            "(item.loading = true, item.notifyError = 'notify-send failed', "
+            "[item.degradedAction(), item.degradedActionBusy(item.degradedAction()), item.degradedIsInformational()])",
+            "(item.notifyError = '', item.configError = 'could not write config', item.configSaving = false, "
+            "[item.degradedAction(), item.degradedActionBusy(item.degradedAction()), item.degradedIsInformational()])",
+            # 2. Active config retry keeps banner visible, busy === true, and labels Saving….
+            "(item.configSaving = true, item.configRetrying = true, "
+            "[item.degradedText().length > 0, item.degradedFullText().indexOf('could not write config') >= 0, "
+            "item.degradedAction(), item.degradedActionBusy(item.degradedAction()), "
+            "item.degradedActionBusyLabel(item.degradedAction())])",
+            # 3. Unrelated save (not retrying) hides config error banner.
+            "(item.configRetrying = false, item.configErrorBannerText())",
+        ],
+    )
+    assert res[0] == ["dismiss-notify", False, False]
+    assert res[1] == ["retry-config", False, False]
+    assert res[2] == [True, True, "retry-config", True, "Saving…"]
+    assert res[3] == ""
+
+    # 4. retry and unlock gate on root.loading and label Refreshing….
+    snap_retry = _snapshot()
+    snap_retry["diagnostics"] = {"orchestrator_error": "boom"}
+    res_retry = _probe(
+        tmp_path,
+        snap_retry,
+        [
+            "(item.loading = true, [item.degradedAction(), item.degradedActionBusy(item.degradedAction()), "
+            "item.degradedActionBusyLabel(item.degradedAction()), item.degradedIsInformational()])",
+        ],
+    )
+    assert res_retry[0] == ["retry", True, "Refreshing…", False]
+
+    snap_unlock = _snapshot()
+    snap_unlock["diagnostics"] = {"browser": {"kwallet": {"status": "wallet-locked"}}}
+    res_unlock = _probe(
+        tmp_path,
+        snap_unlock,
+        [
+            "(item.loading = true, [item.degradedAction(), item.degradedActionBusy(item.degradedAction()), "
+            "item.degradedActionBusyLabel(item.degradedAction()), item.degradedIsInformational()])",
+        ],
+    )
+    assert res_unlock[0] == ["unlock", True, "Refreshing…", False]
+
+    # 5. Informational notices return degradedIsInformational() === true.
+    for diag in (
+        {"cost_scan_running": True},
+        {"pricing_catalog_old": True, "pricing_catalog_age_days": 30},
+        {"pricing_catalog": "built-in"},
+    ):
+        snap_info = _snapshot()
+        snap_info["diagnostics"] = diag
+        res_info = _probe(
+            tmp_path,
+            snap_info,
+            ["[item.degradedText().length > 0, item.degradedAction(), item.degradedIsInformational()]"],
+        )
+        assert res_info[0] == [True, "", True], (diag, res_info)
 
 
 def test_pending_refresh_interval_resets_on_save_completion_or_error():
