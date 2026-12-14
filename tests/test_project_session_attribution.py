@@ -437,7 +437,7 @@ def test_cost_popout_has_tabbed_breakdown_switcher_and_preserves_height():
 
     # Inline segmented switcher uses AccessibleTabButton, hides empty tabs, and mirrors costModelHeaderHeight.
     assert "id: breakdownHeaderRow" in popout
-    assert "Layout.preferredHeight: root.costModelHeaderHeight" in popout
+    assert "Layout.preferredHeight: Math.max(root.costModelHeaderHeight, implicitHeight)" in popout
     assert "visible: tokenCard.hasProjectTab" in popout
     assert "visible: tokenCard.hasSessionTab" in popout
     assert 'onActivated: root.costBreakdownTab = "models"' in popout

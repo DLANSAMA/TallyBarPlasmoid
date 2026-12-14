@@ -1092,14 +1092,16 @@ Item {
             return i18n("Cost summary error — totals may be incomplete");
         if (d.orchestrator_error)
             return i18n("Some providers failed to load — data may be partial");
-        if (d.pricing_refresh_error)
-            return d.pricing_catalog === "built-in"
-                ? i18n("Price list update failed — costs use built-in rates")
-                : i18n("Price list update failed — costs use cached rates");
-        if (d.pricing_catalog_old)
-            return i18n("Price list is %1 days old — costs use those rates", d.pricing_catalog_age_days);
-        if (d.pricing_catalog === "built-in")
-            return i18n("No downloaded price list — costs use built-in rates");
+        if (!d.pricing_offline) {
+            if (d.pricing_refresh_error)
+                return d.pricing_catalog === "built-in"
+                    ? i18n("Price list update failed — costs use built-in rates")
+                    : i18n("Price list update failed — costs use cached rates");
+            if (d.pricing_catalog_old)
+                return i18n("Price list is %1 days old — costs use those rates", d.pricing_catalog_age_days);
+            if (d.pricing_catalog === "built-in")
+                return i18n("No downloaded price list — costs use built-in rates");
+        }
         if (root.activeNotifyError().length > 0)
             return root.activeNotifyError();
         // refresh_skipped === "screen-locked" is deliberately NOT a banner: it happens on
@@ -2657,6 +2659,9 @@ Item {
     }
     function claudeSignInFallbackValue() {
         return root.configValue("claudeSignInFallback", false) === true;
+    }
+    function offlinePricingValue() {
+        return root.configValue("offlinePricing", false) === true;
     }
     function browserProfileValue() {
         return String(root.configValue("browserProfile", "")).trim();

@@ -646,7 +646,7 @@ PlasmaCore.PopupPlasmaWindow {
         property bool highlightedBorder: chip.selected
         property int chipHeight: settingsPopout.root.scaledPx(30)
         property int labelPixelSize: settingsPopout.root.scaledPx(11)
-        property bool elideLabel: false
+        property bool elideLabel: true
         property color activeColor: settingsPopout.root.accentTintColor(0.22)
         property color activeBorderColor: settingsPopout.root.accentTintColor(0.4)
         property real inactiveTextAlpha: 0.7
@@ -677,8 +677,9 @@ PlasmaCore.PopupPlasmaWindow {
         border.color: chip.activeBorderColor
 
         Text {
+            id: chipLabel
             anchors.centerIn: parent
-            width: chip.elideLabel ? Math.max(0, parent.width - 4) : implicitWidth
+            width: chip.elideLabel ? Math.max(0, parent.width - 8) : implicitWidth
             horizontalAlignment: Text.AlignHCenter
             elide: chip.elideLabel ? Text.ElideRight : Text.ElideNone
             color: chip.selected
@@ -688,6 +689,17 @@ PlasmaCore.PopupPlasmaWindow {
             font.pixelSize: chip.labelPixelSize
             textFormat: Text.PlainText
             text: chip.label
+        }
+
+        PlainToolTip {
+            id: chipTip
+            parent: chip
+            delay: 350
+            text: chip.label
+            coordinator: settingsPopout.tooltipCoordinator
+            enabledCondition: chip.elideLabel && chipLabel.truncated && chip.label.length > 0
+            triggerHovered: chipArea.containsMouse
+            triggerFocused: chipArea.activeFocus
         }
 
         ActivateArea {
@@ -1407,8 +1419,9 @@ PlasmaCore.PopupPlasmaWindow {
                                 return false;
                             }
 
-                            // 4 provider tiles per row across the settings card (28px horizontal margins, 3×6px gaps).
-                            width: (root.settingsWidth - 28 - 6 * 3) / 4
+                            // 4 provider tiles per row at 100% scale (28px horizontal margins, 3×6px gaps),
+                            // wrapping cleanly when system font scaling grows chip labels.
+                            width: settingsPopout.chipWidth(4, 58, 6)
                             spacing: 2
 
                             OptionChip {
@@ -2420,71 +2433,33 @@ PlasmaCore.PopupPlasmaWindow {
                 AccessibleRadioGroup {
                     accessibleName: i18n("Browser profile provider")
 
-                    Row {
+                    Flow {
+                        id: browserProfileProviderRow
                         Layout.fillWidth: true
                         spacing: 6
 
                         Repeater {
                             model: root.cookieSourceProviderKeys
 
-                            delegate: Rectangle {
+                            delegate: OptionChip {
+                                id: bpProvChip
                                 required property string modelData
 
-                                property bool sel: settingsPopout.profileProvider === modelData
-                                property bool isCustom: root.cookieSourceFor(modelData) !== "auto"
+                                readonly property bool isCustom: root.cookieSourceFor(modelData) !== "auto"
 
-                                width: (root.settingsWidth - 28 - 12) / 3
-                                height: root.scaledPx(28)
-                                radius: 7
-                                color: sel ? root.tabAccentTintColor(modelData, 0.24) : (bpProvMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
-                                border.width: sel ? 1 : 0
-                                border.color: root.tabAccentTintColor(modelData, 0.45)
-
-                                Row {
-                                    anchors.centerIn: parent
-                                    spacing: 4
-
-                                    Text {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        color: parent.parent.sel ? root.primaryTextColor() : root.primaryTextColor(0.7)
-                                        font.family: root.uiFont
-                                        font.pixelSize: root.scaledPx(11)
-                                        textFormat: Text.PlainText
-                                        text: root.providerShortLabel(modelData)
-                                    }
-
-                                    Rectangle {
-                                        visible: parent.parent.isCustom
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: customTagLabel.implicitWidth + 8
-                                        height: customTagLabel.implicitHeight + 4
-                                        radius: 4
-                                        color: root.tabAccentTintColor(modelData, 0.25)
-
-                                        Text {
-                                            id: customTagLabel
-                                            anchors.centerIn: parent
-                                            color: root.primaryTextColor(0.9)
-                                            font.family: root.uiFont
-                                            font.pixelSize: root.scaledPx(9)
-                                            textFormat: Text.PlainText
-                                            text: i18n("Custom")
-                                        }
-                                    }
-                                }
-
-                                ActivateArea {
-                                    id: bpProvMouse
-                                    anchors.fill: parent
-                                    busy: root.configSaving
-                                    hoverEnabled: true
-                                    onActivated: settingsPopout.profileProvider = modelData
-                                    Accessible.role: Accessible.RadioButton
-                                    Accessible.name: parent.isCustom
-                                        ? i18n("Browser profile for %1 (Custom)", root.providerShortLabel(modelData))
-                                        : i18n("Browser profile for %1", root.providerShortLabel(modelData))
-                                    Accessible.checked: parent.sel
-                                }
+                                width: settingsPopout.chipWidth(root.cookieSourceProviderKeys.length, 68, 6)
+                                chipHeight: root.scaledPx(28)
+                                label: bpProvChip.isCustom
+                                    ? root.providerShortLabel(modelData) + " · " + i18n("Custom")
+                                    : root.providerShortLabel(modelData)
+                                selected: settingsPopout.profileProvider === modelData
+                                activeColor: root.tabAccentTintColor(modelData, 0.24)
+                                activeBorderColor: root.tabAccentTintColor(modelData, 0.45)
+                                accessibleRole: Accessible.RadioButton
+                                accessibleName: bpProvChip.isCustom
+                                    ? i18n("Browser profile for %1 (Custom)", root.providerShortLabel(modelData))
+                                    : i18n("Browser profile for %1", root.providerShortLabel(modelData))
+                                onActivated: settingsPopout.profileProvider = modelData
                             }
                         }
                     }
@@ -2658,15 +2633,14 @@ PlasmaCore.PopupPlasmaWindow {
                         onActivated: settingsPopout.importManualCookieFromClipboard()
                     }
 
-                    RowLayout {
+                    Flow {
                         id: manualCookieActionsRow
                         Layout.fillWidth: true
                         spacing: 6
 
                         OptionChip {
                             id: manualCookieSaveButton
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: root.scaledPx(28)
+                            width: settingsPopout.chipWidth(3, 68, 6)
                             chipHeight: root.scaledPx(28)
                             label: i18n("Save")
                             selected: true
@@ -2681,8 +2655,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         OptionChip {
                             id: manualCookieCancelButton
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: root.scaledPx(28)
+                            width: settingsPopout.chipWidth(3, 68, 6)
                             chipHeight: root.scaledPx(28)
                             label: i18n("Cancel")
                             accessibleRole: Accessible.Button
@@ -2694,8 +2667,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                         OptionChip {
                             id: manualCookieClearButton
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: root.scaledPx(28)
+                            width: settingsPopout.chipWidth(3, 68, 6)
                             chipHeight: root.scaledPx(28)
                             label: i18n("Clear")
                             accessibleRole: Accessible.Button
@@ -2907,6 +2879,43 @@ PlasmaCore.PopupPlasmaWindow {
                         text: signInFallbackSection.activeForSource
                             ? i18n("When Claude is on Auto and the browser route has no reading, ask Anthropic's usage endpoint with the access token Claude Code keeps on this computer. Anthropic's terms limit plan sign-in to its own apps, so this is off unless you turn it on.")
                             : i18n("Only applies when Claude is on Auto.")
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.12)
+                }
+
+                // --- Offline pricing mode (off by default) ----------------------
+                ColumnLayout {
+                    id: offlinePricingSection
+
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    ToggleRow {
+                        id: offlinePricingToggle
+
+                        label: i18n("Offline pricing mode")
+                        checked: root.offlinePricingValue()
+                        onActivated: {
+                            root.configChangeRequested({
+                                "offlinePricing": !offlinePricingToggle.checked
+                            });
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.mutedTextColor(0.55)
+                        font.family: root.uiFont
+                        font.pixelSize: root.scaledPx(10)
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: i18n("Skip remote LiteLLM price list updates and silence price-list warnings. Costs use ~/.tallybar/custom_pricing.json, cached rates, and built-in rates.")
                     }
                 }
 
