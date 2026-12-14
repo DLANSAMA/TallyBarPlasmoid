@@ -47,6 +47,8 @@ as a month heat grid. Clicking any bar or day expands it into a per-model breakd
 | **Gemini**      | daily usage, Google One AI credit pool            | gemini.google.com and one.google.com, using your browser's existing session |
 | **Antigravity** | 5-hour and weekly windows for Gemini and for Claude/GPT, plan | the local Antigravity language server, plus Google's Cloud Code API     |
 | **Grok**        | the one weekly limit all Grok products share, split by product; plan and on-demand spend | xAI's billing service via the `grok` CLI's sign-in; else the CLI's log; the Grok Bot desktop app's sign-in adds plan and spend |
+| **OpenRouter**  | credit balance and API key daily/weekly/monthly spend limits | OpenRouter API (`/api/v1/credits` and `/api/v1/auth/key`) using `OPENROUTER_API_KEY` or a `0600` key saved in Settings |
+| **OpenCode**    | local token usage and pay-per-use cost estimates (no remote quota API) | local OpenCode session JSON files under `~/.local/share/opencode/storage/` (`$XDG_DATA_HOME/opencode/storage/`) |
 
 Each bar carries its reset countdown, which keeps counting between refreshes. Session and
 weekly bars also show a pace marker and a forecast: `Pace: On pace · Lasts to reset`, or
@@ -57,7 +59,7 @@ fire when a limit passes a threshold you pick.
 Cost is computed separately, from **local log files only** — the transcripts
 each CLI already writes to `~/.claude` (plus `$CLAUDE_CONFIG_DIR` and the Claude
 desktop app's sessions under `~/.config/Claude` and `~/.config/claude`), `~/.codex`,
-`~/.gemini`, `~/.grok` and
+`~/.gemini`, `~/.grok`, `~/.local/share/opencode/storage`, and
 Antigravity's trajectory databases. Tokens are priced against the
 [LiteLLM](https://github.com/BerriAI/litellm) model catalog (fetched once and
 cached on disk), which is why the heading reads *"Cost (if pay-per-use)"* — it
@@ -243,10 +245,14 @@ Each provider fails on its own, and its tab says why:
 | `Price list update failed — costs use cached rates` | The price catalog could not be downloaded | Nothing; the cached prices are used |
 
 To see what the widget sees from a terminal, run `tallybar` (installed to `~/.local/bin/tallybar`
-by `make install` or `make install-cli`), or pass `--format json --pretty` for the raw snapshot:
+by `make install` or `make install-cli`), run `tallybar --doctor` for a read-only health check
+(system tools, keyrings, browser profiles, providers, hooks, and pricing), or pass
+`--format json --pretty` for raw JSON:
 
 ```bash
 tallybar                            # aligned provider summary table (skips GUI KWallet prompts)
+tallybar --doctor                   # read-only diagnostic health check with remediation hints
+tallybar --doctor --format json --pretty  # structured diagnostic report as JSON
 tallybar --format json --pretty     # raw JSON snapshot, matching the widget's payload
 ```
 
@@ -263,6 +269,8 @@ automatically when stdout is piped, `--no-color` is passed, or `NO_COLOR` is set
 
 ```bash
 tallybar                                    # live table of enabled providers
+tallybar --doctor                           # read-only health check (tools, keyring, browsers, providers, hooks, pricing)
+tallybar --doctor --format json --pretty    # structured diagnostic report in JSON
 tallybar --cached                           # instant table from the last cached snapshot
 tallybar --provider claude --no-network     # inspect one provider offline
 tallybar --cached --format statusline       # single-line summary for bars and prompts

@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     import cost_worker
     import pricing_data
     import providers.claude as _claude_provider
-    from accounting import default_provider, enrich_ui_formatting, now_iso
+    from accounting import default_provider, enrich_ui_formatting, now_iso, set_provider_status
     from claude_statusline import (
         inspect_claude_statusline,
         install_claude_statusline,
@@ -53,6 +53,7 @@ if TYPE_CHECKING:
         pygobject_blocks_cookies,
         select_session_cookies,
     )
+    from crypto import OpenSslEvp
     from http_helpers import bounded_provider, run_threaded_provider, scrub_credentials
     from integrations_status import probe_integrations_status
     from provider_status import STATUS_FETCH_TIMEOUT, has_status_feeds, load_cached_statuses, poll_provider_statuses
@@ -87,6 +88,7 @@ if TYPE_CHECKING:
         run_grok_bot,
         run_grok_local,
         run_openai_cookie_api,
+        run_openrouter_api,
     )
 
 # Heavy modules deferred off fast IPC paths (--version, --last-snapshot, --set-config,
@@ -109,6 +111,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
     "default_provider": ("accounting", "default_provider"),
     "enrich_ui_formatting": ("accounting", "enrich_ui_formatting"),
     "now_iso": ("accounting", "now_iso"),
+    "set_provider_status": ("accounting", "set_provider_status"),
     "inspect_claude_statusline": ("claude_statusline", "inspect_claude_statusline"),
     "install_claude_statusline": ("claude_statusline", "install_claude_statusline"),
     "remove_claude_statusline": ("claude_statusline", "remove_claude_statusline"),
@@ -120,6 +123,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
     "parse_profile_id": ("cookies", "parse_profile_id"),
     "pygobject_blocks_cookies": ("cookies", "pygobject_blocks_cookies"),
     "select_session_cookies": ("cookies", "select_session_cookies"),
+    "OpenSslEvp": ("crypto", "OpenSslEvp"),
     "bounded_provider": ("http_helpers", "bounded_provider"),
     "run_threaded_provider": ("http_helpers", "run_threaded_provider"),
     "scrub_credentials": ("http_helpers", "scrub_credentials"),
@@ -158,6 +162,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
     "run_grok_bot": ("providers", "run_grok_bot"),
     "run_grok_local": ("providers", "run_grok_local"),
     "run_openai_cookie_api": ("providers", "run_openai_cookie_api"),
+    "run_openrouter_api": ("providers", "run_openrouter_api"),
 }
 
 
@@ -212,6 +217,7 @@ __all__ = [
     "apply_google_tier_to_gemini",
     "apply_google_one_credits",
     "bounded_provider",
+    "build_doctor_report",
     "build_snapshot",
     "carry_forward_partial_antigravity_lanes",
     "carry_forward_provider_last_good",
@@ -260,17 +266,22 @@ __all__ = [
     "run_grok_bot",
     "run_grok_local",
     "run_openai_cookie_api",
+    "run_openrouter_api",
     "run_threaded_provider",
     "save_config",
     "save_snapshot",
     "scrub_credentials",
     "set_manual_cookie",
+    "set_openrouter_key",
+    "clear_openrouter_key",
+    "openrouter_key_status",
+    "OPENROUTER_KEY_PATH",
     "to_daemon_thread",
     "update_config_values",
     "update_refresh_interval",
 ]
 
-PROVIDER_ORDER = ("codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor")
+PROVIDER_ORDER = ("codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode")
 PROVIDER_SOURCE_OPTIONS: dict[str, tuple[str, ...]] = {
     "claude": ("auto", "browser", "oauth", "statusline"),
     "codex": ("auto", "cli", "browser"),
@@ -286,9 +297,11 @@ COST_SCAN_IN_PROCESS = False
 _LEGACY_PROVIDER_CATALOG = ("codex", "claude", "gemini", "antigravity", "grok")
 CONFIG_PATH = Path.home() / ".tallybar" / "config.json"
 MANUAL_COOKIES_PATH = Path.home() / ".tallybar" / "manual_cookies.json"
+OPENROUTER_KEY_PATH = Path.home() / ".tallybar" / "openrouter_api_key.json"
 SNAPSHOT_PATH = Path.home() / ".tallybar" / "last_snapshot.json"
 NOTIFY_STATE_PATH = Path.home() / ".tallybar" / "notify_state.json"
 MANUAL_COOKIE_MAX_BYTES = 32 * 1024
+OPENROUTER_KEY_MAX_BYTES = 4096
 MANUAL_COOKIE_BROWSER = "Manual"
 _MANUAL_COOKIE_NAME_RE: re.Pattern[str] | None = None
 
@@ -652,6 +665,9 @@ def _enabled_providers(config: dict[str, Any], providers: dict[str, Any] | None 
             enabled.append(p)
     for p in PROVIDER_ORDER:
         if p not in catalog and p not in seen:
+            # Local-only OpenCode stays hidden when no session files exist unless explicitly enabled.
+            if p == "opencode" and isinstance(providers, dict) and not _is_active_provider(providers.get(p)):
+                continue
             seen.add(p)
             enabled.append(p)
     return enabled or list(PROVIDER_ORDER)
@@ -862,6 +878,131 @@ def clear_manual_cookie(provider: str) -> dict[str, Any]:
     if sources.get(provider) == "manual":
         return update_config_values({"cookieSources": {provider: "auto"}})
     return config
+
+
+def _validate_openrouter_api_key(raw: str) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("OpenRouter API key must be text.")
+    if len(raw.encode("utf-8")) > OPENROUTER_KEY_MAX_BYTES:
+        raise ValueError("OpenRouter API key exceeds maximum length.")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError("OpenRouter API key contains invalid control characters.")
+    cleaned = raw.strip()
+    if cleaned.lower().startswith("bearer "):
+        cleaned = cleaned[7:].strip()
+    if not cleaned:
+        raise ValueError("OpenRouter API key is empty.")
+    if any(ch.isspace() for ch in cleaned):
+        raise ValueError("OpenRouter API key must not contain whitespace.")
+    return cleaned
+
+
+def _load_openrouter_key_record() -> dict[str, Any]:
+    path = OPENROUTER_KEY_PATH
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return {}
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            return {}
+        with os.fdopen(fd, "rb") as fh:
+            raw = fh.read(OPENROUTER_KEY_MAX_BYTES + 1024)
+    except OSError:
+        return {}
+    if len(raw) > OPENROUTER_KEY_MAX_BYTES + 1024:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    api_key = data.get("apiKey")
+    if not isinstance(api_key, str) or not api_key.strip():
+        return {}
+    return {
+        "apiKey": api_key.strip(),
+        "updatedAt": str(data.get("updatedAt") or ""),
+    }
+
+
+def openrouter_key_status() -> dict[str, Any]:
+    """Safe metadata for Settings UI — never includes the raw API key."""
+    env_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    rec = _load_openrouter_key_record()
+    file_configured = bool(rec.get("apiKey"))
+    if env_key:
+        return {
+            "configured": True,
+            "source": "env",
+            "fileConfigured": file_configured,
+            "updatedAt": str(rec.get("updatedAt") or ""),
+        }
+    if file_configured:
+        return {
+            "configured": True,
+            "source": "file",
+            "fileConfigured": True,
+            "updatedAt": str(rec.get("updatedAt") or ""),
+        }
+    return {
+        "configured": False,
+        "source": "",
+        "fileConfigured": False,
+        "updatedAt": "",
+    }
+
+
+def set_openrouter_key(raw_key: str) -> dict[str, Any]:
+    """Validate and store the OpenRouter API key atomically at mode 0600."""
+    _load_lazy_symbol("now_iso")
+    cleaned = _validate_openrouter_api_key(raw_key)
+    import fcntl
+    OPENROUTER_KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        OPENROUTER_KEY_PATH.parent.chmod(0o700)
+    except OSError:
+        pass
+    lock_path = OPENROUTER_KEY_PATH.with_name(".openrouter_api_key.lock")
+    with _open_lock_0600(lock_path) as lock_fh:
+        lock_fd = lock_fh.fileno()
+        if not flock_with_timeout(lock_fd, 2.0):
+            raise TimeoutError("Timed out waiting for OpenRouter key lock")
+        try:
+            payload = {
+                "apiKey": cleaned,
+                "updatedAt": now_iso(),
+            }
+            _atomic_write_text(
+                OPENROUTER_KEY_PATH,
+                json.dumps(payload, indent=2, sort_keys=True) + "\n",
+                mode=0o600,
+            )
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    return load_config()
+
+
+def clear_openrouter_key() -> dict[str, Any]:
+    """Delete the saved OpenRouter API key file."""
+    import fcntl
+    if OPENROUTER_KEY_PATH.parent.exists():
+        lock_path = OPENROUTER_KEY_PATH.with_name(".openrouter_api_key.lock")
+        with _open_lock_0600(lock_path) as lock_fh:
+            lock_fd = lock_fh.fileno()
+            if not flock_with_timeout(lock_fd, 2.0):
+                raise TimeoutError("Timed out waiting for OpenRouter key lock")
+            try:
+                try:
+                    OPENROUTER_KEY_PATH.unlink()
+                except FileNotFoundError:
+                    pass
+            finally:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    return load_config()
 
 
 def manual_cookies_for_provider(
@@ -1466,6 +1607,7 @@ def public_config(config: dict[str, Any], providers: dict[str, Any] | None = Non
         "providerSources": _provider_sources(config),
         "cookieSources": _normalize_cookie_sources(config.get("cookieSources")),
         "manualCookieStatus": manual_cookie_status(),
+        "openrouterKeyStatus": openrouter_key_status(),
         # Per-provider mute. A muted provider is dropped from the panel's
         # attention/badge logic and from desktop notifications, but stays visible in the popup.
         "mutedProviders": config.get("mutedProviders", []),
@@ -1585,7 +1727,9 @@ def _status_notification(pkey: str, plabel: str, status: str, provider: dict[str
         "body": body,
     }
     message_key = str(provider.get("messageKey") or "").strip()
-    if message_key:
+    if message_key and message_key != "no-usage-data" and (
+        message_key != "missing-cookies" or status == "missing-cookies"
+    ):
         notif["messageKey"] = message_key
     return notif
 
@@ -2577,6 +2721,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         "grok": {**default_provider("Grok", "local-grok-logs"), "accentColor": "#1d9bf0"},
         "copilot": {**default_provider("Copilot", "copilot-api"), "accentColor": "#a78bfa"},
         "cursor": {**default_provider("Cursor", "cursor-api"), "accentColor": "#38bdf8"},
+        "openrouter": {**default_provider("OpenRouter", "openrouter-api"), "accentColor": "#2dd4bf"},
+        "opencode": {**default_provider("OpenCode", "local-opencode-logs"), "accentColor": "#8b5cf6"},
     }
     if not cost_only:
         # Grok Bot's own reading (Cursor's dashboard service, through the Grok Bot desktop
@@ -2778,6 +2924,15 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                                         args.timeout,
                                         timeout=args.timeout,
                                         fallback=providers["cursor"],
+                                    )
+                                )
+                            if "openrouter" in target_providers:
+                                api_tasks["openrouter"] = group.create_task(
+                                    run_threaded_provider(
+                                        run_openrouter_api,
+                                        args.timeout,
+                                        timeout=args.timeout,
+                                        fallback=providers["openrouter"],
                                     )
                                 )
                             # Missing, expired or pre-upgrade pricing cache (one get_pricing refuses,
@@ -3023,10 +3178,19 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             if task.cancelled():
                 status = "timeout" if expired else "api-error"
                 msg = f"{label} request timed out" if expired else f"{label} refresh was interrupted"
-                return {**fallback, "status": status, "message": msg}
+                return set_provider_status(
+                    dict(fallback),
+                    status,
+                    msg,
+                    "timeout" if expired else None,
+                )
             exc = task.exception()
             if exc is not None:
-                return {**fallback, "status": "api-error", "message": f"Couldn't load {label} usage"}
+                return set_provider_status(
+                    dict(fallback),
+                    "api-error",
+                    f"Couldn't load {label} usage",
+                )
             return task.result()
 
         if "antigravity" in target_providers:
@@ -3131,6 +3295,13 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                     "Cursor",
                     expired=non_cookie_to_expired,
                 )
+            if "openrouter" in target_providers:
+                providers["openrouter"] = get_task_result(
+                    api_tasks.get("openrouter"),
+                    providers["openrouter"],
+                    "OpenRouter",
+                    expired=non_cookie_to_expired,
+                )
 
             # Lazy OpenAI cookie fallback: only fire the authenticated chatgpt.com GET in auto
             # mode when the local codex CLI RPC did NOT succeed (saves a Cloudflare-flaggable call).
@@ -3197,20 +3368,24 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                         primary_domains=primary,
                     )
                 )
-                providers[provider].update(
-                    status="cookies-ready" if count else "missing-cookies",
-                    source="manual-cookies" if is_manual else "browser-cookies",
-                    message=(
+                set_provider_status(
+                    providers[provider],
+                    "cookies-ready" if count else "missing-cookies",
+                    (
                         f"{count} manual cookies ready" if (is_manual and count)
                         else ("No manual cookie configured" if is_manual
                               else (f"{count} matching cookies decrypted" if count else "No matching browser cookies"))
                     ),
+                    None if (count or is_manual) else "missing-cookies",
+                    source="manual-cookies" if is_manual else "browser-cookies",
                 )
             if "claude" in target_providers and claude_source == "oauth":
-                providers["claude"].update(
-                    status="idle",
+                set_provider_status(
+                    providers["claude"],
+                    "idle",
+                    "Network skipped (--no-network)",
+                    "network-skipped",
                     source="claude-oauth",
-                    message="Network skipped (--no-network)",
                 )
             # Google One credits need the network; drop the misleading plan-status
             # credit figures so they aren't shown with stale/wrong numbers offline.
@@ -3218,11 +3393,13 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 apply_google_one_credits(providers["antigravity"], None)
             # Grok Bot, Copilot, and Cursor have no local quota data; they were never scheduled.
             if "grok" in target_providers:
-                providers["grokbot"].update(status="idle", message="Network skipped (--no-network)")
+                set_provider_status(providers["grokbot"], "idle", "Network skipped (--no-network)", "network-skipped")
             if "copilot" in target_providers:
-                providers["copilot"].update(status="idle", message="Network skipped (--no-network)")
+                set_provider_status(providers["copilot"], "idle", "Network skipped (--no-network)", "network-skipped")
             if "cursor" in target_providers:
-                providers["cursor"].update(status="idle", message="Network skipped (--no-network)")
+                set_provider_status(providers["cursor"], "idle", "Network skipped (--no-network)", "network-skipped")
+            if "openrouter" in target_providers:
+                set_provider_status(providers["openrouter"], "idle", "Network skipped (--no-network)", "network-skipped")
 
         if "claude" in target_providers and claude_source == "statusline":
             providers["claude"] = read_claude_statusline_provider(
@@ -3268,9 +3445,11 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                 if pin is not None and pin in gecko_keys:
                     continue
                 if provider in target_providers and providers[provider]["status"] == "missing-cookies":
-                    providers[provider].update(
-                        status=browser_status,
-                        message=relabel_message,
+                    set_provider_status(
+                        providers[provider],
+                        browser_status,
+                        relabel_message,
+                        browser_status,
                     )
 
         # Cookies left encrypted by a missing PyGObject are an install problem, not a sign-out:
@@ -3282,7 +3461,12 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             if (provider in target_providers
                     and providers[provider]["status"] == "missing-cookies"
                     and pygobject_blocks_cookies(diagnostics.get("browser"), provider_domains, pinned_store=pin)):
-                providers[provider].update(status="missing-dependency", message=MISSING_PYGOBJECT_MESSAGE)
+                set_provider_status(
+                    providers[provider],
+                    "missing-dependency",
+                    MISSING_PYGOBJECT_MESSAGE,
+                    "missing-dependency",
+                )
 
         # Cookies left encrypted for another keyring/profile reason are a decryption failure, not a
         # sign-out: cookie-decrypt-failed stays out of _ACTIONABLE_BAD_STATUSES like missing-dependency.
@@ -3295,20 +3479,28 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
             if (provider in target_providers
                     and providers[provider]["status"] == "missing-cookies"
                     and has_undecrypted_cookies(diagnostics.get("browser"), provider_domains, pinned_store=pin)):
-                providers[provider].update(status="cookie-decrypt-failed", message=decrypt_failed_message)
+                set_provider_status(
+                    providers[provider],
+                    "cookie-decrypt-failed",
+                    decrypt_failed_message,
+                    "cookie-decrypt-failed",
+                )
 
         # A cookie collection that timed out or crashed left the jar empty: the cookie-dependent
         # providers read "no cookies", which is a transient failure here, not a signed-out user.
         if isinstance(browser_diag, dict) and browser_diag.get("status") in ("timeout", "error"):
+            is_cookie_timeout = browser_diag.get("status") == "timeout"
             for provider, _domains, _pin in cookie_provider_specs:
                 if provider in manual_providers:
                     continue
                 if provider in target_providers and providers[provider]["status"] == "missing-cookies":
-                    providers[provider].update(
-                        status="timeout",
-                        message=("Browser cookie collection timed out; keeping the last reading"
-                                 if browser_diag.get("status") == "timeout"
-                                 else "Browser cookies could not be read this refresh"),
+                    set_provider_status(
+                        providers[provider],
+                        "timeout",
+                        ("Browser cookie collection timed out; keeping the last reading"
+                         if is_cookie_timeout
+                         else "Browser cookies could not be read this refresh"),
+                        "cookie-collection-timeout" if is_cookie_timeout else "cookie-collection-error",
                     )
 
         # Bounded last-known-good carry-forward for the network providers. A transient blip
@@ -3317,7 +3509,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # a short grace window off the cached snapshot loaded up top; beyond it the real error
         # resurfaces.
         fresh_antigravity = providers["antigravity"]
-        for _name in ("claude", "gemini", "codex", "antigravity", "copilot", "cursor"):
+        for _name in ("claude", "gemini", "codex", "antigravity", "copilot", "cursor", "openrouter"):
             if _name == "claude" and claude_source == "statusline":
                 continue
             if _name in target_providers:
@@ -3504,6 +3696,617 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         "diagnostics": diagnostics,
         "config": public_config(config, providers),
     }
+
+
+def _check_pygobject_available() -> bool:
+    if "gi" in sys.modules:
+        return sys.modules["gi"] is not None
+    try:
+        import importlib.util
+        return importlib.util.find_spec("gi") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _doctor_check(
+    name: str,
+    label: str,
+    status: str,
+    detail: str,
+    hint: str = "",
+    **extra: Any,
+) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "name": name,
+        "label": label,
+        "status": status,
+        "detail": detail,
+        "hint": hint,
+    }
+    item.update(extra)
+    return item
+
+
+def _doctor_provider_check(
+    key: str,
+    pdata: dict[str, Any],
+    cli_paths: dict[str, str | None],
+) -> dict[str, Any]:
+    label = str(pdata.get("label") or key.title())
+    pstatus = str(pdata.get("status") or "unknown")
+    source = str(pdata.get("source") or "")
+    raw_msg = str(pdata.get("message") or "")
+    msg = scrub_credentials(raw_msg) if raw_msg else ""
+
+    cli_binary: str | None = None
+    if key == "codex":
+        cli_binary = cli_paths.get("codex")
+    elif key == "antigravity":
+        cli_binary = cli_paths.get("antigravity") or cli_paths.get("agy")
+
+    status = "warn"
+    detail = pstatus
+    hint = ""
+    if pstatus == "ok":
+        if pdata.get("stale"):
+            status = "warn"
+            detail = "ok (stale)"
+            hint = "Cached/stale reading; check network or refresh."
+        elif pdata.get("cached"):
+            status = "warn"
+            detail = "ok (cached)"
+            hint = "Using cached reading; rerun refresh when online."
+        else:
+            status = "pass"
+            tier = str(pdata.get("tier") or "").strip()
+            detail = f"ok ({tier})" if tier else "ok"
+    elif pstatus == "missing-dependency":
+        status = "fail"
+        detail = msg or "missing dependency"
+        hint = "Install PyGObject (python3-gi / python-gobject) to decrypt browser cookies."
+    elif pstatus == "cookie-decrypt-failed":
+        status = "fail"
+        detail = msg or "cookie decryption failed"
+        hint = "Unlock KWallet/Secret Service and verify OpenSSL libcrypto is available."
+    elif pstatus in ("wallet-locked", "wallet-state-unknown"):
+        status = "warn"
+        detail = msg or pstatus
+        hint = "Unlock KWallet or Secret Service, or rerun with --interactive."
+    elif pstatus == "missing-cli":
+        status = "warn"
+        detail = msg or "CLI not found"
+        hint = (
+            "Install the codex CLI, then run 'codex login'."
+            if key == "codex"
+            else "Install the provider CLI and sign in."
+        )
+    elif pstatus in ("missing-cookies", "missing-oauth", "unauthorized"):
+        status = "warn"
+        detail = msg or pstatus
+        hint = "Sign in to this provider in your browser or CLI, then refresh."
+    elif pstatus == "not-running":
+        status = "warn"
+        detail = msg or "not running"
+        if key == "antigravity":
+            hint = "Open Antigravity or run 'agy' to read live usage."
+        elif key == "grok":
+            hint = "Sign in to grok CLI or Grok Bot, then refresh."
+        else:
+            hint = "Start the provider app to read live usage."
+    elif pstatus == "idle":
+        status = "pass" if "--no-network" in msg else "warn"
+        detail = msg or "idle"
+        hint = "" if "--no-network" in msg else "Rerun without --no-network to probe remote API."
+    elif pstatus == "partial":
+        status = "warn"
+        detail = msg or "partial"
+        hint = "Partial data returned; rerun refresh if limits are missing."
+    else:
+        status = "warn"
+        detail = f"{pstatus}: {msg}" if msg else pstatus
+        hint = "Check network connectivity and provider status, then retry."
+
+    return _doctor_check(
+        key,
+        label,
+        status,
+        detail,
+        hint,
+        providerStatus=pstatus,
+        source=source,
+        message=msg,
+        cliBinary=cli_binary,
+    )
+
+
+def build_doctor_report(args: argparse.Namespace) -> dict[str, Any]:
+    """Build a read-only diagnostic report for ``--doctor`` without mutating disk caches."""
+    _ensure_runtime_imports()
+    selected_provider_raw = getattr(args, "provider", None)
+    selected_provider: str | None = (
+        selected_provider_raw
+        if isinstance(selected_provider_raw, str) and selected_provider_raw in PROVIDER_ORDER
+        else None
+    )
+    no_network = bool(getattr(args, "no_network", False))
+    background = bool(getattr(args, "background", False))
+
+    snapshot: dict[str, Any] = {}
+    fatal_msg = ""
+    try:
+        snapshot = asyncio.run(build_snapshot(args))
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as exc:
+        fatal_msg = scrub_credentials(_exc_detail(exc))
+
+    diagnostics_raw = snapshot.get("diagnostics") if isinstance(snapshot, dict) else None
+    diagnostics: dict[str, Any] = diagnostics_raw if isinstance(diagnostics_raw, dict) else {}
+
+    if not fatal_msg and isinstance(diagnostics.get("fatal"), str) and diagnostics["fatal"].strip():
+        fatal_msg = scrub_credentials(diagnostics["fatal"].strip())
+    if not fatal_msg and isinstance(diagnostics.get("orchestrator_error"), str) and diagnostics["orchestrator_error"].strip():
+        fatal_msg = scrub_credentials(diagnostics["orchestrator_error"].strip())
+
+    raw_browser = diagnostics.get("browser")
+    browser_diag: dict[str, Any] = raw_browser if isinstance(raw_browser, dict) else {}
+    if browser_diag:
+        _scrub_browser_keyring_diagnostics(browser_diag)
+
+    cookie_domains = ("claude.ai", *GEMINI_DOMAINS, *OPENAI_COOKIE_DOMAINS)
+    py_ok = sys.version_info >= (3, 11)
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    gi_ok = _check_pygobject_available()
+    gi_blocks = bool(browser_diag and pygobject_blocks_cookies(browser_diag, cookie_domains))
+    try:
+        evp_ok = bool(OpenSslEvp().available)
+    except Exception:
+        evp_ok = False
+
+    bin_checks: list[tuple[str, str, str]] = [
+        ("notify-send", "notify-send", "Install libnotify (notify-send) for desktop alerts."),
+        ("busctl", "busctl", "Install systemd (busctl) for screen-lock detection."),
+        ("secret-tool", "secret-tool", "Install libsecret-tools (secret-tool) for Secret Service fallback."),
+        ("lsof", "lsof", "Install lsof to help locate Antigravity's local API port."),
+    ]
+    cli_specs: list[tuple[str, str, str]] = [
+        ("codex", "codex CLI", "Install codex CLI and run 'codex login' for Codex quota."),
+        ("agy", "agy CLI", "Install agy CLI for Antigravity CLI readings."),
+        ("antigravity", "antigravity CLI", "Install Antigravity for local language-server quota readings."),
+    ]
+
+    system_tools: list[dict[str, Any]] = [
+        _doctor_check(
+            "python",
+            "Python",
+            "pass" if py_ok else "fail",
+            py_ver,
+            "" if py_ok else "Install Python 3.11 or newer.",
+        ),
+        _doctor_check(
+            "gi",
+            "PyGObject (gi)",
+            "pass" if gi_ok else ("fail" if gi_blocks else "warn"),
+            "available" if gi_ok else "not installed",
+            "" if gi_ok else "Install PyGObject (python3-gi / python-gobject) for KWallet D-Bus access.",
+        ),
+        _doctor_check(
+            "libcrypto",
+            "OpenSSL (libcrypto)",
+            "pass" if evp_ok else "warn",
+            "available" if evp_ok else "unavailable",
+            "" if evp_ok else "Install OpenSSL (libcrypto) to decrypt Chromium-family cookies.",
+        ),
+    ]
+
+    for binary, label, hint in bin_checks:
+        found = shutil.which(binary)
+        system_tools.append(
+            _doctor_check(
+                binary,
+                label,
+                "pass" if found else "warn",
+                found or "not found",
+                "" if found else hint,
+                path=found,
+            )
+        )
+
+    cli_paths: dict[str, str | None] = {}
+    for binary, label, hint in cli_specs:
+        found = shutil.which(binary)
+        cli_paths[binary] = found
+        system_tools.append(
+            _doctor_check(
+                binary,
+                label,
+                "pass" if found else "warn",
+                found or "not found",
+                "" if found else hint,
+                path=found,
+            )
+        )
+
+    keyring_and_browsers: list[dict[str, Any]] = []
+    if not browser_diag:
+        if fatal_msg:
+            keyring_and_browsers.append(
+                _doctor_check(
+                    "keyring",
+                    "Keyring",
+                    "warn",
+                    "skipped due to snapshot error",
+                    "Fix the fatal snapshot error and rerun --doctor.",
+                )
+            )
+        else:
+            keyring_and_browsers.append(
+                _doctor_check(
+                    "keyring",
+                    "Keyring",
+                    "pass",
+                    "skipped (not required for selected provider)",
+                )
+            )
+    else:
+        lock_status, lock_msg = _browser_keyring_lock_state(browser_diag)
+        active_kr = str(browser_diag.get("activeKeyring") or "").strip()
+        raw_kr_diag = browser_diag.get("keyring")
+        kr_diag: dict[str, Any] = raw_kr_diag if isinstance(raw_kr_diag, dict) else {}
+        kr_status = str(kr_diag.get("status") or "")
+        kr_msg = scrub_credentials(str(kr_diag.get("message") or ""))
+        if gi_blocks:
+            keyring_and_browsers.append(
+                _doctor_check(
+                    "keyring",
+                    "Keyring",
+                    "fail",
+                    kr_msg or "PyGObject and secret-tool are unavailable",
+                    "Install PyGObject (python3-gi / python-gobject) or secret-tool to decrypt Chromium cookies.",
+                    activeKeyring=active_kr,
+                )
+            )
+        elif lock_status == "wallet-locked":
+            keyring_and_browsers.append(
+                _doctor_check(
+                    "keyring",
+                    "Keyring",
+                    "warn",
+                    scrub_credentials(lock_msg),
+                    "Unlock KWallet or Secret Service, or rerun with --interactive.",
+                    activeKeyring=active_kr,
+                )
+            )
+        elif lock_status == "wallet-state-unknown":
+            keyring_and_browsers.append(
+                _doctor_check(
+                    "keyring",
+                    "Keyring",
+                    "warn",
+                    scrub_credentials(lock_msg),
+                    "Check KWallet/Secret Service status, or rerun with --interactive.",
+                    activeKeyring=active_kr,
+                )
+            )
+        elif active_kr or kr_status in ("ok", "skipped"):
+            detail = f"active: {active_kr}" if active_kr else (kr_msg or kr_status or "ok")
+            keyring_and_browsers.append(
+                _doctor_check(
+                    "keyring",
+                    "Keyring",
+                    "pass",
+                    detail,
+                    activeKeyring=active_kr,
+                )
+            )
+        else:
+            keyring_and_browsers.append(
+                _doctor_check(
+                    "keyring",
+                    "Keyring",
+                    "warn",
+                    kr_msg or kr_status or "keyring unavailable",
+                    "Ensure KWallet or Secret Service is running and unlocked.",
+                    activeKeyring=active_kr,
+                )
+            )
+
+        raw_profiles = browser_diag.get("availableProfiles")
+        profiles = [p for p in raw_profiles if isinstance(p, dict)] if isinstance(raw_profiles, list) else []
+        selected_profile = str(browser_diag.get("selectedProfile") or "")
+        matched_cookies = int(browser_diag.get("matchedCookies") or 0)
+        undecrypted = bool(has_undecrypted_cookies(browser_diag, cookie_domains))
+
+        if profiles:
+            prof_summary = f"{len(profiles)} profile(s), {matched_cookies} matched cookie(s)"
+            if selected_profile:
+                prof_summary += f" (pinned: {selected_profile})"
+            if undecrypted and not evp_ok:
+                keyring_and_browsers.append(
+                    _doctor_check(
+                        "browsers",
+                        "Browser profiles",
+                        "fail",
+                        f"{prof_summary}; cookies undecrypted",
+                        "Install OpenSSL (libcrypto) to decrypt Chromium-family cookies.",
+                        profileCount=len(profiles),
+                        selectedProfile=selected_profile,
+                        matchedCookies=matched_cookies,
+                    )
+                )
+            elif undecrypted:
+                keyring_and_browsers.append(
+                    _doctor_check(
+                        "browsers",
+                        "Browser profiles",
+                        "warn",
+                        f"{prof_summary}; some cookies undecrypted",
+                        "Unlock KWallet/Secret Service or use --interactive to decrypt Chromium cookies.",
+                        profileCount=len(profiles),
+                        selectedProfile=selected_profile,
+                        matchedCookies=matched_cookies,
+                    )
+                )
+            else:
+                keyring_and_browsers.append(
+                    _doctor_check(
+                        "browsers",
+                        "Browser profiles",
+                        "pass",
+                        prof_summary,
+                        profileCount=len(profiles),
+                        selectedProfile=selected_profile,
+                        matchedCookies=matched_cookies,
+                    )
+                )
+        else:
+            keyring_and_browsers.append(
+                _doctor_check(
+                    "browsers",
+                    "Browser profiles",
+                    "warn",
+                    "no supported browser profiles found",
+                    "Sign in to claude.ai or gemini.google.com in a supported browser, or set a manual cookie.",
+                    profileCount=0,
+                    selectedProfile=selected_profile,
+                    matchedCookies=matched_cookies,
+                )
+            )
+
+    providers_section: list[dict[str, Any]] = []
+    providers_map = snapshot.get("providers") if isinstance(snapshot, dict) else None
+    if isinstance(providers_map, dict) and providers_map:
+        if selected_provider is not None:
+            ordered_keys = [selected_provider] if selected_provider in providers_map else []
+        else:
+            cfg = snapshot.get("config") if isinstance(snapshot.get("config"), dict) else {}
+            cfg_providers = cfg.get("providers") if isinstance(cfg, dict) else None
+            if isinstance(cfg_providers, list):
+                ordered_keys = [str(k) for k in cfg_providers if str(k) in providers_map]
+            else:
+                ordered_keys = [k for k in PROVIDER_ORDER if k in providers_map]
+        for key in ordered_keys:
+            pdata = providers_map.get(key)
+            if isinstance(pdata, dict):
+                providers_section.append(_doctor_provider_check(key, pdata, cli_paths))
+
+    integrations_section: list[dict[str, Any]] = []
+    raw_integrations = diagnostics.get("integrations")
+    if not isinstance(raw_integrations, dict):
+        try:
+            raw_integrations = probe_integrations_status()
+        except Exception as exc:
+            raw_integrations = {}
+            diagnostics.setdefault(
+                "integrations_error",
+                scrub_credentials(f"{exc.__class__.__name__}: {exc}")[:160],
+            )
+    raw_claude_sl = diagnostics.get("claudeStatusLine")
+    if not isinstance(raw_claude_sl, dict):
+        try:
+            raw_claude_sl = inspect_claude_statusline(state_path=_claude_provider.CLAUDE_STATUSLINE_PATH)
+        except Exception:
+            raw_claude_sl = {}
+
+    claude_hook = raw_integrations.get("claudeStatusline") if isinstance(raw_integrations, dict) else None
+    if isinstance(claude_hook, dict):
+        st = str(claude_hook.get("status") or "not-configured")
+        if st == "active":
+            integrations_section.append(_doctor_check("claudeStatusline", "Claude Code statusLine", "pass", "active"))
+        elif st == "configured-waiting":
+            integrations_section.append(
+                _doctor_check(
+                    "claudeStatusline",
+                    "Claude Code statusLine",
+                    "warn",
+                    "configured, waiting for capture",
+                    "Run a Claude Code session so the hook writes quota data.",
+                )
+            )
+        elif st == "stale":
+            integrations_section.append(
+                _doctor_check(
+                    "claudeStatusline",
+                    "Claude Code statusLine",
+                    "warn",
+                    "stale capture",
+                    "Run a Claude Code session to refresh captured statusLine data.",
+                )
+            )
+        else:
+            integrations_section.append(
+                _doctor_check(
+                    "claudeStatusline",
+                    "Claude Code statusLine",
+                    "pass",
+                    "not configured (optional)",
+                    "Run 'backend.py --install-claude-statusline' to enable.",
+                )
+            )
+    elif isinstance(raw_claude_sl, dict) and raw_claude_sl:
+        configured = bool(raw_claude_sl.get("configured"))
+        integrations_section.append(
+            _doctor_check(
+                "claudeStatusline",
+                "Claude Code statusLine",
+                "pass",
+                "configured" if configured else "not configured (optional)",
+            )
+        )
+
+    agy_hook = raw_integrations.get("antigravityCliStatusline") if isinstance(raw_integrations, dict) else None
+    if isinstance(agy_hook, dict):
+        st = str(agy_hook.get("status") or "not-configured")
+        if st == "active":
+            integrations_section.append(_doctor_check("antigravityCliStatusline", "Antigravity CLI statusLine", "pass", "active"))
+        elif st == "configured-waiting":
+            integrations_section.append(
+                _doctor_check(
+                    "antigravityCliStatusline",
+                    "Antigravity CLI statusLine",
+                    "warn",
+                    "configured, waiting for capture",
+                    "Run an agy CLI session so the hook writes usage data.",
+                )
+            )
+        elif st == "stale":
+            integrations_section.append(
+                _doctor_check(
+                    "antigravityCliStatusline",
+                    "Antigravity CLI statusLine",
+                    "warn",
+                    "stale capture",
+                    "Run an agy CLI session to refresh captured usage data.",
+                )
+            )
+        else:
+            integrations_section.append(
+                _doctor_check(
+                    "antigravityCliStatusline",
+                    "Antigravity CLI statusLine",
+                    "pass",
+                    "not configured (optional)",
+                )
+            )
+
+    if isinstance(diagnostics.get("integrations_error"), str) and diagnostics["integrations_error"].strip():
+        integrations_section.append(
+            _doctor_check(
+                "integrations_error",
+                "Integrations probe",
+                "warn",
+                scrub_credentials(diagnostics["integrations_error"].strip()),
+            )
+        )
+
+    pricing_section: list[dict[str, Any]] = []
+    pricing_catalog = diagnostics.get("pricing_catalog")
+    pricing_age = diagnostics.get("pricing_catalog_age_days")
+    pricing_old = bool(diagnostics.get("pricing_catalog_old"))
+    pricing_err_raw = diagnostics.get("pricing_refresh_error")
+    pricing_err = scrub_credentials(str(pricing_err_raw)) if isinstance(pricing_err_raw, str) and pricing_err_raw.strip() else ""
+    if pricing_catalog is None and pricing_age is None:
+        try:
+            age_val = pricing_data.catalog_age_days()
+            if age_val is None:
+                pricing_catalog = "built-in"
+            else:
+                pricing_age = int(age_val)
+                pricing_old = age_val >= pricing_data.PRICING_STALE_AFTER_DAYS
+        except Exception:
+            pricing_catalog = "built-in"
+
+    if pricing_err:
+        pricing_section.append(
+            _doctor_check(
+                "pricing_catalog",
+                "Pricing catalog",
+                "warn",
+                f"refresh failed ({pricing_err})",
+                "Check internet access to refresh LiteLLM pricing; cached/built-in rates are in use.",
+            )
+        )
+    elif pricing_old:
+        age_str = f"{int(pricing_age)}d old" if isinstance(pricing_age, (int, float)) else "stale"
+        pricing_section.append(
+            _doctor_check(
+                "pricing_catalog",
+                "Pricing catalog",
+                "warn",
+                f"cached ({age_str})",
+                "Run an online refresh to update the LiteLLM pricing catalog.",
+            )
+        )
+    elif pricing_catalog == "built-in":
+        pricing_section.append(
+            _doctor_check(
+                "pricing_catalog",
+                "Pricing catalog",
+                "pass",
+                "built-in fallback",
+            )
+        )
+    else:
+        age_str = f"cached ({int(pricing_age)}d old)" if isinstance(pricing_age, (int, float)) else "cached"
+        pricing_section.append(
+            _doctor_check(
+                "pricing_catalog",
+                "Pricing catalog",
+                "pass",
+                age_str,
+            )
+        )
+
+    unpriced = diagnostics.get("unpriced_models")
+    if isinstance(unpriced, dict) and unpriced:
+        model_count = sum(len(v) for v in unpriced.values() if isinstance(v, list))
+        pricing_section.append(
+            _doctor_check(
+                "unpriced_models",
+                "Unpriced models",
+                "warn",
+                f"{model_count} unpriced model(s) across {', '.join(sorted(str(k) for k in unpriced))}",
+                "Run an online refresh to pull updated LiteLLM model rates.",
+                unpricedModels=unpriced,
+            )
+        )
+
+    all_checks = (
+        system_tools
+        + keyring_and_browsers
+        + providers_section
+        + integrations_section
+        + pricing_section
+    )
+    summary = {
+        "pass": sum(1 for c in all_checks if c.get("status") == "pass"),
+        "warn": sum(1 for c in all_checks if c.get("status") == "warn"),
+        "fail": sum(1 for c in all_checks if c.get("status") == "fail"),
+    }
+    ok = summary["fail"] == 0 and not fatal_msg
+    build = diagnostics.get("build") or read_build_info()
+
+    report: dict[str, Any] = {
+        "ok": ok,
+        "timestamp": now_iso(),
+        "version": version_line(),
+        "options": {
+            "provider": selected_provider,
+            "noNetwork": no_network,
+            "background": background,
+        },
+        "systemTools": system_tools,
+        "keyringAndBrowsers": keyring_and_browsers,
+        "providers": providers_section,
+        "integrations": integrations_section,
+        "pricing": pricing_section,
+        "summary": summary,
+    }
+    if build:
+        report["build"] = build
+    if fatal_msg:
+        report["fatal"] = fatal_msg
+    return report
 
 
 # ---------------------------------------------------------------------------
@@ -4032,11 +4835,12 @@ def main() -> int:
     parser.add_argument("--last-snapshot", "--cached", dest="last_snapshot", action="store_true", help="print the cached last snapshot (no network) and exit")
     parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON, CSV, or table) and exit")
     parser.add_argument("--blocks", action="store_true", help="print active 5-hour billing-block summary (combinable with --cached or --watch)")
+    parser.add_argument("--doctor", action="store_true", help="run read-only diagnostic health checks (tools, keyring, browsers, providers, hooks, pricing) and exit")
     parser.add_argument("--cost-history", action="store_true", help="query local historical cost/token buckets for a provider and period (no network) and exit")
     parser.add_argument("--mcp", action="store_true", help="run a read-only stdio JSON-RPC 2.0 MCP server for AI coding agents")
     parser.add_argument("--mode", choices=("day", "week", "month"), default="week", help="period mode for --cost-history (day, week, or month)")
     parser.add_argument("--date", type=str, default=None, help="anchor date (YYYY-MM-DD) for --cost-history")
-    parser.add_argument("--format", choices=("json", "csv", "table", "statusline", "waybar"), default="json", help="output format (json, csv for --cost, table for snapshots/--blocks/--cost/--cost-history, statusline for snapshots/--blocks, or waybar for snapshots)")
+    parser.add_argument("--format", choices=("json", "csv", "table", "statusline", "waybar"), default="json", help="output format (json, csv for --cost, table for snapshots/--blocks/--cost/--cost-history/--doctor, statusline for snapshots/--blocks, or waybar for snapshots)")
     parser.add_argument("--from", dest="date_from", type=str, default=None, help="start date (YYYY-MM-DD, inclusive) for --cost history filtering")
     parser.add_argument("--to", dest="date_to", type=str, default=None, help="end date (YYYY-MM-DD, inclusive) for --cost history filtering")
     parser.add_argument("--granularity", choices=("day", "month"), default="day", help="row granularity for --cost CSV/date-filtered export (day or month)")
@@ -4049,6 +4853,8 @@ def main() -> int:
     parser.add_argument("--prepare-manual-cookie-handoff", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--manual-cookie-handoff-receiver", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--clear-manual-cookie", action="store_true", help="clear the saved manual Cookie header for --provider and exit")
+    parser.add_argument("--set-openrouter-key", action="store_true", help="save an OpenRouter API key at 0600 (reads from stdin or --from-file) and exit")
+    parser.add_argument("--clear-openrouter-key", action="store_true", help="clear the saved OpenRouter API key file and exit")
     parser.add_argument("--install-claude-statusline", action="store_true", help="explicitly configure ~/.claude/settings.json to run TallyBar's packaged Claude Code statusLine script (creates .bak backup) and exit")
     parser.add_argument("--remove-claude-statusline", action="store_true", help="explicitly remove TallyBar's Claude Code statusLine hook from ~/.claude/settings.json (restoring any chained command) and exit")
     args = parser.parse_args()
@@ -4060,6 +4866,8 @@ def main() -> int:
         selected_modes.append("--cached/--last-snapshot")
     if args.blocks:
         selected_modes.append("--blocks")
+    if args.doctor:
+        selected_modes.append("--doctor")
     if args.cost:
         selected_modes.append("--cost")
     if args.cost_history:
@@ -4171,8 +4979,55 @@ def main() -> int:
         ))
         return 0
 
+    if args.set_openrouter_key:
+        try:
+            if args.from_file is not None:
+                raw_key = read_and_unlink_manual_cookie_handoff(args.from_file)
+            else:
+                raw_key = sys.stdin.read(OPENROUTER_KEY_MAX_BYTES + 64)
+            config = set_openrouter_key(raw_key.rstrip("\r\n"))
+        except (ValueError, TimeoutError, OSError) as exc:
+            _load_lazy_symbol("scrub_credentials")
+            print(scrub_credentials(str(exc)), file=sys.stderr)
+            return 2
+        cached_providers = load_snapshot().get("providers")
+        print(json.dumps(
+            {"ok": True, "config": public_config(config, cached_providers if isinstance(cached_providers, dict) else None)},
+            indent=2 if args.pretty else None,
+        ))
+        return 0
+
+    if args.clear_openrouter_key:
+        try:
+            config = clear_openrouter_key()
+        except (ValueError, TimeoutError, OSError) as exc:
+            _load_lazy_symbol("scrub_credentials")
+            print(scrub_credentials(str(exc)), file=sys.stderr)
+            return 2
+        cached_providers = load_snapshot().get("providers")
+        print(json.dumps(
+            {"ok": True, "config": public_config(config, cached_providers if isinstance(cached_providers, dict) else None)},
+            indent=2 if args.pretty else None,
+        ))
+        return 0
+
     if args.set_config is not None:
         return _run_set_config(args.set_config, pretty=args.pretty)
+
+    if args.doctor:
+        if args.format not in ("json", "table"):
+            print("--doctor supports only --format json or table", file=sys.stderr)
+            return 2
+        _load_lazy_symbol("signal")
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        report = build_doctor_report(args)
+        if args.format == "table":
+            from cli_format import format_doctor_table, should_use_color
+            use_color = should_use_color(no_color=bool(getattr(args, "no_color", False)))
+            print(format_doctor_table(report, color=use_color))
+        else:
+            print(_dump_json(report, args.pretty))
+        return 0 if report.get("ok") else 3
 
     if args.mcp:
         import mcp_server
@@ -4340,7 +5195,7 @@ def main() -> int:
         return _run_watch(args, float(args.watch))
 
     if not args.once:
-        parser.error("specify --once, --last-snapshot/--cached, --watch, --cost, --blocks, or --mcp")
+        parser.error("specify --once, --last-snapshot/--cached, --watch, --cost, --blocks, --doctor, or --mcp")
 
     if args.format == "csv":
         print("--format csv is only supported with --cost", file=sys.stderr)

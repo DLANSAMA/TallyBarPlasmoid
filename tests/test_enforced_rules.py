@@ -181,8 +181,8 @@ def test_accent_text_color_meets_wcag_contrast():
         pytest.skip("node not available; Fmt.accentTextColor not checked")
 
     format_js = UI / "lib" / "format.js"
-    providers = ["codex", "claude", "gemini", "antigravity", "grok"]
-    all_providers = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+    providers = ["codex", "claude", "gemini", "antigravity", "grok", "openrouter", "opencode"]
+    all_providers = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode"]
     arbitrary_dark = ["#000000", "#1a1a2e", "#333333", "#800000", "#004400", "#000080", "#2f74f5"]
     arbitrary_light = ["#ffffff", "#f5f5f5", "#ffeeaa", "#80ff80", "#c07f63", "#2f74f5", "#30b795"]
     breeze_light = (0xEF, 0xF0, 0xF1)
@@ -313,7 +313,7 @@ def test_muted_text_color_floor_and_accent_text_bindings():
     node = shutil.which("node")
     if node is not None:
         format_js = UI / "lib" / "format.js"
-        all_providers = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+        all_providers = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode"]
         script = (
             "const f = require(process.argv[1]);"
             "const providers = JSON.parse(process.argv[2]);"
@@ -607,7 +607,7 @@ def test_accent_fill_color_meets_wcag_nontext_contrast():
         pytest.skip("node not available; Fmt.accentFillColor not checked")
 
     format_js = UI / "lib" / "format.js"
-    all_providers = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+    all_providers = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode"]
     breeze_light = (0xEF, 0xF0, 0xF1)
     breeze_dark = _DARK_SURFACES["#232629"]
     script = (

@@ -752,3 +752,51 @@ def test_keep_alive_session_uses_direct_connection_when_proxy_bypassed():
     assert len(created) == 1
     assert created[0].closed is True
 
+
+@pytest.mark.asyncio
+async def test_http_fallbacks_replace_or_clear_inherited_message_key():
+    from accounting import default_provider, missing_cookie_provider
+
+    # Direct _timeout_fallback replaces inherited placeholder keys with "timeout".
+    for base in (default_provider("Claude", "browser"), missing_cookie_provider("Gemini")):
+        out_to = http_helpers._timeout_fallback(base)
+        assert out_to["status"] == "timeout"
+        assert out_to["messageKey"] == "timeout"
+
+    # Direct _error_fallback clears inherited messageKey by default and sets an explicit key when provided.
+    out_err = http_helpers._error_fallback(default_provider("Codex", "cli"), RuntimeError("boom"), "Couldn't load {label}")
+    assert out_err["status"] == "api-error"
+    assert "messageKey" not in out_err
+
+    out_unreachable = http_helpers._error_fallback(
+        missing_cookie_provider("Claude"),
+        urllib.error.URLError("offline"),
+        "Couldn't reach {label}",
+        "unreachable",
+    )
+    assert out_unreachable["status"] == "api-error"
+    assert out_unreachable["messageKey"] == "unreachable"
+
+    # bounded_provider never preserves no-usage-data or missing-cookies across timeout/URLError/Exception.
+    async def _slow():
+        await asyncio.sleep(10)
+
+    async def _url_fail():
+        raise urllib.error.URLError("down")
+
+    async def _boom():
+        raise RuntimeError("unexpected")
+
+    res_timeout = await http_helpers.bounded_provider(_slow(), timeout=0.01, fallback=default_provider("Grok", "local"))
+    assert res_timeout["status"] == "timeout"
+    assert res_timeout["messageKey"] == "timeout"
+
+    res_url = await http_helpers.bounded_provider(_url_fail(), timeout=1.0, fallback=missing_cookie_provider("Claude"))
+    assert res_url["status"] == "api-error"
+    assert res_url["messageKey"] == "unreachable"
+
+    res_exc = await http_helpers.bounded_provider(_boom(), timeout=1.0, fallback=default_provider("Codex", "cli"))
+    assert res_exc["status"] == "api-error"
+    assert "messageKey" not in res_exc
+
+
