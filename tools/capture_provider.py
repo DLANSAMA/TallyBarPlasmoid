@@ -50,7 +50,7 @@ from http_helpers import (  # noqa: E402
     _require_https,
     scrub_credentials,
 )
-from providers.copilot import discover_copilot_token  # noqa: E402
+from providers.copilot import discover_copilot_tokens  # noqa: E402
 
 TIMEOUT = 20.0
 
@@ -63,9 +63,9 @@ def _copilot_token() -> tuple[str | None, str]:
         Path.home() / ".copilot" / "config.json",
     ]
     for path in candidates:
-        tok = discover_copilot_token((path,))
-        if tok:
-            return tok, str(path)
+        tokens = discover_copilot_tokens((path,))
+        if tokens:
+            return tokens[0], str(path)
     return None, " / ".join(str(c) for c in candidates)
 
 
