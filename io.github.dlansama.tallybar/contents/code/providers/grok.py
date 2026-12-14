@@ -18,7 +18,7 @@ from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any
 
-from accounting import default_provider, now_iso
+from accounting import default_provider, now_iso, set_provider_status
 from http_helpers import http_text as _default_http_text
 from parsers import parse_grok_billing_config, relative_reset
 
@@ -360,19 +360,16 @@ def run_grok_local(
     home = grok_home if grok_home is not None else GROK_HOME
     path = log_path if log_path is not None else (home / "logs" / "unified.jsonl")
 
-    result = {
-        **default_provider("Grok", _LIVE_SOURCE if billing_only else "local-grok-build"),
-        "status": "api-empty",
-        "message": "No recent Grok Build usage yet.",
-        "limits": [],
-    }
+    result = default_provider("Grok", _LIVE_SOURCE if billing_only else "local-grok-build")
+    set_provider_status(result, "api-empty", "No recent Grok Build usage yet.", "grok-no-recent-usage")
 
     if not home.is_dir():
-        result.update(
-            status="not-running",
-            message="Grok Build isn't set up yet — install and sign in to Grok Build to see usage.",
+        return set_provider_status(
+            result,
+            "not-running",
+            "Grok Build isn't set up yet — install and sign in to Grok Build to see usage.",
+            "grok-not-set-up",
         )
-        return result
 
     event = _latest_billing_event(path)
     source = "local-grok-build"
@@ -385,50 +382,69 @@ def run_grok_local(
         elif billing_only:
             auth = home / "auth.json"
             if not auth.is_file():
-                result.update(
-                    status="not-running",
-                    message="Grok Build installed but not authenticated",
+                set_provider_status(
+                    result,
+                    "not-running",
+                    "Grok Build installed but not authenticated",
+                    "grok-not-authenticated",
                 )
             elif _grok_access_token(home) is None:
-                result.update(
-                    status="unauthorized",
+                set_provider_status(
+                    result,
+                    "unauthorized",
+                    "Grok CLI sign-in expired — run grok in a terminal to renew it",
+                    "grok-cli-expired",
                     signInHint="terminal",
-                    message="Grok CLI sign-in expired — run grok in a terminal to renew it",
                 )
             else:
-                result.update(
-                    status="api-error",
-                    message="Couldn't read live Grok billing usage",
+                set_provider_status(
+                    result,
+                    "api-error",
+                    "Couldn't read live Grok billing usage",
+                    "grok-live-billing-error",
                 )
             return result
     elif billing_only:
-        result.update(
-            status="idle",
-            message="Network skipped (--no-network)",
+        return set_provider_status(
+            result,
+            "idle",
+            "Network skipped (--no-network)",
+            "network-skipped",
         )
-        return result
     if event is None:
         auth = home / "auth.json"
         if auth.is_file():
-            result["message"] = "Signed in to Grok Build, but no recent usage was found yet."
+            set_provider_status(
+                result,
+                "api-empty",
+                "Signed in to Grok Build, but no recent usage was found yet.",
+                "grok-signed-in-no-usage",
+            )
         else:
-            result.update(
-                status="not-running",
-                message="Sign in to Grok Build to see your usage.",
+            set_provider_status(
+                result,
+                "not-running",
+                "Sign in to Grok Build to see your usage.",
+                "grok-sign-in-required",
             )
         return result
 
     parsed = parse_grok_billing_config(event)
     if parsed is None:
-        result["message"] = "Couldn't read recent Grok Build usage — try again after your next session."
-        return result
+        return set_provider_status(
+            result,
+            "api-empty",
+            "Couldn't read recent Grok Build usage — try again after your next session.",
+            "grok-unreadable-usage",
+        )
 
     # fetchedAt is when the NUMBER was captured (by the CLI into the log, or by our live
     # request), not when we read the file.
     captured_at = str(event.get("ts") or "").strip()
-    result.update(
-        status="ok",
-        message="Grok Build usage",
+    set_provider_status(
+        result,
+        "ok",
+        "Grok Build usage",
         source=source,
         limits=parsed.get("limits") or [],
         fetchedAt=captured_at or now_iso(),
@@ -467,9 +483,13 @@ def _roll_ended_period(result: dict[str, Any], period: dict[str, Any], now: dt.d
         limit["resetAt"] = new_end.isoformat()
         limit["reset"] = relative_reset(limit["resetAt"])
         rolled.update(start=new_start.isoformat(), end=new_end.isoformat(), projected=True)
-    result["limits"] = [limit] + list(result["limits"][1:])
-    result["period"] = rolled
-    result["message"] = "Grok billing period ended — 0% until the next Grok session reports usage"
+    set_provider_status(
+        result,
+        str(result.get("status") or "ok"),
+        "Grok billing period ended — 0% until the next Grok session reports usage",
+        limits=[limit] + list(result["limits"][1:]),
+        period=rolled,
+    )
 
 
 # Statuses of a Grok Bot reading that still say something the Grok tab's own "no CLI" state can't
@@ -509,9 +529,14 @@ def fold_grok_bot(grok: dict[str, Any], bot: Any) -> dict[str, Any]:
         extras = [lim for lim in bot_limits if lim.get("label") != "Weekly"]
         bot_weekly = [lim for lim in bot_limits if lim.get("label") == "Weekly"]
         if grok.get("stale") and bot_weekly and _is_newer(bot.get("fetchedAt"), grok.get("fetchedAt")):
-            out["limits"] = bot_weekly + [lim for lim in grok["limits"] if lim.get("label") != "Weekly"] + extras
-            out.update(source=bot.get("source") or out.get("source"), fetchedAt=bot["fetchedAt"],
-                       message="Grok usage")
+            set_provider_status(
+                out,
+                "ok",
+                "Grok usage",
+                source=bot.get("source") or out.get("source"),
+                fetchedAt=bot["fetchedAt"],
+                limits=bot_weekly + [lim for lim in grok["limits"] if lim.get("label") != "Weekly"] + extras,
+            )
             for key in ("stale", "staleAsOf"):
                 out.pop(key, None)
                 if bot.get(key):
@@ -528,15 +553,23 @@ def fold_grok_bot(grok: dict[str, Any], bot: Any) -> dict[str, Any]:
             out["prepaidSpentCents"] = bot["prepaidSpentCents"]
         return out
     if bot_ok and bot_limits:
-        out.pop("messageKey", None)
-        out.update(status="ok", message="Grok usage", source=bot.get("source") or out.get("source"),
-                   limits=bot_limits, fetchedAt=bot.get("fetchedAt") or out.get("fetchedAt"))
+        set_provider_status(
+            out,
+            "ok",
+            "Grok usage",
+            source=bot.get("source") or out.get("source"),
+            limits=bot_limits,
+            fetchedAt=bot.get("fetchedAt") or out.get("fetchedAt"),
+        )
         for key in ("tier", "extraUsageText", "prepaidSpentCents"):
             if bot.get(key):
                 out[key] = bot[key]
         return out
     if grok.get("status") == "not-running" and bot.get("status") in _GROK_BOT_REMEDIES:
-        out.update(status=bot["status"], message=bot.get("message") or out.get("message"))
-        if bot.get("messageKey"):
-            out["messageKey"] = bot["messageKey"]
+        set_provider_status(
+            out,
+            bot["status"],
+            bot.get("message") or out.get("message") or "",
+            bot.get("messageKey"),
+        )
     return out

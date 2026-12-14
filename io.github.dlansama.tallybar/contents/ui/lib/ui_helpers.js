@@ -320,12 +320,13 @@ function installCommandFor(status, providerKey) {
 // Data-driven recovery actions for every status in statusIsBad. Returns an ordered array of
 // action IDs (primary first, optional secondary second) from:
 // "unlock", "signin", "retry", "copy-install", "status-page", "settings".
-function recoveryActionsFor(status, providerKey, signInHint, source) {
+function recoveryActionsFor(status, providerKey, signInHint, source, cookieMode) {
     const s = String(status || "");
     if (!statusIsBad(s))
         return [];
     const p = String(providerKey || "");
     const src = String(source || "");
+    const mode = String(cookieMode || "");
     const terminalSignIn = String(signInHint || "") === "terminal";
     const hasBrowserLogin = !terminalSignIn && providerLoginUrl(p).length > 0;
 
@@ -334,8 +335,12 @@ function recoveryActionsFor(status, providerKey, signInHint, source) {
     case "wallet-state-unknown":
         return ["unlock", "retry"];
     case "missing-cookies":
+        if (mode === "manual")
+            return ["settings", "retry"];
         return hasBrowserLogin ? ["signin", "retry"] : ["retry", "settings"];
     case "unauthorized":
+        if (mode === "manual")
+            return ["settings", "retry"];
         if (hasBrowserLogin)
             return ["signin", "retry"];
         if (installCommandFor(s, p).length > 0)
@@ -938,13 +943,51 @@ function localizedMessageKey(providerKey, messageKey, plabel, i18n, options) {
     case "request-rejected":
         return i18n("%1 usage service rejected the request", label);
     case "wallet-locked":
+        if (providerKey === "grok") {
+            return secretService
+                ? i18n("Desktop keyring is locked — unlock it to read the Grok Bot sign-in")
+                : i18n("KWallet is locked — unlock it to read the Grok Bot sign-in");
+        }
         return secretService
-            ? i18n("Desktop keyring is locked — unlock it to read the Grok Bot sign-in")
-            : i18n("KWallet is locked — unlock it to read the Grok Bot sign-in");
+            ? i18n("Desktop keyring is locked — unlock it to read browser cookies")
+            : i18n("KWallet is locked — unlock it to read browser cookies");
     case "wallet-state-unknown":
+        if (providerKey === "grok") {
+            return secretService
+                ? i18n("Desktop keyring couldn't be checked, so the Grok Bot sign-in is unreadable")
+                : i18n("KWallet couldn't be checked, so the Grok Bot sign-in is unreadable");
+        }
         return secretService
-            ? i18n("Desktop keyring couldn't be checked, so the Grok Bot sign-in is unreadable")
-            : i18n("KWallet couldn't be checked, so the Grok Bot sign-in is unreadable");
+            ? i18n("Desktop keyring couldn't be checked, so browser cookies are unreadable")
+            : i18n("KWallet couldn't be checked, so browser cookies are unreadable");
+    case "missing-dependency":
+        if (providerKey === "grok")
+            return i18n("System keyring tools aren't installed, so TallyBar can't read your Grok Bot sign-in.");
+        return i18n("System keyring tools aren't installed, so TallyBar can't read your browser cookies.");
+    case "cookie-decrypt-failed":
+        return i18n("Browser cookies couldn't be decrypted — check your keyring and browser profile, then retry.");
+    case "cookie-collection-timeout":
+        return i18n("Browser cookie collection timed out — try again in a moment.");
+    case "cookie-collection-error":
+        return i18n("Browser cookies couldn't be read this refresh — try again in a moment.");
+    case "network-skipped":
+        return i18n("Network skipped (--no-network)");
+    case "grok-not-set-up":
+        return i18n("Grok Build isn't set up yet — install and sign in to Grok Build to see usage.");
+    case "grok-not-authenticated":
+        return i18n("Grok Build installed but not authenticated");
+    case "grok-cli-expired":
+        return i18n("Grok CLI sign-in expired — run grok in a terminal to renew it");
+    case "grok-live-billing-error":
+        return i18n("Couldn't read live Grok billing usage");
+    case "grok-no-recent-usage":
+        return i18n("No recent Grok Build usage yet.");
+    case "grok-signed-in-no-usage":
+        return i18n("Signed in to Grok Build, but no recent usage was found yet.");
+    case "grok-sign-in-required":
+        return i18n("Sign in to Grok Build to see your usage.");
+    case "grok-unreadable-usage":
+        return i18n("Couldn't read recent Grok Build usage — try again after your next session.");
     case "grok-bot-not-signed-in":
         return i18n("Open Grok Bot and sign in to see its weekly usage");
     case "grok-bot-sign-in-again":
@@ -1792,6 +1835,28 @@ function formatPeriodCsv(providerKey, mode, buckets, dateIso, aggregateSummary) 
     return lines.join("\r\n") + "\r\n";
 }
 
+// Decide whether main.qml needs to run `backend.py --chart-history` for the target
+// telemetry snapshot. Empty targetTimestamp falls through so cold-start drawer opens
+// before the first snapshot still fetch any charts already on disk.
+function shouldLoadChartHistory(targetTimestamp, loadedTimestamp, isLoading, hasLoadedCache) {
+    if (isLoading)
+        return false;
+    const target = String(targetTimestamp || "").trim();
+    const loaded = String(loadedTimestamp || "").trim();
+    if (Boolean(hasLoadedCache) && target.length > 0 && loaded.length > 0 && target === loaded)
+        return false;
+    return true;
+}
+
+// Decide whether a completed telemetry refresh should trigger a live chart-history reload.
+// Single-provider runs skip local cost scans, and degraded or skipped runs reprint a
+// prior snapshot without updating charts on disk.
+function shouldReloadChartHistoryAfterRefresh(drawerOpen, wasSingleProvider, degradedReason, refreshSkipped) {
+    if (!drawerOpen || wasSingleProvider || refreshSkipped)
+        return false;
+    return String(degradedReason || "").trim().length === 0;
+}
+
 if (typeof module !== 'undefined') {
     module.exports = {
         ALL_PROVIDER_KEYS: ALL_PROVIDER_KEYS,
@@ -1882,6 +1947,8 @@ if (typeof module !== 'undefined') {
         costHistoryCacheGet: costHistoryCacheGet,
         costHistoryCacheSet: costHistoryCacheSet,
         csvEscapeField: csvEscapeField,
-        formatPeriodCsv: formatPeriodCsv
+        formatPeriodCsv: formatPeriodCsv,
+        shouldLoadChartHistory: shouldLoadChartHistory,
+        shouldReloadChartHistoryAfterRefresh: shouldReloadChartHistoryAfterRefresh
     };
 }

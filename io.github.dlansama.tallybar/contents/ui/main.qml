@@ -104,7 +104,11 @@ PlasmoidItem {
     property var providerOrder: UIHelpers.ALL_PROVIDER_KEYS
     property var activeProviders: activeProviderTabs()
     property var chartHistory: ({})
+    property string chartHistoryTimestamp: ""
+    property bool chartHistoryLoaded: false
     property bool chartHistoryLoading: false
+    property bool chartHistoryPendingReload: false
+    property string chartHistoryInFlightTimestamp: ""
     property string chartHistoryError: ""
     property int chartHistorySeq: 0
     property string chartHistoryActiveSource: ""
@@ -223,7 +227,17 @@ PlasmoidItem {
         return "TALLYBAR_CSEQ=" + s + " " + root.pythonExec + " " + root.shellQuote(backend) + " --chart-history";
     }
 
-    function loadChartHistory() {
+    function loadChartHistory(force) {
+        const targetTs = String((root.telemetry && root.telemetry.timestamp) || "").trim();
+        if (root.chartHistoryLoading) {
+            if (force || (targetTs.length > 0 && targetTs !== root.chartHistoryInFlightTimestamp))
+                root.chartHistoryPendingReload = true;
+            return;
+        }
+        if (!force && !UIHelpers.shouldLoadChartHistory(
+                targetTs, root.chartHistoryTimestamp, root.chartHistoryLoading, root.chartHistoryLoaded)) {
+            return;
+        }
         if (root.chartHistoryActiveSource.length > 0) {
             chartLoader.disconnectSource(root.chartHistoryActiveSource);
             root.chartHistoryActiveSource = "";
@@ -231,6 +245,8 @@ PlasmoidItem {
         const seq = ++root.chartHistorySeq;
         const cmd = root.chartHistoryCommand(seq);
         root.chartHistoryActiveSource = cmd;
+        root.chartHistoryInFlightTimestamp = targetTs;
+        root.chartHistoryPendingReload = false;
         root.chartHistoryLoading = true;
         root.chartHistoryError = "";
         chartWatchdog.restart();
@@ -1084,6 +1100,8 @@ PlasmoidItem {
                 const sources = chartLoader.connectedSources.slice();
                 for (let i = 0; i < sources.length; ++i)
                     chartLoader.disconnectSource(sources[i]);
+                root.chartHistoryInFlightTimestamp = "";
+                root.chartHistoryPendingReload = false;
                 root.chartHistoryLoading = false;
                 root.chartHistoryError = i18n("Chart loader timed out");
             }
@@ -1208,8 +1226,14 @@ PlasmoidItem {
                             root.lastRefreshMs = Date.now();
                     }
                     root.syncActiveProviders();
-                    if (fullRepresentationItem && fullRepresentationItem.costDrawerOpen)
+                    const refreshSkipped = Boolean(parsed.diagnostics && parsed.diagnostics.refresh_skipped);
+                    if (UIHelpers.shouldReloadChartHistoryAfterRefresh(
+                            Boolean(fullRepresentationItem && fullRepresentationItem.costDrawerOpen),
+                            wasSingleProvider,
+                            degradedReason,
+                            refreshSkipped)) {
                         root.loadChartHistory();
+                    }
                     // Threshold notifications: the backend already de-duped these (only
                     // newly-crossed limits arrive here) and attaches them ONLY to the live
                     // --once stdout, never the cached snapshot — so this can't re-fire on
@@ -1279,6 +1303,7 @@ PlasmoidItem {
                 return;
             chartWatchdog.stop();
             root.chartHistoryActiveSource = "";
+            root.chartHistoryInFlightTimestamp = "";
             if (exitCode !== 0) {
                 root.chartHistoryError = root.extractExitError(
                     stdout,
@@ -1286,13 +1311,25 @@ PlasmoidItem {
                     i18n("Chart loader failed (exit %1)", exitCode)
                 );
                 root.chartHistoryLoading = false;
+                const retryAfterError = root.chartHistoryPendingReload;
+                root.chartHistoryPendingReload = false;
+                if (retryAfterError && fullRepresentationItem && fullRepresentationItem.costDrawerOpen)
+                    root.loadChartHistory();
                 return;
             }
 
             try {
                 const parsed = JSON.parse(stdout);
                 if (parsed && parsed.ok && parsed.charts && typeof parsed.charts === "object") {
-                    root.chartHistory = parsed.charts;
+                    const returnedTs = String(parsed.timestamp || "").trim();
+                    const sameTimestamp = root.chartHistoryLoaded
+                        && returnedTs.length > 0
+                        && returnedTs === root.chartHistoryTimestamp;
+                    if (!sameTimestamp) {
+                        root.chartHistory = parsed.charts;
+                        root.chartHistoryTimestamp = returnedTs;
+                        root.chartHistoryLoaded = true;
+                    }
                     root.chartHistoryError = "";
                 } else {
                     const backendErr = parsed && parsed.error !== undefined && parsed.error !== null
@@ -1307,6 +1344,10 @@ PlasmoidItem {
                 root.chartHistoryError = i18n("Invalid chart JSON: %1", e.message);
             }
             root.chartHistoryLoading = false;
+            const shouldFollowUp = root.chartHistoryPendingReload;
+            root.chartHistoryPendingReload = false;
+            if (shouldFollowUp && fullRepresentationItem && fullRepresentationItem.costDrawerOpen)
+                root.loadChartHistory();
         }
     }
 
@@ -1740,7 +1781,7 @@ PlasmoidItem {
         chartHistoryLoading: root.chartHistoryLoading
         chartHistoryError: root.chartHistoryError
         onChartHistoryRetryRequested: () => {
-            root.loadChartHistory();
+            root.loadChartHistory(true);
         }
         loading: root.loading
         onCostDrawerOpenChanged: {

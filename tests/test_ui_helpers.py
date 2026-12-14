@@ -327,6 +327,23 @@ def test_recovery_actions_specific_mappings():
     assert _run_js_fn("recoveryActionsFor", "unauthorized", "grok", "terminal", "grok-billing-api") == ["retry", "settings"]
 
 
+def test_recovery_actions_cookie_mode_manual_and_backward_compat():
+    # Manual cookie mode switches missing-cookies and unauthorized to Open Settings + Retry.
+    assert _run_js_fn("recoveryActionsFor", "missing-cookies", "claude", "", "", "manual") == ["settings", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "unauthorized", "claude", "", "", "manual") == ["settings", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "missing-cookies", "codex", "", "", "manual") == ["settings", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "unauthorized", "gemini", "", "", "manual") == ["settings", "retry"]
+    # Omitting cookieMode or passing non-manual modes preserves browser Sign in + Retry.
+    assert _run_js_fn("recoveryActionsFor", "missing-cookies", "claude", "", "") == ["signin", "retry"]
+    assert _run_js_fn("recoveryActionsFor", "unauthorized", "claude", "", "") == ["signin", "retry"]
+    for mode in ("", "auto", "provider-pin", "global-default", "none"):
+        assert _run_js_fn("recoveryActionsFor", "missing-cookies", "claude", "", "", mode) == ["signin", "retry"]
+        assert _run_js_fn("recoveryActionsFor", "unauthorized", "claude", "", "", mode) == ["signin", "retry"]
+    # Other statuses are unaffected by manual cookie mode.
+    assert _run_js_fn("recoveryActionsFor", "timeout", "claude", "", "", "manual") == ["retry", "status-page"]
+    assert _run_js_fn("recoveryActionsFor", "wallet-locked", "claude", "", "", "manual") == ["unlock", "retry"]
+
+
 def test_install_command_for():
     dep_cmd = _run_js_fn("installCommandFor", "missing-dependency", "claude")
     assert "python-gobject" in dep_cmd and "python3-gi" in dep_cmd and "python3-gobject" in dep_cmd
@@ -831,6 +848,24 @@ def test_localized_limit_sublabel(limit_or_key, fallback, expected):
     ("grok", "wallet-locked", "Grok", {"secretServiceKeyring": True}, "Desktop keyring is locked — unlock it to read the Grok Bot sign-in"),
     ("grok", "wallet-state-unknown", "Grok", None, "KWallet couldn't be checked, so the Grok Bot sign-in is unreadable"),
     ("grok", "wallet-state-unknown", "Grok", {"secretServiceKeyring": True}, "Desktop keyring couldn't be checked, so the Grok Bot sign-in is unreadable"),
+    ("claude", "wallet-locked", "Claude", None, "KWallet is locked — unlock it to read browser cookies"),
+    ("gemini", "wallet-locked", "Gemini", {"secretServiceKeyring": True}, "Desktop keyring is locked — unlock it to read browser cookies"),
+    ("codex", "wallet-state-unknown", "Codex", None, "KWallet couldn't be checked, so browser cookies are unreadable"),
+    ("claude", "wallet-state-unknown", "Claude", {"secretServiceKeyring": True}, "Desktop keyring couldn't be checked, so browser cookies are unreadable"),
+    ("claude", "missing-dependency", "Claude", None, "System keyring tools aren't installed, so TallyBar can't read your browser cookies."),
+    ("grok", "missing-dependency", "Grok", None, "System keyring tools aren't installed, so TallyBar can't read your Grok Bot sign-in."),
+    ("claude", "cookie-decrypt-failed", "Claude", None, "Browser cookies couldn't be decrypted — check your keyring and browser profile, then retry."),
+    ("gemini", "cookie-collection-timeout", "Gemini", None, "Browser cookie collection timed out — try again in a moment."),
+    ("codex", "cookie-collection-error", "Codex", None, "Browser cookies couldn't be read this refresh — try again in a moment."),
+    ("copilot", "network-skipped", "Copilot", None, "Network skipped (--no-network)"),
+    ("grok", "grok-not-set-up", "Grok", None, "Grok Build isn't set up yet — install and sign in to Grok Build to see usage."),
+    ("grok", "grok-not-authenticated", "Grok", None, "Grok Build installed but not authenticated"),
+    ("grok", "grok-cli-expired", "Grok", None, "Grok CLI sign-in expired — run grok in a terminal to renew it"),
+    ("grok", "grok-live-billing-error", "Grok", None, "Couldn't read live Grok billing usage"),
+    ("grok", "grok-no-recent-usage", "Grok", None, "No recent Grok Build usage yet."),
+    ("grok", "grok-signed-in-no-usage", "Grok", None, "Signed in to Grok Build, but no recent usage was found yet."),
+    ("grok", "grok-sign-in-required", "Grok", None, "Sign in to Grok Build to see your usage."),
+    ("grok", "grok-unreadable-usage", "Grok", None, "Couldn't read recent Grok Build usage — try again after your next session."),
     ("grok", "grok-bot-not-signed-in", "Grok", None, "Open Grok Bot and sign in to see its weekly usage"),
     ("grok", "grok-bot-sign-in-again", "Grok", None, "Grok Bot rejected its saved sign-in — open Grok Bot and sign in again"),
     ("grok", "grok-bot-undecryptable", "Grok", None, "Couldn't decrypt the Grok Bot sign-in"),
@@ -1092,6 +1127,121 @@ def test_format_attention_message_never_falls_back_to_unavailable_for_healthy_st
     inc_bad = {"status": "timeout", "incident": {"title": "Elevated API errors"}}
     assert _run_js_fn("formatAttentionMessage", inc_bad, {"lowercase": True}) == "Elevated API errors · timed out"
     assert _run_js_fn("formatAttentionMessage", inc_bad, {"statusDetail": "Custom timeout"}) == "Elevated API errors · Custom timeout"
+
+
+@pytest.mark.parametrize(
+    "target_ts, loaded_ts, is_loading, has_cache, expected",
+    [
+        # First open before any load -> fetch even when snapshot timestamp is present or empty.
+        ("2026-12-13T15:00:00Z", "", False, False, True),
+        ("", "", False, False, True),
+        # Matching non-empty timestamp with cached charts -> skip subprocess.
+        ("2026-12-13T15:00:00Z", "2026-12-13T15:00:00Z", False, True, False),
+        (" 2026-12-13T15:00:00Z ", "2026-12-13T15:00:00Z", False, True, False),
+        # Matching timestamp without has_cache (e.g. never successfully loaded) -> fetch.
+        ("2026-12-13T15:00:00Z", "2026-12-13T15:00:00Z", False, False, True),
+        # Empty target timestamp (cold start before first snapshot) -> preserve fallback fetch.
+        ("", "2026-12-13T15:00:00Z", False, True, True),
+        ("", "", False, True, True),
+        (None, "2026-12-13T15:00:00Z", False, True, True),
+        # Loaded timestamp empty (e.g. previous disk snapshot was missing) -> fetch when real ts arrives.
+        ("2026-12-13T15:05:00Z", "", False, True, True),
+        # Snapshot timestamp advanced -> fetch fresh charts.
+        ("2026-12-13T15:05:00Z", "2026-12-13T15:00:00Z", False, True, True),
+        # In-flight load always suppresses overlapping subprocesses.
+        ("2026-12-13T15:00:00Z", "", True, False, False),
+        ("2026-12-13T15:05:00Z", "2026-12-13T15:00:00Z", True, True, False),
+        ("", "", True, False, False),
+    ],
+)
+def test_should_load_chart_history(target_ts, loaded_ts, is_loading, has_cache, expected):
+    assert _run_js_fn("shouldLoadChartHistory", target_ts, loaded_ts, is_loading, has_cache) is expected
+
+
+@pytest.mark.parametrize(
+    "drawer_open, was_single_provider, degraded_reason, refresh_skipped, expected",
+    [
+        # Full live refresh while CostPopout is open -> reload charts.
+        (True, False, "", False, True),
+        (True, False, "   ", False, True),
+        (True, False, None, False, True),
+        # Drawer closed -> never reload.
+        (False, False, "", False, False),
+        # Single-provider refresh skips local cost scans -> skip reload.
+        (True, True, "", False, False),
+        # Degraded snapshot reprints cached data -> skip reload.
+        (True, False, "backend failed: timeout", False, False),
+        # Screen-locked or skipped refresh -> skip reload.
+        (True, False, "", True, False),
+    ],
+)
+def test_should_reload_chart_history_after_refresh(
+    drawer_open, was_single_provider, degraded_reason, refresh_skipped, expected
+):
+    assert (
+        _run_js_fn(
+            "shouldReloadChartHistoryAfterRefresh",
+            drawer_open,
+            was_single_provider,
+            degraded_reason,
+            refresh_skipped,
+        )
+        is expected
+    )
+
+
+def test_main_qml_chart_history_timestamp_cache_and_gating():
+    import re
+
+    main_qml = (UI_HELPERS_JS.parent.parent / "main.qml").read_text(encoding="utf-8")
+
+    # 1. State properties for timestamp cache and in-flight coalescing exist.
+    for prop in (
+        'property string chartHistoryTimestamp: ""',
+        "property bool chartHistoryLoaded: false",
+        "property bool chartHistoryLoading: false",
+        "property bool chartHistoryPendingReload: false",
+        'property string chartHistoryInFlightTimestamp: ""',
+    ):
+        assert prop in main_qml
+
+    # 2. loadChartHistory gates on in-flight state and UIHelpers.shouldLoadChartHistory.
+    load_fn = re.search(r"function\s+loadChartHistory\s*\([^)]*\)\s*\{(.*?)\n    \}", main_qml, re.S)
+    assert load_fn is not None
+    load_body = load_fn.group(1)
+    assert "if (root.chartHistoryLoading)" in load_body
+    assert "root.chartHistoryPendingReload = true" in load_body
+    assert "UIHelpers.shouldLoadChartHistory(" in load_body
+    assert "root.chartHistoryInFlightTimestamp = targetTs" in load_body
+    assert "root.chartHistoryPendingReload = false" in load_body
+    # In-flight guard must return before spawning chartLoader.exec.
+    assert load_body.index("if (root.chartHistoryLoading)") < load_body.index("chartLoader.exec(")
+
+    # 3. chartLoader.onNewData records parsed.timestamp, skips redundant chartHistory replacement,
+    #    and runs at most one follow-up fetch when chartHistoryPendingReload is set and drawer is open.
+    chart_ds = main_qml[main_qml.index("id: chartLoader"):main_qml.index("id: notifier")]
+    assert "parsed.timestamp" in chart_ds
+    assert "root.chartHistoryTimestamp = returnedTs" in chart_ds
+    assert "root.chartHistoryLoaded = true" in chart_ds
+    assert "sameTimestamp" in chart_ds
+    assert "root.chartHistoryPendingReload" in chart_ds
+    assert "fullRepresentationItem.costDrawerOpen" in chart_ds
+    # Failed loads must not clear root.chartHistory.
+    assert "root.chartHistory = ({})" not in chart_ds
+    assert "root.chartHistory = {}" not in chart_ds
+
+    # 4. executable.onNewData gates post-refresh chart reloads via shouldReloadChartHistoryAfterRefresh.
+    exec_ds = main_qml[main_qml.index("id: executable"):main_qml.index("id: cacheLoader")]
+    assert "UIHelpers.shouldReloadChartHistoryAfterRefresh(" in exec_ds
+    assert "wasSingleProvider" in exec_ds
+    assert "degradedReason" in exec_ds
+    assert "refresh_skipped" in exec_ds
+
+    # 5. chartWatchdog resets loading, in-flight timestamp, and pending reload flag.
+    watchdog = main_qml[main_qml.index("id: chartWatchdog"):main_qml.index("Plasmoid.backgroundHints")]
+    assert "root.chartHistoryLoading = false" in watchdog
+    assert 'root.chartHistoryInFlightTimestamp = ""' in watchdog
+    assert "root.chartHistoryPendingReload = false" in watchdog
 
 
 

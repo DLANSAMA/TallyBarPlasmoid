@@ -4034,3 +4034,125 @@ async def test_build_snapshot_single_provider_codex_worst_case_respects_bound():
     assert snap["ok"] is True
     assert snap["diagnostics"]["browser"]["status"] == "timeout"
     assert elapsed <= backend.refresh_worst_case_seconds(args.timeout) + 0.5, elapsed
+
+
+def test_set_provider_status_and_status_notification_placeholder_guard():
+    from accounting import default_provider, set_provider_status
+
+    p = default_provider("Grok", "local")
+    assert p["messageKey"] == "no-usage-data"
+    set_provider_status(p, "unauthorized", "Renew sign-in", "grok-cli-expired", signInHint="terminal")
+    assert p["status"] == "unauthorized"
+    assert p["message"] == "Renew sign-in"
+    assert p["messageKey"] == "grok-cli-expired"
+    assert p["signInHint"] == "terminal"
+
+    set_provider_status(p, "ok", "Grok usage")
+    assert p["status"] == "ok"
+    assert "messageKey" not in p
+
+    # _status_notification never forwards stale no-usage-data or mismatched missing-cookies keys.
+    n_stale = backend._status_notification(
+        "grok", "Grok", "api-error", {"status": "api-error", "message": "Boom", "messageKey": "no-usage-data"},
+    )
+    assert "messageKey" not in n_stale
+
+    n_mismatch = backend._status_notification(
+        "claude", "Claude", "wallet-locked", {"status": "wallet-locked", "message": "Locked", "messageKey": "missing-cookies"},
+    )
+    assert "messageKey" not in n_mismatch
+
+    n_valid_missing = backend._status_notification(
+        "claude", "Claude", "missing-cookies", {"status": "missing-cookies", "message": "Missing", "messageKey": "missing-cookies"},
+    )
+    assert n_valid_missing["messageKey"] == "missing-cookies"
+
+    n_grok_expired = backend._status_notification(
+        "grok", "Grok", "unauthorized", {"status": "unauthorized", "message": "Expired", "messageKey": "grok-cli-expired"},
+    )
+    assert n_grok_expired["messageKey"] == "grok-cli-expired"
+
+
+@pytest.mark.asyncio
+async def test_cookie_relabeling_blocks_replace_missing_cookies_message_key():
+    # 1. wallet-locked & wallet-state-unknown
+    res_locked = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", wallet_status="wallet-locked")
+    assert res_locked["providers"]["claude"]["status"] == "wallet-locked"
+    assert res_locked["providers"]["claude"]["messageKey"] == "wallet-locked"
+    assert res_locked["providers"]["gemini"]["messageKey"] == "wallet-locked"
+
+    res_unknown = await _build_snapshot_walletlocked("missing-cookies", "missing-cookies", wallet_status="wallet-state-unknown")
+    assert res_unknown["providers"]["claude"]["status"] == "wallet-state-unknown"
+    assert res_unknown["providers"]["claude"]["messageKey"] == "wallet-state-unknown"
+
+    # 2. missing-dependency
+    res_dep = await _build_snapshot_walletlocked(
+        "missing-cookies", "missing-cookies", browser_stats=_pygobject_missing_browser(".claude.ai", missing=True),
+    )
+    assert res_dep["providers"]["claude"]["status"] == "missing-dependency"
+    assert res_dep["providers"]["claude"]["messageKey"] == "missing-dependency"
+    assert res_dep["providers"]["gemini"]["status"] == "missing-cookies"
+
+    # 3. cookie-decrypt-failed
+    res_dec = await _build_snapshot_walletlocked(
+        "missing-cookies", "missing-cookies", browser_stats=_pygobject_missing_browser(".claude.ai", missing=False),
+    )
+    assert res_dec["providers"]["claude"]["status"] == "cookie-decrypt-failed"
+    assert res_dec["providers"]["claude"]["messageKey"] == "cookie-decrypt-failed"
+
+    # 4. browser cookie collection timeout & error
+    res_to = await _build_snapshot_walletlocked(
+        "missing-cookies", "missing-cookies", browser_stats={"status": "timeout"},
+    )
+    assert res_to["providers"]["claude"]["status"] == "timeout"
+    assert res_to["providers"]["claude"]["messageKey"] == "cookie-collection-timeout"
+
+    res_err = await _build_snapshot_walletlocked(
+        "missing-cookies", "missing-cookies", browser_stats={"status": "error"},
+    )
+    assert res_err["providers"]["claude"]["status"] == "timeout"
+    assert res_err["providers"]["claude"]["messageKey"] == "cookie-collection-error"
+
+
+@pytest.mark.asyncio
+async def test_offline_and_task_failure_paths_never_retain_stale_placeholder_keys():
+    import time as _time
+
+    # Offline --no-network updates: cookies-ready clears missing-cookies, idle sets network-skipped.
+    args_off = argparse.Namespace(no_network=True, timeout=1.0, background=False, provider=None)
+    now_ts = int(_time.time())
+    gemini_cookie = backend.BrowserCookie(
+        browser="Chrome", profile="Default", host=".google.com", name="SID",
+        path="/", value="tok", secure=True, expires_unix=now_ts + 3600,
+        last_used_unix=now_ts - 10,
+    )
+    with patch("backend.load_config", return_value={"providerSources": {"claude": "oauth"}}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.collect_browser_sessions", return_value=([gemini_cookie], {"stores": []})), \
+         patch("backend.run_antigravity_local", return_value={"label": "Antigravity", "status": "not-running", "source": "local", "message": "not running", "limits": []}), \
+         patch("backend.run_codex_rpc", return_value={"label": "Codex", "status": "not-running", "source": "cli", "message": "not running", "limits": []}), \
+         patch("backend.run_grok_local", return_value={"label": "Grok", "status": "idle", "source": "local-grok-build", "message": "Network skipped (--no-network)", "messageKey": "network-skipped", "limits": []}), \
+         patch("backend.compute_local_cost_summaries", return_value={}):
+        snap_off = await backend.build_snapshot(args_off)
+
+    assert snap_off["providers"]["gemini"]["status"] == "cookies-ready"
+    assert "messageKey" not in snap_off["providers"]["gemini"]
+    assert snap_off["providers"]["claude"]["status"] == "idle"
+    assert snap_off["providers"]["claude"]["messageKey"] == "network-skipped"
+    assert snap_off["providers"]["copilot"]["messageKey"] == "network-skipped"
+    assert snap_off["providers"]["cursor"]["messageKey"] == "network-skipped"
+
+    # Task exception in get_task_result() must clear inherited no-usage-data.
+    args_err = argparse.Namespace(no_network=False, timeout=0.5, background=True, provider="codex")
+
+    async def boom_codex(timeout):
+        raise RuntimeError("boom")
+
+    with patch("backend.load_config", return_value={"codexSource": "cli"}), \
+         patch("backend.load_snapshot", return_value={}), \
+         patch("backend.run_codex_rpc", side_effect=boom_codex):
+        snap_err = await backend.build_snapshot(args_err)
+
+    assert snap_err["providers"]["codex"]["status"] == "api-error"
+    assert snap_err["providers"]["codex"].get("messageKey") != "no-usage-data"
+

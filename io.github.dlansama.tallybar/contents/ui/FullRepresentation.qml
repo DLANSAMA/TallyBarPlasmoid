@@ -984,26 +984,59 @@ Item {
         return UIHelpers.allAiBudgetStatus(root.allAiProjectedMonthCost(), root.monthlyBudgetValue());
     }
 
+    function budgetPaceStatusText() {
+        const status = root.budgetPaceStatus();
+        if (status === "over")
+            return i18n("Over budget");
+        if (status === "near")
+            return i18n("Near budget");
+        return "";
+    }
+
     function budgetPaceText() {
         const budget = root.monthlyBudgetValue();
         if (!(budget > 0))
             return "";
-        const cost = root.costSummary() || ({});
-        const providerProj = Number(cost.projectedMonthlyCost || 0);
         const allProj = root.allAiProjectedMonthCost();
-        let base;
-        if (providerProj > 0) {
-            const sharePct = UIHelpers.displayPercent((providerProj / budget) * 100);
-            base = i18n("%1% · All AI ~%2 / %3", sharePct, root.compactUsd(allProj), root.compactUsd(budget));
-        } else {
-            base = i18n("All AI ~%1 / %2", root.compactUsd(allProj), root.compactUsd(budget));
+        return i18n("~%1 / %2", root.compactUsd(allProj), root.compactUsd(budget));
+    }
+
+    function budgetPaceTooltipText(nowDate) {
+        const budget = root.monthlyBudgetValue();
+        if (!(budget > 0))
+            return "";
+        const d = (nowDate && typeof nowDate.getDate === "function") ? nowDate : new Date();
+        const totals = root.allAiTotals();
+        const allProj = UIHelpers.allAiProjectedMonthCost(totals.mtd, d);
+        const allPct = UIHelpers.displayPercent((allProj / budget) * 100);
+        const lines = [
+            i18n("All AI calendar pace: ~%1 / %2 (%3%)",
+                root.compactUsd(allProj), root.compactUsd(budget), allPct)
+        ];
+        const entries = totals.entries || [];
+        let activeEntry = null;
+        for (let i = 0; i < entries.length; ++i) {
+            if (entries[i] && entries[i].key === root.selectedProvider) {
+                activeEntry = entries[i];
+                break;
+            }
         }
-        const status = root.budgetPaceStatus();
-        if (status === "over")
-            return i18n("%1 · Over budget", base);
-        if (status === "near")
-            return i18n("%1 · Near budget", base);
-        return base;
+        if (activeEntry) {
+            lines.push(i18n("%1 this month: %2 (%3% of budget)",
+                activeEntry.label, root.compactUsd(activeEntry.mtd), activeEntry.sharePct));
+        }
+        if (d.getDate() < 3) {
+            lines.push(i18n("Days 1–2: projection equals month-to-date spend until day 3."));
+        } else {
+            const status = UIHelpers.allAiBudgetStatus(allProj, budget);
+            if (status === "over")
+                lines.push(i18n("Over budget · All AI this month: %1", root.compactUsd(totals.mtd)));
+            else if (status === "near")
+                lines.push(i18n("Near budget · All AI this month: %1", root.compactUsd(totals.mtd)));
+            else
+                lines.push(i18n("All AI this month: %1", root.compactUsd(totals.mtd)));
+        }
+        return lines.join("\n");
     }
 
     function monthlyBudgetValue() {
@@ -1259,6 +1292,9 @@ Item {
         // A terminal sign-in is the fix; a browser button would contradict it.
         if (p.signInHint === "terminal")
             return false;
+        // Manual cookie mode uses Settings rather than a browser sign-in flow.
+        if (UIHelpers.resolveEffectiveCookieHintSource(root.telemetry, root.selectedProvider).mode === "manual")
+            return false;
         return (s === "missing-cookies" || s === "unauthorized")
             && root.providerLoginUrl(root.selectedProvider).length > 0;
     }
@@ -1297,11 +1333,13 @@ Item {
 
     function emptyStateRecoveryActions() {
         const p = root.providerData();
+        const cookieMode = UIHelpers.resolveEffectiveCookieHintSource(root.telemetry, root.selectedProvider).mode;
         const actions = UIHelpers.recoveryActionsFor(
             String(p.status || ""),
             root.selectedProvider,
             String(p.signInHint || ""),
-            String(p.source || "")
+            String(p.source || ""),
+            cookieMode
         );
         if (actions.length === 0 && !root.loading && root.lastError.length > 0 && root.emptyStateMode() === "full")
             return ["retry"];
@@ -1397,7 +1435,13 @@ Item {
             return;
         }
         if (actionId === "settings") {
-            root.openSettingsPopout();
+            const p = root.providerData();
+            const s = String(p.status || "");
+            const cookieMode = UIHelpers.resolveEffectiveCookieHintSource(root.telemetry, root.selectedProvider).mode;
+            if (cookieMode === "manual" && (s === "missing-cookies" || s === "unauthorized"))
+                root.openProfileSettings();
+            else
+                root.openSettingsPopout();
             return;
         }
         if (actionId === "hide-tab") {
@@ -1406,7 +1450,9 @@ Item {
     }
 
     function emptyStateShowsAction() {
-        return root.emptyStateRecoveryActions().length > 0 || root.emptyStateShowsHideTab();
+        return root.emptyStateRecoveryActions().length > 0
+            || root.emptyStateShowsChangeProfile()
+            || root.emptyStateShowsHideTab();
     }
     // "full": nothing else to show, so the message fills the body. "compact": the provider has
     // no limits and a status that is not ok, but cost or extra-usage data still shows below
@@ -1421,6 +1467,27 @@ Item {
         return String(root.providerData().status || "") !== "ok" ? "compact" : "none";
     }
 
+    // Deterministic check for whether compact action pills wrap onto a second line inside
+    // EmptyStateSection's Flow so metricsBodyHeight() mirrors the extra row without layout churn.
+    function emptyStateCompactWraps() {
+        const actions = root.emptyStateRecoveryActions();
+        const showProfile = root.emptyStateShowsChangeProfile();
+        const showHide = root.emptyStateShowsHideTab();
+        const count = actions.length + (showProfile ? 1 : 0) + (showHide ? 1 : 0);
+        if (count <= 1)
+            return false;
+        const charPx = root.scaledPx(11) * 0.65;
+        let totalWidth = (count - 1) * 8;
+        for (let i = 0; i < actions.length; ++i)
+            totalWidth += root.emptyStateActionLabel(actions[i], true).length * charPx + 22;
+        if (showProfile)
+            totalWidth += i18n("Change profile").length * charPx + 18;
+        if (showHide)
+            totalWidth += i18n("Hide Tab").length * charPx + 18;
+        const availableWidth = Math.max(0, root.contentWidth - 38);
+        return count >= 4 || totalWidth > availableWidth;
+    }
+
     // The compact strip: a message of up to three 12 px lines, plus any action buttons
     // (32 px and one 8 px gap each).
     readonly property int emptyStateCompactMessageHeight: root.scaledPx(50)
@@ -1428,6 +1495,7 @@ Item {
     function emptyStateCompactHeight() {
         return root.emptyStateCompactMessageHeight
             + (root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0)
+            + (root.emptyStateCompactWraps() ? root.emptyStateCompactButtonHeight : 0)
             + (root.emptyStateShowsStatusLineSetup() ? root.emptyStateCompactButtonHeight : 0);
     }
 
