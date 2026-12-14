@@ -930,6 +930,134 @@ def _read_clipboard_text() -> str:
     raise ValueError("Clipboard is empty or unreadable.")
 
 
+def _clipboard_text_matches(observed: str, expected: str) -> bool:
+    if observed == expected:
+        return True
+    expected_stripped = expected.rstrip("\r\n")
+    return bool(expected_stripped) and observed.rstrip("\r\n") == expected_stripped
+
+
+def _clear_klipper_if_matches(expected_text: str) -> None:
+    """Best-effort clear of active Klipper clipboard and matching history entry."""
+    try:
+        clear_proc = subprocess.run(
+            ["qdbus6", "org.kde.klipper", "/klipper", "clearClipboardContents"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return
+    if clear_proc.returncode != 0:
+        return
+
+    history_changed = False
+    idx = 0
+    for _ in range(5):
+        try:
+            item_proc = subprocess.run(
+                ["qdbus6", "org.kde.klipper", "/klipper", "getClipboardHistoryItem", str(idx)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+            )
+        except (OSError, subprocess.SubprocessError):
+            break
+        if item_proc.returncode != 0 or not item_proc.stdout:
+            break
+        if not _clipboard_text_matches(item_proc.stdout, expected_text):
+            idx += 1
+            continue
+        try:
+            rm_proc: subprocess.CompletedProcess[bytes] | None = subprocess.run(
+                ["qdbus6", "org.kde.klipper", "/klipper", "removeClipboardHistoryItem", str(idx)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+            )
+        except (OSError, subprocess.SubprocessError):
+            rm_proc = None
+        if rm_proc is not None and rm_proc.returncode == 0:
+            history_changed = True
+            continue
+        # Plasma Klipper versions without per-item D-Bus removal require clearing history to avoid persisting secrets in history2.lst.
+        try:
+            clr_hist = subprocess.run(
+                ["qdbus6", "org.kde.klipper", "/klipper", "clearClipboardHistory"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+            )
+            if clr_hist.returncode == 0:
+                history_changed = True
+        except (OSError, subprocess.SubprocessError):
+            pass
+        break
+
+    if history_changed:
+        try:
+            subprocess.run(
+                ["qdbus6", "org.kde.klipper", "/klipper", "saveClipboardHistory"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def _clear_clipboard_if_matches(expected_text: str) -> None:
+    """Clear the desktop clipboard and KDE Klipper history only if it still holds expected_text."""
+    if not expected_text:
+        return
+    _load_lazy_symbol("shutil")
+    _load_lazy_symbol("subprocess")
+    try:
+        current = _read_clipboard_text()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return
+    if not _clipboard_text_matches(current, expected_text):
+        return
+
+    # DEVNULL stdout/stderr prevents xclip's background selection holder from keeping pipes open until timeout.
+    clear_commands: list[tuple[list[str], str | None]] = [
+        (["wl-copy", "--clear"], None),
+        (["xclip", "-i", "-selection", "clipboard"], ""),
+        (["xsel", "--clipboard", "--clear"], None),
+    ]
+    for cmd, stdin_data in clear_commands:
+        if shutil.which(cmd[0]) is None:
+            continue
+        try:
+            if stdin_data is None:
+                subprocess.run(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2.0,
+                )
+            else:
+                subprocess.run(
+                    cmd,
+                    input=stdin_data,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=2.0,
+                )
+        except (OSError, subprocess.SubprocessError):
+            continue
+
+    if shutil.which("qdbus6") is not None:
+        _clear_klipper_if_matches(expected_text)
+
+
 MANUAL_COOKIE_HANDOFF_DIRNAME = "tallybar-handoff"
 MANUAL_COOKIE_HANDOFF_TIMEOUT_SECONDS = 10.0
 
@@ -3999,11 +4127,13 @@ def main() -> int:
         if args.from_clipboard and args.from_file:
             print("--from-clipboard and --from-file cannot be combined", file=sys.stderr)
             return 2
+        clipboard_cookie: str | None = None
         try:
             if args.from_file is not None:
                 raw_cookie = read_and_unlink_manual_cookie_handoff(args.from_file)
             elif args.from_clipboard:
                 raw_cookie = _read_clipboard_text()
+                clipboard_cookie = raw_cookie
             else:
                 raw_cookie = sys.stdin.read(MANUAL_COOKIE_MAX_BYTES + 64)
             config = set_manual_cookie(args.provider, raw_cookie.rstrip("\r\n"))
@@ -4011,6 +4141,9 @@ def main() -> int:
             _load_lazy_symbol("scrub_credentials")
             print(scrub_credentials(str(exc)), file=sys.stderr)
             return 2
+        finally:
+            if clipboard_cookie is not None:
+                _clear_clipboard_if_matches(clipboard_cookie)
         cached_providers = load_snapshot().get("providers")
         print(json.dumps(
             {"ok": True, "config": public_config(config, cached_providers if isinstance(cached_providers, dict) else None)},
