@@ -14,7 +14,7 @@ from accounting import (
     now_iso,
 )
 from cookies import BrowserCookie, cookiejar_for_domains, has_session_cookies
-from http_helpers import http_text, scrub_credentials
+from http_helpers import HttpsKeepAliveSession, http_text, scrub_credentials
 from io_helpers import atomic_write_text
 from parsers import (
     fresh_credit_balance,
@@ -341,81 +341,82 @@ def _run_batchexecute_provider(
         primary_domains=primary_domains,
     )
 
-    cached = load_tokens_fn()
-    if cached is not None:
-        cached_data = _fetch_batchexecute_via_post(
-            jar, timeout, *cached, rpc_id=rpc_id, post_fn=post_fn, parse_fn=parse_fn
-        )
-        if is_valid_fn(cached_data):
-            return build_ok_fn(result, cached_data)
-
-    html = _execute_batchexecute_request(
-        lambda: http_text(
-            page_url,
-            jar,
-            timeout,
-            headers={
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            },
-        ),
-        result=result,
-        service_name=service_name,
-        unauth_label=service_name,
-        http_label=page_label,
-        plain=plain,
-        signin_fallback_url=signin_fallback_url,
-    )
-    if html is None:
-        return result
-
-    at = extract_embedded_config_value(html, "SNlM0e")
-    bl = extract_embedded_config_value(html, "cfb2h")
-    sid = extract_embedded_config_value(html, "FdrFJe")
-    if not at or not bl or not sid:
-        if _looks_signed_out(html, at, bl, sid):
-            result.update(
-                status="unauthorized",
-                message=f"Google session signed out — sign in to {signin_host} in your browser",
-                messageKey="google-signed-out",
+    with HttpsKeepAliveSession(jar=jar):
+        cached = load_tokens_fn()
+        if cached is not None:
+            cached_data = _fetch_batchexecute_via_post(
+                jar, timeout, *cached, rpc_id=rpc_id, post_fn=post_fn, parse_fn=parse_fn
             )
-            if signin_fallback_url is not None:
-                result["actionUrl"] = _extract_signin_url(html)
-        else:
-            result.update(
-                status="api-empty",
-                message=plain.get("page-empty") or f"{page_label} loaded without required RPC tokens",
-                messageKey="page-empty",
-            )
-        return result
+            if is_valid_fn(cached_data):
+                return build_ok_fn(result, cached_data)
 
-    text = _execute_batchexecute_request(
-        lambda: post_fn(jar, timeout, rpc_id, at, bl, sid),
-        result=result,
-        service_name=service_name,
-        unauth_label=rpc_label,
-        http_label=rpc_label,
-        plain=plain,
-        signin_fallback_url=signin_fallback_url,
-    )
-    if text is None:
-        return result
-
-    try:
-        payload = parse_batchexecute_payload(text, rpc_id)
-        parsed = parse_fn(payload)
-    except Exception as exc:
-        result.update(
-            status="api-error",
-            message=plain.get("parse-error") or f"{parse_error_prefix}: {scrub_credentials(str(exc))[:120]}",
-            messageKey="parse-error",
+        html = _execute_batchexecute_request(
+            lambda: http_text(
+                page_url,
+                jar,
+                timeout,
+                headers={
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                },
+            ),
+            result=result,
+            service_name=service_name,
+            unauth_label=service_name,
+            http_label=page_label,
+            plain=plain,
+            signin_fallback_url=signin_fallback_url,
         )
-        return result
-    if not is_valid_fn(parsed):
-        result.update(status="api-empty", message=empty_message, messageKey="no-usage-limits")
-        return result
+        if html is None:
+            return result
 
-    save_tokens_fn(at, bl, sid)
-    return build_ok_fn(result, parsed)
+        at = extract_embedded_config_value(html, "SNlM0e")
+        bl = extract_embedded_config_value(html, "cfb2h")
+        sid = extract_embedded_config_value(html, "FdrFJe")
+        if not at or not bl or not sid:
+            if _looks_signed_out(html, at, bl, sid):
+                result.update(
+                    status="unauthorized",
+                    message=f"Google session signed out — sign in to {signin_host} in your browser",
+                    messageKey="google-signed-out",
+                )
+                if signin_fallback_url is not None:
+                    result["actionUrl"] = _extract_signin_url(html)
+            else:
+                result.update(
+                    status="api-empty",
+                    message=plain.get("page-empty") or f"{page_label} loaded without required RPC tokens",
+                    messageKey="page-empty",
+                )
+            return result
+
+        text = _execute_batchexecute_request(
+            lambda: post_fn(jar, timeout, rpc_id, at, bl, sid),
+            result=result,
+            service_name=service_name,
+            unauth_label=rpc_label,
+            http_label=rpc_label,
+            plain=plain,
+            signin_fallback_url=signin_fallback_url,
+        )
+        if text is None:
+            return result
+
+        try:
+            payload = parse_batchexecute_payload(text, rpc_id)
+            parsed = parse_fn(payload)
+        except Exception as exc:
+            result.update(
+                status="api-error",
+                message=plain.get("parse-error") or f"{parse_error_prefix}: {scrub_credentials(str(exc))[:120]}",
+                messageKey="parse-error",
+            )
+            return result
+        if not is_valid_fn(parsed):
+            result.update(status="api-empty", message=empty_message, messageKey="no-usage-limits")
+            return result
+
+        save_tokens_fn(at, bl, sid)
+        return build_ok_fn(result, parsed)
 
 
 def run_gemini_web(

@@ -15,7 +15,7 @@ from accounting import (
 from cookies import BrowserCookie, cookiejar_for_domains, has_session_cookies
 from http.cookiejar import CookieJar
 
-from http_helpers import RETRY_AFTER_KEY, http_json_async
+from http_helpers import HttpsKeepAliveSession, RETRY_AFTER_KEY, http_json_async
 from parsers import (
     fresh_credit_balance,
     add_pace_detail,
@@ -530,110 +530,111 @@ async def run_claude_api(
         result.update(status="api-error", message=_rate_limited_message(limited_until),
                       rateLimitedUntil=prev["rateLimitedUntil"])  # type: ignore[index]
         return result
-    try:
-        status, data = await http_json_async(CLAUDE_ORGANIZATIONS_URL, jar, timeout)
-    except Exception as exc:
-        if _is_timeout(exc):
-            result.update(status="timeout", message="Claude request timed out", messageKey="timeout")
-        else:
-            result.update(status="api-error", message="Couldn't reach Claude", messageKey="unreachable")
-        return result
-    if status == 401 or status == 403:
-        # Surface a sign-in URL so the UI's error state is clickable.
-        result.update(status="unauthorized", message="Claude session expired — sign in to claude.ai in your browser",
-                      messageKey="unauthorized", actionUrl="https://claude.ai")
-        return result
-    if status == 429:
-        until = _backoff_until(data)
-        result.update(status="api-error", message=_rate_limited_message(until),
-                      rateLimitedUntil=until.isoformat(timespec="seconds"))
-        return result
-    if status < 200 or status >= 300:
-        result.update(status="api-error", message="Claude usage service is temporarily unavailable",
-                      messageKey="service-unavailable")
-        return result
+    with HttpsKeepAliveSession(jar=jar):
+        try:
+            status, data = await http_json_async(CLAUDE_ORGANIZATIONS_URL, jar, timeout)
+        except Exception as exc:
+            if _is_timeout(exc):
+                result.update(status="timeout", message="Claude request timed out", messageKey="timeout")
+            else:
+                result.update(status="api-error", message="Couldn't reach Claude", messageKey="unreachable")
+            return result
+        if status == 401 or status == 403:
+            # Surface a sign-in URL so the UI's error state is clickable.
+            result.update(status="unauthorized", message="Claude session expired — sign in to claude.ai in your browser",
+                          messageKey="unauthorized", actionUrl="https://claude.ai")
+            return result
+        if status == 429:
+            until = _backoff_until(data)
+            result.update(status="api-error", message=_rate_limited_message(until),
+                          rateLimitedUntil=until.isoformat(timespec="seconds"))
+            return result
+        if status < 200 or status >= 300:
+            result.update(status="api-error", message="Claude usage service is temporarily unavailable",
+                          messageKey="service-unavailable")
+            return result
 
-    tier = parse_claude_tier(data) or disk_tier
-    if tier:
-        result["tier"] = tier
-    session_window = tier not in CLAUDE_PLANS_WITHOUT_SESSION
+        tier = parse_claude_tier(data) or disk_tier
+        if tier:
+            result["tier"] = tier
+        session_window = tier not in CLAUDE_PLANS_WITHOUT_SESSION
 
-    limits: list[dict[str, Any]] = []
-    credit_balance: dict[str, Any] | None = None
-    overage_limit: dict[str, Any] | None = None
+        limits: list[dict[str, Any]] = []
+        credit_balance: dict[str, Any] | None = None
+        overage_limit: dict[str, Any] | None = None
 
-    carried_credit = _credit_balance_fresh(prev)
-    carried_monthly = _prev_monthly_limit(prev) if carried_credit is not None else None
-    skip_credit_calls = carried_credit is not None
-    if skip_credit_calls:
-        credit_balance = carried_credit
-        overage_limit = carried_monthly
+        carried_credit = _credit_balance_fresh(prev)
+        carried_monthly = _prev_monthly_limit(prev) if carried_credit is not None else None
+        skip_credit_calls = carried_credit is not None
+        if skip_credit_calls:
+            credit_balance = carried_credit
+            overage_limit = carried_monthly
 
-    summary_skip_since = _usage_summary_skip_since(prev)
-    summary_unavailable_since: str | None = summary_skip_since
+        summary_skip_since = _usage_summary_skip_since(prev)
+        summary_unavailable_since: str | None = summary_skip_since
 
-    usage_failure: tuple[int, Any] | None = None
-    for org_id in claude_org_ids(data):
-        base = f"{CLAUDE_ORGANIZATIONS_URL}/{org_id}"
-        # usage_summary is the PREFERRED source; only fetch the (heavier) /usage endpoint when
-        # usage_summary produced no limits. Sequentialized (not gathered): Claude's ~0.9s
-        # latency against a 12s budget makes the extra round-trip free, and it saves one GET
-        # every refresh where usage_summary succeeds. The credit/overage GETs are fired
-        # concurrently WITH usage_summary only when not throttled.
-        extra_calls = []
-        if not skip_credit_calls:
-            extra_calls = [
-                _claude_get(f"{base}/prepaid/credits", jar, timeout),
-                _claude_get(f"{base}/overage_spend_limit", jar, timeout),
-            ]
-        summary: tuple[int, Any] | None = None
-        if summary_skip_since is None:
-            results = await asyncio.gather(_claude_get(f"{base}/usage_summary", jar, timeout), *extra_calls)
-            summary, rest = results[0], list(results[1:])
-        else:
-            rest = list(await asyncio.gather(*extra_calls)) if extra_calls else []
+        usage_failure: tuple[int, Any] | None = None
+        for org_id in claude_org_ids(data):
+            base = f"{CLAUDE_ORGANIZATIONS_URL}/{org_id}"
+            # usage_summary is the PREFERRED source; only fetch the (heavier) /usage endpoint when
+            # usage_summary produced no limits. Sequentialized (not gathered): Claude's ~0.9s
+            # latency against a 12s budget makes the extra round-trip free, and it saves one GET
+            # every refresh where usage_summary succeeds. The credit/overage GETs are fired
+            # concurrently WITH usage_summary only when not throttled.
+            extra_calls = []
+            if not skip_credit_calls:
+                extra_calls = [
+                    _claude_get(f"{base}/prepaid/credits", jar, timeout),
+                    _claude_get(f"{base}/overage_spend_limit", jar, timeout),
+                ]
+            summary: tuple[int, Any] | None = None
+            if summary_skip_since is None:
+                results = await asyncio.gather(_claude_get(f"{base}/usage_summary", jar, timeout), *extra_calls)
+                summary, rest = results[0], list(results[1:])
+            else:
+                rest = list(await asyncio.gather(*extra_calls)) if extra_calls else []
 
-        if not skip_credit_calls:
-            cr, ov = rest[0], rest[1]
-            if credit_balance is None and cr[0] == 200:
-                credit_balance = parse_claude_credit_balance(cr[1])
-                if credit_balance is not None:
-                    credit_balance["fetchedAt"] = now_iso()
-                else:
-                    # 200 but no parseable balance (no prepaid credits): stamp an
-                    # amount-less sentinel so _credit_balance_fresh still throttles the
-                    # GETs. The UI shows a credit row only when amount > 0
-                    # (accounting.limits._extra_usage_detail), so it renders nothing.
-                    credit_balance = {"fetchedAt": now_iso()}
+            if not skip_credit_calls:
+                cr, ov = rest[0], rest[1]
+                if credit_balance is None and cr[0] == 200:
+                    credit_balance = parse_claude_credit_balance(cr[1])
+                    if credit_balance is not None:
+                        credit_balance["fetchedAt"] = now_iso()
+                    else:
+                        # 200 but no parseable balance (no prepaid credits): stamp an
+                        # amount-less sentinel so _credit_balance_fresh still throttles the
+                        # GETs. The UI shows a credit row only when amount > 0
+                        # (accounting.limits._extra_usage_detail), so it renders nothing.
+                        credit_balance = {"fetchedAt": now_iso()}
 
-            # Upstream Swift fetches a dedicated endpoint for the Extra-usage spend cap.
-            # See ClaudeWebAPIFetcher.fetch / parseOverageSpendLimit.
-            if overage_limit is None and ov[0] == 200 and isinstance(ov[1], dict):
-                if ov[1].get("is_enabled") is True or ov[1].get("isEnabled") is True:
-                    parsed = parse_claude_usage({"extra_usage": ov[1]})
-                    if parsed:
-                        overage_limit = parsed[0]
+                # Upstream Swift fetches a dedicated endpoint for the Extra-usage spend cap.
+                # See ClaudeWebAPIFetcher.fetch / parseOverageSpendLimit.
+                if overage_limit is None and ov[0] == 200 and isinstance(ov[1], dict):
+                    if ov[1].get("is_enabled") is True or ov[1].get("isEnabled") is True:
+                        parsed = parse_claude_usage({"extra_usage": ov[1]})
+                        if parsed:
+                            overage_limit = parsed[0]
 
-        org_limits: list[dict[str, Any]] = []
-        if summary is not None and summary[0] == 200:
-            org_limits = parse_claude_usage(summary[1], session_window)
-        if summary is not None:
+            org_limits: list[dict[str, Any]] = []
+            if summary is not None and summary[0] == 200:
+                org_limits = parse_claude_usage(summary[1], session_window)
+            if summary is not None:
+                if org_limits:
+                    summary_unavailable_since = None
+                elif (summary[0] in _USAGE_SUMMARY_GONE or summary[0] == 200) and summary_unavailable_since is None:
+                    summary_unavailable_since = now_iso()
+            if not org_limits:
+                usage = await _claude_get(f"{base}/usage", jar, timeout)
+                if usage[0] == 200:
+                    org_limits = parse_claude_usage(usage[1], session_window)
+                elif _transient_usage_status(usage[0]):
+                    usage_failure = usage
+                if not org_limits and usage_failure is None and summary is not None \
+                        and _transient_usage_status(summary[0]) and usage[0] in _USAGE_SUMMARY_GONE:
+                    usage_failure = summary
             if org_limits:
-                summary_unavailable_since = None
-            elif (summary[0] in _USAGE_SUMMARY_GONE or summary[0] == 200) and summary_unavailable_since is None:
-                summary_unavailable_since = now_iso()
-        if not org_limits:
-            usage = await _claude_get(f"{base}/usage", jar, timeout)
-            if usage[0] == 200:
-                org_limits = parse_claude_usage(usage[1], session_window)
-            elif _transient_usage_status(usage[0]):
-                usage_failure = usage
-            if not org_limits and usage_failure is None and summary is not None \
-                    and _transient_usage_status(summary[0]) and usage[0] in _USAGE_SUMMARY_GONE:
-                usage_failure = summary
-        if org_limits:
-            limits = org_limits
-            break
+                limits = org_limits
+                break
     if not limits:
         limits = parse_claude_usage(data)
     if overage_limit is not None and not any(

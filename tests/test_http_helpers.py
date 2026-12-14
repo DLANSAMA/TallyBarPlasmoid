@@ -624,7 +624,10 @@ def test_keep_alive_session_reopens_when_origin_changes():
             assert len(created) == 1
             session.request_text("https://b.example/three", timeout=1.0)
             assert len(created) == 2
-            assert created[0].closed is True
+            assert created[0].closed is False
+            session.request_text("https://a.example/four", timeout=1.0)
+            assert len(created) == 2
+        assert created[0].closed is True
         assert created[1].closed is True
 
 
@@ -828,6 +831,467 @@ def test_keep_alive_session_rejects_non_https_before_custom_proxy_fallback():
                 session.request_text("http://api.example/rpc", timeout=1.0)
 
 
+# --- Extended HttpsKeepAliveSession (cookies, redirects, JSON, concurrency, providers) ---
+
+import concurrent.futures  # noqa: E402
+import http.cookiejar  # noqa: E402
+import json  # noqa: E402
+
+
+class _CountingThreadedHTTPSServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, server_address, handler_cls, ssl_ctx: ssl.SSLContext):
+        super().__init__(server_address, handler_cls)
+        self._ssl_ctx = ssl_ctx
+        self.tls_handshakes = 0
+        self._hs_lock = threading.Lock()
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        wrapped = self._ssl_ctx.wrap_socket(sock, server_side=True)
+        with self._hs_lock:
+            self.tls_handshakes += 1
+        return wrapped, addr
+
+
+def _start_loopback_https(tmp_path, handler_cls, cert=None, key=None):
+    if cert is None or key is None:
+        cert, key = _make_loopback_cert(tmp_path)
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(certfile=str(cert), keyfile=str(key))
+    srv = _CountingThreadedHTTPSServer(("127.0.0.1", 0), handler_cls, server_ctx)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    client_ctx = ssl.create_default_context(cafile=str(cert))
+    return srv, srv.server_address[1], client_ctx, cert, key
+
+
+def _make_cookie(name: str, value: str, domain: str = "127.0.0.1") -> http.cookiejar.Cookie:
+    return http.cookiejar.Cookie(
+        version=0,
+        name=name,
+        value=value,
+        port=None,
+        port_specified=False,
+        domain=domain,
+        domain_specified=domain.startswith("."),
+        domain_initial_dot=domain.startswith("."),
+        path="/",
+        path_specified=True,
+        secure=True,
+        expires=None,
+        discard=True,
+        comment=None,
+        comment_url=None,
+        rest={},
+    )
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl CLI not available")
+def test_keep_alive_session_serial_requests_reuse_one_tls_handshake_and_update_cookies(tmp_path):
+    seen_cookies: list[str] = []
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):  # noqa: N802
+            seen_cookies.append(self.headers.get("Cookie") or "")
+            if self.path == "/step1":
+                body = json.dumps({"step": 1}).encode()
+                self.send_response(200)
+                self.send_header("Set-Cookie", "step=from1; Path=/; Secure")
+            elif self.path == "/step2":
+                body = json.dumps({"step": 2}).encode()
+                self.send_response(200)
+                self.send_header("Set-Cookie", "step=from2; Path=/; Secure")
+            else:
+                body = json.dumps({"step": 3}).encode()
+                self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv, port, client_ctx, _, _ = _start_loopback_https(tmp_path, _Handler)
+    jar = CookieJar()
+    jar.set_cookie(_make_cookie("init", "seed"))
+    try:
+        with patch.object(http_helpers, "_verified_ssl_context", return_value=client_ctx), \
+                patch("urllib.request.getproxies", return_value={}):
+            with http_helpers.HttpsKeepAliveSession(jar=jar) as session:
+                s1, d1 = session.request_json(f"https://127.0.0.1:{port}/step1", timeout=3.0)
+                s2, d2 = session.request_json(f"https://127.0.0.1:{port}/step2", timeout=3.0)
+                s3, d3 = session.request_json(f"https://127.0.0.1:{port}/step3", timeout=3.0)
+        assert (s1, d1) == (200, {"step": 1})
+        assert (s2, d2) == (200, {"step": 2})
+        assert (s3, d3) == (200, {"step": 3})
+        assert srv.tls_handshakes == 1
+        assert "init=seed" in seen_cookies[0]
+        assert "step=from1" in seen_cookies[1]
+        assert "step=from2" in seen_cookies[2]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl CLI not available")
+def test_keep_alive_session_cookie_redirects_follow_https_reject_http_and_bound_hops(tmp_path):
+    seen_requests: list[tuple[str, str, str]] = []
+    plain_hits: list[str] = []
+
+    class _PlainHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            plain_hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    plain_srv = http.server.HTTPServer(("127.0.0.1", 0), _PlainHandler)
+    plain_port = plain_srv.server_address[1]
+    threading.Thread(target=plain_srv.serve_forever, daemon=True).start()
+
+    class _HttpsHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def _drain(self):
+            length = int(self.headers.get("Content-Length") or "0")
+            return self.rfile.read(length) if length else b""
+
+        def do_POST(self):  # noqa: N802
+            raw = self._drain()
+            seen_requests.append(("POST", self.path, self.headers.get("Cookie") or ""))
+            if self.path == "/post-302":
+                self.send_response(302)
+                self.send_header("Location", "/final")
+                self.send_header("Set-Cookie", "hop=from302; Path=/; Secure")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.path == "/post-307":
+                self.send_response(307)
+                self.send_header("Location", "/echo-post")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = raw
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):  # noqa: N802
+            seen_requests.append(("GET", self.path, self.headers.get("Cookie") or ""))
+            if self.path == "/to-http":
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{plain_port}/leak")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.path == "/loop":
+                self.send_response(302)
+                self.send_header("Location", "/loop")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv, port, client_ctx, _, _ = _start_loopback_https(tmp_path, _HttpsHandler)
+    jar = CookieJar()
+    jar.set_cookie(_make_cookie("sid", "abc"))
+    try:
+        with patch.object(http_helpers, "_verified_ssl_context", return_value=client_ctx), \
+                patch("urllib.request.getproxies", return_value={}):
+            with http_helpers.HttpsKeepAliveSession(jar=jar) as session:
+                # 302 POST -> GET with Set-Cookie extracted and sent on follow-up hop
+                s1, d1 = session.request_json(
+                    f"https://127.0.0.1:{port}/post-302",
+                    method="POST",
+                    body=b"payload",
+                    timeout=3.0,
+                )
+                assert (s1, d1) == (200, {"ok": True})
+                assert seen_requests[-2][0] == "POST" and seen_requests[-1][0] == "GET"
+                assert "hop=from302" in seen_requests[-1][2]
+
+                # 307 preserves POST + body
+                s2, t2 = session.request_text(
+                    f"https://127.0.0.1:{port}/post-307",
+                    method="POST",
+                    body=b"keep-me",
+                    timeout=3.0,
+                )
+                assert (s2, t2) == (200, "keep-me")
+
+                # Plaintext http:// redirect is rejected with ValueError before hitting plain_srv
+                with pytest.raises(ValueError, match="non-https"):
+                    session.request_text(f"https://127.0.0.1:{port}/to-http", timeout=3.0)
+                assert plain_hits == []
+
+                # Bounded hop limit stops infinite loops
+                with pytest.raises(urllib.error.URLError, match="too many redirects"):
+                    session.request_text(f"https://127.0.0.1:{port}/loop", timeout=3.0)
+
+                # Authorization header refuses 3xx redirects even for request_json
+                s3, d3 = session.request_json(
+                    f"https://127.0.0.1:{port}/to-http",
+                    headers={"Authorization": "Bearer secret"},
+                    timeout=3.0,
+                )
+                assert s3 == 302
+                assert isinstance(d3, dict) and "error" in d3
+                assert plain_hits == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        plain_srv.shutdown()
+        plain_srv.server_close()
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl CLI not available")
+def test_keep_alive_session_concurrent_requests_pool_safely_and_reuse(tmp_path):
+    barrier = threading.Barrier(3, timeout=3.0)
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):  # noqa: N802
+            if self.path.startswith("/parallel/"):
+                barrier.wait()
+            body = json.dumps({"path": self.path}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv, port, client_ctx, _, _ = _start_loopback_https(tmp_path, _Handler)
+    try:
+        with patch.object(http_helpers, "_verified_ssl_context", return_value=client_ctx), \
+                patch("urllib.request.getproxies", return_value={}):
+            with http_helpers.HttpsKeepAliveSession() as session:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                    futs = [
+                        pool.submit(session.request_json, f"https://127.0.0.1:{port}/parallel/{i}", timeout=3.0)
+                        for i in range(3)
+                    ]
+                    results = [f.result() for f in futs]
+                assert results == [
+                    (200, {"path": "/parallel/0"}),
+                    (200, {"path": "/parallel/1"}),
+                    (200, {"path": "/parallel/2"}),
+                ]
+                handshakes_after_parallel = srv.tls_handshakes
+                assert handshakes_after_parallel == 3
+
+                # Follow-up serial requests reuse pooled sockets without any new TLS handshakes
+                for i in range(3):
+                    status, data = session.request_json(f"https://127.0.0.1:{port}/serial/{i}", timeout=3.0)
+                    assert (status, data) == (200, {"path": f"/serial/{i}"})
+                assert srv.tls_handshakes == handshakes_after_parallel
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_keep_alive_session_request_json_semantics_caps_and_429_retry_after():
+    created = []
+    responses = [
+        _FakeHttpsResp(200, b'{"ok": 1}'),
+        _FakeHttpsResp(200, b"<html>" + b"x" * 1500),
+        _FakeHttpsResp(200, b"[" + b"1," * (http_helpers.MAX_JSON_BODY_BYTES // 2 + 10)),
+        _FakeHttpsResp(429, b'{"error": "slow down"}', headers={"Retry-After": "45"}),
+        _FakeHttpsResp(500, b"Internal failure", headers={}),
+        _FakeHttpsResp(502, b"e" * (http_helpers.MAX_JSON_ERROR_BYTES + 20)),
+    ]
+    responses[4].reason = "Server Boom"
+    responses[5].reason = "Bad Gateway"
+
+    class _FakeConn:
+        def __init__(self, host, port=None, timeout=None, context=None):
+            self.sock = None
+            self.closed = False
+            self._resp = None
+            created.append(self)
+
+        def request(self, method, target, body=None, headers=None):
+            self._resp = responses.pop(0)
+
+        def getresponse(self):
+            return self._resp
+
+        def close(self):
+            self.closed = True
+
+    with patch("http.client.HTTPSConnection", side_effect=_FakeConn), \
+            patch("urllib.request.getproxies", return_value={}):
+        with http_helpers.HttpsKeepAliveSession() as session:
+            assert session.request_json("https://api.example/1", timeout=1.0) == (200, {"ok": 1})
+            s2, d2 = session.request_json("https://api.example/2", timeout=1.0)
+            assert s2 == 200 and len(d2["text"]) == 1000
+            # Truncated 2xx JSON body closes connection
+            s3, d3 = session.request_json("https://api.example/3", timeout=1.0)
+            assert s3 == 200 and "text" in d3
+            assert created[0].closed is True
+            # 429 populates RETRY_AFTER_KEY
+            s4, d4 = session.request_json("https://api.example/4", timeout=1.0)
+            assert s4 == 429 and d4 == {"error": "slow down", http_helpers.RETRY_AFTER_KEY: 45.0}
+            # Non-JSON 500 falls back to {"error": reason}
+            s5, d5 = session.request_json("https://api.example/5", timeout=1.0)
+            assert s5 == 500 and d5 == {"error": "Server Boom"}
+            # Truncated error body respects MAX_JSON_ERROR_BYTES and closes connection
+            s6, d6 = session.request_json("https://api.example/6", timeout=1.0)
+            assert s6 == 502 and d6 == {"error": "Bad Gateway"}
+            assert created[1].closed is True
+
+
+def test_keep_alive_session_proxy_fallback_preserves_caller_cookie_jar():
+    caller_jar = CookieJar()
+    caller_jar.set_cookie(_make_cookie("sessionKey", "secret", domain="claude.ai"))
+    seen_text = []
+    seen_json = []
+
+    def fake_http_text(url, jar, timeout, method="GET", body=None, headers=None):
+        seen_text.append((url, jar, timeout, method, body, headers))
+        return 200, "proxy-text"
+
+    def fake_http_json(url, jar, timeout, method="GET", body=None, headers=None):
+        seen_json.append((url, jar, timeout, method, body, headers))
+        return 200, {"via": "proxy"}
+
+    with patch("urllib.request.getproxies", return_value={"https": "http://proxy.corp:8080"}), \
+            patch("urllib.request.proxy_bypass", return_value=False), \
+            patch("http.client.HTTPSConnection", side_effect=AssertionError("must not bypass proxy")), \
+            patch.object(http_helpers, "http_text", side_effect=fake_http_text), \
+            patch.object(http_helpers, "http_json", side_effect=fake_http_json):
+        with http_helpers.HttpsKeepAliveSession(jar=caller_jar) as session:
+            assert session.request_text("https://claude.ai/page", timeout=2.0) == (200, "proxy-text")
+            assert session.request_json("https://claude.ai/api", timeout=2.5) == (200, {"via": "proxy"})
+    assert seen_text[0][1] is caller_jar
+    assert seen_json[0][1] is caller_jar
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl CLI not available")
+async def test_run_claude_api_reuses_one_tls_connection_across_fallback(tmp_path):
+    import datetime as dt
+    import providers.claude as claude_mod
+    from cookies import BrowserCookie
+
+    class _ClaudeHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):  # noqa: N802
+            if self.path == "/api/organizations":
+                status, payload = 200, [{"uuid": "org-1", "rate_limit_tier": "claude_pro"}]
+            elif self.path == "/api/organizations/org-1/usage_summary":
+                status, payload = 404, {"error": "not found"}
+            elif self.path == "/api/organizations/org-1/usage":
+                status, payload = 200, {"five_hour": {"utilization": 42, "resets_at": "2099-01-01T00:00:00Z"}}
+            else:
+                status, payload = 404, {}
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv, port, client_ctx, _, _ = _start_loopback_https(tmp_path, _ClaudeHandler)
+    cookie = BrowserCookie("chrome", "Default", "claude.ai", "sessionKey", "sk-ant-sid01-test", "/", True, None)
+    prev = {"creditBalance": {"fetchedAt": dt.datetime.now(dt.UTC).isoformat()}}
+    try:
+        with patch.object(http_helpers, "_verified_ssl_context", return_value=client_ctx), \
+                patch("urllib.request.getproxies", return_value={}), \
+                patch.object(claude_mod, "CLAUDE_ORGANIZATIONS_URL", f"https://127.0.0.1:{port}/api/organizations"), \
+                patch.object(claude_mod, "claude_tier_from_credentials", return_value=None):
+            res = await claude_mod.run_claude_api([cookie], timeout=3.0, prev=prev)
+        assert res["status"] == "ok"
+        assert res["limits"][0]["percent"] == 42
+        assert srv.tls_handshakes == 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl CLI not available")
+def test_batchexecute_provider_reuses_one_tls_connection_across_stale_cache_html_and_post(tmp_path, monkeypatch):
+    import providers.gemini as gemini_mod
+    from cookies import BrowserCookie
+
+    rpc_calls = 0
+
+    class _GeminiHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):  # noqa: N802
+            body = b'<html>"SNlM0e":"FRESH_AT","cfb2h":"FRESH_BL","FdrFJe":"FRESH_SID"</html>'
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):  # noqa: N802
+            nonlocal rpc_calls
+            length = int(self.headers.get("Content-Length") or "0")
+            if length:
+                self.rfile.read(length)
+            rpc_calls += 1
+            if rpc_calls == 1:
+                body = b")]}'\n\n[]"  # stale cached token -> empty payload -> fallback to HTML GET
+            else:
+                inner = json.dumps([[["wrb.fr", gemini_mod.GEMINI_USAGE_INFO_RPC, '{"ok": 1}']]])
+                body = f")]}}'\n\n{len(inner)}\n{inner}\n".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv, port, client_ctx, _, _ = _start_loopback_https(tmp_path, _GeminiHandler)
+    cookie = BrowserCookie("chrome", "Default", "gemini.google.com", "__Secure-1PSID", "tok", "/", True, None)
+    monkeypatch.setattr(gemini_mod, "_load_gemini_tokens", lambda: ("OLD_AT", "OLD_BL", "OLD_SID"))
+    monkeypatch.setattr(gemini_mod, "_save_gemini_tokens", lambda *a: None)
+    limits = [{"label": "Session", "percent": 15.0, "unit": "%"}]
+    try:
+        with patch.object(http_helpers, "_verified_ssl_context", return_value=client_ctx), \
+                patch("urllib.request.getproxies", return_value={}), \
+                patch.object(gemini_mod, "GEMINI_USAGE_URL", f"https://127.0.0.1:{port}/usage"), \
+                patch.object(gemini_mod, "GEMINI_BATCH_URL", f"https://127.0.0.1:{port}/_/BardChatUi/data/batchexecute"), \
+                patch.object(gemini_mod, "parse_gemini_usage_info", side_effect=[[], limits]):
+            res = gemini_mod.run_gemini_web([cookie], timeout=3.0)
+        assert res["status"] == "ok"
+        assert res["limits"] == limits
+        assert rpc_calls == 2
+        assert srv.tls_handshakes == 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 @pytest.mark.asyncio
 async def test_http_fallbacks_replace_or_clear_inherited_message_key():
     from accounting import default_provider, missing_cookie_provider
@@ -873,5 +1337,3 @@ async def test_http_fallbacks_replace_or_clear_inherited_message_key():
     res_exc = await http_helpers.bounded_provider(_boom(), timeout=1.0, fallback=default_provider("Codex", "cli"))
     assert res_exc["status"] == "api-error"
     assert "messageKey" not in res_exc
-
-
