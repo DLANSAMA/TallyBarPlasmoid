@@ -579,6 +579,116 @@ function anyStatusBad(providers, enabledKeys, mutedKeys, neverWorkedKeys) {
     return badStatusProviderKeys(providers, enabledKeys, mutedKeys, neverWorkedKeys).length > 0;
 }
 
+// Canonical panel health and staleness state shared by CompactRepresentation and
+// main.qml's tooltipText(). Returns one state ("refresh-failed", "status-bad", "stale",
+// or "healthy") plus stale-age metadata.
+function panelHealthState(opts) {
+    const o = opts || {};
+    const telemetry = o.telemetry && typeof o.telemetry === "object" ? o.telemetry : {};
+    const providers = telemetry.providers && typeof telemetry.providers === "object" ? telemetry.providers : {};
+    const cfg = telemetry.config && typeof telemetry.config === "object" ? telemetry.config : null;
+    const diag = telemetry.diagnostics && typeof telemetry.diagnostics === "object" ? telemetry.diagnostics : null;
+    const selected = String(o.selectedProvider || "all");
+    const loading = Boolean(o.loading);
+    const liveLoaded = o.liveLoaded !== false;
+    const nowMs = (typeof o.nowMs === "number" && isFinite(o.nowMs)) ? o.nowMs : Date.now();
+    const snapshotTimestamp = String(telemetry.timestamp || "").trim();
+
+    let enabled = Array.isArray(o.enabledProviders) && o.enabledProviders.length > 0
+        ? o.enabledProviders
+        : (cfg && Array.isArray(cfg.providers) && cfg.providers.length > 0
+            ? cfg.providers
+            : Object.keys(providers));
+    if (!enabled || enabled.length === 0)
+        enabled = ALL_PROVIDER_KEYS;
+
+    const muted = Array.isArray(o.mutedProviders) ? o.mutedProviders : mutedProviders(telemetry);
+    const neverWorked = Array.isArray(o.neverWorkedProviders) ? o.neverWorkedProviders : neverWorkedProviders(telemetry);
+
+    const rawMinutes = cfg ? Number(cfg.refreshIntervalMinutes) : 0;
+    const refreshMinutes = (isFinite(rawMinutes) && rawMinutes > 0) ? rawMinutes : 5;
+    const staleThresholdSeconds = refreshMinutes * 2 * 60;
+
+    const lastError = String(o.lastError || "").trim();
+    const diagError = diag ? String(diag.fatal || diag.post_snapshot_error || "").trim() : "";
+    const refreshError = lastError.length > 0 ? lastError : diagError;
+    const refreshFailed = refreshError.length > 0;
+    const isTimeoutError = refreshFailed && refreshError.indexOf("Backend did not respond") >= 0;
+
+    const attention = panelAttentionState(providers, selected, enabled, muted, neverWorked);
+    const badStatusKeys = attention.attentionKeys;
+
+    const staleProviderKeys = [];
+    let hasCachedData = snapshotTimestamp.length > 0;
+    let ageSeconds = -1;
+
+    if (selected === "all") {
+        let maxStaleAge = -1;
+        let maxAnyAge = -1;
+        for (let i = 0; i < enabled.length; ++i) {
+            const key = enabled[i];
+            if (!key || muted.indexOf(key) >= 0)
+                continue;
+            const p = providers[key];
+            if (!p)
+                continue;
+            if ((Array.isArray(p.limits) && p.limits.length > 0) || p.fetchedAt || p.stale === true)
+                hasCachedData = true;
+            const age = readingAgeSeconds(p, snapshotTimestamp, nowMs);
+            if (age >= 0 && age > maxAnyAge)
+                maxAnyAge = age;
+            if (p.stale === true) {
+                staleProviderKeys.push(key);
+                if (age >= 0 && age > maxStaleAge)
+                    maxStaleAge = age;
+            }
+        }
+        if (staleProviderKeys.length > 0)
+            ageSeconds = maxStaleAge >= 0 ? maxStaleAge : readingAgeSeconds(null, snapshotTimestamp, nowMs);
+        else
+            ageSeconds = maxAnyAge >= 0 ? maxAnyAge : readingAgeSeconds(null, snapshotTimestamp, nowMs);
+    } else {
+        const p = providers[selected] || null;
+        if (p) {
+            if ((Array.isArray(p.limits) && p.limits.length > 0) || p.fetchedAt || p.stale === true)
+                hasCachedData = true;
+            if (p.stale === true)
+                staleProviderKeys.push(selected);
+        }
+        ageSeconds = readingAgeSeconds(p, snapshotTimestamp, nowMs);
+    }
+
+    const coldCache = !liveLoaded && hasCachedData;
+    const agedStale = !loading && ageSeconds >= 0 && ageSeconds > staleThresholdSeconds;
+    const isStale = coldCache || staleProviderKeys.length > 0 || agedStale;
+
+    let state = "healthy";
+    if (refreshFailed)
+        state = "refresh-failed";
+    else if (badStatusKeys.length > 0)
+        state = "status-bad";
+    else if (isStale)
+        state = "stale";
+
+    return {
+        "state": state,
+        "statusBad": state === "status-bad" || state === "refresh-failed",
+        "statusUnreachable": state === "refresh-failed" || attention.unreachable,
+        "hasActiveIncident": attention.hasIncident,
+        "attention": attention,
+        "readingStale": state === "stale",
+        "refreshFailed": state === "refresh-failed",
+        "isTimeoutError": isTimeoutError,
+        "refreshError": refreshError,
+        "badStatusKeys": badStatusKeys,
+        "staleProviderKeys": staleProviderKeys,
+        "coldCache": coldCache,
+        "agedStale": agedStale,
+        "ageSeconds": ageSeconds,
+        "staleThresholdSeconds": staleThresholdSeconds
+    };
+}
+
 // Escape text for a desktop-notification BODY. The freedesktop Notifications spec treats
 // the body as markup (<b>, <a href>, <img>) and Plasma renders it, while the summary is
 // plain text — so only the body is escaped. Bodies carry provider/API error messages
@@ -2052,6 +2162,7 @@ if (typeof module !== 'undefined') {
         anyNeedsAttention: anyNeedsAttention,
         badStatusProviderKeys: badStatusProviderKeys,
         anyStatusBad: anyStatusBad,
+        panelHealthState: panelHealthState,
         escapeNotificationMarkup: escapeNotificationMarkup,
         normalizedCostLine: normalizedCostLine,
         costLineValue: costLineValue,

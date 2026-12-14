@@ -829,6 +829,26 @@ PlasmoidItem {
     function tooltipText() {
         const _ = root.tooltipTick;  // re-evaluate on hover and while hovered
         const target = root.panelProvider;
+        const nowMs = Date.now();
+        const health = UIHelpers.panelHealthState({
+            "telemetry": root.telemetry,
+            "selectedProvider": target,
+            "enabledProviders": root.activeProviders || [],
+            "mutedProviders": root.mutedProvidersList ? root.mutedProvidersList() : UIHelpers.mutedProviders(root.telemetry),
+            "neverWorkedProviders": root.neverWorkedList ? root.neverWorkedList() : UIHelpers.neverWorkedProviders(root.telemetry),
+            "liveLoaded": root.liveLoaded !== false,
+            "lastError": root.lastError || "",
+            "loading": Boolean(root.loading),
+            "nowMs": nowMs
+        });
+        const refreshFailedFooter = health.isTimeoutError
+            ? i18n("Refresh failed — Backend did not respond in time")
+            : i18n("Refresh failed — showing last values");
+        const refreshFailedEmpty = health.isTimeoutError
+            ? i18n("Refresh failed — Backend did not respond in time")
+            : (health.refreshError.length > 0
+                ? i18n("Refresh failed: %1", health.refreshError)
+                : i18n("Refresh failed"));
         if (target === "all") {
             const showRemaining = root.showRemainingUsage();
             const tabs = root.activeProviders || [];
@@ -871,6 +891,17 @@ PlasmoidItem {
                     line = i18n("%1 · %2", line, attention.incidentTitle);
                 lines.push(line);
             }
+            if (!hasAnyReading && !root.loading && health.state === "refresh-failed")
+                return refreshFailedEmpty;
+            if (hasAnyReading) {
+                if (health.state === "refresh-failed") {
+                    lines.push(refreshFailedFooter);
+                } else if (health.state === "stale") {
+                    lines.push(health.ageSeconds >= 0
+                        ? i18n("Cached reading · updated %1", root.agoText(health.ageSeconds))
+                        : i18n("Cached reading"));
+                }
+            }
             if (root.loading) {
                 if (!hasAnyReading)
                     return i18n("Refreshing usage");
@@ -886,6 +917,8 @@ PlasmoidItem {
         if (limits.length === 0) {
             if (isRefreshing)
                 return i18n("Refreshing %1 usage", provider.label);
+            if (health.state === "refresh-failed")
+                return refreshFailedEmpty;
             const keyMsg = root.localizedStatusKey ? root.localizedStatusKey(target, provider.messageKey, provider.label) : "";
             const msg = keyMsg || String(provider.message || "").trim();
             const attentionMsg = UIHelpers.formatAttentionMessage(
@@ -923,10 +956,12 @@ PlasmoidItem {
         }
         if (attention.hasIncident)
             lines.push(attention.incidentTitle);
-        // A carried-forward / logged reading says how old it really is.
-        if (provider.stale === true) {
-            const age = UIHelpers.readingAgeSeconds(provider, root.telemetry ? root.telemetry.timestamp : "", Date.now());
-            lines.push(age >= 0 ? i18n("Cached reading · updated %1", root.agoText(age)) : i18n("Cached reading"));
+        if (health.state === "refresh-failed") {
+            lines.push(refreshFailedFooter);
+        } else if (health.state === "stale") {
+            lines.push(health.ageSeconds >= 0
+                ? i18n("Cached reading · updated %1", root.agoText(health.ageSeconds))
+                : i18n("Cached reading"));
         }
         if (isRefreshing)
             lines.push(i18n("Refreshing…"));
@@ -1815,6 +1850,9 @@ PlasmoidItem {
         selectedProvider: root.panelProvider
         activeProviders: root.activeProviders
         telemetry: root.telemetry
+        liveLoaded: root.liveLoaded
+        lastError: root.lastError
+        loading: root.loading
         nowTick: root.panelTick
         onHoveredChanged: {
             root.compactHovered = hovered;
