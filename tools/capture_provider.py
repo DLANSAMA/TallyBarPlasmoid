@@ -50,6 +50,7 @@ from http_helpers import (  # noqa: E402
     _require_https,
     scrub_credentials,
 )
+from providers.copilot import discover_copilot_token  # noqa: E402
 
 TIMEOUT = 20.0
 
@@ -62,21 +63,9 @@ def _copilot_token() -> tuple[str | None, str]:
         Path.home() / ".copilot" / "config.json",
     ]
     for path in candidates:
-        if not path.is_file():
-            continue
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        # Both shapes seen in the wild: {"<host>": {"oauth_token": ...}} and a flat dict.
-        stack: list[Any] = [data]
-        while stack:
-            node = stack.pop()
-            if isinstance(node, dict):
-                tok = node.get("oauth_token") or node.get("token")
-                if isinstance(tok, str) and tok:
-                    return tok, str(path)
-                stack.extend(node.values())
+        tok = discover_copilot_token((path,))
+        if tok:
+            return tok, str(path)
     return None, " / ".join(str(c) for c in candidates)
 
 

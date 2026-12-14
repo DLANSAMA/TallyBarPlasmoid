@@ -32,6 +32,7 @@ from accounting import (
 from accounting import log_parsers as _lp
 from accounting.pricing import (
     _ResolvedRates,
+    _claude_usage_lanes,
     _resolve_rates,
     _split_from_lanes,
     _usage_counts,
@@ -324,12 +325,21 @@ def _iter_claude_cached_records(
             lanes[7] += n.cache_create_tokens
             lanes[8] += unsplit
 
+    local_slots_get = local_slots.get
+    rate_cache_get = rate_cache.get
+    groups_get = groups.get
+    fromtimestamp = dt.datetime.fromtimestamp
+    claude_lanes = _claude_usage_lanes
+    resolve_rates = _resolve_rates
+
     for rec in records:
-        usage, model, t, _out = rec[:4]
+        usage = rec[0]
+        model = rec[1]
+        t = rec[2]
         minute = t // 60
-        slot = local_slots.get(minute)
+        slot = local_slots_get(minute)
         if slot is None:
-            local = dt.datetime.fromtimestamp(minute * 60)
+            local = fromtimestamp(minute * 60)
             slot = local_slots[minute] = (local.date().isoformat(), local.hour)
         day_key, hour = slot
         if single_gap:
@@ -342,7 +352,39 @@ def _iter_claude_cached_records(
             for s, e in gap_iso_ranges
         ):
             continue
-        _accum_part(usage, model, day_key, hour)
+        parsed = claude_lanes(usage)
+        if parsed is not None:
+            in_tok, out_tok, cc_1h, cc_5m, cr_tok, cc_tok, fast = parsed
+            rate_key = (model, day_key)
+            rates = rate_cache_get(rate_key)
+            if rates is None:
+                rates = rate_cache[rate_key] = resolve_rates(model, day_key)
+            threshold = rates.threshold
+            is_long = threshold != 0.0 and (in_tok + cc_1h + cc_5m + cr_tok) > threshold
+            is_fast = fast and rates.is_claude
+            group_key = (day_key, hour, model, is_long, is_fast)
+            lanes = groups_get(group_key)
+            if lanes is None:
+                groups[group_key] = [
+                    in_tok,
+                    out_tok,
+                    0,
+                    cc_1h,
+                    cc_5m,
+                    cr_tok,
+                    0,
+                    cc_tok,
+                    0,
+                ]
+            else:
+                lanes[0] += in_tok
+                lanes[1] += out_tok
+                lanes[3] += cc_1h
+                lanes[4] += cc_5m
+                lanes[5] += cr_tok
+                lanes[7] += cc_tok
+        else:
+            _accum_part(usage, model, day_key, hour)
         if type(usage) is dict and "advisor" in usage:
             for part_usage, part_model in _lp._advisor_parts(usage, model):
                 _accum_part(part_usage, part_model, day_key, hour)
@@ -1281,6 +1323,19 @@ def collect_cost_history_rows(
     return _build_dated_rows(monthly_totals)
 
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_CSV_FORMULA_TRIGGERS = ("=", "+", "-", "@")
+
+
+def _neutralize_csv_cell(value: str) -> str:
+    """Prefix spreadsheet formula triggers so exported CSV text cells open as plain text."""
+    if not value:
+        return value
+    if value.startswith(_CSV_FORMULA_PREFIXES) or value.lstrip(" \t\r\n").startswith(_CSV_FORMULA_TRIGGERS):
+        return f"'{value}"
+    return value
+
+
 def format_cost_csv(rows: Iterable[dict[str, Any]], *, group_by: str = "provider") -> str:
     """Serialize cost history rows as RFC 4180 CSV.
 
@@ -1295,9 +1350,9 @@ def format_cost_csv(rows: Iterable[dict[str, Any]], *, group_by: str = "provider
         writer.writerow(["provider", "project", "path", "tokens", "cost_usd"])
         for row in rows:
             writer.writerow([
-                str(row.get("provider") or ""),
-                str(row.get("project") or ""),
-                str(row.get("path") or ""),
+                _neutralize_csv_cell(str(row.get("provider") or "")),
+                _neutralize_csv_cell(str(row.get("project") or "")),
+                _neutralize_csv_cell(str(row.get("path") or "")),
                 int(row.get("tokens") or 0),
                 f"{float(row.get('cost_usd') or 0.0):.6f}",
             ])
@@ -1306,9 +1361,9 @@ def format_cost_csv(rows: Iterable[dict[str, Any]], *, group_by: str = "provider
         writer.writerow(["provider", "project", "session", "tokens", "cost_usd"])
         for row in rows:
             writer.writerow([
-                str(row.get("provider") or ""),
-                str(row.get("project") or ""),
-                str(row.get("session") or ""),
+                _neutralize_csv_cell(str(row.get("provider") or "")),
+                _neutralize_csv_cell(str(row.get("project") or "")),
+                _neutralize_csv_cell(str(row.get("session") or "")),
                 int(row.get("tokens") or 0),
                 f"{float(row.get('cost_usd') or 0.0):.6f}",
             ])
@@ -1316,8 +1371,8 @@ def format_cost_csv(rows: Iterable[dict[str, Any]], *, group_by: str = "provider
     writer.writerow(["date", "provider", "tokens", "cost_usd"])
     for row in rows:
         writer.writerow([
-            str(row.get("date") or ""),
-            str(row.get("provider") or ""),
+            _neutralize_csv_cell(str(row.get("date") or "")),
+            _neutralize_csv_cell(str(row.get("provider") or "")),
             int(row.get("tokens") or 0),
             f"{float(row.get('cost_usd') or 0.0):.6f}",
         ])
