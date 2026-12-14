@@ -3098,3 +3098,91 @@ def test_compact_full_and_main_surfaces_agree_on_incident_and_attention_state():
     assert "Elevated API errors" in tip_all
 
 
+def test_manual_cookie_mode_recovery_actions_and_compact_change_profile_flow():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    empty_qml = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+
+    # emptyStateShowsSignIn suppresses browser Sign in when effective cookie mode is manual.
+    signin_m = re.search(r"function emptyStateShowsSignIn\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert signin_m, "emptyStateShowsSignIn() not found"
+    assert 'resolveEffectiveCookieHintSource(root.telemetry, root.selectedProvider).mode === "manual"' in signin_m.group(1)
+
+    # emptyStateRecoveryActions passes effective cookie mode into UIHelpers.recoveryActionsFor.
+    rec_m = re.search(r"function emptyStateRecoveryActions\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert rec_m, "emptyStateRecoveryActions() not found"
+    assert "resolveEffectiveCookieHintSource(root.telemetry, root.selectedProvider).mode" in rec_m.group(1)
+
+    # triggerRecoveryAction("settings") routes manual-cookie missing-cookies/unauthorized to openProfileSettings().
+    trig_m = re.search(r"function triggerRecoveryAction\(actionId\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert trig_m, "triggerRecoveryAction() not found"
+    trig_body = trig_m.group(1)
+    assert 'cookieMode === "manual"' in trig_body
+    assert 's === "missing-cookies" || s === "unauthorized"' in trig_body
+    assert "root.openProfileSettings();" in trig_body
+
+    # emptyStateCompactHeight reserves a second wrapped button row when compact actions wrap.
+    assert "function emptyStateCompactWraps()" in full_qml
+    compact_h_m = re.search(r"function emptyStateCompactHeight\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert compact_h_m, "emptyStateCompactHeight() not found"
+    assert "root.emptyStateCompactWraps() ? root.emptyStateCompactButtonHeight : 0" in compact_h_m.group(1)
+
+    # EmptyStateSection uses a wrapping Flow for recoveryRow with compact Change profile backed by ActivateArea,
+    # while preserving secondaryActionsRow for full mode.
+    assert re.search(r"\bFlow\s*\{\s*id:\s*recoveryRow\b", empty_qml)
+    assert "id: compactChangeProfileButton" in empty_qml
+    assert "visible: emptyStateSection.compact && emptyStateSection.showChangeProfile" in empty_qml
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*compactChangeProfileMouse\b", empty_qml)
+    assert "onActivated: root.openProfileSettings(compactChangeProfileMouse)" in empty_qml
+    assert "id: secondaryActionsRow" in empty_qml
+    assert "visible: !emptyStateSection.compact && (root.emptyStateShowsChangeProfile() || emptyStateSection.showHideTab)" in empty_qml
+
+
+def test_probe_manual_cookie_mode_and_compact_wrap_height(tmp_path):
+    # Manual cookie mode on Claude missing-cookies & unauthorized: Open Settings + Retry, no Sign in / Change profile.
+    for status in ("missing-cookies", "unauthorized"):
+        snap = _snapshot(claude={"status": status, "limits": []})
+        snap["config"]["cookieSources"] = {"claude": "manual"}
+        actions, shows_signin, shows_profile, mode, wraps, height = _probe(
+            tmp_path,
+            snap,
+            [
+                "item.emptyStateRecoveryActions()",
+                "item.emptyStateShowsSignIn()",
+                "item.emptyStateShowsChangeProfile()",
+                "item.emptyStateMode()",
+                "item.emptyStateCompactWraps()",
+                "item.emptyStateCompactHeight()",
+            ],
+            provider="claude",
+        )
+        assert actions == ["settings", "retry"]
+        assert shows_signin is False
+        assert shows_profile is False
+        assert mode == "compact"
+        assert wraps is False
+        assert height == 90
+
+    # Browser-profile mode in compact state with Hide Tab (neverWorked) wraps to two rows and shows Change profile.
+    snap_browser = _snapshot(claude={"status": "missing-cookies", "limits": []})
+    snap_browser["diagnostics"] = {"neverWorked": ["claude"]}
+    actions_b, shows_signin_b, shows_profile_b, shows_hide_b, wraps_b, height_b = _probe(
+        tmp_path,
+        snap_browser,
+        [
+            "item.emptyStateRecoveryActions()",
+            "item.emptyStateShowsSignIn()",
+            "item.emptyStateShowsChangeProfile()",
+            "item.emptyStateShowsHideTab()",
+            "item.emptyStateCompactWraps()",
+            "item.emptyStateCompactHeight()",
+        ],
+        provider="claude",
+    )
+    assert actions_b == ["signin", "retry"]
+    assert shows_signin_b is True
+    assert shows_profile_b is True
+    assert shows_hide_b is True
+    assert wraps_b is True
+    assert height_b == 130
+
+

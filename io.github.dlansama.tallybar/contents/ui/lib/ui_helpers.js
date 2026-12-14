@@ -320,12 +320,13 @@ function installCommandFor(status, providerKey) {
 // Data-driven recovery actions for every status in statusIsBad. Returns an ordered array of
 // action IDs (primary first, optional secondary second) from:
 // "unlock", "signin", "retry", "copy-install", "status-page", "settings".
-function recoveryActionsFor(status, providerKey, signInHint, source) {
+function recoveryActionsFor(status, providerKey, signInHint, source, cookieMode) {
     const s = String(status || "");
     if (!statusIsBad(s))
         return [];
     const p = String(providerKey || "");
     const src = String(source || "");
+    const mode = String(cookieMode || "");
     const terminalSignIn = String(signInHint || "") === "terminal";
     const hasBrowserLogin = !terminalSignIn && providerLoginUrl(p).length > 0;
 
@@ -334,8 +335,12 @@ function recoveryActionsFor(status, providerKey, signInHint, source) {
     case "wallet-state-unknown":
         return ["unlock", "retry"];
     case "missing-cookies":
+        if (mode === "manual")
+            return ["settings", "retry"];
         return hasBrowserLogin ? ["signin", "retry"] : ["retry", "settings"];
     case "unauthorized":
+        if (mode === "manual")
+            return ["settings", "retry"];
         if (hasBrowserLogin)
             return ["signin", "retry"];
         if (installCommandFor(s, p).length > 0)

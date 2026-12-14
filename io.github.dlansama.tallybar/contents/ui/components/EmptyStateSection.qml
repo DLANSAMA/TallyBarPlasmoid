@@ -69,111 +69,174 @@ ColumnLayout {
     }
 
     readonly property var recoveryActions: root.emptyStateRecoveryActions()
+    readonly property bool showChangeProfile: root.emptyStateShowsChangeProfile()
     readonly property bool showHideTab: root.emptyStateShowsHideTab()
 
-    Row {
-        id: recoveryRow
-        Layout.alignment: Qt.AlignHCenter
-        Layout.preferredHeight: visible ? emptyStateSection.sp(32) : 0
+    Item {
+        id: recoveryRowContainer
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.preferredHeight: visible
+            ? (emptyStateSection.compact
+                ? Math.max(emptyStateSection.sp(32), Math.ceil(recoveryRow.implicitHeight))
+                : emptyStateSection.sp(32))
+            : 0
         Layout.bottomMargin: (emptyStateSection.compact || root.emptyStateShowsStatusLineSetup() || emptyStateSection.showHideTab) ? 0 : 8
         visible: emptyStateSection.recoveryActions.length > 0
-            || (emptyStateSection.compact && emptyStateSection.showHideTab)
-        spacing: 8
+            || (emptyStateSection.compact && (emptyStateSection.showChangeProfile || emptyStateSection.showHideTab))
 
-        Repeater {
-            model: emptyStateSection.recoveryActions
-
-            delegate: Rectangle {
-                id: actionButton
-
-                required property string modelData
-                required property int index
-                readonly property bool isBusy: root.loading
-                    && (actionButton.modelData === "unlock" || actionButton.modelData === "retry")
-
-                height: emptyStateSection.sp(32)
-                width: actionLabel.implicitWidth + (emptyStateSection.compact ? 22 : 28)
-                radius: 16
-                opacity: actionButton.isBusy ? 0.5 : 1.0
-                color: (!actionButton.isBusy && actionMouse.containsMouse)
-                    ? Qt.rgba(1, 1, 1, 0.18)
-                    : (actionButton.index === 0 ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.07))
-                border.width: 1
-                border.color: actionButton.index === 0 ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.14)
-
-                Behavior on color {
-                    ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
+        Flow {
+            id: recoveryRow
+            readonly property real singleLineWidth: {
+                let total = 0;
+                let count = 0;
+                for (let i = 0; i < children.length; ++i) {
+                    const c = children[i];
+                    if (c && c.visible && c.width > 0) {
+                        total += c.width;
+                        count += 1;
+                    }
                 }
+                return count > 0 ? total + (count - 1) * spacing : 0;
+            }
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: parent.width > 0 ? Math.min(parent.width, singleLineWidth) : singleLineWidth
+            spacing: 8
+
+            Repeater {
+                model: emptyStateSection.recoveryActions
+
+                delegate: Rectangle {
+                    id: actionButton
+
+                    required property string modelData
+                    required property int index
+                    readonly property bool isBusy: root.loading
+                        && (actionButton.modelData === "unlock" || actionButton.modelData === "retry")
+
+                    height: emptyStateSection.sp(32)
+                    width: actionLabel.implicitWidth + (emptyStateSection.compact ? 22 : 28)
+                    radius: 16
+                    opacity: actionButton.isBusy ? 0.5 : 1.0
+                    color: (!actionButton.isBusy && actionMouse.containsMouse)
+                        ? Qt.rgba(1, 1, 1, 0.18)
+                        : (actionButton.index === 0 ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.07))
+                    border.width: 1
+                    border.color: actionButton.index === 0 ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.14)
+
+                    Behavior on color {
+                        ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
+                    }
+
+                    Text {
+                        id: actionLabel
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: actionButton.isBusy
+                            ? i18n("Refreshing…")
+                            : root.emptyStateActionLabel(actionButton.modelData, emptyStateSection.compact)
+                        color: root.primaryTextColor(actionButton.index === 0 ? 0.94 : 0.84)
+                        font.family: root.uiFont
+                        font.pixelSize: emptyStateSection.sp(emptyStateSection.compact ? 11 : 12)
+                        font.weight: actionButton.index === 0 ? Font.DemiBold : Font.Medium
+                    }
+
+                    ActivateArea {
+                        id: actionMouse
+                        keyNavHost: root
+                        anchors.fill: parent
+                        busy: actionButton.isBusy
+                        stepWithArrows: false
+                        ringRadius: actionButton.radius
+                        ringColor: root.accentColor()
+                        hoverEnabled: true
+                        onActivated: root.triggerRecoveryAction(actionButton.modelData)
+                        Accessible.role: Accessible.Button
+                        Accessible.name: actionButton.isBusy
+                            ? i18n("Refreshing…")
+                            : root.emptyStateActionAccessibleName(actionButton.modelData)
+                    }
+                }
+            }
+
+            // In compact mode, expose Change profile inside the wrapping Flow so browser-profile
+            // users can switch profiles directly without hunting through header icons.
+            Rectangle {
+                id: compactChangeProfileButton
+                visible: emptyStateSection.compact && emptyStateSection.showChangeProfile
+                height: emptyStateSection.sp(32)
+                width: compactChangeProfileLabel.implicitWidth + 18
+                radius: 16
+                color: compactChangeProfileMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.14)
 
                 Text {
-                    id: actionLabel
+                    id: compactChangeProfileLabel
                     anchors.centerIn: parent
                     textFormat: Text.PlainText
-                    text: actionButton.isBusy
-                        ? i18n("Refreshing…")
-                        : root.emptyStateActionLabel(actionButton.modelData, emptyStateSection.compact)
-                    color: root.primaryTextColor(actionButton.index === 0 ? 0.94 : 0.84)
+                    text: i18n("Change profile")
+                    color: compactChangeProfileMouse.containsMouse ? root.primaryTextColor(0.92) : root.mutedTextColor(0.82)
                     font.family: root.uiFont
-                    font.pixelSize: emptyStateSection.sp(emptyStateSection.compact ? 11 : 12)
-                    font.weight: actionButton.index === 0 ? Font.DemiBold : Font.Medium
+                    font.pixelSize: emptyStateSection.sp(11)
+                    font.weight: Font.Medium
                 }
 
                 ActivateArea {
-                    id: actionMouse
+                    id: compactChangeProfileMouse
                     keyNavHost: root
                     anchors.fill: parent
-                    busy: actionButton.isBusy
                     stepWithArrows: false
-                    ringRadius: actionButton.radius
+                    ringRadius: compactChangeProfileButton.radius
+                    ringColor: root.accentColor()
+                    cursorShape: Qt.PointingHandCursor
+                    hoverEnabled: true
+                    onActivated: root.openProfileSettings(compactChangeProfileMouse)
+                    Accessible.role: Accessible.Button
+                    Accessible.name: i18n("Change profile")
+                    Accessible.description: i18n("Open Settings to choose a browser profile for this provider")
+                }
+            }
+
+            // In compact mode, keep Hide Tab inline in the wrapping Flow so it wraps cleanly when needed.
+            Rectangle {
+                id: compactHideTabButton
+                visible: emptyStateSection.compact && emptyStateSection.showHideTab
+                height: emptyStateSection.sp(32)
+                width: compactHideTabLabel.implicitWidth + 18
+                radius: 16
+                color: compactHideTabMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.12)
+
+                Text {
+                    id: compactHideTabLabel
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: i18n("Hide Tab")
+                    color: root.mutedTextColor(0.75)
+                    font.family: root.uiFont
+                    font.pixelSize: emptyStateSection.sp(11)
+                    font.weight: Font.Medium
+                }
+
+                ActivateArea {
+                    id: compactHideTabMouse
+                    keyNavHost: root
+                    anchors.fill: parent
+                    busy: root.configSaving
+                    stepWithArrows: false
+                    ringRadius: compactHideTabButton.radius
                     ringColor: root.accentColor()
                     hoverEnabled: true
-                    onActivated: root.triggerRecoveryAction(actionButton.modelData)
+                    onActivated: {
+                        root.triggerRecoveryAction("hide-tab");
+                        if (root.focusAfterProviderSwitch)
+                            Qt.callLater(root.focusAfterProviderSwitch);
+                    }
                     Accessible.role: Accessible.Button
-                    Accessible.name: actionButton.isBusy
-                        ? i18n("Refreshing…")
-                        : root.emptyStateActionAccessibleName(actionButton.modelData)
+                    Accessible.name: i18n("Hide Tab")
                 }
-            }
-        }
-
-        // In compact mode, keep Hide Tab inline in the single button row so emptyStateCompactHeight stays exact.
-        Rectangle {
-            id: compactHideTabButton
-            visible: emptyStateSection.compact && emptyStateSection.showHideTab
-            height: emptyStateSection.sp(32)
-            width: compactHideTabLabel.implicitWidth + 18
-            radius: 16
-            color: compactHideTabMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
-            border.width: 1
-            border.color: Qt.rgba(1, 1, 1, 0.12)
-
-            Text {
-                id: compactHideTabLabel
-                anchors.centerIn: parent
-                textFormat: Text.PlainText
-                text: i18n("Hide Tab")
-                color: root.mutedTextColor(0.75)
-                font.family: root.uiFont
-                font.pixelSize: emptyStateSection.sp(11)
-                font.weight: Font.Medium
-            }
-
-            ActivateArea {
-                id: compactHideTabMouse
-                keyNavHost: root
-                anchors.fill: parent
-                busy: root.configSaving
-                stepWithArrows: false
-                ringRadius: compactHideTabButton.radius
-                ringColor: root.accentColor()
-                hoverEnabled: true
-                onActivated: {
-                    root.triggerRecoveryAction("hide-tab");
-                    if (root.focusAfterProviderSwitch)
-                        Qt.callLater(root.focusAfterProviderSwitch);
-                }
-                Accessible.role: Accessible.Button
-                Accessible.name: i18n("Hide Tab")
             }
         }
     }
