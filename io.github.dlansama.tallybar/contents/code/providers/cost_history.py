@@ -17,14 +17,19 @@ _BucketKey = TypeVar("_BucketKey")
 
 from accounting import (
     DEFAULT_MODEL_FOR_PROVIDER,
+    UsageSplit,
     bucket_add,
     buckets_model_costs,
     empty_hourly_token_buckets,
     empty_monthly_token_buckets,
+    empty_type_split,
     empty_weekly_token_buckets,
     hourly_token_usage,
     model_breakdown_rows,
     monthly_token_usage,
+    type_split_add,
+    type_split_merge,
+    type_split_rows,
     usage_split,
     weekly_token_usage,
 )
@@ -88,20 +93,44 @@ def _project_matches(project_name: str, project_path: str, query: str | None) ->
     return q in (project_name or "").lower() or q in (project_path or "").lower()
 
 
+def _type_split_has_data(acc: dict[str, dict[str, Any]] | None) -> bool:
+    if not isinstance(acc, dict):
+        return False
+    for slot in acc.values():
+        if isinstance(slot, dict) and (int(slot.get("tokens") or 0) > 0 or float(slot.get("cost") or 0.0) > 0.0):
+            return True
+    return False
+
+
+def _validate_order(order: str | None) -> None:
+    if order is not None and order not in ("asc", "desc"):
+        raise ValueError(f"unsupported order: {order}")
+
+
 _SHARDED_PROVIDERS = frozenset({"claude", "codex", "gemini", "grok", "opencode"})
 
 
 def _window_bounds(
     start_date: dt.date | None,
     end_date: dt.date | None,
+    *,
+    tz: dt.tzinfo | None = None,
 ) -> tuple[int | None, int | None]:
     window_start: int | None = None
     if start_date is not None:
-        start_dt = dt.datetime.combine(start_date, dt.time.min).astimezone()
+        start_dt = (
+            dt.datetime.combine(start_date, dt.time.min, tzinfo=tz)
+            if tz is not None
+            else dt.datetime.combine(start_date, dt.time.min).astimezone()
+        )
         window_start = int(start_dt.timestamp())
     window_end_excl: int | None = None
     if end_date is not None:
-        end_dt = dt.datetime.combine(end_date + dt.timedelta(days=1), dt.time.min).astimezone()
+        end_dt = (
+            dt.datetime.combine(end_date + dt.timedelta(days=1), dt.time.min, tzinfo=tz)
+            if tz is not None
+            else dt.datetime.combine(end_date + dt.timedelta(days=1), dt.time.min).astimezone()
+        )
         window_end_excl = int(end_dt.timestamp())
     return window_start, window_end_excl
 
@@ -113,6 +142,8 @@ def _prepare_gap_filters(
     start_date: dt.date | None,
     end_date: dt.date | None,
     gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
+    *,
+    tz: dt.tzinfo | None = None,
 ) -> tuple[
     list[tuple[int | None, int | None]],
     list[tuple[str | None, str | None]],
@@ -122,7 +153,7 @@ def _prepare_gap_filters(
     effective_gaps = list(gaps) if gaps is not None else [(start_date, end_date)]
     if not effective_gaps:
         return [], [], None, None
-    gap_windows = [_window_bounds(g_start, g_end) for g_start, g_end in effective_gaps]
+    gap_windows = [_window_bounds(g_start, g_end, tz=tz) for g_start, g_end in effective_gaps]
     gap_iso_ranges = [
         (
             g_start.isoformat() if g_start is not None else None,
@@ -239,12 +270,14 @@ def _store_has_zero_live_overlap(
     store: _lp._ShardedLogStore,
     start_date: dt.date | None,
     end_date: dt.date | None,
+    *,
+    tz: dt.tzinfo | None = None,
 ) -> bool:
     """True when a sharded store's index + hot metadata prove no live transcript overlaps
     ``[start_date, end_date]`` without opening any monthly shard."""
     if store.legacy:
         return False
-    window_start, window_end_excl = _window_bounds(start_date, end_date)
+    window_start, window_end_excl = _window_bounds(start_date, end_date, tz=tz)
     seen_keys: set[str] = set()
     for source_keys in (store.index.keys(), store.hot_raw.keys()):
         for key in source_keys:
@@ -288,12 +321,13 @@ def _claude_has_zero_live_overlap(
     end_date: dt.date | None,
     *,
     store: _lp._ClaudeLogStore | None = None,
+    tz: dt.tzinfo | None = None,
 ) -> bool:
     """True when Claude's index + hot metadata prove no live transcript overlaps
     ``[start_date, end_date]`` without opening any monthly shard."""
     if store is None:
         store = _load_claude_store()
-    return _store_has_zero_live_overlap(store, start_date, end_date)
+    return _store_has_zero_live_overlap(store, start_date, end_date, tz=tz)
 
 
 def _iter_store_states(
@@ -342,13 +376,13 @@ class _LaneAccumulator(Generic[_BucketKey]):
     def __init__(self) -> None:
         self._rate_cache: dict[tuple[Any, str], _ResolvedRates] = {}
         self._groups: dict[tuple[_BucketKey, Any, str, bool, bool], list[int]] = {}
-        self._fallback: list[tuple[_BucketKey, int, float]] = []
+        self._fallback: list[tuple[_BucketKey, UsageSplit]] = []
 
     def add(self, bucket_key: _BucketKey, usage: Any, pricing_model: Any, day_key: str) -> None:
         if not isinstance(usage, dict):
             split = usage_split(usage, pricing_model, day_key)
             if split.tokens > 0 or split.cost > 0.0:
-                self._fallback.append((bucket_key, split.tokens, split.cost))
+                self._fallback.append((bucket_key, split))
             return
         n = _usage_counts(usage)
         typed_total = (
@@ -361,7 +395,7 @@ class _LaneAccumulator(Generic[_BucketKey]):
             if unsplit < 0:
                 split = usage_split(usage, pricing_model, day_key)
                 if split.tokens > 0 or split.cost > 0.0:
-                    self._fallback.append((bucket_key, split.tokens, split.cost))
+                    self._fallback.append((bucket_key, split))
                 return
         else:
             unsplit = 0
@@ -397,7 +431,7 @@ class _LaneAccumulator(Generic[_BucketKey]):
             lanes[7] += n.cache_create_tokens
             lanes[8] += unsplit
 
-    def iter_priced(self) -> Iterator[tuple[_BucketKey, int, float]]:
+    def iter_splits(self) -> Iterator[tuple[_BucketKey, UsageSplit]]:
         yield from self._fallback
         rate_cache = self._rate_cache
         for (bucket_key, pricing_model, day_key, is_long, is_fast), lanes in self._groups.items():
@@ -417,13 +451,19 @@ class _LaneAccumulator(Generic[_BucketKey]):
                 unsplit_tokens=lanes[8],
             )
             if split.tokens > 0 or split.cost > 0.0:
-                yield bucket_key, split.tokens, split.cost
+                yield bucket_key, split
+
+    def iter_priced(self) -> Iterator[tuple[_BucketKey, int, float]]:
+        for bucket_key, split in self.iter_splits():
+            yield bucket_key, split.tokens, split.cost
 
 
-def _iter_claude_attributed_records(
+def _iter_claude_attributed_records_with_splits(
     start_date: dt.date | None,
     end_date: dt.date | None,
-) -> list[tuple[str, int, int, float, str, str, str, str]]:
+    *,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str, str, str, str, UsageSplit]]:
     """Read-only scan of Claude's parse cache store (idx + monthly shards + hot + legacy)."""
     cache_path = _lp._PARSE_CACHE_DIR / "claude_logs.json"
     primary = Path.home() / ".claude" / "projects"
@@ -432,7 +472,7 @@ def _iter_claude_attributed_records(
     store = _lp._ClaudeLogStore(cache_path, primary, extra_roots=extra_roots)
     store.load()
 
-    window_start, window_end_excl = _window_bounds(start_date, end_date)
+    window_start, window_end_excl = _window_bounds(start_date, end_date, tz=tz)
 
     def _read_only_states() -> Iterator[tuple[dict[str, Any], str, str, str]]:
         for key, state in _iter_store_states(store, [(window_start, window_end_excl)]):
@@ -446,28 +486,43 @@ def _iter_claude_attributed_records(
     )
     start_iso = start_date.isoformat() if start_date is not None else None
     end_iso = end_date.isoformat() if end_date is not None else None
-    out_rows: list[tuple[str, int, int, float, str, str, str, str]] = []
+    out_rows: list[tuple[str, int, int, float, str, str, str, str, UsageSplit]] = []
     for _t, day_key, hour, part_model, split, project_name, project_path, session_id in (
-        _lp._iter_claude_attributed_priced_parts(records, start_iso=start_iso, end_iso=end_iso)
+        _lp._iter_claude_attributed_priced_parts(records, start_iso=start_iso, end_iso=end_iso, tz=tz)
     ):
         if split.tokens > 0 or split.cost > 0.0:
             out_rows.append((
                 day_key, hour, split.tokens, split.cost, str(part_model),
-                project_name, project_path, session_id,
+                project_name, project_path, session_id, split,
             ))
     return out_rows
 
 
-def _iter_claude_cached_records(
+def _iter_claude_attributed_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str, str, str, str]]:
+    return [
+        (d, h, tok, c, m, proj, ppath, sid)
+        for d, h, tok, c, m, proj, ppath, sid, _split in _iter_claude_attributed_records_with_splits(
+            start_date, end_date, tz=tz
+        )
+    ]
+
+
+def _iter_claude_cached_records_with_splits(
     start_date: dt.date | None,
     end_date: dt.date | None,
     *,
     store: _lp._ShardedLogStore | None = None,
     gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
-) -> list[tuple[str, int, int, float, str]]:
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str, UsageSplit]]:
     """Read-only scan of Claude's parse cache store with per-bucket integer lane aggregation."""
     gap_windows, gap_iso_ranges, fold_window_start, fold_window_end_excl = _prepare_gap_filters(
-        start_date, end_date, gaps
+        start_date, end_date, gaps, tz=tz
     )
     if not gap_windows:
         return []
@@ -503,7 +558,7 @@ def _iter_claude_cached_records(
         minute = t // 60
         slot = local_slots_get(minute)
         if slot is None:
-            local = fromtimestamp(minute * 60)
+            local = fromtimestamp(minute * 60, tz=tz)
             slot = local_slots[minute] = (local.date().isoformat(), local.hour)
         day_key, hour = slot
         if single_gap:
@@ -554,19 +609,38 @@ def _iter_claude_cached_records(
                 acc.add((day_key, hour, str(part_model)), part_usage, part_model, day_key)
 
     return [
-        (day_key, hour, tokens, cost, model)
-        for (day_key, hour, model), tokens, cost in acc.iter_priced()
+        (day_key, hour, split.tokens, split.cost, model, split)
+        for (day_key, hour, model), split in acc.iter_splits()
     ]
 
 
-def _iter_codex_attributed_records(
+def _iter_claude_cached_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
     *,
     store: _lp._ShardedLogStore | None = None,
-) -> list[tuple[str, int, int, float, str, str, str, str]]:
+    gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str]]:
+    return [
+        (d, h, tok, c, m)
+        for d, h, tok, c, m, _split in _iter_claude_cached_records_with_splits(
+            start_date, end_date, store=store, gaps=gaps, tz=tz
+        )
+    ]
+
+
+def _iter_codex_attributed_records_with_splits(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str, str, str, str, UsageSplit]]:
     """Read-only scan of Codex's sharded parse cache store with per-bucket lane aggregation."""
-    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(start_date, end_date)
+    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(
+        start_date, end_date, tz=tz
+    )
     if store is None:
         store = _load_codex_store()
 
@@ -590,7 +664,7 @@ def _iter_codex_attributed_records(
             minute = t // 60
             slot = local_slots.get(minute)
             if slot is None:
-                local = dt.datetime.fromtimestamp(minute * 60)
+                local = dt.datetime.fromtimestamp(minute * 60, tz=tz)
                 slot = local_slots[minute] = (local.date().isoformat(), local.hour)
             day_key, hour = slot
             if start_iso is not None and day_key < start_iso:
@@ -612,21 +686,37 @@ def _iter_codex_attributed_records(
             acc.add((day_key, hour, str(model), project_name, project_path, session_id), usage, model, day_key)
 
     return [
-        (day_key, hour, tokens, cost, model, project_name, project_path, session_id)
-        for (day_key, hour, model, project_name, project_path, session_id), tokens, cost in acc.iter_priced()
+        (day_key, hour, split.tokens, split.cost, model, project_name, project_path, session_id, split)
+        for (day_key, hour, model, project_name, project_path, session_id), split in acc.iter_splits()
     ]
 
 
-def _iter_codex_cached_records(
+def _iter_codex_attributed_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str, str, str, str]]:
+    return [
+        (d, h, tok, c, m, proj, ppath, sid)
+        for d, h, tok, c, m, proj, ppath, sid, _split in _iter_codex_attributed_records_with_splits(
+            start_date, end_date, store=store, tz=tz
+        )
+    ]
+
+
+def _iter_codex_cached_records_with_splits(
     start_date: dt.date | None,
     end_date: dt.date | None,
     *,
     store: _lp._ShardedLogStore | None = None,
     gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
-) -> list[tuple[str, int, int, float, str]]:
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str, UsageSplit]]:
     """Read-only unattributed scan of Codex's sharded parse cache store with lane aggregation."""
     gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(
-        start_date, end_date, gaps
+        start_date, end_date, gaps, tz=tz
     )
     if not gap_windows:
         return []
@@ -652,7 +742,7 @@ def _iter_codex_cached_records(
             minute = t // 60
             slot = local_slots.get(minute)
             if slot is None:
-                local = dt.datetime.fromtimestamp(minute * 60)
+                local = dt.datetime.fromtimestamp(minute * 60, tz=tz)
                 slot = local_slots[minute] = (local.date().isoformat(), local.hour)
             day_key, hour = slot
             if single_gap:
@@ -669,19 +759,38 @@ def _iter_codex_cached_records(
             acc.add((day_key, hour, str(model)), usage, model, day_key)
 
     return [
-        (day_key, hour, tokens, cost, model)
-        for (day_key, hour, model), tokens, cost in acc.iter_priced()
+        (day_key, hour, split.tokens, split.cost, model, split)
+        for (day_key, hour, model), split in acc.iter_splits()
     ]
 
 
-def _iter_gemini_attributed_records(
+def _iter_codex_cached_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
     *,
     store: _lp._ShardedLogStore | None = None,
-) -> list[tuple[str, int, int, float, str, str, str, str]]:
+    gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str]]:
+    return [
+        (d, h, tok, c, m)
+        for d, h, tok, c, m, _split in _iter_codex_cached_records_with_splits(
+            start_date, end_date, store=store, gaps=gaps, tz=tz
+        )
+    ]
+
+
+def _iter_gemini_attributed_records_with_splits(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str, str, str, str, UsageSplit]]:
     """Read-only scan of Gemini's sharded parse cache store with per-file attribution and lane aggregation."""
-    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(start_date, end_date)
+    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(
+        start_date, end_date, tz=tz
+    )
     if store is None:
         store = _load_gemini_store()
 
@@ -712,7 +821,7 @@ def _iter_gemini_attributed_records(
             minute = t // 60
             slot = local_slots.get(minute)
             if slot is None:
-                local = dt.datetime.fromtimestamp(minute * 60)
+                local = dt.datetime.fromtimestamp(minute * 60, tz=tz)
                 slot = local_slots[minute] = (local.date().isoformat(), local.hour)
             day_key, hour = slot
             if start_iso is not None and day_key < start_iso:
@@ -728,21 +837,37 @@ def _iter_gemini_attributed_records(
             acc.add((day_key, hour, str(model), project_name, project_path, session_id), tokens_data, model, day_key)
 
     return [
-        (day_key, hour, tokens, cost, model, project_name, project_path, session_id)
-        for (day_key, hour, model, project_name, project_path, session_id), tokens, cost in acc.iter_priced()
+        (day_key, hour, split.tokens, split.cost, model, project_name, project_path, session_id, split)
+        for (day_key, hour, model, project_name, project_path, session_id), split in acc.iter_splits()
     ]
 
 
-def _iter_gemini_cached_records(
+def _iter_gemini_attributed_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str, str, str, str]]:
+    return [
+        (d, h, tok, c, m, proj, ppath, sid)
+        for d, h, tok, c, m, proj, ppath, sid, _split in _iter_gemini_attributed_records_with_splits(
+            start_date, end_date, store=store, tz=tz
+        )
+    ]
+
+
+def _iter_gemini_cached_records_with_splits(
     start_date: dt.date | None,
     end_date: dt.date | None,
     *,
     store: _lp._ShardedLogStore | None = None,
     gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
-) -> list[tuple[str, int, int, float, str]]:
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str, UsageSplit]]:
     """Read-only unattributed scan of Gemini's sharded parse cache store with lane aggregation."""
     gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(
-        start_date, end_date, gaps
+        start_date, end_date, gaps, tz=tz
     )
     if not gap_windows:
         return []
@@ -775,7 +900,7 @@ def _iter_gemini_cached_records(
             minute = t // 60
             slot = local_slots.get(minute)
             if slot is None:
-                local = dt.datetime.fromtimestamp(minute * 60)
+                local = dt.datetime.fromtimestamp(minute * 60, tz=tz)
                 slot = local_slots[minute] = (local.date().isoformat(), local.hour)
             day_key, hour = slot
             if single_gap:
@@ -794,19 +919,38 @@ def _iter_gemini_cached_records(
             acc.add((day_key, hour, str(model)), tokens_data, model, day_key)
 
     return [
-        (day_key, hour, tokens, cost, model)
-        for (day_key, hour, model), tokens, cost in acc.iter_priced()
+        (day_key, hour, split.tokens, split.cost, model, split)
+        for (day_key, hour, model), split in acc.iter_splits()
     ]
 
 
-def _iter_opencode_attributed_records(
+def _iter_gemini_cached_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
     *,
     store: _lp._ShardedLogStore | None = None,
-) -> list[tuple[str, int, int, float, str, str, str, str]]:
+    gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str]]:
+    return [
+        (d, h, tok, c, m)
+        for d, h, tok, c, m, _split in _iter_gemini_cached_records_with_splits(
+            start_date, end_date, store=store, gaps=gaps, tz=tz
+        )
+    ]
+
+
+def _iter_opencode_attributed_records_with_splits(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str, str, str, str, UsageSplit]]:
     """Read-only scan of OpenCode's sharded parse cache store with per-file attribution and lane aggregation."""
-    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(start_date, end_date)
+    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(
+        start_date, end_date, tz=tz
+    )
     if store is None:
         store = _load_opencode_store()
 
@@ -837,7 +981,7 @@ def _iter_opencode_attributed_records(
             minute = t // 60
             slot = local_slots.get(minute)
             if slot is None:
-                local = dt.datetime.fromtimestamp(minute * 60)
+                local = dt.datetime.fromtimestamp(minute * 60, tz=tz)
                 slot = local_slots[minute] = (local.date().isoformat(), local.hour)
             day_key, hour = slot
             if start_iso is not None and day_key < start_iso:
@@ -853,21 +997,37 @@ def _iter_opencode_attributed_records(
             acc.add((day_key, hour, str(model), project_name, project_path, session_id), tokens_data, model, day_key)
 
     return [
-        (day_key, hour, tokens, cost, model, project_name, project_path, session_id)
-        for (day_key, hour, model, project_name, project_path, session_id), tokens, cost in acc.iter_priced()
+        (day_key, hour, split.tokens, split.cost, model, project_name, project_path, session_id, split)
+        for (day_key, hour, model, project_name, project_path, session_id), split in acc.iter_splits()
     ]
 
 
-def _iter_opencode_cached_records(
+def _iter_opencode_attributed_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str, str, str, str]]:
+    return [
+        (d, h, tok, c, m, proj, ppath, sid)
+        for d, h, tok, c, m, proj, ppath, sid, _split in _iter_opencode_attributed_records_with_splits(
+            start_date, end_date, store=store, tz=tz
+        )
+    ]
+
+
+def _iter_opencode_cached_records_with_splits(
     start_date: dt.date | None,
     end_date: dt.date | None,
     *,
     store: _lp._ShardedLogStore | None = None,
     gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
-) -> list[tuple[str, int, int, float, str]]:
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str, UsageSplit]]:
     """Read-only unattributed scan of OpenCode's sharded parse cache store with lane aggregation."""
     gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(
-        start_date, end_date, gaps
+        start_date, end_date, gaps, tz=tz
     )
     if not gap_windows:
         return []
@@ -900,7 +1060,7 @@ def _iter_opencode_cached_records(
             minute = t // 60
             slot = local_slots.get(minute)
             if slot is None:
-                local = dt.datetime.fromtimestamp(minute * 60)
+                local = dt.datetime.fromtimestamp(minute * 60, tz=tz)
                 slot = local_slots[minute] = (local.date().isoformat(), local.hour)
             day_key, hour = slot
             if single_gap:
@@ -919,19 +1079,38 @@ def _iter_opencode_cached_records(
             acc.add((day_key, hour, str(model)), tokens_data, model, day_key)
 
     return [
-        (day_key, hour, tokens, cost, model)
-        for (day_key, hour, model), tokens, cost in acc.iter_priced()
+        (day_key, hour, split.tokens, split.cost, model, split)
+        for (day_key, hour, model), split in acc.iter_splits()
     ]
 
 
-def _iter_grok_attributed_records(
+def _iter_opencode_cached_records(
     start_date: dt.date | None,
     end_date: dt.date | None,
     *,
     store: _lp._ShardedLogStore | None = None,
-) -> list[tuple[str, int | None, int, float, str, str, str, str]]:
+    gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int, int, float, str]]:
+    return [
+        (d, h, tok, c, m)
+        for d, h, tok, c, m, _split in _iter_opencode_cached_records_with_splits(
+            start_date, end_date, store=store, gaps=gaps, tz=tz
+        )
+    ]
+
+
+def _iter_grok_attributed_records_with_splits(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int | None, int, float, str, str, str, str, UsageSplit | None]]:
     """Read-only scan of Grok's sharded parse cache store with lazy session metadata and lane aggregation."""
-    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(start_date, end_date)
+    gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(
+        start_date, end_date, tz=tz
+    )
     if store is None:
         store = _load_grok_store()
 
@@ -961,7 +1140,7 @@ def _iter_grok_attributed_records(
             minute = t // 60
             slot = local_slots.get(minute)
             if slot is None:
-                local = dt.datetime.fromtimestamp(minute * 60)
+                local = dt.datetime.fromtimestamp(minute * 60, tz=tz)
                 slot = local_slots[minute] = (local.date().isoformat(), local.hour)
             day_key, hour = slot
             if start_iso is not None and day_key < start_iso:
@@ -995,17 +1174,17 @@ def _iter_grok_attributed_records(
                 day_key,
             )
 
-    live_by_day: dict[str, list[tuple[int, int, float, str, str, str, str]]] = {}
+    live_by_day: dict[str, list[tuple[int, int, float, str, str, str, str, UsageSplit]]] = {}
     live_day_tokens: dict[str, int] = {}
-    for (day_key, hour, display_model, project_name, project_path, sid), tokens, cost in acc.iter_priced():
+    for (day_key, hour, display_model, project_name, project_path, sid), split in acc.iter_splits():
         live_by_day.setdefault(day_key, []).append((
-            hour, tokens, cost, display_model, project_name, project_path, sid,
+            hour, split.tokens, split.cost, display_model, project_name, project_path, sid, split,
         ))
-        live_day_tokens[day_key] = live_day_tokens.get(day_key, 0) + tokens
+        live_day_tokens[day_key] = live_day_tokens.get(day_key, 0) + split.tokens
 
     archive = _lp._load_grok_archive()
     arch_days = archive.get("days") if isinstance(archive, dict) else {}
-    out_rows: list[tuple[str, int | None, int, float, str, str, str, str]] = []
+    out_rows: list[tuple[str, int | None, int, float, str, str, str, str, UsageSplit | None]] = []
     archive_wins: set[str] = set()
 
     if isinstance(arch_days, dict):
@@ -1035,28 +1214,45 @@ def _iter_grok_attributed_records(
                                 "",
                                 "",
                                 "",
+                                None,
                             ))
                 else:
-                    out_rows.append((day_key, None, d_tokens, d_cost, "Grok Build", "", "", ""))
+                    out_rows.append((day_key, None, d_tokens, d_cost, "Grok Build", "", "", "", None))
 
     for day_key, day_rows in live_by_day.items():
         if day_key in archive_wins:
             continue
-        for hour, tokens, cost, model, project_name, project_path, sid in day_rows:
-            out_rows.append((day_key, hour, tokens, cost, model, project_name, project_path, sid))
+        for hour, tokens, cost, model, project_name, project_path, sid, split in day_rows:
+            out_rows.append((day_key, hour, tokens, cost, model, project_name, project_path, sid, split))
     return out_rows
 
 
-def _iter_grok_cached_records(
+def _iter_grok_attributed_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int | None, int, float, str, str, str, str]]:
+    return [
+        (d, h, tok, c, m, proj, ppath, sid)
+        for d, h, tok, c, m, proj, ppath, sid, _split in _iter_grok_attributed_records_with_splits(
+            start_date, end_date, store=store, tz=tz
+        )
+    ]
+
+
+def _iter_grok_cached_records_with_splits(
     start_date: dt.date | None,
     end_date: dt.date | None,
     *,
     store: _lp._ShardedLogStore | None = None,
     gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
-) -> list[tuple[str, int | None, int, float, str]]:
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int | None, int, float, str, UsageSplit | None]]:
     """Read-only unattributed scan of Grok's sharded parse cache store with lane aggregation."""
     gap_windows, gap_iso_ranges, min_start, max_end_excl = _prepare_gap_filters(
-        start_date, end_date, gaps
+        start_date, end_date, gaps, tz=tz
     )
     if not gap_windows:
         return []
@@ -1088,7 +1284,7 @@ def _iter_grok_cached_records(
             minute = t // 60
             slot = local_slots.get(minute)
             if slot is None:
-                local = dt.datetime.fromtimestamp(minute * 60)
+                local = dt.datetime.fromtimestamp(minute * 60, tz=tz)
                 slot = local_slots[minute] = (local.date().isoformat(), local.hour)
             day_key, hour = slot
             if single_gap:
@@ -1115,15 +1311,15 @@ def _iter_grok_cached_records(
             display_model, pricing_model = resolved_model
             acc.add((day_key, hour, display_model), usage, pricing_model, day_key)
 
-    live_by_day: dict[str, list[tuple[int, int, float, str]]] = {}
+    live_by_day: dict[str, list[tuple[int, int, float, str, UsageSplit]]] = {}
     live_day_tokens: dict[str, int] = {}
-    for (day_key, hour, display_model), tokens, cost in acc.iter_priced():
-        live_by_day.setdefault(day_key, []).append((hour, tokens, cost, display_model))
-        live_day_tokens[day_key] = live_day_tokens.get(day_key, 0) + tokens
+    for (day_key, hour, display_model), split in acc.iter_splits():
+        live_by_day.setdefault(day_key, []).append((hour, split.tokens, split.cost, display_model, split))
+        live_day_tokens[day_key] = live_day_tokens.get(day_key, 0) + split.tokens
 
     archive = _lp._load_grok_archive()
     arch_days = archive.get("days") if isinstance(archive, dict) else {}
-    out_rows: list[tuple[str, int | None, int, float, str]] = []
+    out_rows: list[tuple[str, int | None, int, float, str, UsageSplit | None]] = []
     archive_wins: set[str] = set()
 
     if isinstance(arch_days, dict):
@@ -1156,16 +1352,55 @@ def _iter_grok_cached_records(
                                 int(mrec.get("tokens") or 0),
                                 float(mrec.get("cost") or 0.0),
                                 str(mname),
+                                None,
                             ))
                 else:
-                    out_rows.append((day_key, None, d_tokens, d_cost, "Grok Build"))
+                    out_rows.append((day_key, None, d_tokens, d_cost, "Grok Build", None))
 
     for day_key, day_rows in live_by_day.items():
         if day_key in archive_wins:
             continue
-        for hour, tokens, cost, model in day_rows:
-            out_rows.append((day_key, hour, tokens, cost, model))
+        for hour, tokens, cost, model, split in day_rows:
+            out_rows.append((day_key, hour, tokens, cost, model, split))
     return out_rows
+
+
+def _iter_grok_cached_records(
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+    gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
+    tz: dt.tzinfo | None = None,
+) -> list[tuple[str, int | None, int, float, str]]:
+    return [
+        (d, h, tok, c, m)
+        for d, h, tok, c, m, _split in _iter_grok_cached_records_with_splits(
+            start_date, end_date, store=store, gaps=gaps, tz=tz
+        )
+    ]
+
+
+def _iter_sharded_provider_cached_records_with_splits(
+    provider: str,
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    store: _lp._ShardedLogStore | None = None,
+    gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
+    tz: dt.tzinfo | None = None,
+) -> Sequence[tuple[str, int | None, int, float, str, UsageSplit | None]]:
+    if provider == "claude":
+        return _iter_claude_cached_records_with_splits(start_date, end_date, store=store, gaps=gaps, tz=tz)
+    if provider == "codex":
+        return _iter_codex_cached_records_with_splits(start_date, end_date, store=store, gaps=gaps, tz=tz)
+    if provider == "gemini":
+        return _iter_gemini_cached_records_with_splits(start_date, end_date, store=store, gaps=gaps, tz=tz)
+    if provider == "grok":
+        return _iter_grok_cached_records_with_splits(start_date, end_date, store=store, gaps=gaps, tz=tz)
+    if provider == "opencode":
+        return _iter_opencode_cached_records_with_splits(start_date, end_date, store=store, gaps=gaps, tz=tz)
+    return []
 
 
 def _iter_sharded_provider_cached_records(
@@ -1175,17 +1410,18 @@ def _iter_sharded_provider_cached_records(
     *,
     store: _lp._ShardedLogStore | None = None,
     gaps: Sequence[tuple[dt.date | None, dt.date | None]] | None = None,
+    tz: dt.tzinfo | None = None,
 ) -> Sequence[tuple[str, int | None, int, float, str]]:
     if provider == "claude":
-        return _iter_claude_cached_records(start_date, end_date, store=store, gaps=gaps)
+        return _iter_claude_cached_records(start_date, end_date, store=store, gaps=gaps, tz=tz)
     if provider == "codex":
-        return _iter_codex_cached_records(start_date, end_date, store=store, gaps=gaps)
+        return _iter_codex_cached_records(start_date, end_date, store=store, gaps=gaps, tz=tz)
     if provider == "gemini":
-        return _iter_gemini_cached_records(start_date, end_date, store=store, gaps=gaps)
+        return _iter_gemini_cached_records(start_date, end_date, store=store, gaps=gaps, tz=tz)
     if provider == "grok":
-        return _iter_grok_cached_records(start_date, end_date, store=store, gaps=gaps)
+        return _iter_grok_cached_records(start_date, end_date, store=store, gaps=gaps, tz=tz)
     if provider == "opencode":
-        return _iter_opencode_cached_records(start_date, end_date, store=store, gaps=gaps)
+        return _iter_opencode_cached_records(start_date, end_date, store=store, gaps=gaps, tz=tz)
     return []
 
 
@@ -1217,24 +1453,58 @@ def _iter_antigravity_cached_records(
     ]
 
 
+def _iter_provider_attributed_records_with_splits(
+    provider: str,
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    tz: dt.tzinfo | None = None,
+) -> Sequence[tuple[str, int | None, int, float, str, str, str, str, UsageSplit | None]]:
+    if provider == "claude":
+        return _iter_claude_attributed_records_with_splits(start_date, end_date, tz=tz)
+    if provider == "codex":
+        return _iter_codex_attributed_records_with_splits(start_date, end_date, tz=tz)
+    if provider == "gemini":
+        return _iter_gemini_attributed_records_with_splits(start_date, end_date, tz=tz)
+    if provider == "grok":
+        return _iter_grok_attributed_records_with_splits(start_date, end_date, tz=tz)
+    if provider == "opencode":
+        return _iter_opencode_attributed_records_with_splits(start_date, end_date, tz=tz)
+    if provider == "antigravity":
+        return [
+            (d, h, tok, c, m, "", "", "", None)
+            for d, h, tok, c, m in _iter_antigravity_cached_records(start_date, end_date)
+        ]
+    return []
+
+
 def _iter_provider_attributed_records(
     provider: str,
     start_date: dt.date | None,
     end_date: dt.date | None,
+    *,
+    tz: dt.tzinfo | None = None,
 ) -> Sequence[tuple[str, int | None, int, float, str, str, str, str]]:
-    if provider == "claude":
-        return _iter_claude_attributed_records(start_date, end_date)
-    if provider == "codex":
-        return _iter_codex_attributed_records(start_date, end_date)
-    if provider == "gemini":
-        return _iter_gemini_attributed_records(start_date, end_date)
-    if provider == "grok":
-        return _iter_grok_attributed_records(start_date, end_date)
-    if provider == "opencode":
-        return _iter_opencode_attributed_records(start_date, end_date)
+    return [
+        (d, h, tok, c, m, proj, ppath, sid)
+        for d, h, tok, c, m, proj, ppath, sid, _split in _iter_provider_attributed_records_with_splits(
+            provider, start_date, end_date, tz=tz
+        )
+    ]
+
+
+def _iter_provider_cached_records_with_splits(
+    provider: str,
+    start_date: dt.date | None,
+    end_date: dt.date | None,
+    *,
+    tz: dt.tzinfo | None = None,
+) -> Sequence[tuple[str, int | None, int, float, str, UsageSplit | None]]:
+    if provider in _SHARDED_PROVIDERS:
+        return _iter_sharded_provider_cached_records_with_splits(provider, start_date, end_date, tz=tz)
     if provider == "antigravity":
         return [
-            (d, h, tok, c, m, "", "", "")
+            (d, h, tok, c, m, None)
             for d, h, tok, c, m in _iter_antigravity_cached_records(start_date, end_date)
         ]
     return []
@@ -1244,17 +1514,11 @@ def _iter_provider_cached_records(
     provider: str,
     start_date: dt.date | None,
     end_date: dt.date | None,
+    *,
+    tz: dt.tzinfo | None = None,
 ) -> Sequence[tuple[str, int | None, int, float, str]]:
-    if provider == "claude":
-        return _iter_claude_cached_records(start_date, end_date)
-    if provider == "codex":
-        return _iter_codex_cached_records(start_date, end_date)
-    if provider == "gemini":
-        return _iter_gemini_cached_records(start_date, end_date)
-    if provider == "grok":
-        return _iter_grok_cached_records(start_date, end_date)
-    if provider == "opencode":
-        return _iter_opencode_cached_records(start_date, end_date)
+    if provider in _SHARDED_PROVIDERS:
+        return _iter_sharded_provider_cached_records(provider, start_date, end_date, tz=tz)
     if provider == "antigravity":
         return _iter_antigravity_cached_records(start_date, end_date)
     return []
@@ -1317,20 +1581,26 @@ def query_cost_history(
     target_date: dt.date,
     *,
     now: dt.datetime | None = None,
+    tz: dt.tzinfo | None = None,
+    order: str | None = None,
+    include_breakdown: bool = False,
 ) -> dict[str, Any]:
     """Query historical cost/token buckets for one provider and period from local caches
     and ``cost_archive.json`` without network calls or cache writes."""
     if mode not in ("day", "week", "month"):
         raise ValueError(f"unsupported mode: {mode}")
+    _validate_order(order)
 
     period_start, period_end = _period_bounds(mode, target_date)
     target_iso = target_date.isoformat()
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
+    current = now.astimezone(tz) if now is not None else dt.datetime.now(dt.UTC).astimezone(tz)
     current_month_key = current.strftime("%Y-%m")
 
     hourly = empty_hourly_token_buckets(target_date) if mode == "day" else None
     daily = empty_weekly_token_buckets(target_date) if mode == "week" else None
     monthly = empty_monthly_token_buckets(target_date) if mode == "month" else None
+    bucket_splits: dict[Any, dict[str, dict[str, Any]]] = {}
+    period_split = empty_type_split()
 
     archive = _cost._load_cost_archive()
     months_map = archive.get("months") if isinstance(archive, dict) else {}
@@ -1345,7 +1615,7 @@ def query_cost_history(
 
     skip_live_scan = False
     sharded_store: _lp._ShardedLogStore | None = None
-    if mode == "month" and monthly is not None:
+    if mode == "month" and monthly is not None and tz is None and not include_breakdown:
         month_key = target_date.strftime("%Y-%m")
         is_past_month = month_key < current_month_key
         month_rec = months_map.get(month_key)
@@ -1362,7 +1632,7 @@ def query_cost_history(
                     sharded_store = _load_sharded_store(provider)
                     if sharded_store is not None:
                         zero_live_overlap = _store_has_zero_live_overlap(
-                            sharded_store, period_start, period_end
+                            sharded_store, period_start, period_end, tz=tz
                         )
                         if zero_live_overlap and provider == "grok" and _grok_archive_has_overlap(
                             period_start, period_end
@@ -1377,28 +1647,69 @@ def query_cost_history(
                     archive_models = _clean_archive_models(prov_arc)
 
     if not skip_live_scan:
-        if (
-            sharded_store is not None
-            and _iter_provider_cached_records is _DEFAULT_ITER_PROVIDER_CACHED_RECORDS
-        ):
-            rows: Sequence[tuple[str, int | None, int, float, str]] = _iter_sharded_provider_cached_records(
-                provider, period_start, period_end, store=sharded_store
-            )
+        use_default_iter = _iter_provider_cached_records is _DEFAULT_ITER_PROVIDER_CACHED_RECORDS
+        if include_breakdown and use_default_iter:
+            if sharded_store is not None:
+                split_rows: Sequence[tuple[str, int | None, int, float, str, UsageSplit | None]] = (
+                    _iter_sharded_provider_cached_records_with_splits(
+                        provider, period_start, period_end, store=sharded_store, tz=tz
+                    )
+                )
+            else:
+                split_rows = _iter_provider_cached_records_with_splits(
+                    provider, period_start, period_end, tz=tz
+                )
+            for day_key, hour, tokens, cost, model, split in split_rows:
+                _add_record_to_buckets(
+                    day_key,
+                    hour,
+                    tokens,
+                    cost,
+                    model,
+                    mode=mode,
+                    target_iso=target_iso,
+                    hourly=hourly,
+                    daily=daily,
+                    monthly=monthly,
+                )
+                if split is not None and (tokens > 0 or cost > 0.0):
+                    bkey: Any = None
+                    if mode == "day" and hourly is not None and day_key == target_iso:
+                        bkey = hour if (isinstance(hour, int) and 0 <= hour <= 23) else 0
+                    elif mode == "week" and daily is not None and day_key in daily:
+                        bkey = day_key
+                    elif mode == "month" and monthly is not None and day_key in monthly and monthly[day_key].get("inMonth"):
+                        bkey = day_key
+                    if bkey is not None:
+                        bslot = bucket_splits.get(bkey)
+                        if bslot is None:
+                            bslot = bucket_splits[bkey] = empty_type_split()
+                        type_split_add(bslot, split)
+                        type_split_add(period_split, split)
         else:
-            rows = _iter_provider_cached_records(provider, period_start, period_end)
-        for day_key, hour, tokens, cost, model in rows:
-            _add_record_to_buckets(
-                day_key,
-                hour,
-                tokens,
-                cost,
-                model,
-                mode=mode,
-                target_iso=target_iso,
-                hourly=hourly,
-                daily=daily,
-                monthly=monthly,
-            )
+            if sharded_store is not None and use_default_iter:
+                rows: Sequence[tuple[str, int | None, int, float, str]] = (
+                    _iter_sharded_provider_cached_records(
+                        provider, period_start, period_end, store=sharded_store, tz=tz
+                    )
+                )
+            elif use_default_iter:
+                rows = _iter_provider_cached_records(provider, period_start, period_end, tz=tz)
+            else:
+                rows = _iter_provider_cached_records(provider, period_start, period_end)
+            for day_key, hour, tokens, cost, model in rows:
+                _add_record_to_buckets(
+                    day_key,
+                    hour,
+                    tokens,
+                    cost,
+                    model,
+                    mode=mode,
+                    target_iso=target_iso,
+                    hourly=hourly,
+                    daily=daily,
+                    monthly=monthly,
+                )
 
         if mode == "month" and monthly is not None:
             month_key = target_date.strftime("%Y-%m")
@@ -1415,6 +1726,8 @@ def query_cost_history(
                         is_past_month and arc_tokens > live_tokens
                     ):
                         from_archive = True
+                        bucket_splits.clear()
+                        period_split = empty_type_split()
                         arc_days = prov_arc.get("days")
                         if isinstance(arc_days, dict) and arc_days:
                             monthly = empty_monthly_token_buckets(target_date)
@@ -1474,12 +1787,23 @@ def query_cost_history(
         in_month_buckets = {k: v for k, v in monthly.items() if v.get("inMonth")}
         models_out = model_breakdown_rows(buckets_model_costs(in_month_buckets), limit=6)
 
+    if include_breakdown and bucket_splits:
+        for b in serialized:
+            bkey = b["hour"] if mode == "day" else b.get("date")
+            bslot = bucket_splits.get(bkey)
+            if _type_split_has_data(bslot):
+                assert bslot is not None
+                b["typeBreakdown"] = type_split_rows(bslot)
+
+    if order == "desc":
+        serialized.reverse()
+
     if override_totals is not None:
         total_tokens, total_cost = override_totals
     if archive_models is not None:
         models_out = archive_models
 
-    return {
+    result: dict[str, Any] = {
         "ok": True,
         "provider": provider,
         "mode": mode,
@@ -1493,6 +1817,9 @@ def query_cost_history(
         "fromArchive": from_archive,
         "partial": partial,
     }
+    if include_breakdown and _type_split_has_data(period_split):
+        result["typeBreakdown"] = type_split_rows(period_split)
+    return result
 
 
 def _merge_date_intervals(intervals: list[tuple[dt.date, dt.date]]) -> list[tuple[dt.date, dt.date]]:
@@ -1629,6 +1956,60 @@ def _add_bucket_total(
         slot[1] += float(cost)
 
 
+def _add_model_total(
+    model_totals: dict[_BucketKey, dict[str, dict[str, Any]]],
+    key: _BucketKey,
+    model: str,
+    tokens: int,
+    cost: float,
+) -> None:
+    if not model or (tokens <= 0 and cost <= 0.0):
+        return
+    per_key = model_totals.get(key)
+    if per_key is None:
+        per_key = model_totals[key] = {}
+    slot = per_key.get(model)
+    if slot is None:
+        per_key[model] = {"tokens": int(tokens), "cost": float(cost)}
+    else:
+        slot["tokens"] += int(tokens)
+        slot["cost"] += float(cost)
+
+
+def _add_split_total(
+    split_totals: dict[_BucketKey, dict[str, dict[str, Any]]],
+    key: _BucketKey,
+    split: UsageSplit | None,
+) -> None:
+    if split is None:
+        return
+    acc = split_totals.get(key)
+    if acc is None:
+        acc = split_totals[key] = empty_type_split()
+    type_split_add(acc, split)
+
+
+def _models_dict_from_list(raw_models: Any) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    if not isinstance(raw_models, list):
+        return out
+    for item in raw_models:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("model") or "")
+        tok = int(item.get("tokens") or 0)
+        cost = float(item.get("cost") or 0.0)
+        if not name or (tok <= 0 and cost <= 0.0):
+            continue
+        slot = out.get(name)
+        if slot is None:
+            out[name] = {"tokens": tok, "cost": cost}
+        else:
+            slot["tokens"] += tok
+            slot["cost"] += cost
+    return out
+
+
 def _rollup_daily_to_monthly(
     daily_totals: dict[tuple[str, str], list[Any]],
     start_month: str | None,
@@ -1645,18 +2026,72 @@ def _rollup_daily_to_monthly(
     return monthly_totals
 
 
-def _build_dated_rows(totals: dict[tuple[str, str], list[Any]]) -> list[dict[str, Any]]:
-    rows = [
-        {
+def _rollup_daily_breakdowns_to_monthly(
+    daily_models: dict[tuple[str, str], dict[str, dict[str, Any]]],
+    daily_splits: dict[tuple[str, str], dict[str, dict[str, Any]]],
+    start_month: str | None,
+    end_month: str | None,
+) -> tuple[
+    dict[tuple[str, str], dict[str, dict[str, Any]]],
+    dict[tuple[str, str], dict[str, dict[str, Any]]],
+]:
+    monthly_models: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+    monthly_splits: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+    for (day_key, prov), per_model in daily_models.items():
+        m_key = day_key[:7]
+        if start_month is not None and m_key < start_month:
+            continue
+        if end_month is not None and m_key > end_month:
+            continue
+        for m_name, vals in per_model.items():
+            _add_model_total(monthly_models, (m_key, prov), m_name, int(vals.get("tokens") or 0), float(vals.get("cost") or 0.0))
+    for (day_key, prov), split_acc in daily_splits.items():
+        m_key = day_key[:7]
+        if start_month is not None and m_key < start_month:
+            continue
+        if end_month is not None and m_key > end_month:
+            continue
+        m_acc = monthly_splits.get((m_key, prov))
+        if m_acc is None:
+            m_acc = monthly_splits[(m_key, prov)] = empty_type_split()
+        type_split_merge(m_acc, split_acc)
+    return monthly_models, monthly_splits
+
+
+def _build_dated_rows(
+    totals: dict[tuple[str, str], list[Any]],
+    *,
+    model_totals: dict[tuple[str, str], dict[str, dict[str, Any]]] | None = None,
+    split_totals: dict[tuple[str, str], dict[str, dict[str, Any]]] | None = None,
+    include_breakdown: bool = False,
+    order: str | None = None,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for (date_key, prov), vals in totals.items():
+        if int(vals[0]) <= 0 and float(vals[1]) <= 0.0:
+            continue
+        row: dict[str, Any] = {
             "date": date_key,
             "provider": prov,
             "tokens": int(vals[0]),
             "cost_usd": round(float(vals[1]), 6),
         }
-        for (date_key, prov), vals in totals.items()
-        if int(vals[0]) > 0 or float(vals[1]) > 0.0
-    ]
-    rows.sort(key=lambda r: (r["date"], r["provider"]))
+        if include_breakdown:
+            if model_totals is not None:
+                m_rows = model_breakdown_rows(model_totals.get((date_key, prov)), limit=10)
+                if m_rows:
+                    row["models"] = m_rows
+            if split_totals is not None:
+                s_acc = split_totals.get((date_key, prov))
+                if _type_split_has_data(s_acc):
+                    assert s_acc is not None
+                    row["typeBreakdown"] = type_split_rows(s_acc)
+        rows.append(row)
+    if order == "desc":
+        rows.sort(key=lambda r: str(r["provider"]))
+        rows.sort(key=lambda r: str(r["date"]), reverse=True)
+    else:
+        rows.sort(key=lambda r: (r["date"], r["provider"]))
     return rows
 
 
@@ -1693,6 +2128,9 @@ def collect_cost_history_rows(
     project: str | None = None,
     live_summaries_authoritative: bool = False,
     now: dt.datetime | None = None,
+    tz: dt.tzinfo | None = None,
+    order: str | None = None,
+    include_breakdown: bool = False,
 ) -> list[dict[str, Any]]:
     """Collect filtered daily/monthly ``{date, provider, tokens, cost_usd}`` rows, or
     project/session-grouped rows (``group_by='project'|'session'``) with optional
@@ -1702,20 +2140,27 @@ def collect_cost_history_rows(
         raise ValueError(f"unsupported granularity: {granularity}")
     if group_by not in ("provider", "project", "session"):
         raise ValueError(f"unsupported group_by: {group_by}")
+    _validate_order(order)
 
     provider_list = list(providers)
 
     if group_by == "project":
         proj_totals: dict[tuple[str, str, str], list[Any]] = {}
+        proj_models: dict[tuple[str, str, str], dict[str, dict[str, Any]]] = {}
+        proj_splits: dict[tuple[str, str, str], dict[str, dict[str, Any]]] = {}
         seen_provs: set[str] = set()
         for prov in provider_list:
-            for _day_key, _hour, tokens, cost, _model, proj_name, proj_path, _sid in (
-                _iter_provider_attributed_records(prov, date_from, date_to)
+            for _day_key, _hour, tokens, cost, model, proj_name, proj_path, _sid, split in (
+                _iter_provider_attributed_records_with_splits(prov, date_from, date_to, tz=tz)
             ):
                 if not proj_name or not _project_matches(proj_name, proj_path, project):
                     continue
                 seen_provs.add(prov)
-                _add_bucket_total(proj_totals, (prov, proj_name, proj_path or proj_name), tokens, cost)
+                pkey = (prov, proj_name, proj_path or proj_name)
+                _add_bucket_total(proj_totals, pkey, tokens, cost)
+                if include_breakdown:
+                    _add_model_total(proj_models, pkey, model, tokens, cost)
+                    _add_split_total(proj_splits, pkey, split)
         for prov, row in _iter_unseen_live_summary_rows(
             provider_list, seen_provs, live_summaries, date_from, date_to, "projectBreakdown"
         ):
@@ -1728,26 +2173,41 @@ def collect_cost_history_rows(
             if tok <= 0 and cost_val <= 0.0:
                 continue
             _add_bucket_total(proj_totals, (prov, proj_name, proj_path), tok, cost_val)
-        rows: list[dict[str, Any]] = [
-            {
+        rows: list[dict[str, Any]] = []
+        for pkey, vals in proj_totals.items():
+            if int(vals[0]) <= 0 and float(vals[1]) <= 0.0:
+                continue
+            prov, proj_name, proj_path = pkey
+            out_row: dict[str, Any] = {
                 "provider": prov,
                 "project": proj_name,
                 "path": proj_path,
                 "tokens": int(vals[0]),
                 "cost_usd": round(float(vals[1]), 6),
             }
-            for (prov, proj_name, proj_path), vals in proj_totals.items()
-            if int(vals[0]) > 0 or float(vals[1]) > 0.0
-        ]
-        rows.sort(key=lambda r: (-float(r["cost_usd"]), -int(r["tokens"]), str(r["provider"]), str(r["project"]), str(r["path"])))
+            if include_breakdown:
+                m_rows = model_breakdown_rows(proj_models.get(pkey), limit=10)
+                if m_rows:
+                    out_row["models"] = m_rows
+                s_acc = proj_splits.get(pkey)
+                if _type_split_has_data(s_acc):
+                    assert s_acc is not None
+                    out_row["typeBreakdown"] = type_split_rows(s_acc)
+            rows.append(out_row)
+        if order == "asc":
+            rows.sort(key=lambda r: (float(r["cost_usd"]), int(r["tokens"]), str(r["provider"]), str(r["project"]), str(r["path"])))
+        else:
+            rows.sort(key=lambda r: (-float(r["cost_usd"]), -int(r["tokens"]), str(r["provider"]), str(r["project"]), str(r["path"])))
         return rows
 
     if group_by == "session":
         sess_totals: dict[tuple[str, str], list[Any]] = {}
+        sess_models: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+        sess_splits: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
         seen_provs = set()
         for prov in provider_list:
-            for _day_key, _hour, tokens, cost, _model, proj_name, proj_path, sid in (
-                _iter_provider_attributed_records(prov, date_from, date_to)
+            for _day_key, _hour, tokens, cost, model, proj_name, proj_path, sid, split in (
+                _iter_provider_attributed_records_with_splits(prov, date_from, date_to, tz=tz)
             ):
                 if not sid or not _project_matches(proj_name, proj_path, project):
                     continue
@@ -1763,6 +2223,9 @@ def collect_cost_history_rows(
                         slot[0] = proj_name
                     if not slot[1] and proj_path:
                         slot[1] = proj_path
+                if include_breakdown:
+                    _add_model_total(sess_models, skey, model, tokens, cost)
+                    _add_split_total(sess_splits, skey, split)
         for prov, row in _iter_unseen_live_summary_rows(
             provider_list, seen_provs, live_summaries, date_from, date_to, "sessionBreakdown"
         ):
@@ -1782,18 +2245,31 @@ def collect_cost_history_rows(
             else:
                 slot[2] += tok
                 slot[3] += cost_val
-        rows = [
-            {
+        rows = []
+        for skey, vals in sess_totals.items():
+            if int(vals[2]) <= 0 and float(vals[3]) <= 0.0:
+                continue
+            prov, sid = skey
+            out_row = {
                 "provider": prov,
                 "project": str(vals[0]),
                 "session": sid,
                 "tokens": int(vals[2]),
                 "cost_usd": round(float(vals[3]), 6),
             }
-            for (prov, sid), vals in sess_totals.items()
-            if int(vals[2]) > 0 or float(vals[3]) > 0.0
-        ]
-        rows.sort(key=lambda r: (-float(r["cost_usd"]), -int(r["tokens"]), str(r["provider"]), str(r["project"]), str(r["session"])))
+            if include_breakdown:
+                m_rows = model_breakdown_rows(sess_models.get(skey), limit=10)
+                if m_rows:
+                    out_row["models"] = m_rows
+                s_acc = sess_splits.get(skey)
+                if _type_split_has_data(s_acc):
+                    assert s_acc is not None
+                    out_row["typeBreakdown"] = type_split_rows(s_acc)
+            rows.append(out_row)
+        if order == "asc":
+            rows.sort(key=lambda r: (float(r["cost_usd"]), int(r["tokens"]), str(r["provider"]), str(r["project"]), str(r["session"])))
+        else:
+            rows.sort(key=lambda r: (-float(r["cost_usd"]), -int(r["tokens"]), str(r["provider"]), str(r["project"]), str(r["session"])))
         return rows
 
     start_iso = date_from.isoformat() if date_from is not None else None
@@ -1801,7 +2277,7 @@ def collect_cost_history_rows(
     start_month = start_iso[:7] if start_iso is not None else None
     end_month = end_iso[:7] if end_iso is not None else None
 
-    current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
+    current = now.astimezone(tz) if now is not None else dt.datetime.now(dt.UTC).astimezone(tz)
     current_month_key = current.strftime("%Y-%m")
 
     archive = _cost._load_cost_archive()
@@ -1811,50 +2287,112 @@ def collect_cost_history_rows(
 
     # Per-(day_iso, provider) accumulator: [tokens, cost]
     daily_totals: dict[tuple[str, str], list[Any]] = {}
+    daily_models: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+    daily_splits: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
 
     if project is not None:
         for prov in provider_list:
-            for day_key, _hour, tokens, cost, _model, proj_name, proj_path, _sid in (
-                _iter_provider_attributed_records(prov, date_from, date_to)
+            for day_key, _hour, tokens, cost, model, proj_name, proj_path, _sid, split in (
+                _iter_provider_attributed_records_with_splits(prov, date_from, date_to, tz=tz)
             ):
                 if not _project_matches(proj_name, proj_path, project):
                     continue
-                _add_bucket_total(daily_totals, (day_key, prov), tokens, cost)
+                dkey = (day_key, prov)
+                _add_bucket_total(daily_totals, dkey, tokens, cost)
+                if include_breakdown:
+                    _add_model_total(daily_models, dkey, model, tokens, cost)
+                    _add_split_total(daily_splits, dkey, split)
         if granularity == "day":
-            return _build_dated_rows(daily_totals)
-        return _build_dated_rows(_rollup_daily_to_monthly(daily_totals, start_month, end_month))
+            return _build_dated_rows(
+                daily_totals,
+                model_totals=daily_models,
+                split_totals=daily_splits,
+                include_breakdown=include_breakdown,
+                order=order,
+            )
+        monthly_totals = _rollup_daily_to_monthly(daily_totals, start_month, end_month)
+        monthly_models, monthly_splits = (
+            _rollup_daily_breakdowns_to_monthly(daily_models, daily_splits, start_month, end_month)
+            if include_breakdown
+            else ({}, {})
+        )
+        return _build_dated_rows(
+            monthly_totals,
+            model_totals=monthly_models,
+            split_totals=monthly_splits,
+            include_breakdown=include_breakdown,
+            order=order,
+        )
+
+    use_default_iter = _iter_provider_cached_records is _DEFAULT_ITER_PROVIDER_CACHED_RECORDS
+    effective_live_auth = bool(live_summaries_authoritative and tz is None and not include_breakdown)
 
     for prov in provider_list:
         covered = _covered_intervals_for_provider(
-            prov, months_map, current_month_key, live_summaries, live_summaries_authoritative
+            prov, months_map, current_month_key, live_summaries, effective_live_auth
         )
         gaps = _subtract_date_intervals(date_from, date_to, covered)
         if not gaps:
             continue
-        if (
-            prov in _SHARDED_PROVIDERS
-            and len(gaps) > 1
-            and _iter_provider_cached_records is _DEFAULT_ITER_PROVIDER_CACHED_RECORDS
-        ):
+        if include_breakdown and use_default_iter:
+            if prov in _SHARDED_PROVIDERS and len(gaps) > 1:
+                for day_key, _hour, tokens, cost, model, split in _iter_sharded_provider_cached_records_with_splits(
+                    prov, None, None, gaps=gaps, tz=tz
+                ):
+                    dkey = (day_key, prov)
+                    _add_bucket_total(daily_totals, dkey, tokens, cost)
+                    _add_model_total(daily_models, dkey, model, tokens, cost)
+                    _add_split_total(daily_splits, dkey, split)
+            elif len(gaps) == 1 or prov in _SHARDED_PROVIDERS:
+                for gap_start, gap_end in gaps:
+                    for day_key, _hour, tokens, cost, model, split in _iter_provider_cached_records_with_splits(
+                        prov, gap_start, gap_end, tz=tz
+                    ):
+                        dkey = (day_key, prov)
+                        _add_bucket_total(daily_totals, dkey, tokens, cost)
+                        _add_model_total(daily_models, dkey, model, tokens, cost)
+                        _add_split_total(daily_splits, dkey, split)
+            else:
+                covered_iso = [(s.isoformat(), e.isoformat()) for s, e in covered]
+                for day_key, _hour, tokens, cost, model, split in _iter_provider_cached_records_with_splits(
+                    prov, gaps[0][0], gaps[-1][1], tz=tz
+                ):
+                    if any(s <= day_key <= e for s, e in covered_iso):
+                        continue
+                    dkey = (day_key, prov)
+                    _add_bucket_total(daily_totals, dkey, tokens, cost)
+                    _add_model_total(daily_models, dkey, model, tokens, cost)
+                    _add_split_total(daily_splits, dkey, split)
+        elif prov in _SHARDED_PROVIDERS and len(gaps) > 1 and use_default_iter:
             for day_key, _hour, tokens, cost, _model in _iter_sharded_provider_cached_records(
-                prov, None, None, gaps=gaps
+                prov, None, None, gaps=gaps, tz=tz
             ):
                 _add_bucket_total(daily_totals, (day_key, prov), tokens, cost)
         elif len(gaps) == 1 or prov in _SHARDED_PROVIDERS:
             for gap_start, gap_end in gaps:
-                for day_key, _hour, tokens, cost, _model in _iter_provider_cached_records(prov, gap_start, gap_end):
+                gap_rows = (
+                    _iter_provider_cached_records(prov, gap_start, gap_end, tz=tz)
+                    if use_default_iter
+                    else _iter_provider_cached_records(prov, gap_start, gap_end)
+                )
+                for day_key, _hour, tokens, cost, _model in gap_rows:
                     _add_bucket_total(daily_totals, (day_key, prov), tokens, cost)
         else:
             # Flat ledger providers (Antigravity) read a single file; scan the bounding span once
             # and skip days already covered by authoritative live summaries or sealed archives.
             covered_iso = [(s.isoformat(), e.isoformat()) for s, e in covered]
-            for day_key, _hour, tokens, cost, _model in _iter_provider_cached_records(prov, gaps[0][0], gaps[-1][1]):
+            span_rows = (
+                _iter_provider_cached_records(prov, gaps[0][0], gaps[-1][1], tz=tz)
+                if use_default_iter
+                else _iter_provider_cached_records(prov, gaps[0][0], gaps[-1][1])
+            )
+            for day_key, _hour, tokens, cost, _model in span_rows:
                 if any(s <= day_key <= e for s, e in covered_iso):
                     continue
                 _add_bucket_total(daily_totals, (day_key, prov), tokens, cost)
 
-    # Merge any live summaries (e.g. from fresh build_snapshot or cached snapshot).
-    if isinstance(live_summaries, dict):
+    # Merge any live summaries (e.g. from fresh build_snapshot or cached snapshot) when using local tz.
+    if isinstance(live_summaries, dict) and tz is None:
         for prov in provider_list:
             summary = live_summaries.get(prov)
             if not isinstance(summary, dict):
@@ -1868,9 +2406,15 @@ def collect_cost_history_rows(
                 cost = float(b.get("cost") or 0.0)
                 if tok <= 0 and cost <= 0.0:
                     continue
-                slot = daily_totals.get((day_key, prov))
+                dkey = (day_key, prov)
+                slot = daily_totals.get(dkey)
                 if slot is None or tok > slot[0]:
-                    daily_totals[(day_key, prov)] = [tok, cost]
+                    daily_totals[dkey] = [tok, cost]
+                    if include_breakdown:
+                        live_models = _models_dict_from_list(b.get("models"))
+                        if live_models:
+                            daily_models[dkey] = live_models
+                        daily_splits.pop(dkey, None)
 
     # Merge v2 per-day archive entries when missing or larger than pruned live data.
     for month_key, month_rec in months_map.items():
@@ -1894,15 +2438,34 @@ def collect_cost_history_rows(
                 cost = float(day_entry.get("cost") or 0.0)
                 if tok <= 0 and cost <= 0.0:
                     continue
-                slot = daily_totals.get((day_key, prov))
+                dkey = (day_key, prov)
+                slot = daily_totals.get(dkey)
                 if slot is None or tok > slot[0]:
-                    daily_totals[(day_key, prov)] = [tok, cost]
+                    daily_totals[dkey] = [tok, cost]
+                    if include_breakdown:
+                        arc_models = _models_dict_from_list(day_entry.get("models"))
+                        if arc_models:
+                            daily_models[dkey] = arc_models
+                        else:
+                            daily_models.pop(dkey, None)
+                        daily_splits.pop(dkey, None)
 
     if granularity == "day":
-        return _build_dated_rows(daily_totals)
+        return _build_dated_rows(
+            daily_totals,
+            model_totals=daily_models,
+            split_totals=daily_splits,
+            include_breakdown=include_breakdown,
+            order=order,
+        )
 
     # Monthly granularity: roll up daily totals, then merge archive month totals (covers v1 too).
     monthly_totals = _rollup_daily_to_monthly(daily_totals, start_month, end_month)
+    monthly_models, monthly_splits = (
+        _rollup_daily_breakdowns_to_monthly(daily_models, daily_splits, start_month, end_month)
+        if include_breakdown
+        else ({}, {})
+    )
 
     for month_key, month_rec in months_map.items():
         if not isinstance(month_key, str) or len(month_key) != 7 or not isinstance(month_rec, dict):
@@ -1919,11 +2482,25 @@ def collect_cost_history_rows(
             cost = float(prov_arc.get("cost") or 0.0)
             if tok <= 0 and cost <= 0.0:
                 continue
-            slot = monthly_totals.get((month_key, prov))
+            mkey = (month_key, prov)
+            slot = monthly_totals.get(mkey)
             if slot is None or tok > slot[0]:
-                monthly_totals[(month_key, prov)] = [tok, cost]
+                monthly_totals[mkey] = [tok, cost]
+                if include_breakdown:
+                    arc_models = _models_dict_from_list(prov_arc.get("models"))
+                    if arc_models:
+                        monthly_models[mkey] = arc_models
+                    else:
+                        monthly_models.pop(mkey, None)
+                    monthly_splits.pop(mkey, None)
 
-    return _build_dated_rows(monthly_totals)
+    return _build_dated_rows(
+        monthly_totals,
+        model_totals=monthly_models,
+        split_totals=monthly_splits,
+        include_breakdown=include_breakdown,
+        order=order,
+    )
 
 
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")

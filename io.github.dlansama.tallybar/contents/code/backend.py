@@ -2377,6 +2377,23 @@ def blocks_export(
     return out
 
 
+def _parse_timezone(raw_tz: str | None) -> dt.tzinfo | None:
+    """Validate an IANA timezone name via ``zoneinfo.ZoneInfo`` (or return None when omitted)."""
+    if raw_tz is None:
+        return None
+    tz_name = raw_tz.strip()
+    if not tz_name:
+        raise ValueError("invalid --timezone '' (expected an IANA timezone name like UTC or America/New_York)")
+    import zoneinfo
+
+    try:
+        return zoneinfo.ZoneInfo(tz_name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, KeyError) as exc:
+        raise ValueError(
+            f"invalid --timezone {raw_tz!r} (expected an IANA timezone name like UTC or America/New_York)"
+        ) from exc
+
+
 def cost_export(
     snapshot: dict[str, Any],
     *,
@@ -2387,6 +2404,9 @@ def cost_export(
     group_by: str = "provider",
     project: str | None = None,
     live_summaries_authoritative: bool = False,
+    tz: dt.tzinfo | None = None,
+    order: str | None = None,
+    breakdown: bool = False,
 ) -> dict[str, Any]:
     """Project a snapshot down to a clean per-provider cost/token summary for the
     `--cost` flag — a stable, script-friendly contract (ccusage-style) carrying only
@@ -2446,6 +2466,13 @@ def cost_export(
                 break
     target_providers = [provider] if provider is not None else list(PROVIDER_ORDER)
     authoritative = bool(live_summaries_authoritative and not out.get("degraded"))
+    extra_hist_kwargs: dict[str, Any] = {}
+    if tz is not None:
+        extra_hist_kwargs["tz"] = tz
+    if order is not None:
+        extra_hist_kwargs["order"] = order
+    if breakdown:
+        extra_hist_kwargs["include_breakdown"] = True
     if group_by != "provider" or project_q is not None:
         _load_lazy_symbol("collect_cost_history_rows")
         rows = collect_cost_history_rows(
@@ -2457,6 +2484,7 @@ def cost_export(
             group_by=group_by,
             project=project,
             live_summaries_authoritative=authoritative,
+            **extra_hist_kwargs,
         )
         out["groupBy"] = group_by
         if project_q is not None:
@@ -2474,6 +2502,7 @@ def cost_export(
             granularity=granularity,
             live_summaries=live_summaries,
             live_summaries_authoritative=authoritative,
+            **extra_hist_kwargs,
         )
     return out
 
@@ -4778,6 +4807,9 @@ def main() -> int:
     parser.add_argument("--granularity", choices=("day", "month"), default="day", help="row granularity for --cost CSV/date-filtered export (day or month)")
     parser.add_argument("--group-by", dest="group_by", choices=("provider", "project", "session"), default="provider", help="group --cost output by provider (default), project, or session")
     parser.add_argument("--project", type=str, default=None, help="filter --cost output to a project name or path substring (case-insensitive)")
+    parser.add_argument("--breakdown", action="store_true", help="show per-model breakdown and token-type columns in --cost and --cost-history output")
+    parser.add_argument("--order", choices=("asc", "desc"), default=None, help="sort order for --cost and --cost-history rows (asc or desc)")
+    parser.add_argument("--timezone", type=str, default=None, metavar="TZ", help="IANA timezone name (e.g. UTC, America/New_York) for --cost and --cost-history bucketing")
     parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, resetAlertsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, panelProvider, claudeSignInFallback, offlinePricing, browserProfile, providerSources, refreshIntervalMinutes) and exit")
     parser.add_argument("--set-manual-cookie", action="store_true", help="save a manual Cookie header for --provider (reads from stdin, --from-file, or --from-clipboard) and exit")
     parser.add_argument("--from-clipboard", action="store_true", help="with --set-manual-cookie, read the Cookie header from the desktop clipboard instead of stdin")
@@ -5021,7 +5053,15 @@ def main() -> int:
                 print(_dump_json({"ok": False, "error": "--cost-history requires --provider"}, args.pretty))
             return 2
         try:
-            target_date = dt.date.fromisoformat(args.date) if args.date else dt.datetime.now(dt.UTC).astimezone().date()
+            tz = _parse_timezone(args.timezone)
+        except ValueError as exc:
+            err_msg = str(exc)
+            print(err_msg, file=sys.stderr)
+            if args.format != "table":
+                print(_dump_json({"ok": False, "error": err_msg}, args.pretty))
+            return 2
+        try:
+            target_date = dt.date.fromisoformat(args.date) if args.date else dt.datetime.now(dt.UTC).astimezone(tz).date()
         except ValueError:
             err_msg = f"invalid --date {args.date!r} (expected YYYY-MM-DD)"
             if args.format == "table":
@@ -5030,7 +5070,14 @@ def main() -> int:
                 print(_dump_json({"ok": False, "error": err_msg}, args.pretty))
             return 2
         try:
-            result = query_cost_history(args.provider, args.mode, target_date)
+            q_kwargs: dict[str, Any] = {}
+            if tz is not None:
+                q_kwargs["tz"] = tz
+            if args.order is not None:
+                q_kwargs["order"] = args.order
+            if args.breakdown:
+                q_kwargs["include_breakdown"] = True
+            result = query_cost_history(args.provider, args.mode, target_date, **q_kwargs)
         except Exception as exc:
             err_msg = _exc_detail(exc)
             if args.format == "table":
@@ -5041,7 +5088,12 @@ def main() -> int:
         if args.format == "table":
             from cli_format import format_cost_history_table, should_use_color
             use_color = should_use_color(no_color=bool(getattr(args, "no_color", False)))
-            print(format_cost_history_table(result, color=use_color))
+            print(format_cost_history_table(
+                result,
+                color=use_color,
+                breakdown=bool(args.breakdown),
+                order=args.order,
+            ))
         else:
             print(_dump_json(result, args.pretty))
         return 0
@@ -5052,6 +5104,11 @@ def main() -> int:
             return 2
         _load_lazy_symbol("signal")
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        try:
+            tz = _parse_timezone(args.timezone)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
         try:
             date_from = dt.date.fromisoformat(args.date_from) if args.date_from else None
             date_to = dt.date.fromisoformat(args.date_to) if args.date_to else None
@@ -5071,6 +5128,13 @@ def main() -> int:
             for name, prov_data in (cached.get("providers") or {}).items():
                 if isinstance(prov_data, dict) and isinstance(prov_data.get("costSummary"), dict):
                     live_summaries[name] = prov_data["costSummary"]
+            csv_extra: dict[str, Any] = {}
+            if tz is not None:
+                csv_extra["tz"] = tz
+            if args.order is not None:
+                csv_extra["order"] = args.order
+            if args.breakdown:
+                csv_extra["include_breakdown"] = True
             rows = collect_cost_history_rows(
                 target_providers,
                 date_from=date_from,
@@ -5079,6 +5143,7 @@ def main() -> int:
                 live_summaries=live_summaries,
                 group_by=args.group_by,
                 project=args.project,
+                **csv_extra,
             )
             sys.stdout.write(format_cost_csv(rows, group_by=args.group_by))
             return 0
@@ -5102,11 +5167,19 @@ def main() -> int:
             group_by=args.group_by,
             project=args.project,
             live_summaries_authoritative=not fatal,
+            tz=tz,
+            order=args.order,
+            breakdown=bool(args.breakdown),
         )
         if args.format == "table":
             from cli_format import format_cost_table, should_use_color
             use_color = should_use_color(no_color=bool(getattr(args, "no_color", False)))
-            print(format_cost_table(export, color=use_color))
+            print(format_cost_table(
+                export,
+                color=use_color,
+                breakdown=bool(args.breakdown),
+                order=args.order,
+            ))
         else:
             print(_dump_json(export, args.pretty))
         # Non-zero when the scan was degraded or the fatal fallback fired.
