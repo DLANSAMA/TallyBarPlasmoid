@@ -3661,6 +3661,138 @@ def test_compact_full_and_main_surfaces_agree_on_incident_and_attention_state():
     assert "Elevated API errors" in tip_all
 
 
+def _eval_format_notification(payload: dict, secret_service: bool = False) -> dict:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    limit_label_fn = _extract_qml_function(UI / "main.qml", "localizedLimitLabel")
+    status_key_fn = _extract_qml_function(UI / "main.qml", "localizedStatusKey")
+    keyring_fn = _extract_qml_function(UI / "main.qml", "isSecretServiceKeyring")
+    format_fn = _extract_qml_function(UI / "main.qml", "formatNotification")
+    telemetry = {
+        "diagnostics": {
+            "browser": {
+                "keyring": {
+                    "backend": "secret-service" if secret_service else "kwallet",
+                }
+            }
+        }
+    }
+    script = f"""
+    const UIHelpers = require(process.argv[1]);
+    const notif = JSON.parse(process.argv[2]);
+    const telemetry = JSON.parse(process.argv[3]);
+    function i18n(s, ...args) {{
+        let out = String(s);
+        for (let i = 0; i < args.length; ++i)
+            out = out.split("%" + (i + 1)).join(String(args[i]));
+        return out;
+    }}
+    const root = {{
+        telemetry: telemetry,
+        formatNotificationUsd: (v, d) => "$" + Number(v || 0).toFixed(d),
+    }};
+    {limit_label_fn}
+    {status_key_fn}
+    {keyring_fn}
+    {format_fn}
+    root.localizedLimitLabel = localizedLimitLabel;
+    root.localizedStatusKey = localizedStatusKey;
+    root.isSecretServiceKeyring = isSecretServiceKeyring;
+    console.log(JSON.stringify(formatNotification(notif)));
+    """
+    proc = subprocess.run(
+        [node, "-e", script, str(UI_HELPERS_JS), json.dumps(payload), json.dumps(telemetry)],
+        capture_output=True, text=True, timeout=20, check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def test_format_notification_handles_grouped_and_single_status_payloads():
+    grouped_wallet = {
+        "kind": "status",
+        "provider": "all",
+        "providerLabel": "Claude, Codex, Gemini",
+        "providerLabels": ["Claude", "Codex", "Gemini"],
+        "status": "wallet-locked",
+    }
+    assert _eval_format_notification(grouped_wallet, secret_service=False) == {
+        "title": "KWallet locked",
+        "body": "Unlock KWallet so TallyBar can read session usage for Claude, Codex, Gemini.",
+    }
+    assert _eval_format_notification(grouped_wallet, secret_service=True) == {
+        "title": "Keyring locked",
+        "body": "Unlock your desktop keyring so TallyBar can read session usage for Claude, Codex, Gemini.",
+    }
+
+    grouped_unknown = {
+        "kind": "status",
+        "provider": "all",
+        "providerLabel": "Claude, Codex",
+        "providerLabels": ["Claude", "Codex"],
+        "status": "wallet-state-unknown",
+    }
+    assert _eval_format_notification(grouped_unknown, secret_service=False) == {
+        "title": "KWallet unavailable",
+        "body": "TallyBar couldn't check KWallet, so session usage is unavailable for Claude, Codex.",
+    }
+    assert _eval_format_notification(grouped_unknown, secret_service=True) == {
+        "title": "Keyring unavailable",
+        "body": "TallyBar couldn't check your desktop keyring, so session usage is unavailable for Claude, Codex.",
+    }
+
+    grouped_timeout = {
+        "kind": "status",
+        "provider": "all",
+        "providerLabel": "Claude, Codex",
+        "providerLabels": ["Claude", "Codex"],
+        "status": "timeout",
+    }
+    assert _eval_format_notification(grouped_timeout) == {
+        "title": "Providers not responding",
+        "body": "Usage requests timed out for Claude, Codex.",
+    }
+
+    grouped_outage = {
+        "kind": "status",
+        "provider": "all",
+        "providerLabel": "Claude, Codex, Gemini",
+        "providerLabels": ["Claude", "Codex", "Gemini"],
+        "status": "api-error",
+    }
+    assert _eval_format_notification(grouped_outage) == {
+        "title": "Multiple providers unavailable",
+        "body": "Couldn't load usage for Claude, Codex, Gemini.",
+    }
+
+    # Single-provider payloads keep their exact existing formatting.
+    single_wallet = {
+        "kind": "status",
+        "provider": "claude",
+        "providerLabel": "Claude",
+        "status": "wallet-locked",
+    }
+    assert _eval_format_notification(single_wallet, secret_service=False) == {
+        "title": "Claude: KWallet locked",
+        "body": "Unlock KWallet so TallyBar can read Claude's session usage.",
+    }
+    assert _eval_format_notification(single_wallet, secret_service=True) == {
+        "title": "Claude: keyring locked",
+        "body": "Unlock your desktop keyring so TallyBar can read Claude's session usage.",
+    }
+
+    single_timeout = {
+        "kind": "status",
+        "provider": "codex",
+        "providerLabel": "Codex",
+        "status": "timeout",
+    }
+    assert _eval_format_notification(single_timeout) == {
+        "title": "Codex: not responding",
+        "body": "The Codex usage request timed out.",
+    }
+
+
 def test_manual_cookie_mode_recovery_actions_and_compact_change_profile_flow():
     full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
     empty_qml = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")

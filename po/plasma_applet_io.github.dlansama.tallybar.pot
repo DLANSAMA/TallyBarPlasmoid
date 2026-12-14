@@ -2503,7 +2503,49 @@ msgstr ""
 msgid "Notification failed (exit code %1)"
 msgstr ""
 
-#: io.github.dlansama.tallybar/contents/ui/main.qml:1512
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1522
+msgid "Unlock your desktop keyring so TallyBar can read session usage for %1."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1526
+msgid "Unlock KWallet so TallyBar can read session usage for %1."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1531
+msgid "Keyring unavailable"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1532
+msgid ""
+"TallyBar couldn't check your desktop keyring, so session usage is "
+"unavailable for %1."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1535
+msgid "KWallet unavailable"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1536
+msgid "TallyBar couldn't check KWallet, so session usage is unavailable for %1."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1540
+msgid "Providers not responding"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1541
+msgid "Usage requests timed out for %1."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1544
+msgid "Multiple providers unavailable"
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1545
+msgid "Couldn't load usage for %1."
+msgstr ""
+
+#: io.github.dlansama.tallybar/contents/ui/main.qml:1552
 msgid "%1: keyring locked"
 msgstr ""
 
