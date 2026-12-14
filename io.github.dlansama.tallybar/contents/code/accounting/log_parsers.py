@@ -1338,6 +1338,193 @@ _CLAUDE_FALLBACK = object()
 _CLAUDE_READ_BUFFER = 256 * 1024
 _CLAUDE_KEY_BOUNDARY = frozenset((44, 32, 9, 10, 13, 123))  # , \s {
 
+# Linear-time byte regexes (no nested quantifiers) for framing guards and field extraction.
+# Pure character classes use CPython's fast charset bitmap scan; any backslash falls back to
+# full json.loads (covering \u escapes and escaped quotes in one pass).
+_CLAUDE_BRACES_BS_RE = re.compile(rb"[{}\\]")
+_CLAUDE_BRACES_BRACKET_BS_RE = re.compile(rb"[{}\]\\]")
+
+# Single-pass framing-guard + field-capture regexes for standard compact Claude JSONL slices.
+_CLAUDE_TH_FAST_RE = re.compile(rb'(?:[^{}\\]*,)?"type":"assistant",[^{}\\]*')
+_CLAUDE_MH_FAST_RE = re.compile(rb'"model":"([^"\\\x00-\x1f]*)","id":"([^"\\\x00-\x1f]*)"[^{}\\]*')
+_CLAUDE_TT_FAST_RE = re.compile(rb'[^{}\]\\]*,"timestamp":"([^"\\\x00-\x1f]*)"[^{}\]\\]*')
+
+_CLAUDE_TYPE_ASSISTANT_RE = re.compile(rb'"type": ?"assistant"')
+_CLAUDE_MODEL_RE = re.compile(rb'"model": ?"([^"\\\x00-\x1f]*)"')
+_CLAUDE_ID_RE = re.compile(rb'"id": ?"([^"\\\x00-\x1f]*)"')
+_CLAUDE_TIMESTAMP_RE = re.compile(rb'"timestamp": ?"([^"\\\x00-\x1f]*)"')
+
+# Single-pass canonical Anthropic compact usage layout: bounds u_end and extracts all token
+# counts + cache_creation + speed in one C call (zero nested quantifiers, linear time).
+_CLAUDE_USAGE_CANONICAL_RE = re.compile(
+    rb'\{"input_tokens":([0-9]+)'
+    rb'(?:,"cache_creation_input_tokens":([0-9]+))?'
+    rb'(?:,"cache_read_input_tokens":([0-9]+))?'
+    rb'(?:,"cache_creation":\{'
+    rb'(?:"ephemeral_5m_input_tokens":([0-9]+)(?:,"ephemeral_1h_input_tokens":([0-9]+))?'
+    rb'|"ephemeral_1h_input_tokens":([0-9]+)(?:,"ephemeral_5m_input_tokens":([0-9]+))?)'
+    rb'\})?'
+    rb'(?:,"output_tokens":([0-9]+))?'
+    rb'(?:,"service_tier":"[a-z_]+")?'
+    rb'(?:,"speed":"(fast|standard)")?'
+    rb'\}'
+)
+
+# General compact-JSON bytes usage parser for non-canonical key orders or extra metadata fields.
+# Rejects spaces/control chars/non-ASCII/escapes/arrays (such as "iterations":[...]) so those
+# fall back to json.loads.
+_CLAUDE_USAGE_BAD_CHAR_RE = re.compile(rb"[\x00-\x20\x7f-\xff\\\[\]]")
+_CLAUDE_USAGE_KV_RE = re.compile(
+    rb'[{,]"([^",:{}]+)":(0|[1-9][0-9]*|"[^",:{}]*"|true|false|null|\{[^{}]*\})'
+)
+_CLAUDE_USAGE_FLAT_KV_RE = re.compile(
+    rb'[{,]"([^",:{}]+)":(0|[1-9][0-9]*|"[^",:{}]*"|true|false|null)'
+)
+_CLAUDE_USAGE_FALLBACK_KEYS: frozenset[bytes] = (
+    frozenset(k.encode("ascii") for k in _pricing._NON_CLAUDE_USAGE_SCALAR_FIELDS)
+    | {b"iterations"}
+)
+
+
+def _parse_claude_usage_bytes_general(
+    line: bytes,
+    u_start: int,
+    u_end: int,
+) -> dict[str, Any] | object | None:
+    """General bytes-level parser for arbitrary-order compact Claude ``"usage":{...}`` slices.
+
+    Returns a slim usage dict, ``_CLAUDE_SKIP`` when no scalar token field is >= 1, or
+    ``None`` when any fallback trigger is encountered (``iterations``, non-Claude scalar
+    aliases, floats, negatives, escapes, non-ASCII, duplicate keys, whitespace, or malformed
+    syntax)."""
+    raw = line[u_start:u_end]
+    raw_len = len(raw)
+    if raw_len == 2:
+        return _CLAUDE_SKIP if raw == b"{}" else None
+    if _CLAUDE_USAGE_BAD_CHAR_RE.search(raw) is not None:
+        return None
+
+    pairs = _CLAUDE_USAGE_KV_RE.findall(raw)
+    n_pairs = len(pairs)
+    if n_pairs == 0:
+        return None
+    total = 4 * n_pairs + 1
+    for k, v in pairs:
+        total += len(k) + len(v)
+    if total != raw_len:
+        return None
+
+    d = dict(pairs)
+    if len(d) != n_pairs or not _CLAUDE_USAGE_FALLBACK_KEYS.isdisjoint(d):
+        return None
+
+    slim: dict[str, Any] = {}
+    v = d.get(b"input_tokens")
+    if v is not None:
+        if not v.isdigit():
+            return None
+        iv = int(v)
+        if iv > 0:
+            slim["input_tokens"] = iv
+    v = d.get(b"output_tokens")
+    if v is not None:
+        if not v.isdigit():
+            return None
+        iv = int(v)
+        if iv > 0:
+            slim["output_tokens"] = iv
+    v = d.get(b"cache_creation_input_tokens")
+    if v is not None:
+        if not v.isdigit():
+            return None
+        iv = int(v)
+        if iv > 0:
+            slim["cache_creation_input_tokens"] = iv
+    v = d.get(b"cache_read_input_tokens")
+    if v is not None:
+        if not v.isdigit():
+            return None
+        iv = int(v)
+        if iv > 0:
+            slim["cache_read_input_tokens"] = iv
+
+    cc_kept: dict[str, Any] | None = None
+    cc_raw = d.get(b"cache_creation")
+    if cc_raw is not None:
+        if cc_raw[0] != 123:
+            return None
+        if len(cc_raw) > 2:
+            cc_pairs = _CLAUDE_USAGE_FLAT_KV_RE.findall(cc_raw)
+            cn = len(cc_pairs)
+            if cn == 0:
+                return None
+            ctotal = 4 * cn + 1
+            for ck, cv in cc_pairs:
+                ctotal += len(ck) + len(cv)
+            if ctotal != len(cc_raw):
+                return None
+            cd = dict(cc_pairs)
+            if len(cd) != cn:
+                return None
+            kept: dict[str, Any] = {}
+            e1 = cd.get(b"ephemeral_1h_input_tokens")
+            if e1 is not None:
+                if not e1.isdigit():
+                    return None
+                iv = int(e1)
+                if iv > 0:
+                    kept["ephemeral_1h_input_tokens"] = iv
+            e5 = cd.get(b"ephemeral_5m_input_tokens")
+            if e5 is not None:
+                if not e5.isdigit():
+                    return None
+                iv = int(e5)
+                if iv > 0:
+                    kept["ephemeral_5m_input_tokens"] = iv
+            if kept:
+                cc_kept = kept
+
+    # Validate any other nested objects (e.g. server_tool_use, output_tokens_details)
+    # so malformed JSON inside ignored nested dicts still falls back to json.loads.
+    if raw.count(b"{") > (2 if cc_raw is not None else 1):
+        for k, v in pairs:
+            if k != b"cache_creation" and v[0] == 123 and len(v) > 2:
+                op = _CLAUDE_USAGE_FLAT_KV_RE.findall(v)
+                on = len(op)
+                if on == 0:
+                    return None
+                ot = 4 * on + 1
+                for ok, ov in op:
+                    ot += len(ok) + len(ov)
+                if ot != len(v) or len(dict(op)) != on:
+                    return None
+
+    if not slim:
+        return _CLAUDE_SKIP
+    if cc_kept is not None:
+        slim["cache_creation"] = cc_kept
+    if d.get(b"speed") == b'"fast"':
+        slim["speed"] = "fast"
+    return slim
+
+
+def _bound_claude_usage_end(line: bytes, u_start: int, end_idx: int) -> int:
+    """Find the byte index immediately after the closing ``}`` of ``"usage":{...}``."""
+    depth = 1
+    pos = u_start + 1
+    while depth:
+        nxt_close = line.find(b"}", pos, end_idx)
+        if nxt_close == -1:
+            return -1
+        nxt_open = line.find(b"{", pos, nxt_close)
+        if nxt_open != -1:
+            depth += 1
+            pos = nxt_open + 1
+        else:
+            depth -= 1
+            pos = nxt_close + 1
+    return pos
+
 
 def _extract_claude_plain_str(
     key_token: bytes,
@@ -1392,14 +1579,22 @@ def _extract_claude_main_bytes(
     line: bytes,
     u_pos: int,
     loads: Callable[[str], Any] = json.loads,
+    *,
+    _th_fast_match: Callable[..., re.Match[bytes] | None] = _CLAUDE_TH_FAST_RE.match,
+    _mh_fast_match: Callable[..., re.Match[bytes] | None] = _CLAUDE_MH_FAST_RE.match,
+    _tt_fast_match: Callable[..., re.Match[bytes] | None] = _CLAUDE_TT_FAST_RE.match,
+    _canon_match: Callable[..., re.Match[bytes] | None] = _CLAUDE_USAGE_CANONICAL_RE.match,
+    _braces_search: Callable[..., re.Match[bytes] | None] = _CLAUDE_BRACES_BS_RE.search,
+    _braces_bracket_search: Callable[..., re.Match[bytes] | None] = _CLAUDE_BRACES_BRACKET_BS_RE.search,
 ) -> tuple[Any, Any, dict[str, Any], str] | object:
     """Fast bytes-level metadata extractor for main-session Claude assistant lines.
 
-    Extracts ``(timestamp, model, slim_usage, request_key)`` by parsing only the bounded
-    ``"usage":{...}`` JSON slice without decoding or scanning ``message.content``. Returns
-    ``_CLAUDE_SKIP`` when the line is definitively not a kept assistant usage record, or
-    ``_CLAUDE_FALLBACK`` whenever escapes, ambiguous nested ``"usage"`` keys, top-level
-    ``usage``/``model`` layouts, or unexpected framing require full-line ``json.loads``."""
+    Extracts ``(timestamp, model, slim_usage, request_key)`` directly from bytes without
+    decoding or scanning ``message.content`` and without ``json.loads`` on standard compact
+    usage payloads. Returns ``_CLAUDE_SKIP`` when the line is definitively not a kept
+    assistant usage record, or ``_CLAUDE_FALLBACK`` whenever escapes, ambiguous nested
+    ``"usage"`` keys, top-level ``usage``/``model`` layouts, or unexpected framing require
+    full-line ``json.loads``."""
     if u_pos > 0 and line[u_pos - 1] == 92:
         return _CLAUDE_FALLBACK
 
@@ -1445,21 +1640,101 @@ def _extract_claude_main_bytes(
         else:
             return _CLAUDE_FALLBACK
 
-    # Bound the "usage":{...} JSON object via C-speed brace search.
-    depth = 1
-    pos = u_start + 1
-    while depth:
-        nxt_close = line.find(b"}", pos, end_idx)
-        if nxt_close == -1:
+    th_lo = start_idx + 1
+    mh_lo = m_open + 1
+    c_pos = line.find(b'"content":', mh_lo, u_pos)
+    if c_pos != -1:
+        mh_end = c_pos
+        has_content = True
+    else:
+        mh_end = u_pos
+        has_content = False
+
+    if line.find(b'"usage"', th_lo, m_pos) != -1:
+        return _CLAUDE_FALLBACK
+
+    # Single-pass framing guard + "type":"assistant" check on top-level head.
+    thm = _th_fast_match(line, th_lo, m_pos)
+    if thm is not None and thm.end() == m_pos:
+        type_ok = True
+    else:
+        if _braces_search(line, th_lo, m_pos) is not None:
             return _CLAUDE_FALLBACK
-        nxt_open = line.find(b"{", pos, nxt_close)
-        if nxt_open != -1:
-            depth += 1
-            pos = nxt_open + 1
-        else:
-            depth -= 1
-            pos = nxt_close + 1
-    u_end = pos
+        type_ok = False
+
+    # Single-pass framing guard + "model"/"id" capture on message head.
+    mhm = _mh_fast_match(line, mh_lo, mh_end)
+    if mhm is not None and mhm.end() == mh_end:
+        try:
+            msg_model: str | None = mhm.group(1).decode("utf-8")
+            msg_id: str | None = mhm.group(2).decode("utf-8")
+        except UnicodeDecodeError:
+            return _CLAUDE_FALLBACK
+        mh_parsed = True
+    else:
+        if _braces_search(line, mh_lo, mh_end) is not None:
+            return _CLAUDE_FALLBACK
+        msg_model = None
+        msg_id = None
+        mh_parsed = False
+
+    # Parse "usage":{...} directly from bytes without json.loads.
+    # Canonical single-pass regex simultaneously bounds u_end; non-canonical layouts bound
+    # u_end and use the general bytes parser before falling back to json.loads.
+    parsed_usage: dict[str, Any] | object | None = None
+    cm = _canon_match(line, u_start, end_idx)
+    if cm is not None:
+        g1, g2, g3, g4, g5, g6, g7, g8, g9 = cm.groups()
+        u_end = cm.end()
+        slim_fast: dict[str, Any] = {}
+        valid_canon = True
+        if g1 != b"0":
+            if g1[0] == 48:
+                valid_canon = False
+            else:
+                slim_fast["input_tokens"] = int(g1)
+        if g8 is not None and g8 != b"0":
+            if g8[0] == 48:
+                valid_canon = False
+            else:
+                slim_fast["output_tokens"] = int(g8)
+        if g2 is not None and g2 != b"0":
+            if g2[0] == 48:
+                valid_canon = False
+            else:
+                slim_fast["cache_creation_input_tokens"] = int(g2)
+        if g3 is not None and g3 != b"0":
+            if g3[0] == 48:
+                valid_canon = False
+            else:
+                slim_fast["cache_read_input_tokens"] = int(g3)
+        e5 = g4 if g4 is not None else g7
+        e1 = g5 if g5 is not None else g6
+        if valid_canon and (
+            (e1 is not None and e1 != b"0" and e1[0] == 48)
+            or (e5 is not None and e5 != b"0" and e5[0] == 48)
+        ):
+            valid_canon = False
+        if valid_canon:
+            if not slim_fast:
+                parsed_usage = _CLAUDE_SKIP
+            else:
+                if (e1 is not None and e1 != b"0") or (e5 is not None and e5 != b"0"):
+                    cc: dict[str, Any] = {}
+                    if e1 is not None and e1 != b"0":
+                        cc["ephemeral_1h_input_tokens"] = int(e1)
+                    if e5 is not None and e5 != b"0":
+                        cc["ephemeral_5m_input_tokens"] = int(e5)
+                    slim_fast["cache_creation"] = cc
+                if g9 == b"fast":
+                    slim_fast["speed"] = "fast"
+                parsed_usage = slim_fast
+    else:
+        u_end = _bound_claude_usage_end(line, u_start, end_idx)
+        if u_end == -1:
+            return _CLAUDE_FALLBACK
+        parsed_usage = _parse_claude_usage_bytes_general(line, u_start, u_end)
+
     if u_end >= end_idx - 1:
         return _CLAUDE_FALLBACK
 
@@ -1472,96 +1747,75 @@ def _extract_claude_main_bytes(
         if m_close == -1:
             return _CLAUDE_FALLBACK
 
-    th_lo = start_idx + 1
-    mh_lo = m_open + 1
-    c_pos = line.find(b'"content":', mh_lo, u_pos)
-    if c_pos != -1:
-        mh_end = c_pos
-        has_content = True
-    else:
-        mh_end = u_pos
-        has_content = False
     tt_lo = m_close + 1
 
-    # Reject nested objects, closing array brackets after usage (indicating a fake
-    # "usage" inside message.content), duplicate top-level "usage", or Unicode escapes.
-    if (
-        line.find(b"{", th_lo, m_pos) != -1
-        or line.find(b"}", th_lo, m_pos) != -1
-        or line.find(b"\\u", th_lo, m_pos) != -1
-        or line.find(b'"usage"', th_lo, m_pos) != -1
-        or line.find(b"{", mh_lo, mh_end) != -1
-        or line.find(b"}", mh_lo, mh_end) != -1
-        or line.find(b"\\u", mh_lo, mh_end) != -1
-        or line.find(b"{", tt_lo, tt_hi) != -1
-        or line.find(b"}", tt_lo, tt_hi) != -1
-        or line.find(b"]", tt_lo, tt_hi) != -1
-        or line.find(b"\\u", tt_lo, tt_hi) != -1
-    ):
-        return _CLAUDE_FALLBACK
+    # Reject trailing message fields containing braces, brackets, escapes, or "content".
     if u_end != m_close and (
-        line.find(b"{", u_end, m_close) != -1
-        or line.find(b"}", u_end, m_close) != -1
-        or line.find(b"]", u_end, m_close) != -1
-        or line.find(b"\\u", u_end, m_close) != -1
+        _braces_bracket_search(line, u_end, m_close) is not None
         or line.find(b'"content"', u_end, m_close) != -1
     ):
         return _CLAUDE_FALLBACK
 
-    # Verify top-level "type" == "assistant" without allocating slices on the common path.
-    if (
-        line.find(b'"type":"assistant"', th_lo, m_pos) == -1
-        and line.find(b'"type":"assistant"', tt_lo, tt_hi) == -1
-        and line.find(b'"type": "assistant"', th_lo, m_pos) == -1
-        and line.find(b'"type": "assistant"', tt_lo, tt_hi) == -1
-    ):
-        ok, rec_type = _extract_claude_plain_str(
-            b'"type"', b'"type":"', b'"type": "', b'"type":null', b'"type": null',
-            line[th_lo:m_pos], line[tt_lo:tt_hi],
-        )
-        if not ok:
-            return _CLAUDE_FALLBACK
-        if rec_type != "assistant":
-            return _CLAUDE_SKIP
-
-    # Fast inline extraction for compact JSON ("key":"val"), falling back to spaced/null helper.
-    i = line.find(b'"model":"', mh_lo, mh_end)
-    if i != -1 and (i == mh_lo or line[i - 1] in _CLAUDE_KEY_BOUNDARY):
-        j = line.find(b'"', i + 9, mh_end)
-        if j == -1:
-            return _CLAUDE_FALLBACK
-        if line.find(b"\\", i + 9, j) != -1:
-            return _CLAUDE_FALLBACK
+    # Single-pass framing guard + "timestamp" capture on top-level tail.
+    ttm = _tt_fast_match(line, tt_lo, tt_hi)
+    if ttm is not None and ttm.end() == tt_hi:
         try:
-            msg_model: str | None = line[i + 9 : j].decode("utf-8")
+            ts: str | None = ttm.group(1).decode("utf-8")
         except UnicodeDecodeError:
             return _CLAUDE_FALLBACK
+        tt_parsed = True
     else:
-        ok, msg_model = _extract_claude_plain_str(
-            b'"model"', b'"model":"', b'"model": "', b'"model":null', b'"model": null',
-            line[mh_lo:mh_end], line[u_end:m_close] if u_end != m_close else b"",
-        )
-        if not ok:
+        if _braces_bracket_search(line, tt_lo, tt_hi) is not None:
             return _CLAUDE_FALLBACK
+        ts = None
+        tt_parsed = False
 
-    i = line.find(b'"id":"', mh_lo, mh_end)
-    if i != -1 and (i == mh_lo or line[i - 1] in _CLAUDE_KEY_BOUNDARY):
-        j = line.find(b'"', i + 6, mh_end)
-        if j == -1:
-            return _CLAUDE_FALLBACK
-        if line.find(b"\\", i + 6, j) != -1:
-            return _CLAUDE_FALLBACK
-        try:
-            msg_id: str | None = line[i + 6 : j].decode("utf-8")
-        except UnicodeDecodeError:
-            return _CLAUDE_FALLBACK
-    else:
-        ok, msg_id = _extract_claude_plain_str(
-            b'"id"', b'"id":"', b'"id": "', b'"id":null', b'"id": null',
-            line[mh_lo:mh_end], line[u_end:m_close] if u_end != m_close else b"",
-        )
-        if not ok:
-            return _CLAUDE_FALLBACK
+    if parsed_usage is _CLAUDE_SKIP:
+        return _CLAUDE_SKIP
+
+    # Verify top-level "type" == "assistant" when not already matched in th_fast.
+    if not type_ok:
+        tm = _CLAUDE_TYPE_ASSISTANT_RE.search(line, th_lo, m_pos)
+        if tm is None or (tm.start() != th_lo and line[tm.start() - 1] not in _CLAUDE_KEY_BOUNDARY):
+            tm = _CLAUDE_TYPE_ASSISTANT_RE.search(line, tt_lo, tt_hi)
+            if tm is None or (tm.start() != tt_lo and line[tm.start() - 1] not in _CLAUDE_KEY_BOUNDARY):
+                ok, rec_type = _extract_claude_plain_str(
+                    b'"type"', b'"type":"', b'"type": "', b'"type":null', b'"type": null',
+                    line[th_lo:m_pos], line[tt_lo:tt_hi],
+                )
+                if not ok:
+                    return _CLAUDE_FALLBACK
+                if rec_type != "assistant":
+                    return _CLAUDE_SKIP
+
+    if not mh_parsed:
+        mm = _CLAUDE_MODEL_RE.search(line, mh_lo, mh_end)
+        if mm is not None and (mm.start() == mh_lo or line[mm.start() - 1] in _CLAUDE_KEY_BOUNDARY):
+            try:
+                msg_model = mm.group(1).decode("utf-8")
+            except UnicodeDecodeError:
+                return _CLAUDE_FALLBACK
+        else:
+            ok, msg_model = _extract_claude_plain_str(
+                b'"model"', b'"model":"', b'"model": "', b'"model":null', b'"model": null',
+                line[mh_lo:mh_end], line[u_end:m_close] if u_end != m_close else b"",
+            )
+            if not ok:
+                return _CLAUDE_FALLBACK
+
+        im = _CLAUDE_ID_RE.search(line, mh_lo, mh_end)
+        if im is not None and (im.start() == mh_lo or line[im.start() - 1] in _CLAUDE_KEY_BOUNDARY):
+            try:
+                msg_id = im.group(1).decode("utf-8")
+            except UnicodeDecodeError:
+                return _CLAUDE_FALLBACK
+        else:
+            ok, msg_id = _extract_claude_plain_str(
+                b'"id"', b'"id":"', b'"id": "', b'"id":null', b'"id": null',
+                line[mh_lo:mh_end], line[u_end:m_close] if u_end != m_close else b"",
+            )
+            if not ok:
+                return _CLAUDE_FALLBACK
 
     if has_content and (msg_id is None or msg_model is None):
         return _CLAUDE_FALLBACK
@@ -1577,25 +1831,21 @@ def _extract_claude_main_bytes(
             return _CLAUDE_FALLBACK
         model = top_model
 
-    i = line.find(b'"timestamp":"', tt_lo, tt_hi)
-    if i != -1 and (i == tt_lo or line[i - 1] in _CLAUDE_KEY_BOUNDARY):
-        j = line.find(b'"', i + 13, tt_hi)
-        if j == -1:
-            return _CLAUDE_FALLBACK
-        if line.find(b"\\", i + 13, j) != -1:
-            return _CLAUDE_FALLBACK
-        try:
-            ts: str | None = line[i + 13 : j].decode("utf-8")
-        except UnicodeDecodeError:
-            return _CLAUDE_FALLBACK
-    else:
-        ok, ts = _extract_claude_plain_str(
-            b'"timestamp"', b'"timestamp":"', b'"timestamp": "',
-            b'"timestamp":null', b'"timestamp": null',
-            line[tt_lo:tt_hi], line[th_lo:m_pos],
-        )
-        if not ok:
-            return _CLAUDE_FALLBACK
+    if not tt_parsed:
+        tsm = _CLAUDE_TIMESTAMP_RE.search(line, tt_lo, tt_hi)
+        if tsm is not None and (tsm.start() == tt_lo or line[tsm.start() - 1] in _CLAUDE_KEY_BOUNDARY):
+            try:
+                ts = tsm.group(1).decode("utf-8")
+            except UnicodeDecodeError:
+                return _CLAUDE_FALLBACK
+        else:
+            ok, ts = _extract_claude_plain_str(
+                b'"timestamp"', b'"timestamp":"', b'"timestamp": "',
+                b'"timestamp":null', b'"timestamp": null',
+                line[tt_lo:tt_hi], line[th_lo:m_pos],
+            )
+            if not ok:
+                return _CLAUDE_FALLBACK
 
     if msg_id:
         req_key = msg_id
@@ -1620,6 +1870,9 @@ def _extract_claude_main_bytes(
             if not ok:
                 return _CLAUDE_FALLBACK
             req_key = line_uuid or ""
+
+    if isinstance(parsed_usage, dict):
+        return (ts, model, parsed_usage, req_key)
 
     if line.find(b"\\u", u_start, u_end) != -1:
         return _CLAUDE_FALLBACK
