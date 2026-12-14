@@ -4033,6 +4033,7 @@ def main() -> int:
     parser.add_argument("--cost", action="store_true", help="print a clean per-provider cost/token summary (JSON, CSV, or table) and exit")
     parser.add_argument("--blocks", action="store_true", help="print active 5-hour billing-block summary (combinable with --cached or --watch)")
     parser.add_argument("--cost-history", action="store_true", help="query local historical cost/token buckets for a provider and period (no network) and exit")
+    parser.add_argument("--mcp", action="store_true", help="run a read-only stdio JSON-RPC 2.0 MCP server for AI coding agents")
     parser.add_argument("--mode", choices=("day", "week", "month"), default="week", help="period mode for --cost-history (day, week, or month)")
     parser.add_argument("--date", type=str, default=None, help="anchor date (YYYY-MM-DD) for --cost-history")
     parser.add_argument("--format", choices=("json", "csv", "table", "statusline", "waybar"), default="json", help="output format (json, csv for --cost, table for snapshots/--blocks/--cost/--cost-history, statusline for snapshots/--blocks, or waybar for snapshots)")
@@ -4067,6 +4068,8 @@ def main() -> int:
         selected_modes.append("--watch")
     if args.once:
         selected_modes.append("--once")
+    if args.mcp:
+        selected_modes.append("--mcp")
     if len(selected_modes) > 1:
         print(
             f"conflicting mode flags: {', '.join(selected_modes)} cannot be combined",
@@ -4170,6 +4173,10 @@ def main() -> int:
 
     if args.set_config is not None:
         return _run_set_config(args.set_config, pretty=args.pretty)
+
+    if args.mcp:
+        import mcp_server
+        return mcp_server.run_stdio_server(timeout=args.timeout, no_network=args.no_network)
 
     if args.blocks:
         if args.format not in ("json", "table", "statusline"):
@@ -4333,7 +4340,7 @@ def main() -> int:
         return _run_watch(args, float(args.watch))
 
     if not args.once:
-        parser.error("specify --once, --last-snapshot/--cached, --watch, --cost, or --blocks")
+        parser.error("specify --once, --last-snapshot/--cached, --watch, --cost, --blocks, or --mcp")
 
     if args.format == "csv":
         print("--format csv is only supported with --cost", file=sys.stderr)
