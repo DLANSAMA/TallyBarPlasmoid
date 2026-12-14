@@ -1591,6 +1591,7 @@ def public_config(config: dict[str, Any], providers: dict[str, Any] | None = Non
         "defaultProvider": _effective_default_provider(config, enabled),
         "panelProvider": _effective_panel_provider(config, enabled),
         "claudeSignInFallback": config.get("claudeSignInFallback") is True,
+        "offlinePricing": config.get("offlinePricing") is True,
         "browserProfile": _normalize_browser_profile(config.get("browserProfile")),
         "providerSources": _provider_sources(config),
         "cookieSources": _normalize_cookie_sources(config.get("cookieSources")),
@@ -2502,7 +2503,7 @@ _USAGE_DISPLAY_MODES = ("used", "remaining")
 def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
     """Whitelisted, validated load-modify-save of the user-tunable config keys
     (notifications, resetAlertsEnabled, warningPulseEnabled, panel display, usage display, providers, mutedProviders, monthlyBudget,
-    defaultProvider, panelProvider, claudeSignInFallback, browserProfile, refreshIntervalMinutes), under the same exclusive flock as
+    defaultProvider, panelProvider, claudeSignInFallback, offlinePricing, browserProfile, refreshIntervalMinutes), under the same exclusive flock as
     update_refresh_interval so concurrent writes can't lost-update config.json.
     Unknown/invalid keys are ignored rather than raising."""
     lock_path = CONFIG_PATH.parent / ".config.lock"
@@ -2573,6 +2574,8 @@ def update_config_values(updates: dict[str, Any]) -> dict[str, Any]:
                 config["panelProvider"] = key
         if "claudeSignInFallback" in updates:
             config["claudeSignInFallback"] = updates["claudeSignInFallback"] is True
+        if "offlinePricing" in updates:
+            config["offlinePricing"] = updates["offlinePricing"] is True
         if "browserProfile" in updates:
             raw_bp = updates["browserProfile"]
             if isinstance(raw_bp, str):
@@ -2627,6 +2630,7 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
     cost_only = getattr(args, "cost", False) is True
     blocks_mode = getattr(args, "blocks", False) is True
     config = load_config()
+    pricing_offline = getattr(args, "offline", False) is True or config.get("offlinePricing") is True
     raw_provider = getattr(args, "provider", None)
     selected_provider: str | None = (
         raw_provider if isinstance(raw_provider, str) and raw_provider in PROVIDER_ORDER else None
@@ -2654,6 +2658,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
         # app's sign-in). Folded into "grok" and dropped before the snapshot is emitted.
         providers["grokbot"] = default_provider("Grok Bot", "grok-bot")
     diagnostics: dict[str, Any] = {}
+    if pricing_offline:
+        diagnostics["pricing_offline"] = True
 
     # Per-phase wall clock, surfaced as diagnostics.timings. Monotonic, so a clock step can't
     # produce a negative. These do NOT sum to `total`: the cost scan deliberately overlaps the provider
@@ -2862,8 +2868,8 @@ async def build_snapshot(args: argparse.Namespace) -> dict[str, Any]:
                                 )
                             # Missing, expired or pre-upgrade pricing cache (one get_pricing refuses,
                             # see pricing_data.PRICING_CACHE_VERSION): refresh concurrently in the
-                            # TaskGroup during full refreshes.
-                            if selected_provider is None:
+                            # TaskGroup during full refreshes unless offline pricing mode is active.
+                            if selected_provider is None and not pricing_offline:
                                 from pricing_data import cache_is_current, refresh_pricing
                                 if not cache_is_current():
                                     # Its result isn't read this run, and a failure must NEVER propagate
@@ -4507,7 +4513,7 @@ def _is_fast_background_once(argv: list[str]) -> bool:
         elif arg == "--background":
             has_bg = True
             i += 1
-        elif arg in ("--no-network", "--omit-charts"):
+        elif arg in ("--no-network", "--offline", "--omit-charts"):
             i += 1
         elif arg == "--timeout":
             if i + 1 >= n:
@@ -4742,6 +4748,7 @@ def main() -> int:
     parser.add_argument("--provider", choices=PROVIDER_ORDER, default=None, help="refresh only one provider (skips other providers and the local cost scan)")
     parser.add_argument("--timeout", type=float, default=12.0, help="per-provider timeout in seconds")
     parser.add_argument("--no-network", action="store_true", help="skip remote dashboard API calls")
+    parser.add_argument("--offline", action="store_true", help="disable remote price list updates (use local cache, custom overrides, and built-in rates)")
     parser.add_argument("--background", action="store_true", help="skip credential actions that can trigger GUI prompts")
     parser.add_argument(
         "--interactive",
@@ -4771,7 +4778,7 @@ def main() -> int:
     parser.add_argument("--granularity", choices=("day", "month"), default="day", help="row granularity for --cost CSV/date-filtered export (day or month)")
     parser.add_argument("--group-by", dest="group_by", choices=("provider", "project", "session"), default="provider", help="group --cost output by provider (default), project, or session")
     parser.add_argument("--project", type=str, default=None, help="filter --cost output to a project name or path substring (case-insensitive)")
-    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, resetAlertsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, panelProvider, claudeSignInFallback, browserProfile, providerSources, refreshIntervalMinutes) and exit")
+    parser.add_argument("--set-config", type=str, help="merge a JSON object of whitelisted config keys (notificationsEnabled, resetAlertsEnabled, warningPulseEnabled, panelDisplayMode, usageDisplayMode, notificationThresholds, providers, mutedProviders, monthlyBudget, defaultProvider, panelProvider, claudeSignInFallback, offlinePricing, browserProfile, providerSources, refreshIntervalMinutes) and exit")
     parser.add_argument("--set-manual-cookie", action="store_true", help="save a manual Cookie header for --provider (reads from stdin, --from-file, or --from-clipboard) and exit")
     parser.add_argument("--from-clipboard", action="store_true", help="with --set-manual-cookie, read the Cookie header from the desktop clipboard instead of stdin")
     parser.add_argument("--from-file", type=str, default=None, help="with --set-manual-cookie, read and immediately unlink a 0600 transient handoff file inside $XDG_RUNTIME_DIR")

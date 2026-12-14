@@ -2889,6 +2889,43 @@ PlasmaCore.PopupPlasmaWindow {
                     color: root.separatorColor(0.12)
                 }
 
+                // --- Offline pricing mode (off by default) ----------------------
+                ColumnLayout {
+                    id: offlinePricingSection
+
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    ToggleRow {
+                        id: offlinePricingToggle
+
+                        label: i18n("Offline pricing mode")
+                        checked: root.offlinePricingValue()
+                        onActivated: {
+                            root.configChangeRequested({
+                                "offlinePricing": !offlinePricingToggle.checked
+                            });
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        color: root.mutedTextColor(0.55)
+                        font.family: root.uiFont
+                        font.pixelSize: root.scaledPx(10)
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: i18n("Skip remote LiteLLM price list updates and silence price-list warnings. Costs use ~/.tallybar/custom_pricing.json, cached rates, and built-in rates.")
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    Layout.preferredHeight: 1
+                    color: root.separatorColor(0.12)
+                }
+
                 // --- Read-only integrations -------------------------------------
                 SectionHeader {
                     text: i18n("INTEGRATIONS")
