@@ -1461,6 +1461,451 @@ def test_qml_live_chart_loader_watchdog_error_sanitization_and_retry():
     assert snap_fn is not None and "--omit-charts" in snap_fn.group(1)
 
 
+# ---------------------------------------------------------------------------
+# Non-Claude sharded log stores: shard pruning, lane parity, attribution skip
+# ---------------------------------------------------------------------------
+
+
+def _save_sharded_entries(
+    store: lpmod._ShardedLogStore,
+    monkeypatch: pytest.MonkeyPatch,
+    entries: dict[str, dict],
+) -> None:
+    monkeypatch.setattr(lpmod, "_LOG_HOT_LIMIT", 1)
+    store.save(set(entries), entries, complete=True, changed=True)
+
+
+def _build_non_claude_compacted_stores(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
+    """Create compacted monthly-sharded stores for Codex, Gemini, and Grok across Jan, Feb, Mar 2026."""
+    cache = tmp_path / "cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache)
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
+    monkeypatch.setattr(lpmod, "GROK_ARCHIVE_PATH", tmp_path / "grok_archive.json")
+
+    months = [
+        (2026, 1, 1000, 200),
+        (2026, 2, 2000, 300),
+        (2026, 3, 3000, 400),
+    ]
+
+    codex_entries: dict[str, dict] = {}
+    gemini_entries: dict[str, dict] = {}
+    grok_entries: dict[str, dict] = {}
+    for yr, mo, inp, out in months:
+        t = int(dt.datetime(yr, mo, 15, 12, 0, tzinfo=dt.UTC).timestamp())
+        codex_entries[f"/home/alice/.codex/sessions/{yr}/{mo:02d}/rollout-{mo:02d}.jsonl"] = {
+            "mtime": 1,
+            "size": 100,
+            "off": 100,
+            "fp": mo,
+            "s": {
+                "r": [
+                    [t, "gpt-5-codex", {"input_tokens": inp, "output_tokens": out}, f"/work/proj-{mo:02d}", f"csess-{mo:02d}"],
+                    [t + 60, "gpt-5-codex", {"input_tokens": 500, "output_tokens": 100}, f"/work/proj-{mo:02d}", f"csess-{mo:02d}"],
+                ],
+                "lo": t,
+                "hi": t + 60,
+            },
+            "cold": None,
+            "delta": None,
+            "hot": True,
+        }
+        gemini_entries[f"/home/alice/.gemini/tmp/gproj-{mo:02d}/chats/session-{yr}-{mo:02d}-15-s{mo}.jsonl"] = {
+            "mtime": 1,
+            "size": 100,
+            "off": 100,
+            "fp": mo,
+            "s": {
+                "r": [
+                    [t, "gemini-2.5-pro", {"input": inp, "output": out}, f"gm-{mo}-1"],
+                    [t + 60, "gemini-2.5-pro", {"input": 500, "output": 100}, f"gm-{mo}-2"],
+                ],
+                "lo": t,
+                "hi": t + 60,
+            },
+            "cold": None,
+            "delta": None,
+            "hot": True,
+        }
+        grok_entries[f"/home/alice/.grok/logs/unified-{mo:02d}.jsonl"] = {
+            "mtime": 1,
+            "size": 100,
+            "off": 100,
+            "fp": mo,
+            "s": {
+                "r": [
+                    [t, "grok-4", {"input_tokens": inp, "output_tokens": out}, f"gsess-{mo:02d}:req-1"],
+                    [t + 60, "grok-4", {"input_tokens": 500, "output_tokens": 100}, f"gsess-{mo:02d}:req-2"],
+                ],
+                "lo": t,
+                "hi": t + 60,
+            },
+            "cold": None,
+            "delta": None,
+            "hot": True,
+        }
+
+    _save_sharded_entries(
+        lpmod._ShardedLogStore(
+            cache / "codex_logs.json", lpmod._CODEX_PARSE_VERSION, lpmod._RECORD_STATE_VERSION,
+            lpmod._valid_record_state, lpmod._merge_list_state, lpmod._codex_state,
+            valid_ps=lpmod._valid_codex_ps,
+        ),
+        monkeypatch,
+        codex_entries,
+    )
+    _save_sharded_entries(
+        lpmod._ShardedLogStore(
+            cache / "gemini_logs.json", lpmod._GEMINI_PARSE_VERSION, lpmod._RECORD_STATE_VERSION,
+            lpmod._valid_record_state, lpmod._merge_gemini_state, lpmod._gemini_state,
+        ),
+        monkeypatch,
+        gemini_entries,
+    )
+    _save_sharded_entries(
+        lpmod._ShardedLogStore(
+            cache / "grok_logs.json", lpmod._GROK_PARSE_VERSION, lpmod._RECORD_STATE_VERSION,
+            lpmod._valid_record_state, lpmod._merge_list_state, lpmod._grok_state,
+            valid_ps=lpmod._valid_grok_ps,
+        ),
+        monkeypatch,
+        grok_entries,
+    )
+    return cache
+
+
+@pytest.mark.parametrize("provider,stem", [
+    ("codex", "codex_logs"),
+    ("gemini", "gemini_logs"),
+    ("grok", "grok_logs"),
+])
+def test_non_claude_sharded_pruning_and_read_only_for_query_and_collect(monkeypatch, tmp_path, provider, stem):
+    cache = _build_non_claude_compacted_stores(tmp_path, monkeypatch)
+    before_files = sorted(p.name for p in cache.iterdir())
+
+    opened: list[str] = []
+    real_read_file = lpmod._ShardedLogStore._read_file
+
+    def tracked_read_file(self, path: Path):
+        opened.append(Path(path).name)
+        return real_read_file(self, path)
+
+    monkeypatch.setattr(lpmod._ShardedLogStore, "_read_file", tracked_read_file)
+
+    # 1) Single-month query_cost_history opens ONLY the matching monthly shard.
+    res_feb = chmod.query_cost_history(
+        provider, "month", dt.date(2026, 2, 15), now=dt.datetime(2026, 4, 15, 12, 0, tzinfo=dt.UTC)
+    )
+    assert res_feb["ok"] is True
+    assert res_feb["totalTokens"] == 2900
+    assert {n for n in opened if n.startswith(f"{stem}.m")} == {f"{stem}.m2026-02.json"}
+    assert sorted(p.name for p in cache.iterdir()) == before_files
+
+    # 2) Multi-gap collect_cost_history_rows skips sealed Feb shard and loads store once.
+    arc_path = tmp_path / "cost_archive.json"
+    arc_path.write_text(json.dumps({
+        "version": 2,
+        "months": {
+            "2026-02": {
+                "sealed": True,
+                provider: {
+                    "cost": 2.5,
+                    "tokens": 9999,
+                    "days": {"2026-02-15": {"cost": 2.5, "tokens": 9999}},
+                },
+            },
+        },
+    }))
+    opened.clear()
+    load_calls = 0
+    real_load = lpmod._ShardedLogStore.load
+
+    def tracked_load(self):
+        nonlocal load_calls
+        load_calls += 1
+        return real_load(self)
+
+    monkeypatch.setattr(lpmod._ShardedLogStore, "load", tracked_load)
+
+    rows = chmod.collect_cost_history_rows(
+        [provider],
+        date_from=dt.date(2026, 1, 1),
+        date_to=dt.date(2026, 3, 31),
+        now=dt.datetime(2026, 4, 15, 12, 0, tzinfo=dt.UTC),
+    )
+    assert load_calls == 1
+    assert {n for n in opened if n.startswith(f"{stem}.m")} == {
+        f"{stem}.m2026-01.json",
+        f"{stem}.m2026-03.json",
+    }
+    assert [(r["date"], r["tokens"]) for r in rows] == [
+        ("2026-01-15", 1800),
+        ("2026-02-15", 9999),
+        ("2026-03-15", 4000),
+    ]
+    assert sorted(p.name for p in cache.iterdir()) == before_files
+
+    # 3) Zero-live-overlap unsealed past month short-circuits without opening any monthly shard.
+    arc_path.write_text(json.dumps({
+        "version": 2,
+        "months": {
+            "2025-11": {
+                provider: {
+                    "cost": 1.75,
+                    "tokens": 7777,
+                    "days": {"2025-11-10": {"cost": 1.75, "tokens": 7777}},
+                },
+            },
+        },
+    }))
+    opened.clear()
+    res_nov = chmod.query_cost_history(
+        provider, "month", dt.date(2025, 11, 15), now=dt.datetime(2026, 4, 15, 12, 0, tzinfo=dt.UTC)
+    )
+    assert res_nov["fromArchive"] is True
+    assert res_nov["totalTokens"] == 7777
+    assert {n for n in opened if n.startswith(f"{stem}.m")} == set()
+    assert sorted(p.name for p in cache.iterdir()) == before_files
+
+
+@pytest.mark.parametrize("provider,stem", [
+    ("codex", "codex_logs"),
+    ("gemini", "gemini_logs"),
+    ("grok", "grok_logs"),
+])
+def test_non_claude_attributed_records_prune_shards_and_hoist_attribution(monkeypatch, tmp_path, provider, stem):
+    _build_non_claude_compacted_stores(tmp_path, monkeypatch)
+
+    opened: list[str] = []
+    real_read_file = lpmod._ShardedLogStore._read_file
+
+    def tracked_read_file(self, path: Path):
+        opened.append(Path(path).name)
+        return real_read_file(self, path)
+
+    monkeypatch.setattr(lpmod._ShardedLogStore, "_read_file", tracked_read_file)
+
+    gemini_attr_calls = 0
+    real_gem_attr = lpmod._gemini_path_attribution
+
+    def tracked_gem_attr(path: Path, root: Path):
+        nonlocal gemini_attr_calls
+        gemini_attr_calls += 1
+        return real_gem_attr(path, root)
+
+    monkeypatch.setattr(lpmod, "_gemini_path_attribution", tracked_gem_attr)
+
+    rows = chmod._iter_provider_attributed_records(provider, dt.date(2026, 2, 1), dt.date(2026, 2, 28))
+    assert {n for n in opened if n.startswith(f"{stem}.m")} == {f"{stem}.m2026-02.json"}
+    assert sum(r[2] for r in rows) == 2900
+    if provider == "gemini":
+        # Two records in one Feb file -> _gemini_path_attribution called once for the file.
+        assert gemini_attr_calls == 1
+
+
+def test_unattributed_queries_skip_attribution_and_load_grok_models_lazily(monkeypatch, tmp_path):
+    cache = _build_non_claude_compacted_stores(tmp_path, monkeypatch)
+
+    monkeypatch.setattr(
+        lpmod, "_gemini_path_attribution",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("_gemini_path_attribution must not be called")),
+    )
+    monkeypatch.setattr(
+        lpmod, "_project_display_name",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("_project_display_name must not be called")),
+    )
+    monkeypatch.setattr(
+        lpmod, "_load_grok_session_projects",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("_load_grok_session_projects must not be called")),
+    )
+
+    grok_model_loads = 0
+
+    def tracked_grok_models():
+        nonlocal grok_model_loads
+        grok_model_loads += 1
+        return {"gsess-missing": "grok-4"}
+
+    monkeypatch.setattr(lpmod, "_load_grok_session_models", tracked_grok_models)
+
+    now = dt.datetime(2026, 4, 15, 12, 0, tzinfo=dt.UTC)
+    assert chmod.query_cost_history("codex", "month", dt.date(2026, 2, 15), now=now)["totalTokens"] == 2900
+    assert chmod.query_cost_history("gemini", "month", dt.date(2026, 2, 15), now=now)["totalTokens"] == 2900
+    assert chmod.query_cost_history("grok", "month", dt.date(2026, 2, 15), now=now)["totalTokens"] == 2900
+    # All Grok records in Feb carried explicit 'm' -> _load_grok_session_models was never called.
+    assert grok_model_loads == 0
+
+    # Add a Grok record omitting 'm' in April -> _load_grok_session_models is called once.
+    t_apr = int(dt.datetime(2026, 4, 10, 12, 0, tzinfo=dt.UTC).timestamp())
+    hot_payload = {
+        "schema": lpmod._CACHE_SCHEMA_VERSION,
+        "version": lpmod._GROK_PARSE_VERSION,
+        "state": lpmod._RECORD_STATE_VERSION,
+        "files": {
+            "/home/alice/.grok/logs/unified-apr.jsonl": {
+                "mtime": 1,
+                "size": 50,
+                "off": 50,
+                "fp": 99,
+                "s": {
+                    "r": [[t_apr, "", {"input_tokens": 1000, "output_tokens": 200}, "gsess-missing:req-1"]],
+                    "lo": t_apr,
+                    "hi": t_apr,
+                },
+            }
+        },
+    }
+    (cache / "grok_logs.hot.json").write_text(json.dumps(hot_payload), encoding="utf-8")
+
+    res_apr = chmod.query_cost_history("grok", "month", dt.date(2026, 4, 15), now=now)
+    assert res_apr["totalTokens"] == 1200
+    assert res_apr["models"][0]["model"] == "Grok 4"
+    assert grok_model_loads == 1
+
+
+def test_non_claude_lane_aggregation_parity_dated_long_context_and_explicit_total(monkeypatch, tmp_path):
+    """Lane-aggregated totals for Codex, Gemini, and Grok match per-record usage_split within 1e-9."""
+    from accounting import pricing as pricingmod
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setattr(lpmod, "_PARSE_CACHE_DIR", cache)
+    monkeypatch.setattr(costmod, "COST_ARCHIVE_PATH", tmp_path / "cost_archive.json")
+    monkeypatch.setattr(lpmod, "GROK_ARCHIVE_PATH", tmp_path / "grok_archive.json")
+
+    # Two dates to exercise dated pricing (intro vs list rate) and same-hour normal + long-context + explicit_total.
+    t_d1 = int(dt.datetime(2026, 3, 15, 14, 10, tzinfo=dt.UTC).timestamp())
+    t_d2 = int(dt.datetime(2026, 5, 15, 14, 10, tzinfo=dt.UTC).timestamp())
+
+    codex_usages = [
+        (t_d1, "gpt-5.4", {"input_tokens": 1200, "cached_input_tokens": 300, "output_tokens": 400}),
+        (t_d1 + 10, "gpt-5.4", {"input_tokens": 300_000, "cached_input_tokens": 20_000, "output_tokens": 1500}),
+        (t_d1 + 20, "gpt-5.4", {"total_tokens": 5000}),  # explicit_total > typed_total (positive unsplit)
+        (t_d1 + 30, "gpt-5.4", {"input_tokens": 500, "output_tokens": 200, "total_tokens": 100}),  # negative unsplit fallback
+        (t_d2, "gpt-5.4", {"input_tokens": 1800, "cached_input_tokens": 400, "output_tokens": 600}),
+    ]
+    gemini_usages = [
+        (t_d1, "gemini-2.5-pro", {"input": 1500, "cached": 300, "output": 400, "thoughts": 200, "tool": 100}),
+        (t_d1 + 10, "gemini-2.5-pro", {"input": 220_000, "cached": 10_000, "output": 1000, "thoughts": 300, "tool": 500}),
+        (t_d1 + 20, "gemini-2.5-pro", {"input": 1000, "output": 200, "total": 1500}),
+        (t_d1 + 30, "gemini-2.5-pro", {"input": 1000, "output": 200, "total": 500}),
+        (t_d2, "gemini-2.5-pro", {"input": 2500, "cached": 500, "output": 700, "thoughts": 100, "tool": 50}),
+    ]
+    grok_usages = [
+        (t_d1, "grok-4", {"input_tokens": 1000, "cached_input_tokens": 200, "output_tokens": 300}),
+        (t_d1 + 10, "grok-4", {"input_tokens": 210_000, "cached_input_tokens": 10_000, "output_tokens": 1200}),
+        (t_d1 + 20, "grok-4", {"total_tokens": 4000}),
+        (t_d1 + 30, "grok-4", {"input_tokens": 800, "output_tokens": 300, "total_tokens": 200}),
+        (t_d2, "grok-4", {"input_tokens": 2000, "cached_input_tokens": 500, "output_tokens": 600}),
+    ]
+
+    _save_sharded_entries(
+        lpmod._ShardedLogStore(
+            cache / "codex_logs.json", lpmod._CODEX_PARSE_VERSION, lpmod._RECORD_STATE_VERSION,
+            lpmod._valid_record_state, lpmod._merge_list_state, lpmod._codex_state,
+            valid_ps=lpmod._valid_codex_ps,
+        ),
+        monkeypatch,
+        {
+            "/codex/s.jsonl": {
+                "mtime": 1, "size": 100, "off": 100, "fp": 1,
+                "s": {"r": [[t, m, u, "/work/p", "s1"] for t, m, u in codex_usages], "lo": t_d1, "hi": t_d2},
+                "cold": None, "delta": None, "hot": True,
+            }
+        },
+    )
+    _save_sharded_entries(
+        lpmod._ShardedLogStore(
+            cache / "gemini_logs.json", lpmod._GEMINI_PARSE_VERSION, lpmod._RECORD_STATE_VERSION,
+            lpmod._valid_record_state, lpmod._merge_gemini_state, lpmod._gemini_state,
+        ),
+        monkeypatch,
+        {
+            "/gemini/tmp/p/chats/session-1.jsonl": {
+                "mtime": 1, "size": 100, "off": 100, "fp": 1,
+                "s": {"r": [[t, m, u, f"g-{i}"] for i, (t, m, u) in enumerate(gemini_usages)], "lo": t_d1, "hi": t_d2},
+                "cold": None, "delta": None, "hot": True,
+            }
+        },
+    )
+    _save_sharded_entries(
+        lpmod._ShardedLogStore(
+            cache / "grok_logs.json", lpmod._GROK_PARSE_VERSION, lpmod._RECORD_STATE_VERSION,
+            lpmod._valid_record_state, lpmod._merge_list_state, lpmod._grok_state,
+            valid_ps=lpmod._valid_grok_ps,
+        ),
+        monkeypatch,
+        {
+            "/grok/unified.jsonl": {
+                "mtime": 1, "size": 100, "off": 100, "fp": 1,
+                "s": {"r": [[t, m, u, f"s1:r-{i}"] for i, (t, m, u) in enumerate(grok_usages)], "lo": t_d1, "hi": t_d2},
+                "cold": None, "delta": None, "hot": True,
+            }
+        },
+    )
+
+    for prov, raw_records in (
+        ("codex", codex_usages),
+        ("gemini", gemini_usages),
+        ("grok", grok_usages),
+    ):
+        exp_tokens = 0
+        exp_cost = 0.0
+        for t, m, u in raw_records:
+            day_key = dt.datetime.fromtimestamp(t).date().isoformat()
+            pricing_model = lpmod._grok_cli_pricing_model(m) if prov == "grok" else m
+            split = pricingmod.usage_split(u, pricing_model, day_key)
+            exp_tokens += split.tokens
+            exp_cost += split.cost
+
+        cached_rows = chmod._iter_provider_cached_records(prov, dt.date(2026, 3, 1), dt.date(2026, 5, 31))
+        attr_rows = chmod._iter_provider_attributed_records(prov, dt.date(2026, 3, 1), dt.date(2026, 5, 31))
+
+        assert sum(r[2] for r in cached_rows) == exp_tokens
+        assert abs(sum(r[3] for r in cached_rows) - exp_cost) < 1e-9
+        assert sum(r[2] for r in attr_rows) == exp_tokens
+        assert abs(sum(r[3] for r in attr_rows) - exp_cost) < 1e-9
+
+
+def test_sharded_log_store_from_legacy_reads_both_records_and_r_keys(tmp_path):
+    cache_path = tmp_path / "codex_logs.json"
+    ts = dt.datetime(2026, 2, 10, 12, 0, tzinfo=dt.UTC).isoformat()
+    payload = {
+        "schema": lpmod._CACHE_SCHEMA_VERSION,
+        "version": lpmod._CODEX_PARSE_VERSION,
+        "files": {
+            "/a.jsonl": {
+                "mtime": 1,
+                "size": 10,
+                "records": [{"t": ts, "m": "gpt-5", "u": {"input_tokens": 100, "output_tokens": 50}}],
+            },
+            "/b.jsonl": {
+                "mtime": 2,
+                "size": 20,
+                "r": [{"t": ts, "m": "gpt-5", "u": {"input_tokens": 200, "output_tokens": 50}}],
+            },
+        },
+    }
+    cache_path.write_text(json.dumps(payload), encoding="utf-8")
+    before = sorted(p.name for p in tmp_path.iterdir())
+
+    store = lpmod._ShardedLogStore(
+        cache_path, lpmod._CODEX_PARSE_VERSION, lpmod._RECORD_STATE_VERSION,
+        lpmod._valid_record_state, lpmod._merge_list_state, lpmod._codex_state,
+        valid_ps=lpmod._valid_codex_ps,
+    )
+    store.load()
+    entry_a = store.from_legacy("/a.jsonl")
+    entry_b = store.from_legacy("/b.jsonl")
+    assert entry_a is not None and len(entry_a["s"]["r"]) == 1
+    assert entry_b is not None and len(entry_b["s"]["r"]) == 1
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
 def test_format_cost_csv_neutralizes_spreadsheet_formula_prefixes():
     project_rows = [
         {"provider": "=codex", "project": "=1+1", "path": "@SUM(1,2)", "tokens": 1200, "cost_usd": 0.125},

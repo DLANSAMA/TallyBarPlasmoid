@@ -895,9 +895,13 @@ class _ShardedLogStore:
         if not isinstance(old, dict):
             return None
         records = old.get("records")
+        if not isinstance(records, list):
+            records = old.get("r")
         mtime, size = old.get("mtime"), old.get("size")
         if not isinstance(records, list) or not isinstance(mtime, int) or not isinstance(size, int):
             return None
+        if not all(isinstance(rec, dict) for rec in records):
+            records = [rec for rec in records if isinstance(rec, dict)]
         off = old.get("off")
         fp = old.get("fp")
         return {"mtime": mtime, "size": size,
