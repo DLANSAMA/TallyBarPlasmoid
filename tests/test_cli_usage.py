@@ -1010,12 +1010,11 @@ def test_local_rpc_csrf_header_omitted_when_tokenless(monkeypatch):
         def __exit__(self, *a):
             return False
 
-    class _Opener:
-        def open(self, req, timeout=None):
-            seen["req"] = req
-            return _Resp()
+    def _fake_open(req, timeout=None):
+        seen["req"] = req
+        return _Resp()
 
-    monkeypatch.setattr(agmod.urllib.request, "build_opener", lambda *handlers: _Opener())
+    monkeypatch.setattr(agmod, "_open_local_request", _fake_open)
     # urllib capitalizes stored header names: "X-Codeium-Csrf-Token" -> "X-codeium-csrf-token"
     agmod._post_local_rpc("http://127.0.0.1:1/x", "", {}, 1.0)
     assert not seen["req"].has_header("X-codeium-csrf-token")

@@ -48,6 +48,8 @@ def scrub_credentials(text: str) -> str:
     text = re.sub(r"(?i)\bBearer\s+[a-zA-Z0-9_\-\.~+/=]+", "Bearer [REDACTED]", text)
     text = re.sub(r"(?i)(authorization\s*[:=]\s*token\s+)[a-zA-Z0-9_\-\.~+/=]+", r"\1[REDACTED]", text)
     text = re.sub(r"\b(gh[oup]_|github_pat_)[A-Za-z0-9_]+", r"\1[REDACTED]", text)
+    text = re.sub(r"(?<![a-zA-Z0-9_\-])sk-or-[a-zA-Z0-9_\-]+", "sk-or-[REDACTED]", text)
+    text = re.sub(r"(?i)\b(OPENROUTER_API_KEY\s*[=:]\s*[\"']?)[^\s\"',}\]]+", r"\1[REDACTED]", text)
     text = re.sub(r"(?<![a-zA-Z0-9_\-])sk-[a-zA-Z0-9_\-]{8,}", "sk-[REDACTED]", text)
     text = re.sub(r"ya29\.[a-zA-Z0-9_\-]+(?:\.[a-zA-Z0-9_\-]+)*", "ya29.[REDACTED]", text)
     text = re.sub(r"GOCSPX-[a-zA-Z0-9_\-]+", "GOCSPX-[REDACTED]", text)
@@ -386,17 +388,32 @@ async def http_json_async(
 
 
 def _timeout_fallback(fallback: dict[str, Any]) -> dict[str, Any]:
-    result = dict(fallback)
-    result.update(status="timeout", message=f"{fallback['label']} telemetry timed out")
-    return result
+    from accounting.limits import set_provider_status
+
+    return set_provider_status(
+        dict(fallback),
+        "timeout",
+        f"{fallback['label']} telemetry timed out",
+        "timeout",
+    )
 
 
-def _error_fallback(fallback: dict[str, Any], exc: Exception, message_template: str) -> dict[str, Any]:
+def _error_fallback(
+    fallback: dict[str, Any],
+    exc: Exception,
+    message_template: str,
+    message_key: str | None = None,
+) -> dict[str, Any]:
+    from accounting.limits import set_provider_status
+
     label = str(fallback.get("label") or "Provider")
     print(f"tallybar: {label} error: {scrub_credentials(str(exc))[:160]}", file=sys.stderr)
-    result = dict(fallback)
-    result.update(status="api-error", message=message_template.format(label=label))
-    return result
+    return set_provider_status(
+        dict(fallback),
+        "api-error",
+        message_template.format(label=label),
+        message_key,
+    )
 
 
 async def run_threaded_provider(
@@ -416,6 +433,6 @@ async def bounded_provider(coro: Any, timeout: float, fallback: dict[str, Any]) 
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, TimeoutError):
             return _timeout_fallback(fallback)
-        return _error_fallback(fallback, exc, "Couldn't reach {label} — try again soon.")
+        return _error_fallback(fallback, exc, "Couldn't reach {label} — try again soon.", "unreachable")
     except Exception as exc:
         return _error_fallback(fallback, exc, "Couldn't load {label} usage — try again soon.")

@@ -40,6 +40,8 @@ Item {
     property string manualCookieError: ""
     property string manualCookieErrorProvider: ""
     property int manualCookieSuccessSeq: 0
+    property string openrouterKeyError: ""
+    property int openrouterKeySuccessSeq: 0
     property string notifyError: ""
 
     // Clear optimistic interval selection whenever a save finishes (success, failure, or
@@ -64,7 +66,7 @@ Item {
             }
         }
     }
-    property var tabs: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+    property var tabs: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode"]
     property var screenGeometry: null
     property bool hostExpanded: true
     property bool costDrawerOpen: false
@@ -255,6 +257,9 @@ Item {
     signal manualCookieImportRequested(string provider)
     signal manualCookieClearRequested(string provider)
     signal clearManualCookieErrorRequested()
+    signal openRouterKeySaveRequested(string rawKey)
+    signal openRouterKeyClearRequested()
+    signal clearOpenRouterKeyErrorRequested()
     signal claudeStatusLineActionRequested(string action)
     signal retryConfigWriteRequested()
     signal clearConfigErrorRequested()
@@ -279,6 +284,18 @@ Item {
 
     function clearManualCookieError() {
         root.clearManualCookieErrorRequested();
+    }
+
+    function openrouterKeyStatus() {
+        const cfg = root.telemetry && root.telemetry.config;
+        const st = cfg && cfg.openrouterKeyStatus;
+        return (st && typeof st === "object")
+            ? st
+            : { "configured": false, "source": "", "fileConfigured": false, "updatedAt": "" };
+    }
+
+    function clearOpenRouterKeyError() {
+        root.clearOpenRouterKeyErrorRequested();
     }
 
     function clearNotifyError() {
@@ -561,7 +578,7 @@ Item {
     // Tab widths sized for legible labels inside the adaptive scrollable dock.
     function switcherTabWidth(provider) {
         if (provider === "claude" || provider === "gemini" || provider === "copilot") return root.scaledPx(56);
-        if (provider === "antigravity") return root.scaledPx(66);
+        if (provider === "antigravity" || provider === "openrouter" || provider === "opencode") return root.scaledPx(66);
         return root.scaledPx(54);
     }
 
@@ -1205,6 +1222,8 @@ Item {
         case "grok": return i18n("No Grok usage found — use the grok CLI or sign in to the Grok Bot app to see the shared weekly limit.");
         case "copilot": return i18n("No GitHub Copilot credentials found — sign in with Copilot editor config or run gh auth login, then refresh.");
         case "cursor": return i18n("No Cursor credentials found — open Cursor and sign in, then refresh.");
+        case "openrouter": return i18n("No OpenRouter API key configured — add one in Settings or set OPENROUTER_API_KEY, then refresh.");
+        case "opencode": return i18n("No OpenCode session logs found — run OpenCode to track local token usage.");
         default: return i18n("%1 isn't running.", root.tabLabel(providerKey));
         }
     }
@@ -1239,6 +1258,9 @@ Item {
         const s = String(p.status || "");
         // A terminal sign-in is the fix; a browser button would contradict it.
         if (p.signInHint === "terminal")
+            return false;
+        // Manual cookie mode uses Settings rather than a browser sign-in flow.
+        if (UIHelpers.resolveEffectiveCookieHintSource(root.telemetry, root.selectedProvider).mode === "manual")
             return false;
         return (s === "missing-cookies" || s === "unauthorized")
             && root.providerLoginUrl(root.selectedProvider).length > 0;
@@ -1278,11 +1300,13 @@ Item {
 
     function emptyStateRecoveryActions() {
         const p = root.providerData();
+        const cookieMode = UIHelpers.resolveEffectiveCookieHintSource(root.telemetry, root.selectedProvider).mode;
         const actions = UIHelpers.recoveryActionsFor(
             String(p.status || ""),
             root.selectedProvider,
             String(p.signInHint || ""),
-            String(p.source || "")
+            String(p.source || ""),
+            cookieMode
         );
         if (actions.length === 0 && !root.loading && root.lastError.length > 0 && root.emptyStateMode() === "full")
             return ["retry"];
@@ -1378,7 +1402,13 @@ Item {
             return;
         }
         if (actionId === "settings") {
-            root.openSettingsPopout();
+            const p = root.providerData();
+            const s = String(p.status || "");
+            const cookieMode = UIHelpers.resolveEffectiveCookieHintSource(root.telemetry, root.selectedProvider).mode;
+            if (cookieMode === "manual" && (s === "missing-cookies" || s === "unauthorized"))
+                root.openProfileSettings();
+            else
+                root.openSettingsPopout();
             return;
         }
         if (actionId === "hide-tab") {
@@ -1387,7 +1417,9 @@ Item {
     }
 
     function emptyStateShowsAction() {
-        return root.emptyStateRecoveryActions().length > 0 || root.emptyStateShowsHideTab();
+        return root.emptyStateRecoveryActions().length > 0
+            || root.emptyStateShowsChangeProfile()
+            || root.emptyStateShowsHideTab();
     }
     // "full": nothing else to show, so the message fills the body. "compact": the provider has
     // no limits and a status that is not ok, but cost or extra-usage data still shows below
@@ -1402,6 +1434,27 @@ Item {
         return String(root.providerData().status || "") !== "ok" ? "compact" : "none";
     }
 
+    // Deterministic check for whether compact action pills wrap onto a second line inside
+    // EmptyStateSection's Flow so metricsBodyHeight() mirrors the extra row without layout churn.
+    function emptyStateCompactWraps() {
+        const actions = root.emptyStateRecoveryActions();
+        const showProfile = root.emptyStateShowsChangeProfile();
+        const showHide = root.emptyStateShowsHideTab();
+        const count = actions.length + (showProfile ? 1 : 0) + (showHide ? 1 : 0);
+        if (count <= 1)
+            return false;
+        const charPx = root.scaledPx(11) * 0.65;
+        let totalWidth = (count - 1) * 8;
+        for (let i = 0; i < actions.length; ++i)
+            totalWidth += root.emptyStateActionLabel(actions[i], true).length * charPx + 22;
+        if (showProfile)
+            totalWidth += i18n("Change profile").length * charPx + 18;
+        if (showHide)
+            totalWidth += i18n("Hide Tab").length * charPx + 18;
+        const availableWidth = Math.max(0, root.contentWidth - 38);
+        return count >= 4 || totalWidth > availableWidth;
+    }
+
     // The compact strip: a message of up to three 12 px lines, plus any action buttons
     // (32 px and one 8 px gap each).
     readonly property int emptyStateCompactMessageHeight: root.scaledPx(50)
@@ -1409,6 +1462,7 @@ Item {
     function emptyStateCompactHeight() {
         return root.emptyStateCompactMessageHeight
             + (root.emptyStateShowsAction() ? root.emptyStateCompactButtonHeight : 0)
+            + (root.emptyStateCompactWraps() ? root.emptyStateCompactButtonHeight : 0)
             + (root.emptyStateShowsStatusLineSetup() ? root.emptyStateCompactButtonHeight : 0);
     }
 

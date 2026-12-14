@@ -2450,7 +2450,7 @@ def test_all_tab_incident_aggregation_probe(tmp_path):
 
 def test_ui_helpers_consolidated_provider_and_telemetry_lookups():
     keys = _node(UI_HELPERS_JS, "console.log(JSON.stringify(m.ALL_PROVIDER_KEYS))")
-    assert keys == ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+    assert keys == ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode"]
 
     # isRemainingUsageMode handles null/missing telemetry/config cleanly
     assert _js("isRemainingUsageMode", None) is False
@@ -3261,6 +3261,101 @@ def test_compact_representation_wires_panel_health_state_and_main_bindings():
         assert expected in pot, f"Missing .pot entry: {expected}"
 
 
+def test_grok_and_relabeled_cookie_message_keys_render_across_popup_tooltips_and_notifications():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+
+    # 1. Expired Grok CLI renders terminal renewal guidance across panel tooltip, tab tooltip, and notification.
+    grok_expired = {
+        "grok": {
+            "label": "Grok",
+            "status": "unauthorized",
+            "source": "grok-billing-api",
+            "signInHint": "terminal",
+            "message": "Grok CLI sign-in expired — run grok in a terminal to renew it",
+            "messageKey": "grok-cli-expired",
+            "limits": [],
+        },
+    }
+    tip = _eval_main_tooltip({
+        "selectedProvider": "grok",
+        "loading": False,
+        "telemetry": {"timestamp": "", "providers": grok_expired},
+    })
+    assert "run grok in a terminal" in tip
+    assert "No usage data" not in tip
+    tab = _eval_full_tab_status(grok_expired, ["grok"], [], [], "grok")
+    assert tab["bad"] is True
+    assert "run grok in a terminal" in tab["msg"]
+
+    # 2. Locked keyring on Claude/Gemini/Codex uses browser-cookie copy (never Grok Bot or missing-cookies).
+    secret_diag = {"browser": {"keyring": {"backend": "secret-service"}}}
+    kwallet_diag = {"browser": {"keyring": {"backend": "kwallet"}}}
+    for key, label in (("claude", "Claude"), ("gemini", "Gemini"), ("codex", "Codex")):
+        prov = {
+            key: {
+                "label": label,
+                "status": "wallet-locked",
+                "message": "KWallet is locked; background refresh skipped credential access",
+                "messageKey": "wallet-locked",
+                "limits": [],
+            },
+        }
+        tip_kw = _eval_main_tooltip({
+            "selectedProvider": key,
+            "loading": False,
+            "telemetry": {"timestamp": "", "diagnostics": kwallet_diag, "providers": prov},
+        })
+        assert tip_kw == f"{label}: KWallet is locked — unlock it to read browser cookies"
+        assert "Grok Bot" not in tip_kw
+        assert "No matching browser cookies" not in tip_kw
+
+        tab_ss = _eval_full_tab_status(prov, [key], [], [], key, diagnostics=secret_diag)
+        assert tab_ss["msg"] == "Desktop keyring is locked — unlock it to read browser cookies"
+        assert "Grok Bot" not in tab_ss["msg"]
+
+    # 3. Relabeled missing-dependency tooltip uses plain language (no PyGObject/libsecret).
+    dep_prov = {
+        "claude": {
+            "label": "Claude",
+            "status": "missing-dependency",
+            "message": "PyGObject and libsecret tools are not installed",
+            "messageKey": "missing-dependency",
+            "limits": [],
+        },
+    }
+    dep_tip = _eval_main_tooltip({
+        "selectedProvider": "claude",
+        "loading": False,
+        "telemetry": {"timestamp": "", "providers": dep_prov},
+    })
+    assert "System keyring tools aren't installed" in dep_tip
+    assert "PyGObject" not in dep_tip
+    assert "libsecret" not in dep_tip
+
+    # 4. formatNotification() in main.qml uses grok-cli-expired copy for Grok unauthorized alerts.
+    status_key_fn = _extract_qml_function(UI / "main.qml", "localizedStatusKey")
+    limit_label_fn = _extract_qml_function(UI / "main.qml", "localizedLimitLabel")
+    format_notif_fn = _extract_qml_function(UI / "main.qml", "formatNotification")
+    js = "\n".join([
+        "const UIHelpers = require('./io.github.dlansama.tallybar/contents/ui/lib/ui_helpers.js');",
+        "function i18n(s, ...args) { let out = String(s); args.forEach((a, i) => { out = out.replace('%' + (i + 1), String(a)); }); return out; }",
+        "const root = { isSecretServiceKeyring() { return false; } };",
+        limit_label_fn,
+        status_key_fn,
+        format_notif_fn,
+        "root.localizedLimitLabel = localizedLimitLabel;",
+        "root.localizedStatusKey = localizedStatusKey;",
+        "const notif = formatNotification({kind: 'status', provider: 'grok', providerLabel: 'Grok', status: 'unauthorized', messageKey: 'grok-cli-expired'});",
+        "process.stdout.write(JSON.stringify(notif));",
+    ])
+    proc = subprocess.run([node, "-e", js], cwd=REPO, capture_output=True, text=True, check=True)
+    notif_out = json.loads(proc.stdout)
+    assert notif_out["title"] == "Grok: sign-in needed"
+    assert notif_out["body"] == "Grok CLI sign-in expired — run grok in a terminal to renew it"
+
+
 def _eval_compact_attention_view(state: dict):
     node = shutil.which("node")
     if node is None:
@@ -3504,5 +3599,93 @@ def test_compact_full_and_main_surfaces_agree_on_incident_and_attention_state():
     assert full_all["msg"] == "Claude: Elevated API errors"
     assert "Elevated API errors" in tip_pinned
     assert "Elevated API errors" in tip_all
+
+
+def test_manual_cookie_mode_recovery_actions_and_compact_change_profile_flow():
+    full_qml = (UI / "FullRepresentation.qml").read_text(encoding="utf-8")
+    empty_qml = (UI / "components" / "EmptyStateSection.qml").read_text(encoding="utf-8")
+
+    # emptyStateShowsSignIn suppresses browser Sign in when effective cookie mode is manual.
+    signin_m = re.search(r"function emptyStateShowsSignIn\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert signin_m, "emptyStateShowsSignIn() not found"
+    assert 'resolveEffectiveCookieHintSource(root.telemetry, root.selectedProvider).mode === "manual"' in signin_m.group(1)
+
+    # emptyStateRecoveryActions passes effective cookie mode into UIHelpers.recoveryActionsFor.
+    rec_m = re.search(r"function emptyStateRecoveryActions\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert rec_m, "emptyStateRecoveryActions() not found"
+    assert "resolveEffectiveCookieHintSource(root.telemetry, root.selectedProvider).mode" in rec_m.group(1)
+
+    # triggerRecoveryAction("settings") routes manual-cookie missing-cookies/unauthorized to openProfileSettings().
+    trig_m = re.search(r"function triggerRecoveryAction\(actionId\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert trig_m, "triggerRecoveryAction() not found"
+    trig_body = trig_m.group(1)
+    assert 'cookieMode === "manual"' in trig_body
+    assert 's === "missing-cookies" || s === "unauthorized"' in trig_body
+    assert "root.openProfileSettings();" in trig_body
+
+    # emptyStateCompactHeight reserves a second wrapped button row when compact actions wrap.
+    assert "function emptyStateCompactWraps()" in full_qml
+    compact_h_m = re.search(r"function emptyStateCompactHeight\(\)\s*\{(.*?)\n    \}", full_qml, re.S)
+    assert compact_h_m, "emptyStateCompactHeight() not found"
+    assert "root.emptyStateCompactWraps() ? root.emptyStateCompactButtonHeight : 0" in compact_h_m.group(1)
+
+    # EmptyStateSection uses a wrapping Flow for recoveryRow with compact Change profile backed by ActivateArea,
+    # while preserving secondaryActionsRow for full mode.
+    assert re.search(r"\bFlow\s*\{\s*id:\s*recoveryRow\b", empty_qml)
+    assert "id: compactChangeProfileButton" in empty_qml
+    assert "visible: emptyStateSection.compact && emptyStateSection.showChangeProfile" in empty_qml
+    assert re.search(r"ActivateArea\s*\{\s*id:\s*compactChangeProfileMouse\b", empty_qml)
+    assert "onActivated: root.openProfileSettings(compactChangeProfileMouse)" in empty_qml
+    assert "id: secondaryActionsRow" in empty_qml
+    assert "visible: !emptyStateSection.compact && (root.emptyStateShowsChangeProfile() || emptyStateSection.showHideTab)" in empty_qml
+
+
+def test_probe_manual_cookie_mode_and_compact_wrap_height(tmp_path):
+    # Manual cookie mode on Claude missing-cookies & unauthorized: Open Settings + Retry, no Sign in / Change profile.
+    for status in ("missing-cookies", "unauthorized"):
+        snap = _snapshot(claude={"status": status, "limits": []})
+        snap["config"]["cookieSources"] = {"claude": "manual"}
+        actions, shows_signin, shows_profile, mode, wraps, height = _probe(
+            tmp_path,
+            snap,
+            [
+                "item.emptyStateRecoveryActions()",
+                "item.emptyStateShowsSignIn()",
+                "item.emptyStateShowsChangeProfile()",
+                "item.emptyStateMode()",
+                "item.emptyStateCompactWraps()",
+                "item.emptyStateCompactHeight()",
+            ],
+            provider="claude",
+        )
+        assert actions == ["settings", "retry"]
+        assert shows_signin is False
+        assert shows_profile is False
+        assert mode == "compact"
+        assert wraps is False
+        assert height == 90
+
+    # Browser-profile mode in compact state with Hide Tab (neverWorked) wraps to two rows and shows Change profile.
+    snap_browser = _snapshot(claude={"status": "missing-cookies", "limits": []})
+    snap_browser["diagnostics"] = {"neverWorked": ["claude"]}
+    actions_b, shows_signin_b, shows_profile_b, shows_hide_b, wraps_b, height_b = _probe(
+        tmp_path,
+        snap_browser,
+        [
+            "item.emptyStateRecoveryActions()",
+            "item.emptyStateShowsSignIn()",
+            "item.emptyStateShowsChangeProfile()",
+            "item.emptyStateShowsHideTab()",
+            "item.emptyStateCompactWraps()",
+            "item.emptyStateCompactHeight()",
+        ],
+        provider="claude",
+    )
+    assert actions_b == ["signin", "retry"]
+    assert shows_signin_b is True
+    assert shows_profile_b is True
+    assert shows_hide_b is True
+    assert wraps_b is True
+    assert height_b == 130
 
 

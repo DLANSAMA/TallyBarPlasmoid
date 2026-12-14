@@ -3652,3 +3652,127 @@ def test_non_gemini_providers_emit_structured_message_keys():
     assert filled[0]["label"] == "Gemini"
     assert filled[0]["sublabel"] == "5-hour"
     assert filled[0]["sublabelKey"] == "5-hour"
+
+
+def test_grok_local_roll_and_fold_status_message_keys(tmp_path):
+    from providers.grok import _roll_ended_period, fold_grok_bot, run_grok_local
+
+    # 1. Missing ~/.grok -> not-running with grok-not-set-up (never no-usage-data)
+    missing_home = tmp_path / "missing-grok"
+    res_missing = run_grok_local(grok_home=missing_home, network=False)
+    assert res_missing["status"] == "not-running"
+    assert res_missing["messageKey"] == "grok-not-set-up"
+
+    # 2. billing_only + --no-network -> idle with network-skipped
+    home = tmp_path / "grok-home"
+    home.mkdir()
+    res_offline = run_grok_local(grok_home=home, network=False, billing_only=True)
+    assert res_offline["status"] == "idle"
+    assert res_offline["messageKey"] == "network-skipped"
+
+    # 3. billing_only + no auth.json -> not-running with grok-not-authenticated
+    res_no_auth = run_grok_local(
+        grok_home=home, network=True, billing_only=True, http=lambda *a, **kw: (500, ""),
+    )
+    assert res_no_auth["status"] == "not-running"
+    assert res_no_auth["messageKey"] == "grok-not-authenticated"
+
+    # 4. billing_only + expired token -> unauthorized with grok-cli-expired
+    past_exp = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=2)).isoformat()
+    (home / "auth.json").write_text(
+        json.dumps({"grok::acct": {"key": "expired", "expires_at": past_exp}}),
+        encoding="utf-8",
+    )
+    res_expired = run_grok_local(
+        grok_home=home, network=True, billing_only=True, http=lambda *a, **kw: (401, ""),
+    )
+    assert res_expired["status"] == "unauthorized"
+    assert res_expired["signInHint"] == "terminal"
+    assert res_expired["messageKey"] == "grok-cli-expired"
+
+    # 5. billing_only + valid token but live endpoint failed -> api-error with grok-live-billing-error
+    future_exp = (dt.datetime.now(dt.UTC) + dt.timedelta(hours=2)).isoformat()
+    (home / "auth.json").write_text(
+        json.dumps({"grok::acct": {"key": "live-tok", "expires_at": future_exp}}),
+        encoding="utf-8",
+    )
+    res_live_err = run_grok_local(
+        grok_home=home, network=True, billing_only=True, http=lambda *a, **kw: (503, "down"),
+    )
+    assert res_live_err["status"] == "api-error"
+    assert res_live_err["messageKey"] == "grok-live-billing-error"
+
+    # 6. No log event + auth.json present -> api-empty with grok-signed-in-no-usage
+    res_signed_in_empty = run_grok_local(grok_home=home, network=False)
+    assert res_signed_in_empty["status"] == "api-empty"
+    assert res_signed_in_empty["messageKey"] == "grok-signed-in-no-usage"
+
+    # 7. No log event + no auth.json -> not-running with grok-sign-in-required
+    (home / "auth.json").unlink()
+    res_sign_in_req = run_grok_local(grok_home=home, network=False)
+    assert res_sign_in_req["status"] == "not-running"
+    assert res_sign_in_req["messageKey"] == "grok-sign-in-required"
+
+    # 8. Unparseable billing event -> api-empty with grok-unreadable-usage
+    log_path = home / "logs" / "unified.jsonl"
+    log_path.parent.mkdir(parents=True)
+    now_iso = dt.datetime.now(dt.UTC).isoformat()
+    end_iso = (dt.datetime.now(dt.UTC) + dt.timedelta(days=5)).isoformat()
+    log_path.write_text(
+        json.dumps({
+            "msg": "billing: fetched credits config",
+            "ts": now_iso,
+            "ctx": {
+                "config": {
+                    "creditUsagePercent": 22.0,
+                    "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": end_iso},
+                },
+                "subscriptionTier": "SuperGrok",
+            },
+        }) + "\n",
+        encoding="utf-8",
+    )
+    with patch("providers.grok._latest_billing_event", return_value={"msg": "billing: fetched credits config", "ctx": {}}):
+        res_unreadable = run_grok_local(grok_home=home, log_path=log_path, network=False)
+    assert res_unreadable["status"] == "api-empty"
+    assert res_unreadable["messageKey"] == "grok-unreadable-usage"
+
+    # 9. Healthy ok reading clears messageKey
+    res_ok = run_grok_local(grok_home=home, log_path=log_path, network=False)
+    assert res_ok["status"] == "ok"
+    assert "messageKey" not in res_ok
+
+    # 10. _roll_ended_period clears any stale messageKey
+    ended_res = {
+        "status": "ok",
+        "message": "Grok Build usage",
+        "messageKey": "no-usage-data",
+        "limits": [{"label": "Weekly", "percent": 50.0}],
+    }
+    _roll_ended_period(
+        ended_res,
+        {"start": "2026-01-01T00:00:00+00:00", "end": "2026-01-08T00:00:00+00:00", "type": "weekly"},
+        dt.datetime(2026, 1, 10, tzinfo=dt.UTC),
+    )
+    assert "messageKey" not in ended_res
+
+    # 11. fold_grok_bot clears stale messageKey across stale replacement, bot stand-in, and remedy forwarding
+    stale_grok = {**_fold_grok(stale=True), "messageKey": "no-usage-data"}
+    newer_bot = _fold_bot(fetchedAt="2026-11-10T12:00:00+00:00")
+    out_replaced = fold_grok_bot(stale_grok, newer_bot)
+    assert out_replaced["status"] == "ok"
+    assert "messageKey" not in out_replaced
+
+    cli_less = {"label": "Grok", "status": "not-running", "message": "no cli", "messageKey": "grok-not-set-up", "limits": []}
+    out_standin = fold_grok_bot(cli_less, newer_bot)
+    assert out_standin["status"] == "ok"
+    assert "messageKey" not in out_standin
+
+    out_remedy_keyed = fold_grok_bot(cli_less, {"status": "wallet-locked", "message": "locked", "messageKey": "wallet-locked", "limits": []})
+    assert out_remedy_keyed["status"] == "wallet-locked"
+    assert out_remedy_keyed["messageKey"] == "wallet-locked"
+
+    out_remedy_unkeyed = fold_grok_bot(cli_less, {"status": "api-error", "message": "boom", "limits": []})
+    assert out_remedy_unkeyed["status"] == "api-error"
+    assert "messageKey" not in out_remedy_unkeyed
+
