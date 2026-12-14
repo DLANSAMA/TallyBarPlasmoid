@@ -1254,15 +1254,6 @@ Item {
         return hint;
     }
 
-    // True when the selected provider's empty state is a locked/unreadable KWallet — the
-    // states that get the "Unlock KWallet" button. wallet-state-unknown (the wallet
-    // couldn't be checked during a background refresh) is treated like wallet-locked here:
-    // unlocking and a foreground refresh is the same remedy.
-    function emptyStateShowsUnlock() {
-        const s = String(root.providerData().status || "");
-        return s === "wallet-locked" || s === "wallet-state-unknown";
-    }
-
     function emptyStateRecoveryActions() {
         const p = root.providerData();
         const cookieMode = UIHelpers.resolveEffectiveCookieHintSource(root.telemetry, root.selectedProvider).mode;
@@ -1381,35 +1372,6 @@ Item {
         }
     }
 
-    // True when the empty state should show a Retry button: a recoverable error state where
-    // neither KWallet unlock nor browser sign-in applies.
-    function emptyStateShowsRetry() {
-        if (root.loading || root.emptyStateShowsUnlock() || root.emptyStateShowsSignIn())
-            return false;
-        if (root.lastError.length > 0 && root.emptyStateMode() === "full")
-            return true;
-        const s = String(root.providerData().status || "");
-        switch (s) {
-        case "timeout":
-        case "api-error":
-        case "error":
-        case "not-running":
-        case "no-port":
-        case "api-empty":
-        case "cookie-decrypt-failed":
-        case "unauthorized":
-        case "missing-dependency":
-        case "missing-cli":
-        case "partial":
-        case "missing-oauth":
-        case "oauth-expired":
-        case "oauth-unavailable":
-            return true;
-        default:
-            return false;
-        }
-    }
-
     function emptyStateShowsAction() {
         return root.emptyStateRecoveryActions().length > 0
             || root.emptyStateShowsChangeProfile()
@@ -1502,15 +1464,6 @@ Item {
             return false;
         const sl = root.claudeStatusLineDiagnostics();
         return !(sl && sl.configured === true);
-    }
-
-    // Inline secondary "Hide <Provider>" button for a never-worked tab with a bad status,
-    // only when more than one tab is visible (never hide the last remaining tab).
-    function emptyStateShowsHide() {
-        return root.emptyStateMode() !== "none"
-            && root.providerNeverWorked(root.selectedProvider)
-            && root.statusIsBad(String(root.providerData().status || ""))
-            && root.switcherTabs().length > 1;
     }
 
     // The empty-state message, enriched with a remediation hint per status. Falls
@@ -1609,10 +1562,7 @@ Item {
         const key = providerKey !== undefined ? providerKey : root.selectedProvider;
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         const p = providers[key];
-        if (!p || !p.incident || typeof p.incident !== "object")
-            return null;
-        const title = String(p.incident.title || "").trim();
-        return title.length > 0 ? p.incident : null;
+        return UIHelpers.activeIncidentTitle(p).length > 0 ? p.incident : null;
     }
 
     function incidentBannerText() {
@@ -1636,16 +1586,13 @@ Item {
         const map = {};
         for (let i = 0; i < enabled.length; ++i) {
             const key = enabled[i];
-            const p = providers[key];
-            if (!p || muted.indexOf(key) >= 0 || neverWorked.indexOf(key) >= 0) {
-                map[key] = false;
-            } else if (root.providerIncident(key) !== null) {
-                map[key] = true;
-            } else {
-                map[key] = root.statusIsBad(String(p.status || ""));
-            }
+            map[key] = UIHelpers.providerAttentionState(
+                providers[key],
+                muted.indexOf(key) >= 0,
+                neverWorked.indexOf(key) >= 0
+            ).needsAttention;
         }
-        map["all"] = UIHelpers.anyStatusBad(providers, enabled, muted, neverWorked);
+        map["all"] = UIHelpers.panelAttentionState(providers, "all", enabled, muted, neverWorked).needsAttention;
         return map;
     }
 
@@ -1653,18 +1600,21 @@ Item {
         if (root.cachedTabStatusBad && Object.prototype.hasOwnProperty.call(root.cachedTabStatusBad, providerKey))
             return root.cachedTabStatusBad[providerKey];
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
-        if (providerKey === "all")
-            return UIHelpers.anyStatusBad(providers, root.overviewProviders(), root.mutedProvidersValue(),
-                                          root.overviewProviders().filter(root.providerNeverWorked));
-        const p = providers[providerKey];
-        if (!p)
-            return false;
-        // A muted or never-worked provider never shows the amber warning glyph / bad-status badge.
-        if (root.providerMuted(providerKey) || root.providerNeverWorked(providerKey))
-            return false;
-        if (root.providerIncident(providerKey) !== null)
-            return true;
-        return root.statusIsBad(String(p.status || ""));
+        if (providerKey === "all") {
+            const enabled = root.overviewProviders();
+            return UIHelpers.panelAttentionState(
+                providers,
+                "all",
+                enabled,
+                root.mutedProvidersValue(),
+                enabled.filter(root.providerNeverWorked)
+            ).needsAttention;
+        }
+        return UIHelpers.providerAttentionState(
+            providers[providerKey],
+            root.providerMuted(providerKey),
+            root.providerNeverWorked(providerKey)
+        ).needsAttention;
     }
 
     function tabStatusMessage(providerKey) {
@@ -1686,22 +1636,15 @@ Item {
         const p = providers[providerKey];
         if (!p)
             return "";
-        const inc = root.providerIncident(providerKey);
-        const incTitle = inc ? String(inc.title || "").trim() : "";
-        const statusBad = root.statusIsBad(String(p.status || ""));
-        const keyMsg = statusBad && root.localizedMessageKey ? root.localizedMessageKey(providerKey, p) : "";
-        const statusFallback = statusBad
-            ? (keyMsg || String(p.message || "").trim() || UIHelpers.localizedStatusLabel(
-                String(p.status || ""),
-                { secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring()) },
-                i18n
-            ))
-            : "";
-        if (incTitle.length > 0 && statusFallback.length > 0)
-            return incTitle + " · " + statusFallback;
-        if (incTitle.length > 0)
-            return incTitle;
-        return statusFallback;
+        const keyMsg = root.localizedMessageKey ? root.localizedMessageKey(providerKey, p) : "";
+        return UIHelpers.formatAttentionMessage(
+            p,
+            {
+                statusDetail: keyMsg || String(p.message || "").trim(),
+                secretServiceKeyring: Boolean(root.isSecretServiceKeyring && root.isSecretServiceKeyring())
+            },
+            i18n
+        );
     }
 
     // The cost block's title, marked "as of" when the backend kept previous totals because

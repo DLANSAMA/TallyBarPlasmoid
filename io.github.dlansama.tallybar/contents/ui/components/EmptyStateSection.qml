@@ -37,7 +37,8 @@ ColumnLayout {
         font.family: root.uiFont
         font.pixelSize: emptyStateSection.sp(emptyStateSection.compact ? 12 : 13)
         maximumLineCount: emptyStateSection.compact ? 3 : 100
-        font.underline: isLink && (emptyStateLinkArea.containsMouse || emptyStateLinkArea.keyboardFocused)
+        font.underline: isLink
+        font.weight: isLink && (emptyStateLinkArea.containsMouse || emptyStateLinkArea.keyboardFocused) ? Font.Medium : Font.Normal
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         wrapMode: Text.WordWrap
