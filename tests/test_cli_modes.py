@@ -1838,3 +1838,245 @@ def test_tools_tallybar_doctor_defaults_to_table_and_background(tmp_path):
     assert data["options"]["noNetwork"] is True
 
 
+
+# ---------------------------------------------------------------------------
+# Display-projection parity across table, statusline, and Waybar
+# ---------------------------------------------------------------------------
+
+
+def test_cli_skips_idle_claude_session_row_for_active_weekly():
+    now = dt.datetime(2026, 3, 15, 12, 0, 0, tzinfo=dt.UTC)
+    snap = {
+        "ok": True,
+        "timestamp": now.isoformat(),
+        "providers": {
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "tier": "Max",
+                "limits": [
+                    {
+                        "label": "Session",
+                        "percent": 0.0,
+                        "reset": "Starts with your next message",
+                        "unit": "%",
+                        "idle": True,
+                    },
+                    {
+                        "label": "Weekly",
+                        "percent": 42.0,
+                        "reset": "Resets in 9d 0h",
+                        "resetAt": (now + dt.timedelta(days=2, hours=5)).isoformat(),
+                        "unit": "%",
+                        "isExtraUsage": False,
+                    },
+                    {
+                        "label": "Extra usage",
+                        "percent": 95.0,
+                        "reset": "Monthly credit pool",
+                        "unit": "usd",
+                        "isExtraUsage": True,
+                    },
+                ],
+            },
+        },
+        "diagnostics": {},
+    }
+
+    status = cli_format.format_statusline(snap, color=False, now=now)
+    assert "Claude 42%" in status
+    assert "Claude 0%" not in status
+
+    table = cli_format.format_table(snap, color=False, now=now)
+    assert "42%" in table
+    assert "in 2d 5h" in table
+    assert "Starts with your next message" not in table
+
+    wb = json.loads(cli_format.format_waybar(snap, now=now))
+    assert "Claude 42%" in wb["text"]
+    assert wb["percentage"] == 42
+    assert wb["class"] == "ok"
+    assert "in 2d 5h" in wb["tooltip"]
+
+
+def test_cli_99_6_rounding_used_remaining_and_waybar():
+    snap = {
+        "ok": True,
+        "timestamp": "2026-03-15T12:00:00Z",
+        "config": {"usageDisplayMode": "used"},
+        "providers": {
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "tier": "Max",
+                "limits": [{"label": "Session", "percent": 99.6, "reset": "Resets in 1h 0m"}],
+            },
+        },
+        "diagnostics": {},
+    }
+
+    # Used mode: 99.6% caps at 99% and Waybar percentage is 99 (never 100).
+    assert "99%" in cli_format.format_table(snap, color=False)
+    assert "100%" not in cli_format.format_table(snap, color=False)
+    assert "Claude 99%" in cli_format.format_statusline(snap, color=False)
+    wb_used = json.loads(cli_format.format_waybar(snap))
+    assert "Claude 99%" in wb_used["text"]
+    assert wb_used["percentage"] == 99
+    assert wb_used["class"] == "critical"
+
+    # Remaining mode: 99.6% used -> 1% left (never 0% left), still red/critical from used pressure.
+    snap["config"]["usageDisplayMode"] = "remaining"
+    table_rem_plain = cli_format.format_table(snap, color=False)
+    table_rem_color = cli_format.format_table(snap, color=True)
+    assert "1%" in table_rem_plain
+    assert "0%" not in table_rem_plain
+    assert "\x1b[31m1%\x1b[0m" in table_rem_color
+
+    status_rem_plain = cli_format.format_statusline(snap, color=False)
+    status_rem_color = cli_format.format_statusline(snap, color=True)
+    assert "Claude 1%" in status_rem_plain
+    assert "\x1b[31m1%\x1b[0m" in status_rem_color
+
+    wb_rem = json.loads(cli_format.format_waybar(snap))
+    assert "Claude 1%" in wb_rem["text"]
+    assert wb_rem["percentage"] == 99
+    assert wb_rem["class"] == "critical"
+
+
+def test_cli_live_reset_at_recomputation_and_non_countdown_preservation():
+    t0 = dt.datetime(2026, 3, 15, 12, 0, 0, tzinfo=dt.UTC)
+    reset_at = (t0 + dt.timedelta(hours=2, minutes=5)).isoformat()
+    snap = {
+        "ok": True,
+        "timestamp": t0.isoformat(),
+        "providers": {
+            "codex": {
+                "label": "Codex",
+                "status": "ok",
+                "tier": "Plus",
+                "limits": [
+                    {"label": "Session", "percent": 34.0, "reset": "Resets in 9h 0m", "resetAt": reset_at},
+                ],
+            },
+            "gemini": {
+                "label": "Gemini",
+                "status": "ok",
+                "tier": "Pro",
+                "limits": [
+                    {"label": "Daily", "percent": 22.0, "reset": "Monthly credit pool", "resetAt": reset_at},
+                ],
+            },
+        },
+        "diagnostics": {},
+    }
+
+    # Rendered at t0: Codex updates live to 2h 5m, Gemini preserves non-countdown text.
+    table_t0 = cli_format.format_table(snap, color=False, now=t0)
+    assert "in 2h 5m" in table_t0
+    assert "in 9h 0m" not in table_t0
+    assert "Monthly credit pool" in table_t0
+
+    # Rendered 1 hour later: countdown drops to 1h 5m.
+    table_t1 = cli_format.format_table(snap, color=False, now=t0 + dt.timedelta(hours=1))
+    assert "in 1h 5m" in table_t1
+
+    # Rendered past deadline: shows Reset due.
+    table_past = cli_format.format_table(snap, color=False, now=t0 + dt.timedelta(hours=3))
+    assert "Reset due" in table_past
+    assert "Monthly credit pool" in table_past
+
+
+def test_cli_remaining_mode_preserves_warning_and_critical_thresholds():
+    snap = {
+        "ok": True,
+        "timestamp": "2026-03-15T12:00:00Z",
+        "config": {"usageDisplayMode": "remaining"},
+        "providers": {
+            "codex": {
+                "label": "Codex",
+                "status": "ok",
+                "tier": "Plus",
+                "limits": [{"label": "Session", "percent": 80.0, "reset": "Resets in 1h"}],
+            },
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "tier": "Max",
+                "limits": [{"label": "Session", "percent": 20.0, "reset": "Resets in 2h"}],
+            },
+        },
+        "diagnostics": {},
+    }
+
+    colored_table = cli_format.format_table(snap, color=True)
+    # 80% used -> 20% remaining, still yellow (\x1b[33m).
+    assert "\x1b[33m20%\x1b[0m" in colored_table
+    # 20% used -> 80% remaining, still green (\x1b[32m).
+    assert "\x1b[32m80%\x1b[0m" in colored_table
+
+    colored_status = cli_format.format_statusline(snap, color=True)
+    assert "Codex \x1b[33m20%\x1b[0m" in colored_status
+    assert "Claude \x1b[32m80%\x1b[0m" in colored_status
+
+    wb = json.loads(cli_format.format_waybar(snap))
+    assert wb["class"] == "warning"
+    assert "Codex 20%" in wb["text"]
+    assert "Claude 80%" in wb["text"]
+    assert wb["percentage"] == 80
+
+
+def test_cli_active_incident_surfaces_and_sanitizes_across_table_statusline_waybar():
+    snap = {
+        "ok": True,
+        "timestamp": "2026-03-15T12:00:00Z",
+        "providers": {
+            "claude": {
+                "label": "Claude",
+                "status": "ok",
+                "tier": "Max",
+                "limits": [{"label": "Session", "percent": 25.0, "reset": "Resets in 2h"}],
+                "incident": {
+                    "title": "\x1b]0;evil\x07Elevated <API> & error rates\r\x08",
+                    "severity": "major",
+                },
+            },
+        },
+        "diagnostics": {},
+    }
+
+    plain_table = cli_format.format_table(snap, color=False)
+    colored_table = cli_format.format_table(snap, color=True)
+    _assert_no_terminal_controls(plain_table, allow_newlines=True)
+    assert ANSI_RE.sub("", colored_table) == plain_table
+    assert "ok (incident: Elevated <API> & error rates)" in plain_table
+    assert "\x1b[33mok (incident: Elevated <API> & error rates)\x1b[0m" in colored_table
+
+    plain_status = cli_format.format_statusline(snap, color=False)
+    colored_status = cli_format.format_statusline(snap, color=True)
+    _assert_no_terminal_controls(plain_status, allow_newlines=False)
+    assert ANSI_RE.sub("", colored_status) == plain_status
+    assert "Claude 25% (incident)" in plain_status
+    assert "\x1b[33m25% (incident)\x1b[0m" in colored_status
+
+    raw_wb = cli_format.format_waybar(snap)
+    assert "\n" not in raw_wb
+    _assert_no_terminal_controls(raw_wb, allow_newlines=False)
+    wb = json.loads(raw_wb)
+    assert wb["class"] == "warning"
+    assert "Claude 25% (incident)" in wb["text"]
+    assert "Elevated &lt;API&gt; &amp; error rates" in wb["tooltip"]
+
+    # High quota pressure + active incident stays critical (at least warning).
+    snap["providers"]["claude"]["limits"][0]["percent"] = 95.0
+    wb_crit = json.loads(cli_format.format_waybar(snap))
+    assert wb_crit["class"] == "critical"
+    assert "\x1b[31m95% (incident)\x1b[0m" in cli_format.format_statusline(snap, color=True)
+
+    # Whitespace-only incident title is ignored.
+    snap["providers"]["claude"]["limits"][0]["percent"] = 25.0
+    snap["providers"]["claude"]["incident"] = {"title": "   "}
+    assert "incident" not in cli_format.format_table(snap, color=False)
+    assert "incident" not in cli_format.format_statusline(snap, color=False)
+    assert json.loads(cli_format.format_waybar(snap))["class"] == "ok"
+
+
