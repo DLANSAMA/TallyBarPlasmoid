@@ -165,14 +165,20 @@ nothing is claimed. A provider counts toward `overallAdvice` only when it is
 minutes (35 or 65 when the widget is set to refresh every 15 or 30). Anything else is `reliable: false` with advice `unknown` and a
 `reason`, and an empty, missing or unreadable cache gives `overallAdvice: "unknown"` with
 a `note`. Spend caps (Claude extra usage, Cursor on-demand) are listed as
-`kind: "spend-cap"` and decide the advice only for a provider with no plan quota.
+`kind: "spend-cap"` and decide the advice only for a provider with no plan quota. A row at
+0% with no reset carries `noUsageReported: true`: the window has not opened, or the
+provider left that lane out of its answer.
 
-**What the tools read and write.** Without `refresh` every tool reads TallyBar's cache and
-touches nothing; that cache is only as fresh as the widget's last refresh, which pauses
-while the screen is locked. `refresh: true` re-reads the providers the way the widget's
+**What the tools read and write.** Without `refresh`, every tool except `tallybar_doctor`
+reads TallyBar's caches and local usage logs, writes nothing and stays off the network; the
+cache is only as fresh as the widget's last refresh, which pauses while the screen is
+locked. `tallybar_doctor` is always live: it contacts the providers, runs their
+command-line tools (`codex` and the like) and updates TallyBar's cost, pricing and status
+caches, though not the snapshot or the alert state. `refresh: true` re-reads the providers the way the widget's
 background refresh does: over the network, without wallet or sign-in prompts, updating
 TallyBar's cache, and never consuming the widget's desktop alerts. `tallybar_headroom`
-refreshes only when its cached reading is stale or failing, a server refreshes at most
+refreshes only when that could change the answer (a provider is stale or failing and the
+widget has not just retried it), a server refreshes at most
 once every 2 minutes, and a refresh is still skipped while the screen is locked (the
 answer says `"refresh": "skipped: screen-locked"`).
 

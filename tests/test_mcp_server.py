@@ -289,6 +289,11 @@ def test_mcp_tool_results_never_carry_the_home_directory(monkeypatch):
         server.handle_message(_rpc("tools/call", {"name": "tallybar_snapshot", "arguments": {}}))["result"]["content"][0]["text"]
     )["providers"]["claude"]["costSummary"]["projectBreakdown"]
     assert rows == [{"project": "~", "path": "~"}, {"project": "app", "path": "~/work/app"}]
+    # Only a project is named after the home directory; a provider or account that
+    # happens to share the login name is left alone.
+    assert mcp_server.redact_home({home.name: {"id": home.name, "project": home.name, "path": home.name}}) == {
+        home.name: {"id": home.name, "project": "~", "path": "~"}
+    }
 
     def _boom():
         raise FileNotFoundError(f"missing {home / '.tallybar' / 'last_snapshot.json'}")
@@ -784,6 +789,7 @@ def test_headroom_names_rows_that_share_a_label_and_keeps_text_only_resets():
         ("5-hour", "Resets in 4h 26m"), ("Weekly", "Resets in 5d 12h"), ("5h", None),
         (None, "Starts with your next message"),
     ]
+    assert [r.get("noUsageReported") for r in entry["limits"]] == [None, None, True, None]
 
 
 def test_headroom_tool_refreshes_only_a_stale_cache_and_not_twice(monkeypatch):
@@ -818,6 +824,39 @@ def test_headroom_tool_refreshes_only_a_stale_cache_and_not_twice(monkeypatch):
     settled = _headroom_call(mcp_server.TallyBarMCPServer(), {"refresh": True})
     assert len(seen) == 1 and settled["refresh"].startswith("not needed")
     assert settled["overallAdvice"] == "ok"
+
+
+def test_headroom_tool_does_not_ask_for_a_refresh_that_cannot_help(monkeypatch):
+    """A widget that just refreshed leaves some providers stale or unconfigured for good."""
+    now = dt.datetime.now(dt.UTC)
+    snap = {
+        "timestamp": (now - dt.timedelta(seconds=40)).isoformat(),
+        "config": {"refreshIntervalMinutes": 2},
+        "diagnostics": {"refreshedProviders": ["claude", "copilot", "grok"]},
+        "providers": {
+            "claude": _prov([{"label": "Weekly", "percent": 26}], age=40, now=now),
+            "grok": _prov([{"label": "Weekly", "percent": 0}], age=40 * 86400, now=now, stale=True),
+            "copilot": _prov([], status="idle", age=40, now=now),
+        },
+    }
+    calls = []
+    monkeypatch.setattr(backend, "load_snapshot_with_status", lambda: (snap, "ok"))
+    monkeypatch.setattr(backend, "_collect_once_snapshot", lambda args: calls.append(args) or snap)
+    server = mcp_server.TallyBarMCPServer()
+
+    plain = _headroom_call(server, {})
+    assert plain["overallAdvice"] == "ok" and "hint" not in plain
+    assert plain["providers"]["grok"]["reason"] == "the reading is 40 days old"
+    asked = _headroom_call(server, {"refresh": True})
+    assert calls == [] and asked["refresh"].startswith("not needed")
+
+    # The same providers, last tried long ago or by a refresh that skipped them, are worth a re-read.
+    snap["timestamp"] = (now - dt.timedelta(hours=3)).isoformat()
+    assert "refresh=true" in _headroom_call(server, {})["hint"]
+    snap["timestamp"] = (now - dt.timedelta(seconds=40)).isoformat()
+    snap["diagnostics"]["refreshedProviders"] = ["claude"]
+    assert "refresh=true" in _headroom_call(server, {})["hint"]
+    assert "hint" not in _headroom_call(server, {"provider": "claude"})
 
 
 def test_headroom_tool_reports_a_missing_cache_and_a_skipped_refresh(monkeypatch):

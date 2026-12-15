@@ -75,7 +75,7 @@ _ADVICE_KEY = (
     "reading, so nothing is claimed. usedPercent is the share of the limit consumed. Only "
     "reliable=true providers count toward overallAdvice. kind=spend-cap rows are pay-per-use "
     "budgets and set the advice only when a provider has no plan quota. resetText is relative "
-    "to the reading, ageSeconds ago."
+    "to the reading, ageSeconds ago. noUsageReported: 0% with no reset, so nothing was measured."
 )
 
 
@@ -115,6 +115,14 @@ def _limit_advice(used: float, projected_runout: bool) -> str:
     if used >= WATCH_AT_PERCENT:
         return "watch"
     return "ok"
+
+
+def _age_text(seconds: int) -> str:
+    if seconds >= 2 * 86400:
+        return f"{seconds // 86400} days"
+    if seconds >= 2 * 3600:
+        return f"{seconds // 3600} hours"
+    return f"{seconds // 60} minutes"
 
 
 def _is_spend_cap(limit: dict[str, Any]) -> bool:
@@ -164,6 +172,10 @@ def _headroom_limit(
             out["resetsInMinutes"] = int((reset_at - now).total_seconds() // 60)
     elif isinstance(limit.get("reset"), str) and limit["reset"].strip():
         out["resetText"] = limit["reset"].strip()
+    elif used == 0:
+        # 0% with no reset is a window that has not opened, or a lane the provider left
+        # out of its answer and the widget drew empty; neither is a measured 100% left.
+        out["noUsageReported"] = True
     mins = _num(limit.get("windowMinutes"))
     if mins:
         out["windowMinutes"] = int(mins)
@@ -221,7 +233,7 @@ def _headroom_provider(
     elif age is None:
         reason = "the reading has no timestamp"
     elif age > stale_after:
-        reason = f"the reading is {age // 60} minutes old"
+        reason = f"the reading is {_age_text(age)} old"
     elif stale:
         reason = "TallyBar is showing its last good reading because the latest read failed"
     elif not judged:
@@ -307,11 +319,30 @@ def build_headroom(
     return out
 
 
-def _wants_refresh(report: dict[str, Any], provider: str | None) -> bool:
+def refresh_could_help(snapshot: Any, report: dict[str, Any], provider: str | None) -> bool:
+    """Whether re-reading the providers could improve ``report``. A provider that the last
+    refresh tried a moment ago and still left stale or failing (an unconfigured one, a
+    signed-out one, a reading that is old at its source) would come back the same, so it
+    is no reason to refresh again or to tell the agent to ask for it."""
     entries = report["providers"]
     if not entries or (provider is not None and provider not in entries):
         return True
-    return any(entry["stale"] or entry["status"] != "ok" for entry in entries.values())
+    snap = snapshot if isinstance(snapshot, dict) else {}
+    taken = _parse_time(snap.get("timestamp"))
+    now = _parse_time(report["generatedAt"])
+    config = snap.get("config")
+    interval = _num(config.get("refreshIntervalMinutes")) if isinstance(config, dict) else None
+    window = max(300.0, (interval or 0.0) * 120.0)
+    just_ran = taken is not None and now is not None and 0 <= (now - taken).total_seconds() <= window
+    diagnostics = snap.get("diagnostics")
+    tried = diagnostics.get("refreshedProviders") if isinstance(diagnostics, dict) else None
+    for key, entry in entries.items():
+        if not entry["stale"] and entry["status"] == "ok":
+            continue
+        if just_ran and (not isinstance(tried, list) or key in tried):
+            continue
+        return True
+    return False
 
 
 def compact_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -348,14 +379,18 @@ def compact_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_PROJECT_KEYS = frozenset(("project", "path"))
+
+
 def _collapse_home(value: Any, home: str, name: str) -> Any:
     if isinstance(value, str):
-        # Work done in the home directory itself is filed under a project named after it.
-        if value == name:
-            return "~"
         return value.replace(home, "~") if home in value else value
     if isinstance(value, dict):
-        return {_collapse_home(k, home, name): _collapse_home(v, home, name) for k, v in value.items()}
+        return {
+            # Work done in the home directory itself is filed under a project named after it.
+            _collapse_home(k, home, name): "~" if k in _PROJECT_KEYS and v == name else _collapse_home(v, home, name)
+            for k, v in value.items()
+        }
     if isinstance(value, list):
         return [_collapse_home(v, home, name) for v in value]
     return value
@@ -546,7 +581,8 @@ def _tool_definitions(provider_order: tuple[str, ...]) -> list[dict[str, Any]]:
             "description": (
                 "Live health check that explains why a provider reads empty, stale or "
                 "unauthorized (missing tools, keyring, browser sessions, hooks, pricing). "
-                "Contacts the providers and can take about 10 seconds."
+                "Unlike the other tools it always contacts the providers and runs their "
+                "command-line tools, so it can take about 10 seconds; call it only to debug."
             ),
             "inputSchema": {
                 "type": "object",
@@ -808,9 +844,9 @@ class TallyBarMCPServer:
         refresh = _validate_bool(arguments, "refresh")
         snapshot, state = backend.load_snapshot_with_status()
         report = build_headroom(snapshot, provider, snapshot_state=state)
-        if not _wants_refresh(report, provider):
+        if not refresh_could_help(snapshot, report, provider):
             if refresh:
-                report["refresh"] = "not needed: the cached reading is fresh"
+                report["refresh"] = "not needed: the cached reading is as fresh as a refresh would make it"
             return report
         if not refresh:
             report["hint"] = (

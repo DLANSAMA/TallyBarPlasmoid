@@ -298,8 +298,8 @@ server so AI coding agents can check their own quota and spend across all nine p
 remaining %, reset, and `ok`/`watch`/`slow`/`stop`, or `unknown` when the reading is stale
 or failing). `tallybar_cost`, `tallybar_blocks` and `tallybar_cost_history` answer spend
 questions, `tallybar_doctor` explains a provider that reads empty, and `tallybar_snapshot`
-is the large raw dump. The tools read TallyBar's cache unless asked to refresh, never
-raise a wallet prompt, and write your home directory as `~`. Copy the
+is the large raw dump. Apart from the live `tallybar_doctor`, the tools read TallyBar's cache unless asked to
+refresh; none raises a wallet prompt, and all write your home directory as `~`. Copy the
 ready-to-paste `mcpServers` JSON snippet from **Settings → INTEGRATIONS → TallyBar MCP
 server**, or see [`integrations/README.md`](integrations/README.md#tallybar-mcp-server---mcp)
 for client paths and full tool schemas.
