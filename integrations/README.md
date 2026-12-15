@@ -144,15 +144,44 @@ If `~/.local/bin` is on your client's `PATH` (installed via `make install` or
 }
 ```
 
-### Exposed read-only tools
+### Exposed tools
 
-All four tools are strictly read-only, scrub credentials from every error message, and
-never trigger desktop KWallet prompts (optional live refreshes force `--background`).
+Every provider parameter takes `codex`, `claude`, `gemini`, `antigravity`, `grok`, `copilot`,
+`cursor`, `openrouter` or `opencode`.
 
 | Tool | Parameters | Description |
 |---|---|---|
-| `tallybar_snapshot` | `provider?` (`codex`\|`claude`\|`gemini`\|`antigravity`\|`grok`\|`copilot`\|`cursor`), `refresh?` (`boolean`, default `false`) | Returns cached provider quotas, limits, statuses, and cost summaries from `load_snapshot` (no network by default). Set `refresh: true` for a non-interactive background refresh. |
-| `tallybar_cost` | `provider?`, `date_from?` (`YYYY-MM-DD`), `date_to?` (`YYYY-MM-DD`), `granularity?` (`day`\|`month`), `group_by?` (`provider`\|`project`\|`session`), `project?` | Returns structured pay-per-use spend and token summaries matching `backend.py --cost --format json`. |
-| `tallybar_blocks` | `provider?` | Returns active 5-hour billing blocks, hourly burn rates, and projected block costs matching `backend.py --blocks --format json`. |
-| `tallybar_cost_history` | `provider` (required), `mode?` (`day`\|`week`\|`month`, default `week`), `date?` (`YYYY-MM-DD`, default today) | Queries local historical cost and token buckets offline from local caches and `cost_archive.json`. |
+| `tallybar_headroom` | `provider?`, `refresh?` (`boolean`, default `false`) | **Call this first.** Per provider: each quota window's used/remaining %, reset, pace, and an `ok`/`watch`/`slow`/`stop`/`unknown` advice level, plus `overallAdvice`. About 3 KB for five providers. |
+| `tallybar_cost` | `provider?`, `date_from?` (`YYYY-MM-DD`), `date_to?` (`YYYY-MM-DD`), `granularity?` (`day`\|`month`), `group_by?` (`provider`\|`project`\|`session`), `project?`, `limit?` (1–500, default 25) | Pay-per-use spend and token summaries matching `backend.py --cost --format json`. Project and session rows come costliest first, capped at `limit`; `rowsTotal` and `rowsOmitted` say what was left out. |
+| `tallybar_blocks` | `provider?` | Active 5-hour billing blocks, hourly burn rates, and projected block costs matching `backend.py --blocks --format json`. |
+| `tallybar_cost_history` | `provider` (required), `mode?` (`day`\|`week`\|`month`, default `week`), `date?` (`YYYY-MM-DD`, default today) | Local historical cost and token buckets, offline, from local caches and `cost_archive.json`. |
+| `tallybar_snapshot` | `provider?`, `refresh?` (`boolean`, default `false`), `include_charts?` (`boolean`, default `false`) | The large raw snapshot: every limit row, status, cost summary and diagnostic. Chart arrays (about three quarters of the payload) are left out unless `include_charts` is set. |
+| `tallybar_doctor` | `provider?` | Diagnostic report matching `backend.py --doctor --format json`: why a provider reads empty, stale or unauthorized. Contacts the providers, so it can take about 10 seconds. |
 
+**Headroom advice.** `ok` carry on; `watch` 70%+ used; `slow` 90%+ used, or the widget's
+forecast says the window runs out before it resets; `stop` a limit is exhausted; `unknown`
+nothing is claimed. A provider counts toward `overallAdvice` only when it is
+`reliable: true`: status `ok`, at least one limit row, and a reading no older than 20
+minutes (35 or 65 when the widget is set to refresh every 15 or 30). Anything else is `reliable: false` with advice `unknown` and a
+`reason`, and an empty, missing or unreadable cache gives `overallAdvice: "unknown"` with
+a `note`. Spend caps (Claude extra usage, Cursor on-demand) are listed as
+`kind: "spend-cap"` and decide the advice only for a provider with no plan quota.
+
+**What the tools read and write.** Without `refresh` every tool reads TallyBar's cache and
+touches nothing; that cache is only as fresh as the widget's last refresh, which pauses
+while the screen is locked. `refresh: true` re-reads the providers the way the widget's
+background refresh does: over the network, without wallet or sign-in prompts, updating
+TallyBar's cache, and never consuming the widget's desktop alerts. `tallybar_headroom`
+refreshes only when its cached reading is stale or failing, a server refreshes at most
+once every 2 minutes, and a refresh is still skipped while the screen is locked (the
+answer says `"refresh": "skipped: screen-locked"`).
+
+**Privacy.** Results never carry the home directory (it is written as `~`), the snapshot
+leaves out the config file path, account and cookie setup and browser cookie-store
+diagnostics, and every error message is scrubbed of credentials. Project names and paths
+below `~` do appear in cost results, since that is what they report.
+
+**Protocol.** Revisions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`. A bad
+tool argument comes back as a tool result with `isError: true` and a message the model
+can act on; only a malformed call (unknown tool, non-object arguments) is a JSON-RPC
+`-32602` error.

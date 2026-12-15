@@ -86,6 +86,12 @@ def test_mcp_initialize_ping_and_notifications():
         _rpc("initialize", {"protocolVersion": "1999-01-01"}, req_id=2)
     )
     assert init_fallback["result"]["protocolVersion"] == mcp_server.DEFAULT_PROTOCOL_VERSION
+    assert mcp_server.DEFAULT_PROTOCOL_VERSION == max(mcp_server.SUPPORTED_PROTOCOL_VERSIONS)
+
+    # Every revision a client may ask for is echoed back unchanged
+    for version in ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"):
+        echoed = server.handle_message(_rpc("initialize", {"protocolVersion": version}, req_id=3))
+        assert echoed["result"]["protocolVersion"] == version
 
     # Notification produces no response
     assert server.handle_message(_rpc("notifications/initialized", req_id=None)) is None
@@ -107,9 +113,15 @@ def test_mcp_framing_errors_and_empty_lines():
     assert parse_err["error"]["code"] == mcp_server.ERR_PARSE_ERROR
     assert parse_err["id"] is None
 
+    # JSON too deep for the parser still gets a reply instead of silence
+    deep_err = json.loads(server.handle_line("[" * 200_000 + "\n"))
+    assert deep_err["error"]["code"] == mcp_server.ERR_PARSE_ERROR
+
     # Non-object request -> -32600 Invalid Request
-    arr_err = json.loads(server.handle_line("[1, 2, 3]\n"))
-    assert arr_err["error"]["code"] == mcp_server.ERR_INVALID_REQUEST
+    scalar_err = json.loads(server.handle_line("7\n"))
+    assert scalar_err["error"]["code"] == mcp_server.ERR_INVALID_REQUEST
+    empty_batch = json.loads(server.handle_line("[]\n"))
+    assert empty_batch["error"]["code"] == mcp_server.ERR_INVALID_REQUEST
 
     # Wrong jsonrpc version -> -32600
     ver_err = server.handle_message({"jsonrpc": "1.0", "id": 5, "method": "ping"})
@@ -122,17 +134,34 @@ def test_mcp_framing_errors_and_empty_lines():
     assert unk_err["id"] == 6
 
 
-def test_mcp_tools_list_exposes_four_read_only_tools():
+def test_mcp_batch_requests_get_one_array_reply():
+    server = mcp_server.TallyBarMCPServer()
+    batch = [_rpc("ping", req_id=1), _rpc("notifications/initialized", req_id=None), 5, _rpc("ping", req_id=2)]
+    replies = json.loads(server.handle_line(json.dumps(batch) + "\n"))
+    assert [r["id"] for r in replies] == [1, None, 2]
+    assert replies[1]["error"]["code"] == mcp_server.ERR_INVALID_REQUEST
+    only_notifications = json.dumps([_rpc("notifications/initialized", req_id=None)])
+    assert server.handle_line(only_notifications + "\n") is None
+
+
+def test_mcp_tools_list_exposes_six_read_only_tools():
     server = mcp_server.TallyBarMCPServer()
     resp = server.handle_message(_rpc("tools/list", req_id=1))
     tools = resp["result"]["tools"]
     names = [t["name"] for t in tools]
     assert names == [
-        "tallybar_snapshot",
+        "tallybar_headroom",
         "tallybar_cost",
         "tallybar_blocks",
         "tallybar_cost_history",
+        "tallybar_snapshot",
+        "tallybar_doctor",
     ]
+    by_name = {t["name"]: t for t in tools}
+    assert by_name["tallybar_headroom"]["description"].startswith("START HERE")
+    assert by_name["tallybar_snapshot"]["description"].startswith("Large raw dump")
+    for name in ("tallybar_headroom", "tallybar_snapshot", "tallybar_doctor"):
+        assert by_name[name]["annotations"]["openWorldHint"] is True
     for tool in tools:
         assert tool["annotations"]["readOnlyHint"] is True
         assert tool["annotations"]["destructiveHint"] is False
@@ -156,8 +185,17 @@ def test_mcp_tool_snapshot_cached_filtered_and_fast():
 
     assert resp["result"]["isError"] is False
     payload = json.loads(resp["result"]["content"][0]["text"])
-    assert payload == backend.load_snapshot()
+    assert payload == mcp_server.compact_snapshot(backend._omit_chart_arrays(backend.load_snapshot()))
     assert "claude" in payload["providers"] and "codex" in payload["providers"]
+    assert "weeklyTokenUsage" not in payload["providers"]["claude"]["costSummary"]
+    assert "notifications" not in payload
+
+    charts = server.handle_message(
+        _rpc("tools/call", {"name": "tallybar_snapshot", "arguments": {"include_charts": True}}, req_id=5)
+    )
+    charts_payload = json.loads(charts["result"]["content"][0]["text"])
+    assert charts_payload["providers"]["claude"]["costSummary"]["weeklyTokenUsage"]
+    assert len(resp["result"]["content"][0]["text"]) < len(charts["result"]["content"][0]["text"]) / 2
 
     # Provider filter
     filtered = server.handle_message(
@@ -167,7 +205,7 @@ def test_mcp_tool_snapshot_cached_filtered_and_fast():
     assert list(filtered_payload["providers"].keys()) == ["claude"]
 
 
-def test_mcp_tool_snapshot_refresh_forces_background_and_no_notifications(monkeypatch):
+def test_mcp_refresh_forces_background_and_no_notifications(monkeypatch):
     seen_args = {}
     mock_snap = _load_mock_snapshot()
 
@@ -196,6 +234,91 @@ def test_mcp_tool_snapshot_refresh_forces_background_and_no_notifications(monkey
     assert seen_args["timeout"] == 9.0
     payload = json.loads(resp["result"]["content"][0]["text"])
     assert list(payload["providers"].keys()) == ["codex"]
+    assert payload["refresh"] == "refreshed"
+
+
+def test_mcp_snapshot_without_a_cache_says_so():
+    server = mcp_server.TallyBarMCPServer()
+    resp = server.handle_message(_rpc("tools/call", {"name": "tallybar_snapshot", "arguments": {}}))
+    payload = json.loads(resp["result"]["content"][0]["text"])
+    assert payload["ok"] is False and payload["snapshotState"] == "missing"
+    assert "refresh=true" in payload["note"]
+
+
+def test_compact_snapshot_drops_desktop_internals():
+    snap = {
+        "providers": {
+            "claude": {"status": "ok", "accounts": [{"id": "default", "label": "Default", "browser": "chrome", "profile": "Work"}]},
+            "codex": {"status": "ok", "accounts": [
+                {"id": "a", "label": "A", "browser": "chrome", "profile": "P1", "sourceMode": "auto", "limits": []},
+                {"id": "b", "label": "B", "profile": "P2", "limits": []},
+            ]},
+        },
+        "config": {
+            "path": "/somewhere/config.json", "accounts": {"claude": []}, "manualCookieStatus": {},
+            "openrouterKeyStatus": {}, "monthlyBudget": 50, "refreshIntervalMinutes": 2, "providers": ["claude"],
+        },
+        "diagnostics": {"browser": {"stores": [{"path": "/x/Cookies"}]}, "timings": {"total": 1}},
+        "notifications": [{"title": "x"}],
+    }
+    out = mcp_server.compact_snapshot(snap)
+    assert out["config"] == {"providers": ["claude"], "refreshIntervalMinutes": 2, "monthlyBudget": 50}
+    assert out["diagnostics"] == {"timings": {"total": 1}}
+    assert "notifications" not in out
+    assert "accounts" not in out["providers"]["claude"]
+    assert out["providers"]["codex"]["accounts"] == [
+        {"id": "a", "label": "A", "limits": []}, {"id": "b", "label": "B", "limits": []},
+    ]
+    assert "browser" in snap["diagnostics"] and "path" in snap["config"]
+
+
+def test_mcp_tool_results_never_carry_the_home_directory(monkeypatch):
+    home = Path.home()
+    snap = {"providers": {"claude": {"status": "ok", "costSummary": {"projectBreakdown": [
+        {"project": home.name, "path": str(home)}, {"project": "app", "path": str(home / "work" / "app")},
+    ]}}}}
+    monkeypatch.setattr(backend, "load_snapshot_with_status", lambda: (snap, "ok"))
+    monkeypatch.setattr(backend, "build_doctor_report", lambda ns: {"cliBinary": str(home / ".local/bin/codex")})
+    server = mcp_server.TallyBarMCPServer()
+    for name in ("tallybar_snapshot", "tallybar_doctor"):
+        resp = server.handle_message(_rpc("tools/call", {"name": name, "arguments": {}}))
+        text = resp["result"]["content"][0]["text"]
+        assert resp["result"]["isError"] is False
+        assert str(home) not in text and home.name not in text
+    rows = json.loads(
+        server.handle_message(_rpc("tools/call", {"name": "tallybar_snapshot", "arguments": {}}))["result"]["content"][0]["text"]
+    )["providers"]["claude"]["costSummary"]["projectBreakdown"]
+    assert rows == [{"project": "~", "path": "~"}, {"project": "app", "path": "~/work/app"}]
+
+    def _boom():
+        raise FileNotFoundError(f"missing {home / '.tallybar' / 'last_snapshot.json'}")
+
+    monkeypatch.setattr(backend, "load_snapshot_with_status", _boom)
+    err = server.handle_message(_rpc("tools/call", {"name": "tallybar_snapshot", "arguments": {}}))
+    assert err["result"]["isError"] is True
+    assert str(home) not in err["result"]["content"][0]["text"]
+    assert "~/.tallybar" in err["result"]["content"][0]["text"]
+
+
+def test_mcp_tool_cost_caps_grouped_rows(monkeypatch):
+    rows = [{"provider": "claude", "session": f"s{i}", "cost_usd": 100 - i} for i in range(60)]
+    monkeypatch.setattr(backend, "cost_export", lambda snap, **kw: {"groupBy": kw["group_by"], "rows": list(rows)})
+    server = mcp_server.TallyBarMCPServer()
+
+    def _call(arguments):
+        resp = server.handle_message(_rpc("tools/call", {"name": "tallybar_cost", "arguments": arguments}))
+        return resp["result"]["isError"], resp["result"]["content"][0]["text"]
+
+    default = json.loads(_call({"group_by": "session"})[1])
+    assert len(default["rows"]) == mcp_server.DEFAULT_COST_ROWS
+    assert default["rows"][0]["session"] == "s0"
+    assert default["rowsTotal"] == 60 and default["rowsOmitted"] == 60 - mcp_server.DEFAULT_COST_ROWS
+    assert len(json.loads(_call({"group_by": "session", "limit": 3})[1])["rows"]) == 3
+    everything = json.loads(_call({"group_by": "session", "limit": 100})[1])
+    assert len(everything["rows"]) == 60 and "rowsOmitted" not in everything
+    for bad in (0, 501, 2.5, True, "10"):
+        is_error, text = _call({"group_by": "session", "limit": bad})
+        assert is_error is True and "limit" in text
 
 
 def test_mcp_tool_cost_matches_cost_export():
@@ -270,6 +393,18 @@ def test_mcp_tool_cost_history_matches_query_cost_history():
         {},
         {"name": "unknown_tool", "arguments": {}},
         {"name": "tallybar_snapshot", "arguments": "not-a-dict"},
+    ],
+)
+def test_mcp_malformed_tool_calls_return_32602(params):
+    server = mcp_server.TallyBarMCPServer()
+    resp = server.handle_message(_rpc("tools/call", params, req_id=99))
+    assert resp["id"] == 99
+    assert resp["error"]["code"] == mcp_server.ERR_INVALID_PARAMS
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
         {"name": "tallybar_snapshot", "arguments": {"provider": "bogus"}},
         {"name": "tallybar_snapshot", "arguments": {"refresh": "yes"}},
         {"name": "tallybar_cost", "arguments": {"date_from": "2026-99-99"}},
@@ -281,13 +416,18 @@ def test_mcp_tool_cost_history_matches_query_cost_history():
         {"name": "tallybar_cost_history", "arguments": {}},
         {"name": "tallybar_cost_history", "arguments": {"provider": "claude", "mode": "quarter"}},
         {"name": "tallybar_cost_history", "arguments": {"provider": "claude", "date": "bad-date"}},
+        {"name": "tallybar_headroom", "arguments": {"refresh": 1}},
+        {"name": "tallybar_snapshot", "arguments": {"include_charts": "yes"}},
+        {"name": "tallybar_cost", "arguments": {"refresh": True}},
+        {"name": "tallybar_blocks", "arguments": {"Provider": "claude"}},
     ],
 )
-def test_mcp_invalid_params_return_32602(params):
+def test_mcp_bad_arguments_come_back_as_readable_tool_errors(params):
     server = mcp_server.TallyBarMCPServer()
     resp = server.handle_message(_rpc("tools/call", params, req_id=99))
     assert resp["id"] == 99
-    assert resp["error"]["code"] == mcp_server.ERR_INVALID_PARAMS
+    assert resp["result"]["isError"] is True
+    assert resp["result"]["content"][0]["text"].startswith("Invalid arguments: ")
 
 
 def test_mcp_scrubs_credentials_in_errors(monkeypatch):
@@ -301,7 +441,7 @@ def test_mcp_scrubs_credentials_in_errors(monkeypatch):
     server = mcp_server.TallyBarMCPServer()
 
     resp = server.handle_message(
-        _rpc("tools/call", {"name": "tallybar_snapshot", "arguments": {}}, req_id=42)
+        _rpc("tools/call", {"name": "tallybar_blocks", "arguments": {}}, req_id=42)
     )
     assert resp["result"]["isError"] is True
     text = resp["result"]["content"][0]["text"]
@@ -313,9 +453,10 @@ def test_mcp_scrubs_credentials_in_errors(monkeypatch):
     bad_resp = server.handle_message(
         _rpc("tools/call", {"name": "tallybar_snapshot", "arguments": {"provider": secret_cookie}}, req_id=43)
     )
-    assert bad_resp["error"]["code"] == mcp_server.ERR_INVALID_PARAMS
-    assert "AnotherSecretCookie99999" not in bad_resp["error"]["message"]
-    assert "[REDACTED]" in bad_resp["error"]["message"]
+    bad_text = bad_resp["result"]["content"][0]["text"]
+    assert bad_resp["result"]["isError"] is True
+    assert "AnotherSecretCookie99999" not in bad_text
+    assert "[REDACTED]" in bad_text
 
 
 def test_run_stdio_server_in_process_stream_loop():
@@ -340,7 +481,7 @@ def test_run_stdio_server_in_process_stream_loop():
     assert len(lines) == 4  # notification emits no line
     responses = [json.loads(ln) for ln in lines]
     assert [r["id"] for r in responses] == [1, 2, 3, 4]
-    assert len(responses[2]["result"]["tools"]) == 4
+    assert len(responses[2]["result"]["tools"]) == 6
     blocks_payload = json.loads(responses[3]["result"]["content"][0]["text"])
     assert "claude" in blocks_payload["providers"]
 
@@ -421,8 +562,292 @@ def test_mcp_stdio_subprocess_end_to_end(tmp_path, cmd):
     parsed = [json.loads(line) for line in lines]
     assert [r["id"] for r in parsed] == [1, 2, 3, 4, 5, 6]
     assert parsed[0]["result"]["serverInfo"]["name"] == "tallybar"
-    assert len(parsed[1]["result"]["tools"]) == 4
+    assert len(parsed[1]["result"]["tools"]) == 6
     assert list(json.loads(parsed[2]["result"]["content"][0]["text"])["providers"].keys()) == ["claude"]
     assert "claude" in json.loads(parsed[3]["result"]["content"][0]["text"])["providers"]
     assert "claude" in json.loads(parsed[4]["result"]["content"][0]["text"])["providers"]
     assert json.loads(parsed[5]["result"]["content"][0]["text"])["mode"] == "week"
+
+
+def test_mcp_stdio_survives_bad_bytes_and_noisy_child_processes(tmp_path):
+    """A tool that prints, or runs a child that writes stdout or reads stdin, must not
+    corrupt the response stream or swallow the client's next request."""
+    script = f"""
+import os, subprocess, sys
+sys.path.insert(0, {str(CODE_DIR)!r})
+import mcp_server
+
+def noisy(self, arguments):
+    print("python-level noise")
+    os.write(1, b"fd-level noise\\n")
+    subprocess.run(["sh", "-c", "echo child noise; cat"], check=False)
+    return {{"ok": True}}
+
+mcp_server.TallyBarMCPServer._tool_blocks = noisy
+raise SystemExit(mcp_server.run_stdio_server())
+"""
+    wire = (
+        b"\xff\xfe not utf-8\n"
+        + json.dumps(_rpc("tools/call", {"name": "tallybar_blocks", "arguments": {}}, req_id=1)).encode()
+        + b"\n"
+        + json.dumps(_rpc("ping", req_id=2)).encode()
+        + b"\n"
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    proc = subprocess.run(
+        [sys.executable, "-c", script], input=wire, capture_output=True, env=_isolated_env(home), timeout=20
+    )
+    assert proc.returncode == 0, proc.stderr
+    replies = [json.loads(line) for line in proc.stdout.decode().splitlines()]
+    assert [r.get("id") for r in replies] == [None, 1, 2]
+    assert replies[0]["error"]["code"] == mcp_server.ERR_PARSE_ERROR
+    assert json.loads(replies[1]["result"]["content"][0]["text"]) == {"ok": True}
+    for noise in (b"python-level noise", b"fd-level noise", b"child noise"):
+        assert noise in proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# tallybar_headroom / tallybar_doctor
+# ---------------------------------------------------------------------------
+
+_NOW = dt.datetime(2026, 12, 14, 12, 0, tzinfo=dt.UTC)
+
+
+def _prov(limits, *, status="ok", age=60, now=_NOW, **extra):
+    fetched = (now - dt.timedelta(seconds=age)).isoformat()
+    return {"label": "P", "status": status, "fetchedAt": fetched, "limits": limits, **extra}
+
+
+def _headroom_call(server, arguments):
+    resp = server.handle_message(_rpc("tools/call", {"name": "tallybar_headroom", "arguments": arguments}))
+    assert resp["result"]["isError"] is False
+    return json.loads(resp["result"]["content"][0]["text"])
+
+
+def test_headroom_advice_levels_and_tightest_limit():
+    reset = (_NOW + dt.timedelta(hours=2)).isoformat()
+    snap = {"providers": {"claude": _prov([
+        {"label": "Session", "percent": 40, "resetAt": reset, "runoutKind": "lasts"},
+        {"label": "Weekly", "percent": 75, "runoutKind": "lasts"},
+    ])}}
+    out = mcp_server.build_headroom(snap, now=_NOW)
+    row = out["providers"]["claude"]
+    assert row["advice"] == "watch" and row["tightest"] == "Weekly" and row["reliable"] is True
+    assert row["limits"][0]["resetsInMinutes"] == 120
+    assert row["limits"][0]["remainingPercent"] == 60.0
+    assert out["overallAdvice"] == "watch"
+    assert "reason" not in row and "note" not in out
+
+
+@pytest.mark.parametrize(
+    "limit,expected",
+    [
+        ({"percent": 10, "runoutKind": "lasts"}, "ok"),
+        ({"percent": 95, "runoutKind": "lasts"}, "slow"),
+        ({"percent": 30, "runoutKind": "runs-out", "forecastReady": True, "runoutSeconds": 5400}, "slow"),
+        # A projection the widget itself does not show yet is not grounds to slow down.
+        ({"percent": 1, "runoutKind": "runs-out"}, "ok"),
+        ({"percent": 100}, "stop"),
+        ({"percent": 140}, "stop"),
+    ],
+)
+def test_headroom_limit_advice(limit, expected):
+    snap = {"providers": {"codex": _prov([{"label": "Weekly", **limit}])}}
+    entry = mcp_server.build_headroom(snap, now=_NOW)["providers"]["codex"]
+    assert entry["advice"] == expected
+    if "runoutSeconds" in limit:
+        assert entry["limits"][0]["runsOutInMinutes"] == 90
+
+
+def test_headroom_never_reports_ok_without_a_reliable_reading():
+    past = (_NOW - dt.timedelta(minutes=5)).isoformat()
+    cases = {
+        "flagged-stale": _prov([{"label": "Weekly", "percent": 0}], stale=True, message="period ended"),
+        "old": _prov([{"label": "Weekly", "percent": 5}], age=3 * 3600),
+        "carried": _prov([{"label": "Weekly", "percent": 5}], staleAsOf=(_NOW - dt.timedelta(hours=2)).isoformat()),
+        "failing": _prov([], status="unauthorized", message="sign in"),
+        "failing-with-rows": _prov([{"label": "Weekly", "percent": 5}], status="api-error"),
+        "no-limits": _prov([]),
+        "no-timestamp": {"label": "P", "status": "ok", "limits": [{"label": "Weekly", "percent": 5}]},
+        "window-rolled-over": _prov([{"label": "Session", "percent": 100, "resetAt": past}]),
+    }
+    for name, prov in cases.items():
+        out = mcp_server.build_headroom({"providers": {"codex": prov}}, now=_NOW)
+        entry = out["providers"]["codex"]
+        assert entry["reliable"] is False, name
+        assert entry["advice"] == "unknown" and entry["reason"], name
+        assert all(row["advice"] == "unknown" for row in entry["limits"]), name
+        assert out["overallAdvice"] == "unknown" and out["note"], name
+    flagged = mcp_server.build_headroom({"providers": {"grok": cases["flagged-stale"]}}, now=_NOW)
+    assert flagged["providers"]["grok"]["message"] == "period ended"
+
+    for snapshot, state in (({}, "missing"), ({}, "corrupt"), ({"providers": {}}, "ok"), (None, "ok"), ([], "ok")):
+        empty = mcp_server.build_headroom(snapshot, now=_NOW, snapshot_state=state)
+        assert empty["overallAdvice"] == "unknown" and empty["providers"] == {} and empty["note"]
+    absent = mcp_server.build_headroom({"providers": {"codex": _prov([{"label": "W", "percent": 1}])}}, "claude", now=_NOW)
+    assert absent["overallAdvice"] == "unknown" and "claude is not in" in absent["note"]
+
+
+def test_headroom_unreliable_providers_are_left_out_of_the_overall_advice():
+    snap = {"providers": {
+        "grok": _prov([{"label": "Weekly", "percent": 100}], stale=True),
+        "claude": _prov([], status="unauthorized", message="sign in"),
+        "codex": _prov([{"label": "Weekly", "percent": 96}]),
+    }}
+    out = mcp_server.build_headroom(snap, now=_NOW)
+    assert out["overallAdvice"] == "slow" and "note" not in out
+    assert out["providers"]["claude"]["message"] == "sign in"
+    assert list(mcp_server.build_headroom(snap, "claude", now=_NOW)["providers"]) == ["claude"]
+
+
+def test_headroom_stale_threshold_follows_refresh_interval():
+    assert mcp_server.stale_after_seconds({}) == mcp_server.STALE_FLOOR_SECONDS
+    assert mcp_server.stale_after_seconds({"config": {"refreshIntervalMinutes": 2}}) == mcp_server.STALE_FLOOR_SECONDS
+    assert mcp_server.stale_after_seconds({"config": {"refreshIntervalMinutes": "x"}}) == mcp_server.STALE_FLOOR_SECONDS
+    half_hour = {"config": {"refreshIntervalMinutes": 30}}
+    assert mcp_server.stale_after_seconds(half_hour) == 65 * 60
+    reading = {"providers": {"codex": _prov([{"label": "Weekly", "percent": 5}], age=40 * 60)}}
+    assert mcp_server.build_headroom(reading, now=_NOW)["providers"]["codex"]["reliable"] is False
+    assert mcp_server.build_headroom({**reading, **half_hour}, now=_NOW)["providers"]["codex"]["reliable"] is True
+    # A reading with no time of its own is as old as the snapshot that holds it.
+    undated = {"timestamp": (_NOW - dt.timedelta(minutes=1)).isoformat(), "providers": {
+        "codex": {"status": "ok", "limits": [{"label": "Weekly", "percent": 5}]}}}
+    entry = mcp_server.build_headroom(undated, now=_NOW)["providers"]["codex"]
+    assert entry["reliable"] is True and entry["ageSeconds"] == 60
+
+
+def test_headroom_spend_caps_do_not_stop_a_plan_with_quota_left():
+    capped = {"label": "Monthly", "percent": 100.0, "unit": "EUR", "currency": "EUR", "used": 50.0, "limit": 50.0}
+    snap = {"providers": {"claude": _prov([{"label": "Weekly", "percent": 20, "unit": "%"}, capped])}}
+    entry = mcp_server.build_headroom(snap, now=_NOW)["providers"]["claude"]
+    assert entry["advice"] == "ok" and entry["tightest"] == "Weekly"
+    assert entry["limits"][1] == {
+        "label": "Monthly", "kind": "spend-cap", "usedPercent": 100.0, "remainingPercent": 0.0,
+        "advice": "stop", "used": 50.0, "limit": 50.0, "currency": "EUR",
+    }
+    alone = {"providers": {"cursor": _prov([{"label": "On-demand", "percent": 100.0, "unit": "usd"}])}}
+    assert mcp_server.build_headroom(alone, now=_NOW)["providers"]["cursor"]["advice"] == "stop"
+
+
+def test_headroom_reads_the_rows_each_provider_parser_builds():
+    import parsers
+    from accounting import limits as limits_mod
+
+    cursor = parsers.parse_cursor_period_usage({
+        "planUsage": {"totalPercentUsed": 40},
+        "spendLimitUsage": {"individualLimit": 5000, "individualUsed": 5000},
+    })
+    copilot = parsers.parse_copilot_usage({
+        "copilot_plan": "pro",
+        "quota_snapshots": {"premium_interactions": {"percent_remaining": 5}, "chat": {"unlimited": True}},
+    })
+    spent = parsers.parse_openrouter_usage({"data": {"total_credits": 10, "total_usage": 9.5}}, {})
+    broke = parsers.parse_openrouter_usage({"data": {"total_credits": 0, "total_usage": 0}}, {})
+    keyed = parsers.parse_openrouter_usage({}, {"data": {"limit": 20, "usage": 20}})
+    for parsed in (cursor, copilot, spent, broke, keyed):
+        limits_mod._enrich_provider_reading_formatting("x", parsed)
+
+    def advice(parsed):
+        prov = _prov(parsed["limits"], **({"creditBalance": parsed["creditBalance"]} if parsed.get("creditBalance") else {}))
+        return mcp_server.build_headroom({"providers": {"p": prov}}, now=_NOW)["providers"]["p"]
+
+    assert [(r["label"], r.get("kind"), r["advice"]) for r in advice(cursor)["limits"]] == [
+        ("Plan", None, "ok"), ("On-demand", "spend-cap", "stop"),
+    ]
+    assert advice(cursor)["advice"] == "ok"
+    assert advice(copilot)["advice"] == "slow" and advice(copilot)["tightest"] == "Premium requests"
+    # OpenRouter's prepaid credits are its only budget, whatever the widget files them under.
+    assert spent["limits"][0]["isExtraUsage"] is True
+    assert advice(spent)["advice"] == "slow"
+    assert advice(spent)["creditBalance"] == {"remaining": 0.5, "total": 10.0, "used": 9.5, "currency": "USD"}
+    assert advice(spent)["limits"][0]["detail"] == "$0.50 remaining · $10.00 total"
+    empty = advice(broke)
+    assert empty["advice"] == "unknown" and empty["reliable"] is False
+    assert empty["limits"][0]["remainingPercent"] == 0.0
+    assert advice(keyed)["advice"] == "stop"
+
+
+def test_headroom_names_rows_that_share_a_label_and_keeps_text_only_resets():
+    lanes = [
+        {"label": "Gemini", "percent": 3.7, "reset": "Resets in 4h 26m", "sublabel": "5-hour", "window": "5h"},
+        {"label": "Gemini", "percent": 81.0, "reset": "Resets in 5d 12h", "sublabel": "Weekly", "window": "weekly"},
+        {"label": "Claude · GPT", "percent": 0.0, "reset": "", "window": "5h"},
+        {"label": "Plan", "percent": 0.0, "reset": "Starts with your next message", "idle": True},
+    ]
+    accounts = [{"id": "a", "label": "Work"}, {"id": "b", "label": "Home"}]
+    snap = {"providers": {"antigravity": _prov(lanes, accounts=accounts, accountLabel="Work", tier="Ultra")}}
+    entry = mcp_server.build_headroom(snap, now=_NOW)["providers"]["antigravity"]
+    assert entry["tightest"] == "Gemini (Weekly)" and entry["advice"] == "watch"
+    assert entry["account"] == "Work" and entry["tier"] == "Ultra"
+    assert [(r.get("scope"), r.get("resetText")) for r in entry["limits"]] == [
+        ("5-hour", "Resets in 4h 26m"), ("Weekly", "Resets in 5d 12h"), ("5h", None),
+        (None, "Starts with your next message"),
+    ]
+
+
+def test_headroom_tool_refreshes_only_a_stale_cache_and_not_twice(monkeypatch):
+    now = dt.datetime.now(dt.UTC)
+    stale = {"providers": {"codex": _prov([{"label": "W", "percent": 96}], age=7200, now=now)}}
+    fresh = {"providers": {"codex": _prov([{"label": "W", "percent": 12}], age=1, now=now)}}
+    cache = {"snap": stale}
+    seen = []
+
+    def _fake_collect(args):
+        seen.append((args.provider, args.background, args.format, args.no_network))
+        return fresh
+
+    monkeypatch.setattr(backend, "load_snapshot_with_status", lambda: (cache["snap"], "ok"))
+    monkeypatch.setattr(backend, "_collect_once_snapshot", _fake_collect)
+    server = mcp_server.TallyBarMCPServer(no_network=True)
+
+    cached = _headroom_call(server, {"provider": "codex"})
+    assert cached["overallAdvice"] == "unknown" and "refresh=true" in cached["hint"]
+    assert seen == []
+
+    refreshed = _headroom_call(server, {"provider": "codex", "refresh": True})
+    assert seen == [("codex", True, "mcp", True)]
+    assert refreshed["refresh"] == "refreshed" and refreshed["overallAdvice"] == "ok"
+    assert "hint" not in refreshed
+
+    again = _headroom_call(server, {"provider": "codex", "refresh": True})
+    assert len(seen) == 1 and again["refresh"].startswith("throttled")
+    assert again["overallAdvice"] == "unknown"
+
+    cache["snap"] = fresh
+    settled = _headroom_call(mcp_server.TallyBarMCPServer(), {"refresh": True})
+    assert len(seen) == 1 and settled["refresh"].startswith("not needed")
+    assert settled["overallAdvice"] == "ok"
+
+
+def test_headroom_tool_reports_a_missing_cache_and_a_skipped_refresh(monkeypatch):
+    server = mcp_server.TallyBarMCPServer()
+    missing = _headroom_call(server, {})
+    assert missing["overallAdvice"] == "unknown" and missing["providers"] == {}
+    assert "no cached snapshot" in missing["note"] and "refresh=true" in missing["hint"]
+
+    now = dt.datetime.now(dt.UTC)
+    stale = {"providers": {"codex": _prov([{"label": "W", "percent": 3}], age=7200, now=now)}}
+    monkeypatch.setattr(backend, "load_snapshot_with_status", lambda: (stale, "ok"))
+    monkeypatch.setattr(
+        backend, "_collect_once_snapshot",
+        lambda args: {**stale, "diagnostics": {"refresh_skipped": "screen-locked"}},
+    )
+    locked = _headroom_call(server, {"refresh": True})
+    assert locked["refresh"] == "skipped: screen-locked"
+    assert locked["overallAdvice"] == "unknown" and locked["providers"]["codex"]["reliable"] is False
+
+
+def test_headroom_and_doctor_tools_dispatch(monkeypatch):
+    now = dt.datetime.now(dt.UTC)
+    snap = {"providers": {"codex": _prov([{"label": "W", "percent": 1}], now=now)}}
+    monkeypatch.setattr(backend, "load_snapshot_with_status", lambda: (snap, "ok"))
+    monkeypatch.setattr(backend, "build_doctor_report", lambda ns: {"ok": True, "provider": ns.provider, "bg": ns.background})
+    server = mcp_server.TallyBarMCPServer()
+    for name, check in (
+        ("tallybar_headroom", lambda d: d["providers"]["codex"]["advice"] == "ok" and d["overallAdvice"] == "ok"),
+        ("tallybar_doctor", lambda d: d == {"ok": True, "provider": "codex", "bg": True}),
+    ):
+        resp = server.handle_message(_rpc("tools/call", {"name": name, "arguments": {"provider": "codex"}}, req_id=9))
+        assert resp["result"]["isError"] is False
+        assert check(json.loads(resp["result"]["content"][0]["text"]))
