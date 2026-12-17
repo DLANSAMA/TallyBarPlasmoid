@@ -4312,7 +4312,6 @@ Item {
             activeFocusOnTab: false
             focus: false
             stepWithArrows: false
-            ringWidth: 0
             cursorShape: Qt.ArrowCursor
             onActivated: root.accountMenuOpen = false
             Accessible.ignored: true
