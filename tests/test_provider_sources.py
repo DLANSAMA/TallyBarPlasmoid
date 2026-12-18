@@ -504,6 +504,8 @@ def test_probe_integrations_status_all_four_states_and_never_modifies_external_f
         json.dumps({"trackingStarted": "2026-12-09", "entries": {"cli:s1": {"d": "2026-12-09", "u": 10}}}),
         encoding="utf-8",
     )
+    fresh_epoch = now.timestamp()
+    os.utime(cost_mod.ANTIGRAVITY_CLI_USAGE_PATH, (fresh_epoch, fresh_epoch))
     state_active = integrations_status.probe_integrations_status(now)
     assert state_active["claudeStatusline"]["status"] == "active"
     assert state_active["antigravityCliStatusline"]["status"] == "active"
