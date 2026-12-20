@@ -56,6 +56,7 @@ Runtime: stdlib-only (no third-party deps). `.venv` is for pytest only. Release:
 - `providers/__init__.py` — re-exports public names backend.py imports.
 - `parsers.py` — pure payload → limit-row functions. No I/O.
 - `accounting/` — package decomposing pure token/cost math, pricing lookups, log parsers, and usage-bucket helpers (`buckets.py`, `formatting.py`, `limits.py`, `log_parsers.py`, `pricing.py`). Pure stdlib, no network. Re-exported via `accounting/__init__.py`.
+- `tlspin.py` — SHA-256 certificate pinning (`verify_cert_fingerprint`, `pem_cert_fingerprints_in_file`); fails closed.
 - `proto_wire.py` — zero-dependency LEB128 varint and protobuf wire-format parser for Antigravity trajectories.
 - `pricing_data.py` — LiteLLM catalog fetcher, disk-cached, USD per **million** tokens (MTok) everywhere.
 - `cookies.py` / `crypto.py` — browser cookie extraction; `crypto.py` uses ctypes + KDE KWallet D-Bus.
@@ -79,6 +80,8 @@ Runtime: stdlib-only (no third-party deps). `.venv` is for pytest only. Release:
 **Two compact-count formatters must stay in sync:** Python `accounting.compact_token_count` and QML `Fmt.compactCount` (`ui/lib/format.js`). Carry at 1000-of-unit boundary, trim trailing zeros, half-UP rounding (`int(x + 0.5)`, matching JS `Math.round`). Change one → change the other. → `tests/test_accounting.py::test_compact_token_count`, `tests/test_compact_count_parity.py`.
 
 **A saved `config.providers` is the enabled set relative to `providerCatalog`.** `public_config` enables every `PROVIDER_ORDER` key the saved list names OR the catalog it was saved under didn't know (absent catalog = the five pre-Grok-Bot keys), so a provider added in a release appears instead of reading as "turned off". `update_config_values` settles the stored list against its old catalog BEFORE stamping `providerCatalog = PROVIDER_ORDER` on every save; reversing that order would hide a new provider on the first unrelated save. → `tests/test_backend.py::test_public_config_*`, `::test_update_config_values_settles_*`.
+
+**The Antigravity language server's loopback HTTPS cert is pinned, never skipped.** `antigravity._connect_pinned_loopback_https` (used by both `_loopback_https_post` and `_LocalRpcSession`, with `auto_open = 0`) checks the peer cert's SHA-256 against the certs embedded in the running server executables (`/proc/<pid>/exe`) before writing any request byte, so the CSRF token never reaches an unpinned HTTPS peer; no pin or a mismatch raises `CertPinError` (`ssl.SSLError`), and plain HTTP is suppressed for that server after a pin failure. → `tests/test_antigravity_tls_pin.py::test_mismatched_cert_receives_no_request`, `::test_pin_failure_does_not_downgrade_to_plain_http`, `::test_daemon_endpoints_pin_failure_suppresses_http_port`.
 
 ## Area rules
 

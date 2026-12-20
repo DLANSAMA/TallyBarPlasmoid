@@ -172,27 +172,33 @@ def test_local_ssl_context_caches_loopback_and_skips_default_ca_load(monkeypatch
 
     seen_contexts: list[ssl.SSLContext | None] = []
 
-    class _Opener:
-        def __init__(self, handlers):
-            https = [h for h in handlers if isinstance(h, agmod.urllib.request.HTTPSHandler)]
-            seen_contexts.append(https[0]._context if https else None)
+    class _Conn:
+        def __init__(self, host, port, timeout=None, context=None):
+            seen_contexts.append(context)
 
-        def open(self, req, timeout=None):
-            return _Resp()
+        def connect(self):
+            raise OSError("stop before any bytes")
+
+        def close(self):
+            pass
 
     agmod._loopback_ssl_context.cache_clear()
     agmod._http_local_opener.cache_clear()
-    monkeypatch.setattr(agmod.urllib.request, "build_opener", lambda *h: _Opener(h))
+    monkeypatch.setattr(agmod.http.client, "HTTPSConnection", _Conn)
     http_calls: list[str] = []
     with patch.object(
         agmod.ssl,
         "create_default_context",
         side_effect=AssertionError("create_default_context must not be called for loopback HTTPS or HTTP"),
     ):
-        agmod.post_local_json("https://127.0.0.1:4321/rpc", "tok", 1.0)
-        agmod.post_local_json("https://localhost:4321/rpc", "tok", 1.0)
-        agmod._post_local_rpc("https://127.0.0.1:4321/rpc", "tok", {}, 1.0)
-        agmod._post_local_rpc("https://localhost:4321/rpc", "tok", {}, 1.0)
+        for call in (
+            lambda: agmod.post_local_json("https://127.0.0.1:4321/rpc", "tok", 1.0),
+            lambda: agmod.post_local_json("https://localhost:4321/rpc", "tok", 1.0),
+            lambda: agmod._post_local_rpc("https://127.0.0.1:4321/rpc", "tok", {}, 1.0),
+            lambda: agmod._post_local_rpc("https://localhost:4321/rpc", "tok", {}, 1.0),
+        ):
+            with pytest.raises(OSError):
+                call()
 
         http_opener = agmod._http_local_opener()
         assert not any(isinstance(h, agmod.urllib.request.HTTPSHandler) for h in http_opener.handlers)
@@ -210,6 +216,7 @@ def test_local_ssl_context_caches_loopback_and_skips_default_ca_load(monkeypatch
     assert seen_contexts[0] is not None
     assert seen_contexts[0].check_hostname is False
     assert seen_contexts[0].verify_mode == ssl.CERT_NONE
+    assert seen_contexts[0] is not agmod._verified_ssl_context()
     assert http_calls == ["http://127.0.0.1:4321/rpc", "http://127.0.0.1:4321/rpc"]
 
 
@@ -535,12 +542,15 @@ def _serve_https(handler_cls, cert: Path, key: Path) -> http.server.HTTPServer:
     return server
 
 
-def test_local_rpc_helpers_refuse_https_redirects_and_do_not_leak_csrf(tmp_path):
+def test_local_rpc_helpers_refuse_https_redirects_and_do_not_leak_csrf(tmp_path, monkeypatch):
     """Both post_local_json and _post_local_rpc must refuse 302 redirects on loopback HTTPS
     so X-Codeium-Csrf-Token is never forwarded and the CERT_NONE context is never reused on a
     redirect target, while direct 200 responses over self-signed loopback HTTPS still succeed."""
     cert1, key1 = _make_self_signed_cert(tmp_path, "srv1", "127.0.0.1")
     cert2, key2 = _make_self_signed_cert(tmp_path, "srv2", "untrusted-redirect-target.invalid")
+    from tlspin import fingerprint_sha256
+    pin = fingerprint_sha256(ssl.PEM_cert_to_DER_cert(cert1.read_text()))
+    monkeypatch.setattr(agmod, "_ls_cert_pins", lambda: frozenset({pin}))
 
     srv2_hits: list[dict[str, str]] = []
 
