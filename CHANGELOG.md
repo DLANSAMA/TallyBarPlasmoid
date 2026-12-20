@@ -7,6 +7,7 @@ Notable changes to TallyBar. Format follows
 ## [Unreleased]
 
 ### Added
+- Antigravity model enum and pricing updates for Gemini 4 (Carbon, Neon, Hydrogen), un-numbered Gemini Carbon/Neon/Hydrogen/Helium picker names, and image models (`gemini-3.1-flash-image`, `nano-banana-3`), unwrapping `Orchestrator (<Model>)` aliases to price at the underlying model while keeping distinct labels, and scheduling Carbon's intro-to-list rate transition on `2026-12-01` via `LIST_RATE_FROM`.
 - Per-provider labeled account switcher with parallel tracking (`accounts` and `activeAccountId` in `config.json`, up to 5 accounts per provider): configure multiple labeled accounts per cookie-backed provider (`Claude`, `Gemini`, `Codex`) under **ACCOUNTS** in Settings with per-account browser profile pinning or independent manual cookie imports (`<provider>:<account_id>` in `0600` `~/.tallybar/manual_cookies.json`, automatically migrating legacy flat entries to `<provider>:default`). All configured accounts refresh in parallel during `build_snapshot`, emit an `accounts` array alongside top-level mirrored active-account fields, and track status, depletion/reset, and threshold desktop notifications independently with account labels in multi-account alert titles. When a provider has 2+ accounts, an inline accent-tinted account switcher pill and dropdown menu in `ProviderHeader` / `FullRepresentation` switches instantly from the cached snapshot without triggering a network refresh.
 - Native **OpenRouter** and **OpenCode** provider tabs with expanded LiteLLM pricing coverage:
   - **OpenRouter** fetches account credits (`/api/v1/credits`) and API key spend limits (`/api/v1/auth/key`) using `OPENROUTER_API_KEY` or a `0600` credential file (`~/.tallybar/openrouter_key`) managed in Settings (**OPENROUTER API KEY**) or via `--set-openrouter-key` / `--clear-openrouter-key`, with key values masked in diagnostics and skipped under `--no-network`.
@@ -167,6 +168,9 @@ Notable changes to TallyBar. Format follows
   and kept aside as `.corrupt`.
 
 ### Fixed
+- The Antigravity language server's loopback HTTPS certificate is now pinned against the
+  certificates bundled in its executable before the CSRF token is sent, instead of
+  accepting any certificate, and a pin failure suppresses plain-HTTP fallback for that server.
 - Unchecked settings toggles, the unfocused custom monthly budget field, placeholder text, and
   keyboard focus rings on amber incident and degraded banners now meet WCAG 2.2 AA contrast
   requirements across dark surfaces by reusing `ActivateArea` and a shared `controlBorderColor`

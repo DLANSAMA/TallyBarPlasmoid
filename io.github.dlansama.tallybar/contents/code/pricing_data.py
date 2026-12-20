@@ -87,6 +87,8 @@ _BILLED_MODES = frozenset(("chat", "responses"))
 # → tests/test_pricing_data.py::test_intro_rate_moves_to_list_rate_on_its_date
 LIST_RATE_FROM: dict[str, tuple[str, dict[str, float]]] = {
     "gemini-4-argon":   ("2026-12-01", {"input": 4.00, "output": 20.00, "cache_read": 0.20}),
+    "gemini-4-carbon":  ("2026-12-01", {"input": 4.00, "output": 20.00, "cache_read": 0.20}),
+    "gemini-carbon":    ("2026-12-01", {"input": 4.00, "output": 20.00, "cache_read": 0.20}),
     "gemini-3.6-flash": ("2027-01-01", {"input": 1.50, "output":  7.50, "cache_read": 0.15}),
     "gemini-3.7-flash": ("2027-01-01", {"input": 1.50, "output":  7.50, "cache_read": 0.15}),
     "gemini-3.8-flash": ("2027-01-01", {"input": 1.50, "output":  7.50, "cache_read": 0.15}),
@@ -239,6 +241,21 @@ _FALLBACK_PRICING: tuple[tuple[str, dict[str, float]], ...] = (
     # Gemini 4 Argon (same page, 2026-10-14): $2 / $10 / $0.10 through 2026-11-30, then
     # $4 / $20 / $0.20 from 2026-12-01. No prompt-length tier.
     ("gemini-4-argon",       {"input":  2.00, "output": 10.00, "cache_read":  0.10}),
+    # Gemini Helium drops the generation prefix; flat across the 1M context window.
+    ("gemini-helium",        {"input":  1.50, "output":  7.50, "cache_read":  0.075}),
+    # Gemini 4 Carbon / Neon / Hydrogen carry numbered API keys (LiteLLM) and un-numbered
+    # keys matching Antigravity's picker displayNames; flat across 1M (no prompt-length tier).
+    # Carbon shares Argon's intro window via LIST_RATE_FROM.
+    ("gemini-4-carbon",      {"input":  2.00, "output": 10.00, "cache_read":  0.10}),
+    ("gemini-carbon",        {"input":  2.00, "output": 10.00, "cache_read":  0.10}),
+    ("gemini-4-neon",        {"input":  3.00, "output": 15.00, "cache_read":  0.15}),
+    ("gemini-neon",          {"input":  3.00, "output": 15.00, "cache_read":  0.15}),
+    ("gemini-4-hydrogen",    {"input":  1.50, "output":  7.50, "cache_read":  0.075}),
+    ("gemini-hydrogen",      {"input":  1.50, "output":  7.50, "cache_read":  0.075}),
+    # Image models exposed by Antigravity carry text-token rates; image-output tokens are
+    # indistinguishable from text output in the trajectory ledger.
+    ("gemini-3.1-flash-image", {"input": 0.50, "output": 3.00, "cache_read": 0.05}),
+    ("nano-banana-3",          {"input": 1.50, "output": 7.50, "cache_read": 0.15}),
     # 3.1 Pro and 2.5 Pro bill prompts over 200K tokens at their long-prompt tier (LiteLLM
     # catalog, 2026-10-07). The catalog only has "gemini-3.1-pro-preview", so this row is
     # what Antigravity's Gemini 3.1 Pro bills from even online.
