@@ -455,7 +455,8 @@ async def test_collect_without_pygobject_reports_the_undecryptable_hosts(tmp_pat
     con.commit()
     con.close()
 
-    with patch.dict("sys.modules", {"gi": None}):
+    with patch.dict("sys.modules", {"gi": None}), \
+         patch("crypto.shutil.which", return_value=None):
         found, diagnostics = await collect_browser_sessions(timeout=5.0, background=True)
 
     assert found == []

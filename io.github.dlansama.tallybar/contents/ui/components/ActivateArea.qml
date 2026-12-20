@@ -82,16 +82,29 @@ MouseArea {
         return false;
     }
 
+    function scheduleHandoff() {
+        if (!area._hadActiveFocus || area._handoffScheduled)
+            return;
+        area._hadActiveFocus = false;
+        area._handoffScheduled = true;
+        Qt.callLater(area.handoffFocus);
+    }
+
     function handoffFocus() {
         area._handoffScheduled = false;
-        if (area.activeFocus || area.isItemFocusable(area))
+        // Qt 6.12 keeps activeFocus true on hidden/disabled items without firing activeFocusChanged. → tests/test_qml_render.py::test_activate_area_focus_handoff_qml_probe
+        if (area.isItemFocusable(area))
             return false;
         const win = area.hostWindow;
         const host = area.navHost;
-        if (!win || !win.visible || win.active === false)
+        if (!win || !win.visible || win.active === false) {
+            area._hadActiveFocus = area.activeFocus;
             return false;
-        if (host && (host.visible === false || host.hostExpanded === false || host.active === false))
+        }
+        if (host && (host.visible === false || host.hostExpanded === false || host.active === false)) {
+            area._hadActiveFocus = area.activeFocus;
             return false;
+        }
         const cur = win.activeFocusItem;
         if (cur && area.isItemFocusable(cur) && !area.isContainerFocusFallback(cur))
             return false;
@@ -173,14 +186,16 @@ MouseArea {
             area._handoffScheduled = false;
         } else {
             area.pointerFocused = false;
-            if (area._hadActiveFocus) {
-                area._hadActiveFocus = false;
-                if (!area._handoffScheduled) {
-                    area._handoffScheduled = true;
-                    Qt.callLater(area.handoffFocus);
-                }
-            }
+            area.scheduleHandoff();
         }
+    }
+    onVisibleChanged: {
+        if (!area.isItemFocusable(area))
+            area.scheduleHandoff();
+    }
+    onEnabledChanged: {
+        if (!area.isItemFocusable(area))
+            area.scheduleHandoff();
     }
     onClicked: (mouse) => {
         if (area.busy)

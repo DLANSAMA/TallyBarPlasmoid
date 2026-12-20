@@ -20,6 +20,7 @@
 // expression fails).
 
 import QtQuick
+import QtQuick.Layouts
 import QtQuick.Window
 import org.kde.plasma.core as PlasmaCore
 
@@ -96,8 +97,9 @@ Window {
             const out = [];
             try {
                 const exprs = JSON.parse(probe.argValue("expr", "[]"));
+                const evalExpr = function(item, __expr) { return eval("(" + __expr + ")"); };
                 for (let i = 0; i < exprs.length; ++i)
-                    out.push(new Function("item", "return (" + exprs[i] + ");")(loader.item));
+                    out.push(evalExpr(loader.item, exprs[i]));
             } catch (e) {
                 probe.fail("expression failed: " + e);
                 return;

@@ -2784,7 +2784,7 @@ Item {
         return UIHelpers.providerAccounts(root.telemetry, key).length > 1;
     }
     function accountUsageSummaryText(acct) {
-        return UIHelpers.accountPrimaryUsageText(acct, root.remainingUsageMode());
+        return UIHelpers.accountPrimaryUsageText(acct, UIHelpers.isRemainingUsageMode(root.telemetry));
     }
     function setProviderAccounts(providerKey, accountsList) {
         const patch = {};
@@ -4311,8 +4311,8 @@ Item {
             anchors.fill: parent
             activeFocusOnTab: false
             focus: false
+            focusOnPress: false
             stepWithArrows: false
-            ringWidth: 0
             cursorShape: Qt.ArrowCursor
             onActivated: root.accountMenuOpen = false
             Accessible.ignored: true
