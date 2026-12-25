@@ -27,7 +27,13 @@ fi
 
 case $MODE in
 full)
-    "$QMLLINT" --unqualified disable "$@"
+    if command -v xargs >/dev/null 2>&1 && printf '' | xargs -P 2 true 2>/dev/null; then
+        jobs=$(nproc 2>/dev/null || echo 4)
+        [ "$jobs" -gt 12 ] && jobs=12
+        printf '%s\0' "$@" | xargs -0 -n 1 -P "$jobs" "$QMLLINT" --unqualified disable
+    else
+        "$QMLLINT" --unqualified disable "$@"
+    fi
     ;;
 syntax)
     "$QMLLINT" "$@" > "$tmp/out.txt" 2>&1

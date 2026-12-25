@@ -14,13 +14,11 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
-import pytest
+import _node_runner
 
 REPO_ROOT = Path(__file__).parent.parent
 CODE_DIR = REPO_ROOT / "io.github.dlansama.tallybar" / "contents" / "code"
@@ -35,9 +33,6 @@ NOW_MS = int(NOW.timestamp() * 1000)
 
 
 def _run_ui_helpers_node(fn_name: str, call_args_list: list[list[Any]]) -> list[Any]:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available; QML-side parity not checked")
     assert UI_HELPERS_JS.is_file(), UI_HELPERS_JS
     script = (
         "const m = require(process.argv[1]);"
@@ -45,14 +40,13 @@ def _run_ui_helpers_node(fn_name: str, call_args_list: list[list[Any]]) -> list[
         "const cases = JSON.parse(process.argv[3]);"
         "console.log(JSON.stringify(cases.map(args => fn(...args))));"
     )
-    proc = subprocess.run(
-        [node, "-e", script, str(UI_HELPERS_JS), fn_name, json.dumps(call_args_list)],
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=True,
+    return _node_runner.eval_js(
+        script,
+        str(UI_HELPERS_JS),
+        fn_name,
+        json.dumps(call_args_list),
+        skip_reason="node not available; QML-side parity not checked",
     )
-    return json.loads(proc.stdout)
 
 
 # ---------------------------------------------------------------------------

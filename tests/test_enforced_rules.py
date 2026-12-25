@@ -2,13 +2,13 @@
 
 import json
 import re
-import shutil
-import subprocess
 import sys
 from datetime import date
 from pathlib import Path
 
 import pytest
+
+import _node_runner
 
 REPO = Path(__file__).parent.parent
 APPLET = REPO / "io.github.dlansama.tallybar" / "contents"
@@ -176,10 +176,6 @@ def test_accent_text_color_meets_wcag_contrast():
     """Run lib/format.js under node and verify Fmt.accentTextColor meets WCAG 2.2 SC 1.4.3
     (>= 4.5:1) on #1c1c1e, #141416, and #232629 at both 1.0 and 0.82 opacity for every
     provider in Fmt.providerAccent as well as arbitrary dark hex inputs."""
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available; Fmt.accentTextColor not checked")
-
     format_js = UI / "lib" / "format.js"
     providers = ["codex", "claude", "gemini", "antigravity", "grok", "openrouter", "opencode"]
     all_providers = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode"]
@@ -206,12 +202,11 @@ def test_accent_text_color_meets_wcag_contrast():
         "};"
         "console.log(JSON.stringify(out));"
     )
-    proc = subprocess.run(
-        [node, "-e", script, str(format_js), json.dumps(providers), json.dumps(arbitrary_dark),
-         json.dumps(all_providers), json.dumps(arbitrary_light)],
-        capture_output=True, text=True, timeout=20, check=True,
+    data = _node_runner.eval_js(
+        script, str(format_js), json.dumps(providers), json.dumps(arbitrary_dark),
+        json.dumps(all_providers), json.dumps(arbitrary_light),
+        skip_reason="node not available; Fmt.accentTextColor not checked",
     )
-    data = json.loads(proc.stdout)
 
     assert data["providers"]["gemini"]["text"] == "#79a5f9"
     assert data["darkArgbSurface"] == "#79a5f9"
@@ -310,8 +305,7 @@ def test_muted_text_color_floor_and_accent_text_bindings():
         "SettingsPopout Diagnostics Copied label must bind color to root.accentTextColor(6.6)"
     )
 
-    node = shutil.which("node")
-    if node is not None:
+    if _node_runner.node_available():
         format_js = UI / "lib" / "format.js"
         all_providers = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode"]
         script = (
@@ -323,11 +317,7 @@ def test_muted_text_color_floor_and_accent_text_bindings():
             "};"
             "console.log(JSON.stringify(out));"
         )
-        proc = subprocess.run(
-            [node, "-e", script, str(format_js), json.dumps(all_providers)],
-            capture_output=True, text=True, timeout=20, check=True,
-        )
-        data = json.loads(proc.stdout)
+        data = _node_runner.eval_js(script, str(format_js), json.dumps(all_providers))
 
         waiting_rgb = _hex_to_rgb(data["waiting"])
         assert data["waiting"] == "#79a5f9"
@@ -351,10 +341,6 @@ def test_contrast_text_color_meets_wcag_contrast():
     """Run lib/format.js under node and verify Fmt.contrastTextColor meets WCAG 2.2 SC 1.4.3
     (>= 4.5:1) across all five provider accents, opacities 0.00..1.00, arbitrary hex inputs,
     and dark surfaces (#1c1c1e, #141416, #232629), and verify monthCellTextColor delegates to it."""
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available; Fmt.contrastTextColor not checked")
-
     format_js = UI / "lib" / "format.js"
     providers = ["codex", "claude", "gemini", "antigravity", "grok"]
     opacities = [round(i / 20.0, 2) for i in range(21)] + [0.28, 0.92]
@@ -402,12 +388,11 @@ def test_contrast_text_color_meets_wcag_contrast():
         "};"
         "console.log(JSON.stringify(out));"
     )
-    proc = subprocess.run(
-        [node, "-e", script, str(format_js), json.dumps(providers), json.dumps(opacities),
-         json.dumps(arbitrary_hex), json.dumps(surfaces)],
-        capture_output=True, text=True, timeout=20, check=True,
+    data = _node_runner.eval_js(
+        script, str(format_js), json.dumps(providers), json.dumps(opacities),
+        json.dumps(arbitrary_hex), json.dumps(surfaces),
+        skip_reason="node not available; Fmt.contrastTextColor not checked",
     )
-    data = json.loads(proc.stdout)
 
     assert data["defaultSurfaceWhite"] == "#000000"
     assert data["defaultSurfaceDark"] == "#ffffff"
@@ -602,10 +587,6 @@ def test_accent_fill_color_meets_wcag_nontext_contrast():
     """Run lib/format.js under node and verify Fmt.accentFillColor meets WCAG 2.2 SC 1.4.11
     (>= 3.0:1) on Breeze Light (#eff0f1) and Breeze Dark (#232629) at 0.95, 0.72, and 0.62
     opacity for all 7 providers plus #e0a23c at 1.0, and guard CompactRepresentation.qml bindings."""
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available; Fmt.accentFillColor not checked")
-
     format_js = UI / "lib" / "format.js"
     all_providers = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode"]
     breeze_light = (0xEF, 0xF0, 0xF1)
@@ -633,11 +614,10 @@ def test_accent_fill_color_meets_wcag_nontext_contrast():
         "};"
         "console.log(JSON.stringify(out));"
     )
-    proc = subprocess.run(
-        [node, "-e", script, str(format_js), json.dumps(all_providers)],
-        capture_output=True, text=True, timeout=20, check=True,
+    data = _node_runner.eval_js(
+        script, str(format_js), json.dumps(all_providers),
+        skip_reason="node not available; Fmt.accentFillColor not checked",
     )
-    data = json.loads(proc.stdout)
 
     for provider, pair in data["lightProviders"].items():
         rgb = _hex_to_rgb(pair["fill"])

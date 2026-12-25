@@ -19,6 +19,9 @@ from pathlib import Path
 
 import pytest
 
+import _node_runner
+import _qml_runner
+
 REPO = Path(__file__).parent.parent
 CODE_DIR = REPO / "io.github.dlansama.tallybar" / "contents" / "code"
 UI = REPO / "io.github.dlansama.tallybar" / "contents" / "ui"
@@ -33,18 +36,15 @@ MOCK = REPO / "tools" / "preview" / "mock-telemetry.json"
 
 
 def _node(module: Path, script: str, *args):
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available")
-    proc = subprocess.run([node, "-e", "const m=require(process.argv[1]);" + script, str(module),
-                           *[json.dumps(a) for a in args]],
-                          capture_output=True, text=True, timeout=20, check=True)
-    return json.loads(proc.stdout)
+    return _node_runner.eval_js(
+        "const m=require(process.argv[1]);" + script,
+        str(module),
+        *[json.dumps(a) for a in args],
+    )
 
 
 def _js(fn, *args):
-    return _node(UI_HELPERS_JS, f"const a=process.argv.slice(2).map(JSON.parse);"
-                                f"console.log(JSON.stringify(m['{fn}'](...a)))", *args)
+    return _node_runner.call_js(UI_HELPERS_JS, fn, *args)
 
 
 # ---- compact counts: a "T" tier in BOTH formatters -------------------------------------
@@ -432,23 +432,11 @@ def _snapshot(**providers):
 def _probe(tmp_path, snap, exprs, provider="claude", component="FullRepresentation", **flags):
     if QML6 is None or os.environ.get("CI"):
         pytest.skip("qml6/QtQuick not available; probe skipped")
-    path = tmp_path / "snap.json"
-    path.write_text(json.dumps(snap))
-    mk = (REPO / "Makefile").read_text()
-    shot = re.search(r"^SHOT_ENV := ((?:.*\\\n)*.*)$", mk, re.M).group(1)
-    shot = shot.replace("\\\n", " ").replace("$(QML_ENV)", re.search(r"^QML_ENV := (.+)$", mk, re.M).group(1))
-    env = dict(os.environ, **dict(t.split("=", 1) for t in shot.replace("$(CURDIR)", str(REPO)).split()))
-    args = [QML6, "tools/preview/probe.qml", "--", f"snapshot={path}", f"provider={provider}",
-            f"component={component}", f"expr={json.dumps(exprs)}"]
-    args += [f"{k}={v}" for k, v in flags.items()]
-    proc = subprocess.run(args, cwd=REPO, env=env, capture_output=True, text=True, timeout=120)
-    lines = [ln for ln in proc.stderr.splitlines() + proc.stdout.splitlines() if "PROBE " in ln]
-    if "probe: expression failed" in proc.stderr:
-        pytest.fail(proc.stderr[-400:])
-    if not lines:
-        pytest.skip(f"probe unavailable here: {proc.stderr[-200:]}")
-    assert "TypeError" not in proc.stderr, proc.stderr[-600:]
-    return json.loads(lines[-1].split("PROBE ", 1)[1])
+    result, stderr_text = _qml_runner.run_probe(
+        snap, exprs, provider=provider, component=component, **flags,
+    )
+    assert "TypeError" not in stderr_text, stderr_text[-600:]
+    return result
 
 
 def _iso(delta):

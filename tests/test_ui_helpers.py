@@ -1,11 +1,11 @@
 """Unit tests for contents/ui/lib/ui_helpers.js."""
 
 import json
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
+
+import _node_runner
 
 UI_HELPERS_JS = (
     Path(__file__).parent.parent
@@ -18,25 +18,13 @@ UI_HELPERS_JS = (
 
 
 def _run_js_fn(fn_name: str, *args):
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available; QML UI helpers test skipped")
     assert UI_HELPERS_JS.is_file(), UI_HELPERS_JS
-
-    script = f"""
-    const h = require(process.argv[1]);
-    const args = JSON.parse(process.argv[2]);
-    const res = h['{fn_name}'].apply(null, args);
-    console.log(JSON.stringify(res));
-    """
-    proc = subprocess.run(
-        [node, "-e", script, str(UI_HELPERS_JS), json.dumps(list(args))],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=True,
+    return _node_runner.call_js(
+        UI_HELPERS_JS,
+        fn_name,
+        *args,
+        skip_reason="node not available; QML UI helpers test skipped",
     )
-    return json.loads(proc.stdout.strip())
 
 
 def test_tab_label():
@@ -636,10 +624,6 @@ def test_bad_status_provider_keys_and_any_status_bad_delegation():
 
 
 def test_cost_history_lru_cache_eviction_and_current_period_bypass():
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available; QML UI helpers test skipped")
-
     script = """
     const h = require(process.argv[1]);
     const today = "2026-06-15";
@@ -707,8 +691,11 @@ def test_cost_history_lru_cache_eviction_and_current_period_bypass():
         rolloverEvicted,
     }));
     """
-    proc = subprocess.run([node, "-e", script, str(UI_HELPERS_JS)], capture_output=True, text=True, check=True)
-    res = json.loads(proc.stdout.strip())
+    res = _node_runner.eval_js(
+        script,
+        str(UI_HELPERS_JS),
+        skip_reason="node not available; QML UI helpers test skipped",
+    )
     assert res["key"] == "claude|month|2026-05-01"
     assert res["touchedDate"] == "2026-06-14"
     assert res["sizeAfter34"] == 32

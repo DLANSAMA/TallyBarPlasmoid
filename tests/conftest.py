@@ -51,7 +51,10 @@ atexit.register(shutil.rmtree, _SESSION_HOME, ignore_errors=True)
 # and each later test moves them on, so nothing ever points further back).
 _HOMES = [_SESSION_HOME, _REAL_HOME, _SESSION_HOME]
 
+_TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(_CODE))
+if str(_TESTS) not in sys.path:
+    sys.path.insert(0, str(_TESTS))
 
 
 def _session_home(cls):
@@ -101,11 +104,52 @@ _SHIFT_DAYS_ENV = "TALLYBAR_TEST_SHIFT_DAYS"
 _clock_shift = None
 
 
+_AUTO_XDIST_LARGE_FILES = frozenset({
+    "test_qml_render.py",
+    "test_frontend_display_state.py",
+    "test_backend.py",
+    "test_cost_worker.py",
+})
+
+
+def _should_auto_xdist(config: pytest.Config) -> bool:
+    """Engage pytest-xdist automatically for suite/multi-file/large-file runs while
+    keeping single-test and single-small-file invocations zero-overhead in-process."""
+    if os.environ.get("PYTEST_XDIST_WORKER") or os.environ.get("TALLYBAR_TEST_NO_XDIST"):
+        return False
+    if not config.pluginmanager.hasplugin("xdist"):
+        return False
+    if config.getoption("numprocesses", None) is not None or config.getoption("tx", None):
+        return False
+    if (
+        config.getoption("collectonly", False)
+        or config.getoption("usepdb", False)
+        or config.getoption("capture", None) == "no"
+        or config.getoption("keyword", "")
+    ):
+        return False
+    args = [a for a in (config.args or []) if not a.startswith("-")]
+    if not args:
+        return True
+    if any("::" in a for a in args):
+        return False
+    if len(args) > 1:
+        return True
+    target = Path(args[0])
+    return target.is_dir() or target.name in _AUTO_XDIST_LARGE_FILES
+
+
+@pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
     config.addinivalue_line(
         "markers",
         "real_clock(reason): needs the real clock (a child process or file mtimes); skipped "
         f"when {_SHIFT_DAYS_ENV} shifts the session clock")
+    if _should_auto_xdist(config):
+        workers = min(16, max(2, os.cpu_count() or 2))
+        config.option.numprocesses = workers
+        config.option.dist = "worksteal"
+        config.option.tx = ["popen"] * workers
     raw = os.environ.get(_SHIFT_DAYS_ENV, "").strip()
     if raw:
         global _clock_shift

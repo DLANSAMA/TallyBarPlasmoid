@@ -1,12 +1,9 @@
 """Unit tests for shared popout helpers (lib/popout_helpers.js) and PopoutCloseButton.qml."""
 
-import json
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
-import pytest
+import _node_runner
 
 REPO = Path(__file__).parent.parent
 UI = REPO / "io.github.dlansama.tallybar" / "contents" / "ui"
@@ -14,17 +11,7 @@ POPOUT_HELPERS_JS = UI / "lib" / "popout_helpers.js"
 
 
 def _run_node(script: str):
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available")
-    proc = subprocess.run(
-        [node, "-e", f"const H = require({json.dumps(str(POPOUT_HELPERS_JS))});\n{script}"],
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=True,
-    )
-    return json.loads(proc.stdout)
+    return _node_runner.eval_js(script, module=POPOUT_HELPERS_JS, bind_name="H")
 
 
 def test_is_descendant_of_walks_parent_chain_and_guards_nulls():

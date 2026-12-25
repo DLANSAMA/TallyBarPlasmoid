@@ -7,11 +7,13 @@ component scope, so the right-hand ``root`` resolved to the card's OWN ``root`` 
 collapsed "Usage" rows, and the README screenshots were regenerated from that.
 """
 
+import concurrent.futures
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -1308,13 +1310,62 @@ def _run_qml_probe(tmp_path, name, qml_source):
         pytest.skip("qml6/QtQuick not available; offscreen QML test skipped")
     script = tmp_path / f"{name}.qml"
     script.write_text(qml_source, encoding="utf-8")
-    proc = subprocess.run([qml6, str(script)], cwd=REPO, env=dict(os.environ, **SHOT_ENV),
-                          capture_output=True, text=True, timeout=60)
-    if re.search(r"Could not load the Qt platform plugin|module \"QtTest\" is not installed", proc.stderr):
-        pytest.skip(f"offscreen QtTest unavailable here: {proc.stderr[-200:]}")
-    assert "TypeError" not in proc.stderr and "ReferenceError" not in proc.stderr, proc.stderr[-800:]
-    assert proc.returncode == 0, proc.stderr[-800:]
-    return proc.stderr
+    # Fail fast when a probe throws an uncaught QML JS exception: Qt keeps the event loop
+    # alive after an unhandled Timer error instead of exiting, which otherwise stalls until
+    # pytest's 30 s timeout kills the worker.
+    proc = subprocess.Popen(
+        [qml6, str(script)],
+        cwd=REPO,
+        env=dict(os.environ, **SHOT_ENV),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    lines: list[str] = []
+    timed_out = False
+
+    def _kill_on_timeout():
+        nonlocal timed_out
+        timed_out = True
+        if proc.poll() is None:
+            proc.kill()
+
+    watchdog = threading.Timer(60.0, _kill_on_timeout)
+    watchdog.daemon = True
+    watchdog.start()
+    assert proc.stderr is not None
+    try:
+        for line in proc.stderr:
+            lines.append(line)
+            if "TypeError" in line or "ReferenceError" in line:
+                proc.terminate()
+                break
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+    finally:
+        watchdog.cancel()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        try:
+            lines.append(proc.stderr.read())
+        except Exception:
+            pass
+        try:
+            proc.stderr.close()
+        except Exception:
+            pass
+    if timed_out:
+        raise subprocess.TimeoutExpired(proc.args, 60.0, stderr="".join(lines))
+    stderr = "".join(lines)
+    if re.search(r"Could not load the Qt platform plugin|module \"QtTest\" is not installed", stderr):
+        pytest.skip(f"offscreen QtTest unavailable here: {stderr[-200:]}")
+    assert "TypeError" not in stderr and "ReferenceError" not in stderr, stderr[-800:]
+    assert proc.returncode == 0, stderr[-800:]
+    return stderr
 
 
 def test_compact_representation_keyboard_activation_and_mode_cycling(tmp_path):
@@ -1623,7 +1674,9 @@ def test_offscreen_render_at_200_percent_font_scale(tmp_path):
         ("cost-week-200", ["component=CostPopout", "graphMode=week"]),
         ("settings-200", ["component=SettingsPopout"]),
     ]
-    for name, extra_args in cases:
+
+    def _run_case(case):
+        name, extra_args = case
         out = tmp_path / f"{name}.png"
         proc = subprocess.run(
             [qml6, "tools/preview/screenshot.qml", "--", f"today={SHOT_DAY}", *extra_args, f"out={out}"],
@@ -1631,8 +1684,14 @@ def test_offscreen_render_at_200_percent_font_scale(tmp_path):
             env=env,
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=25,
         )
+        return name, out, proc
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
+        results = list(pool.map(_run_case, cases))
+
+    for name, out, proc in results:
         if not out.is_file():
             pytest.skip(f"offscreen render unavailable here: {proc.stderr[-200:]}")
         assert "TypeError" not in proc.stderr and "ReferenceError" not in proc.stderr, proc.stderr[-600:]

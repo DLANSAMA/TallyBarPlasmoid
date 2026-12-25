@@ -37,7 +37,9 @@ Window {
         return fallback;
     }
 
+    readonly property string serverUrl: argValue("server", "")
     readonly property string componentName: argValue("component", "FullRepresentation")
+    property var currentJob: null
     readonly property string repoRoot: {
         let here = String(Qt.resolvedUrl("."));
         if (here.charAt(here.length - 1) === "/")
@@ -50,8 +52,74 @@ Window {
     visible: true
 
     function fail(message) {
+        if (probe.serverUrl.length > 0 && probe.currentJob) {
+            postResult({ ok: false, error: message });
+            return;
+        }
         console.error("probe: " + message);
         Qt.exit(3);
+    }
+
+    function jobFlag(key, fallback) {
+        if (probe.serverUrl.length > 0 && probe.currentJob) {
+            const flags = probe.currentJob.flags || ({});
+            if (flags[key] !== undefined)
+                return String(flags[key]);
+            if (probe.currentJob[key] !== undefined)
+                return String(probe.currentJob[key]);
+            return fallback;
+        }
+        return argValue(key, fallback);
+    }
+
+    function postResult(payload) {
+        const jobId = probe.currentJob ? probe.currentJob.id : 0;
+        let body;
+        try {
+            body = JSON.stringify(Object.assign({ id: jobId }, payload));
+        } catch (e) {
+            body = JSON.stringify({ id: jobId, ok: false, error: "expression failed: result not JSON-serializable: " + e });
+        }
+        console.log("PROBE_DONE " + jobId);
+        const req = new XMLHttpRequest();
+        req.open("POST", probe.serverUrl + "/result", true);
+        req.setRequestHeader("Content-Type", "application/json");
+        req.onreadystatechange = function() {
+            if (req.readyState === XMLHttpRequest.DONE)
+                probe.pollNext();
+        };
+        req.send(body);
+    }
+
+    function pollNext() {
+        const req = new XMLHttpRequest();
+        req.open("GET", probe.serverUrl + "/next", true);
+        req.onreadystatechange = function() {
+            if (req.readyState !== XMLHttpRequest.DONE)
+                return;
+            if (req.status !== 200 || !req.responseText) {
+                Qt.exit(0);
+                return;
+            }
+            let job;
+            try {
+                job = JSON.parse(req.responseText);
+            } catch (e) {
+                Qt.exit(3);
+                return;
+            }
+            if (job.quit) {
+                Qt.exit(0);
+                return;
+            }
+            probe.currentJob = job;
+            const comp = job.component || "FullRepresentation";
+            const url = repoRoot + "/io.github.dlansama.tallybar/contents/ui/" + comp + ".qml";
+            // Drop the prior component instance before loading the next job so state never bleeds.
+            loader.source = "";
+            loader.setSource(url);
+        };
+        req.send();
     }
 
     // A Plasma window brings up KLocalizedContext, which defines `i18n()` for the engine;
@@ -62,30 +130,40 @@ Window {
         id: loader
         anchors.fill: parent
         onStatusChanged: {
-            if (status === Loader.Error)
-                probe.fail("failed to load " + probe.componentName + ".qml");
+            if (status === Loader.Error) {
+                const comp = (probe.currentJob && probe.currentJob.component) || probe.componentName;
+                probe.fail("failed to load " + comp + ".qml");
+            }
         }
         onLoaded: {
-            const req = new XMLHttpRequest();
-            req.open("GET", "file://" + probe.argValue("snapshot", ""), false);
-            req.send(null);
-            if (!req.responseText) {
-                probe.fail("could not read the snapshot");
-                return;
+            let snapObj = null;
+            if (probe.serverUrl.length > 0 && probe.currentJob && probe.currentJob.snapshotData !== undefined) {
+                snapObj = probe.currentJob.snapshotData;
+            } else {
+                const req = new XMLHttpRequest();
+                req.open("GET", "file://" + probe.jobFlag("snapshot", ""), false);
+                req.send(null);
+                if (!req.responseText) {
+                    probe.fail("could not read the snapshot");
+                    return;
+                }
+                snapObj = JSON.parse(req.responseText);
             }
-            item.telemetry = JSON.parse(req.responseText);
-            item.selectedProvider = probe.argValue("provider", "claude");
+            item.telemetry = snapObj;
+            item.selectedProvider = probe.jobFlag("provider", "claude");
             if ("loading" in item)
-                item.loading = probe.argValue("loading", "0") === "1";
+                item.loading = probe.jobFlag("loading", "0") === "1";
             if ("liveLoaded" in item)
-                item.liveLoaded = probe.argValue("live", "1") === "1";
+                item.liveLoaded = probe.jobFlag("live", "1") === "1";
             if ("lastError" in item)
-                item.lastError = probe.argValue("lastError", "");
+                item.lastError = probe.jobFlag("lastError", "");
             if ("hostExpanded" in item)
-                item.hostExpanded = probe.argValue("hostExpanded", "1") === "1";
+                item.hostExpanded = probe.jobFlag("hostExpanded", "1") === "1";
             if ("screenGeometry" in item)
                 item.screenGeometry = Qt.rect(0, 0, 1920, 1080);
-            settle.start();
+            settle.interval = (probe.currentJob && probe.currentJob.settleMs !== undefined)
+                ? probe.currentJob.settleMs : 400;
+            settle.restart();
         }
     }
 
@@ -96,7 +174,9 @@ Window {
         onTriggered: {
             const out = [];
             try {
-                const exprs = JSON.parse(probe.argValue("expr", "[]"));
+                const exprs = (probe.serverUrl.length > 0 && probe.currentJob)
+                    ? (probe.currentJob.expr || [])
+                    : JSON.parse(probe.argValue("expr", "[]"));
                 const evalExpr = function(item, __expr) { return eval("(" + __expr + ")"); };
                 for (let i = 0; i < exprs.length; ++i)
                     out.push(evalExpr(loader.item, exprs[i]));
@@ -104,11 +184,19 @@ Window {
                 probe.fail("expression failed: " + e);
                 return;
             }
+            if (probe.serverUrl.length > 0) {
+                probe.postResult({ ok: true, result: out });
+                return;
+            }
             console.log("PROBE " + JSON.stringify(out));
             Qt.exit(0);
         }
     }
 
-    Component.onCompleted: loader.setSource(repoRoot + "/io.github.dlansama.tallybar/contents/ui/"
-                                            + componentName + ".qml")
+    Component.onCompleted: {
+        if (probe.serverUrl.length > 0)
+            probe.pollNext();
+        else
+            loader.setSource(repoRoot + "/io.github.dlansama.tallybar/contents/ui/" + componentName + ".qml");
+    }
 }

@@ -70,7 +70,7 @@ test:
 	$(VENV)/pytest tests/
 
 lint:
-	$(VENV)/python -m flake8 --select=F $(APPLET)/contents/code/ tests/ integrations/
+	$(VENV)/python -m flake8 --select=F -j auto $(APPLET)/contents/code/ tests/ integrations/
 
 # QML static analysis via the Qt6 qmllint — logic and rationale in tools/qmllint_gate.sh.
 # The binary is resolved explicitly: on many distros a bare `qmllint` on PATH is the Qt5
@@ -111,10 +111,19 @@ typecheck:
 	    echo "mypy not found — skipping type-check (pip install mypy or: uvx mypy)"; \
 	fi
 
-# Aggregate static-analysis gate: lint + qmllint + typecheck. Errors in any of them fail
-# the gate (the tree is clean, and a gate allowed to stay red stops being read);
-# qmllint and typecheck are skipped, not failed, when their tool is not installed.
-check: lint qmllint typecheck
+# Aggregate static-analysis gate: lint + qmllint + typecheck run concurrently so wall-clock
+# time is bounded by the slowest check while keeping output grouped and failing if any fails.
+check:
+	@tmp=$$(mktemp -d) || exit 1; trap 'rm -rf "$$tmp"' EXIT; \
+	$(MAKE) --no-print-directory lint      >"$$tmp/lint.log"      2>&1 & p1=$$!; \
+	$(MAKE) --no-print-directory qmllint   >"$$tmp/qmllint.log"   2>&1 & p2=$$!; \
+	$(MAKE) --no-print-directory typecheck >"$$tmp/typecheck.log" 2>&1 & p3=$$!; \
+	rc=0; \
+	wait $$p1 || rc=1; \
+	wait $$p2 || rc=1; \
+	wait $$p3 || rc=1; \
+	cat "$$tmp/lint.log" "$$tmp/qmllint.log" "$$tmp/typecheck.log"; \
+	exit $$rc
 
 # QML preview — loads a plasmoid UI component in the standalone qml runner.
 # Usage:
@@ -189,31 +198,42 @@ render-baselines:
 	@command -v qml6 > /dev/null 2>&1 || { \
 	    echo "qml6 not found — install qt6-declarative (qt6-tools)"; exit 1; }
 	@mkdir -p tests/render-baselines
-	@$(MAKE) --no-print-directory _render OUTDIR=tests/render-baselines SOURCE="today=$(SHOT_DAY)"
-	@# Grok is a baseline only: `make screenshots` renders live usage and publishes it.
-	@$(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) provider=grok out=tests/render-baselines/widget-grok.png
-	@# Settings flyout, the same card after Tab + Right (the focus ring), and the panel icon
-	@# in each text mode.
-	@$(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) component=SettingsPopout out=tests/render-baselines/settings.png
-	@$(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) component=SettingsPopout keys=Tab,Right out=tests/render-baselines/settings-focus.png
-	@for mode in reset cost pace; do \
-	    $(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) component=CompactRepresentation panelMode=$$mode \
-	        out=tests/render-baselines/panel-$$mode.png || exit 1; \
-	done
-	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && python3 $(DEMO) cursors "$$tmp" $(CURSOR_PX) && \
-	$(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) component=CostPopout graphMode=day walk=hover \
-	    cursors="$$tmp" out=tests/render-baselines/cost-day-hover.png
+	@tmp=$$(mktemp -d) || exit 1; trap 'rm -rf "$$tmp"' EXIT; \
+	python3 $(DEMO) cursors "$$tmp" $(CURSOR_PX) || exit 1; \
+	pids=""; \
+	for spec in \
+	    "provider=claude|widget-claude.png" \
+	    "provider=antigravity|widget-antigravity.png" \
+	    "component=CostPopout graphMode=day|cost-day.png" \
+	    "component=CostPopout graphMode=week|cost-week.png" \
+	    "component=CostPopout graphMode=month|cost-month.png" \
+	    "provider=grok|widget-grok.png" \
+	    "component=SettingsPopout|settings.png" \
+	    "component=SettingsPopout keys=Tab,Right|settings-focus.png" \
+	    "component=CompactRepresentation panelMode=reset|panel-reset.png" \
+	    "component=CompactRepresentation panelMode=cost|panel-cost.png" \
+	    "component=CompactRepresentation panelMode=pace|panel-pace.png" \
+	    "component=CostPopout graphMode=day walk=hover cursors=$$tmp|cost-day-hover.png"; do \
+	    args=$${spec%%|*}; out=$${spec#*|}; \
+	    $(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) $$args out=tests/render-baselines/$$out & \
+	    pids="$$pids $$!"; \
+	done; \
+	rc=0; for p in $$pids; do wait $$p || rc=1; done; exit $$rc
 	@echo "Wrote tests/render-baselines/*.png"
 
 _render:
-	@$(SHOT_ENV) qml6 $(SHOT) -- $(SOURCE) provider=claude      out=$(OUTDIR)/widget-claude.png
-	@$(SHOT_ENV) qml6 $(SHOT) -- $(SOURCE) provider=antigravity out=$(OUTDIR)/widget-antigravity.png
-	@# Cost flyout — one shot per Day/Week/Month tab. Driven through the widget's own
-	@# costGraphMode/costDrawerOpen state, so these can only show a view the widget can
-	@# actually reach. Placement beside the widget still needs a live session to verify.
-	@$(SHOT_ENV) qml6 $(SHOT) -- $(SOURCE) component=CostPopout graphMode=day   out=$(OUTDIR)/cost-day.png
-	@$(SHOT_ENV) qml6 $(SHOT) -- $(SOURCE) component=CostPopout graphMode=week  out=$(OUTDIR)/cost-week.png
-	@$(SHOT_ENV) qml6 $(SHOT) -- $(SOURCE) component=CostPopout graphMode=month out=$(OUTDIR)/cost-month.png
+	@pids=""; \
+	for spec in \
+	    "provider=claude|widget-claude.png" \
+	    "provider=antigravity|widget-antigravity.png" \
+	    "component=CostPopout graphMode=day|cost-day.png" \
+	    "component=CostPopout graphMode=week|cost-week.png" \
+	    "component=CostPopout graphMode=month|cost-month.png"; do \
+	    args=$${spec%%|*}; out=$${spec#*|}; \
+	    $(SHOT_ENV) qml6 $(SHOT) -- $(SOURCE) $$args out=$(OUTDIR)/$$out & \
+	    pids="$$pids $$!"; \
+	done; \
+	rc=0; for p in $$pids; do wait $$p || rc=1; done; exit $$rc
 
 # Regenerate the translation template from the i18n() calls in the QML.
 # Run after adding user-visible prose.

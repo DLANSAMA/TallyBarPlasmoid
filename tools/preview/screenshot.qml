@@ -347,14 +347,14 @@ Window {
     Timer {
         id: settleTimer
 
-        interval: 300
+        interval: 120
         onTriggered: shot.grabTarget()
     }
 
     Timer {
         id: keyTimer
 
-        interval: 150
+        interval: 60
         repeat: true
         onTriggered: shot.pressNext()
     }
@@ -443,6 +443,8 @@ Window {
                     shot.openCostPopout(item);
                 if (shot.settings)
                     shot.openSettingsPopout(item);
+                if (shot.settings || shot.hasKeys)
+                    keyStartTimer.start();
             }
         }
     }
@@ -453,8 +455,9 @@ Window {
     // `make screenshots` reports it instead of leaving a stale PNG in place.
     // ---------------------------------------------------------------------
     Timer {
-        interval: 1500
-        running: shot.settings || shot.hasKeys
+        id: keyStartTimer
+        interval: 450
+        running: false
         repeat: false
         onTriggered: shot.pressKeys()
     }

@@ -10,15 +10,13 @@ Python one.
 """
 
 import json
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
 CODE_DIR = Path(__file__).parent.parent / "io.github.dlansama.tallybar" / "contents" / "code"
 sys.path.insert(0, str(CODE_DIR))
 
-import pytest  # noqa: E402
+import _node_runner  # noqa: E402
 import accounting  # noqa: E402
 
 FORMAT_JS = (Path(__file__).parent.parent / "io.github.dlansama.tallybar" / "contents"
@@ -51,9 +49,6 @@ def test_qml_format_js_matches_python_across_golden():
     """Run the real lib/format.js under node and assert it returns the same strings as the
     Python formatter for every golden vector — true cross-language parity. Skipped where node
     is unavailable (the Python contract above still runs)."""
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available; QML-side parity not checked")
     assert FORMAT_JS.is_file(), FORMAT_JS
     inputs = [v for v, _ in GOLDEN]
     script = (
@@ -61,20 +56,16 @@ def test_qml_format_js_matches_python_across_golden():
         "const xs=JSON.parse(process.argv[2]);"
         "console.log(JSON.stringify(xs.map(x=>f.compactCount(x))));"
     )
-    proc = subprocess.run(
-        [node, "-e", script, str(FORMAT_JS), json.dumps(inputs)],
-        capture_output=True, text=True, timeout=20, check=True,
+    qml_results = _node_runner.eval_js(
+        script, str(FORMAT_JS), json.dumps(inputs),
+        skip_reason="node not available; QML-side parity not checked",
     )
-    qml_results = json.loads(proc.stdout)
     for (value, expected), qml in zip(GOLDEN, qml_results):
         assert qml == expected, f"format.js({value})={qml!r} != golden {expected!r}"
         assert accounting.compact_token_count(value) == qml  # python == qml for every value
 
 
 def test_python_and_qml_agree_on_a_sweep_of_ties_and_neighbours():
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available; QML-side parity not checked")
     inputs = []
     for div in (10**6, 10**9, 10**12):
         for k in range(1, 400):
@@ -83,7 +74,9 @@ def test_python_and_qml_agree_on_a_sweep_of_ties_and_neighbours():
             inputs += [k * div // 20, k * div // 10 + div // 20]
     script = ("const f=require(process.argv[1]);"
               "console.log(JSON.stringify(JSON.parse(process.argv[2]).map(x=>f.compactCount(x))));")
-    proc = subprocess.run([node, "-e", script, str(FORMAT_JS), json.dumps(inputs)],
-                          capture_output=True, text=True, timeout=30, check=True)
-    for value, qml in zip(inputs, json.loads(proc.stdout)):
+    qml_results = _node_runner.eval_js(
+        script, str(FORMAT_JS), json.dumps(inputs),
+        skip_reason="node not available; QML-side parity not checked",
+    )
+    for value, qml in zip(inputs, qml_results):
         assert accounting.compact_token_count(value) == qml, value
