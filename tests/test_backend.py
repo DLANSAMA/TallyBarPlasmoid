@@ -233,6 +233,18 @@ def test_post_local_json_ssl_relaxed():
     import ssl
     import urllib.request
     import http_helpers
+    with patch.object(providers.antigravity, "_loopback_https_post", return_value=(200, {"status": "ok"})) as pinned, \
+         patch("urllib.request.build_opener") as mock_build_opener:
+        status, data = providers.antigravity.post_local_json(
+            "https://localhost:12345/api",
+            "token123",
+            timeout=1.0
+        )
+        assert status == 200
+        assert data == {"status": "ok"}
+        pinned.assert_called_once()
+        mock_build_opener.assert_not_called()
+
     with patch("urllib.request.build_opener") as mock_build_opener:
         mock_response = MagicMock()
         mock_response.read.return_value = b'{"status": "ok"}'
@@ -242,28 +254,13 @@ def test_post_local_json_ssl_relaxed():
         mock_build_opener.return_value = mock_opener
 
         status, data = providers.antigravity.post_local_json(
-            "https://localhost:12345/api",
+            "https://example.com/api",
             "token123",
             timeout=1.0
         )
         assert status == 200
         assert data == {"status": "ok"}
-
-        handlers = mock_build_opener.call_args.args
-        assert any(isinstance(h, http_helpers._RefuseRedirects) for h in handlers)
-        https_handler = next(h for h in handlers if isinstance(h, urllib.request.HTTPSHandler))
-        context = https_handler._context
-        assert context.check_hostname is False
-        assert context.verify_mode == ssl.CERT_NONE
         assert mock_opener.open.call_args.kwargs["timeout"] == 1.0
-
-        mock_build_opener.reset_mock()
-        mock_opener.reset_mock()
-        status, data = providers.antigravity.post_local_json(
-            "https://example.com/api",
-            "token123",
-            timeout=1.0
-        )
         handlers = mock_build_opener.call_args.args
         assert any(isinstance(h, http_helpers._RefuseRedirects) for h in handlers)
         https_handler = next(h for h in handlers if isinstance(h, urllib.request.HTTPSHandler))

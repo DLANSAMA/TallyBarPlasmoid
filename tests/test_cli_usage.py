@@ -338,6 +338,60 @@ def test_static_enum_table_names_and_prices_gemini_4_argon(monkeypatch, tmp_path
         assert summary["cost30d"] == pytest.approx(rate * (1000 * 2.0 + 200 * 0.10 + 500 * 10.0) / 1e6), me
 
 
+def test_static_enum_table_names_and_prices_gemini_helium_and_current_models(monkeypatch, tmp_path):
+    """Offline (no catalog on disk), Helium, Carbon, Hydrogen, Neon, and image enums name
+    cleanly, bill at their published rates with no 200K surcharge, and never mark unpriced."""
+    monkeypatch.setattr(pricing_data, "PRICING_CACHE_PATH", tmp_path / "missing" / "pricing_cache.json")
+    carbon_mult = 1.0 if dt.date.today() < dt.date(2026, 12, 1) else 2.0
+    cases = [
+        ((1556, 1557, 1558, 1559, 1561, 1562, 1669), "Gemini Helium", (1.50, 0.075, 7.50)),
+        ((1427, 1437, 1438), "Gemini Carbon", (2.00 * carbon_mult, 0.10 * carbon_mult, 10.00 * carbon_mult)),
+        ((1461, 1462, 1463, 1464), "Gemini 4 Hydrogen", (1.50, 0.075, 7.50)),
+        ((1525, 1526, 1527, 1528, 1530, 1531), "Gemini Hydrogen", (1.50, 0.075, 7.50)),
+        ((1465, 1466, 1467, 1468), "Gemini 4 Neon", (3.00, 0.15, 15.00)),
+        ((1532, 1533, 1534, 1535), "Gemini Neon", (3.00, 0.15, 15.00)),
+        ((1470,), "Nano Banana 3", (1.50, 0.15, 7.50)),
+        ((1021,), "Gemini 3.1 Flash Image", (0.50, 0.05, 3.00)),
+    ]
+    for enums, label, (inp, cache, out) in cases:
+        expected = (1000 * inp + 200 * cache + 500 * out) / 1e6
+        for me in enums:
+            summary = _summary_for_disk_entry(monkeypatch, tmp_path, me, pinned_catalog=False)
+            assert {row["model"] for row in summary["modelBreakdown"]} == {label}, me
+            assert summary["cost30d"] == pytest.approx(expected), me
+            assert "unpricedModels" not in summary, me
+
+    # Verify flat 1M pricing on Helium: a >200K-token prompt stays at base rates.
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_CONVERSATION_DIRS", ())
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_CLI_USAGE_PATH", tmp_path / "cli.json")
+    ledger = tmp_path / "ide_ledger.json"
+    monkeypatch.setattr(costmod, "ANTIGRAVITY_LEDGER_PATH", ledger)
+    today = dt.date.today().isoformat()
+    ledger.write_text(json.dumps({
+        "trackingStarted": today,
+        "entries": {"long:0": {"d": today, "me": 1556, "u": 250_000, "c": 50_000, "o": 1_000}},
+    }))
+    long_summary = costmod.antigravity_ledger_cost_summary()
+    assert long_summary["cost30d"] == pytest.approx((250_000 * 1.50 + 50_000 * 0.075 + 1_000 * 7.50) / 1e6)
+
+
+def test_orchestrator_aliases_price_underlying_model_and_keep_distinct_labels(monkeypatch, tmp_path):
+    """Orchestrator (<Model>) aliases unwrap their parenthetical to price at the underlying
+    Gemini model instead of collapsing to an unpriced 'orchestrator' key."""
+    monkeypatch.setattr(pricing_data, "PRICING_CACHE_PATH", tmp_path / "missing" / "pricing_cache.json")
+    mult = 1.0 if dt.date.today() < dt.date(2026, 12, 1) else 2.0
+    cases = [
+        (1537, "Orchestrator (Neon)", (3.00, 0.15, 15.00)),
+        (1667, "Orchestrator (Carbon)", (2.00 * mult, 0.10 * mult, 10.00 * mult)),
+        (1681, "Orchestrator (Argon)", (2.00 * mult, 0.10 * mult, 10.00 * mult)),
+    ]
+    for me, label, (inp, cache, out) in cases:
+        summary = _summary_for_disk_entry(monkeypatch, tmp_path, me, pinned_catalog=False)
+        assert {row["model"] for row in summary["modelBreakdown"]} == {label}, me
+        assert summary["cost30d"] == pytest.approx((1000 * inp + 200 * cache + 500 * out) / 1e6), me
+        assert "unpricedModels" not in summary, me
+
+
 def test_antigravity_model_breakdown_per_window(monkeypatch, tmp_path):
     """modelBreakdown1d / modelBreakdown7d / modelBreakdown each cover only their own
     window: one model used today, one three days ago, one 20 days ago."""

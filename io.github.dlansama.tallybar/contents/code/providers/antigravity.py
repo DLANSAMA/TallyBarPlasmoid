@@ -6,6 +6,7 @@ import datetime as dt
 import functools
 import glob
 import http.client
+import io
 import json
 import os
 import queue
@@ -31,6 +32,7 @@ from accounting import (
 )
 from http_helpers import HttpsKeepAliveSession, _RefuseRedirects, _verified_ssl_context, scrub_credentials
 from io_helpers import atomic_write_text, clamp_to_deadline, deadline_passed
+from tlspin import CertPinError, pem_cert_fingerprints_in_file, verify_cert_fingerprint
 from parsers import (
     antigravity_model_entries,
     parse_antigravity_limits,
@@ -413,9 +415,11 @@ def find_antigravity_processes() -> list[tuple[int, str, str]]:
 def _reset_process_scan_cache() -> None:
     """Drop the one-shot scan memo so the next call re-scans. Test hook only — the real
     one-shot backend never needs it (the process exits after a single refresh)."""
-    global _process_scan_cache
+    global _process_scan_cache, _ls_cert_pins_cache
     _process_scan_cache = None
     _daemon_endpoints.clear()
+    with _ls_cert_pins_lock:
+        _ls_cert_pins_cache = None
 
 
 def _owned_by_current_user(pid: int) -> bool:
@@ -601,17 +605,86 @@ def _is_loopback_https(url: str) -> bool:
 
 @functools.lru_cache(maxsize=1)
 def _loopback_ssl_context() -> ssl.SSLContext:
-    """Unverified client context for the language server's self-signed loopback cert; skips the OS CA bundle load."""
+    """Chain-unverified context for the loopback server's self-signed cert; only ever used with the pin check."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     return context
 
 
-def _local_ssl_context(url: str) -> ssl.SSLContext:
-    if _is_loopback_https(url):
-        return _loopback_ssl_context()
-    return _verified_ssl_context()
+_ls_cert_pins_cache: frozenset[str] | None = None
+_ls_cert_pins_lock = threading.Lock()
+
+
+def _proc_exe_path(pid: int) -> str | os.PathLike[str]:
+    return f"/proc/{pid}/exe"
+
+
+def _ls_cert_pins() -> frozenset[str]:
+    """SHA-256 of every certificate embedded in the running language-server executables.
+
+    The server's self-signed cert ships inside its binary (no file, no CLI flag), so the
+    binary is the only trustworthy source. Memoised: the backend is a one-shot CLI.
+    → tests/test_antigravity_tls_pin.py::test_no_pins_means_nothing_is_sent
+    """
+    global _ls_cert_pins_cache
+    with _ls_cert_pins_lock:
+        if _ls_cert_pins_cache is None:
+            pins: set[str] = set()
+            for pid, _token, _scheme in find_antigravity_processes():
+                pins |= pem_cert_fingerprints_in_file(_proc_exe_path(pid))
+            _ls_cert_pins_cache = frozenset(pins)
+        return _ls_cert_pins_cache
+
+
+def _connect_pinned_loopback_https(
+    host: str, port: int | None, timeout: float
+) -> http.client.HTTPSConnection:
+    """Connect to the loopback language server and verify its cert pin before any request bytes are written.
+
+    Chain validation is off (self-signed); the pin replaces it so the CSRF token never reaches
+    an unpinned peer.
+    → tests/test_antigravity_tls_pin.py::test_mismatched_cert_receives_no_request
+    """
+    conn = http.client.HTTPSConnection(
+        host, port or 443, timeout=timeout, context=_loopback_ssl_context()
+    )
+    try:
+        conn.connect()
+        sock = conn.sock
+        der = sock.getpeercert(binary_form=True) if isinstance(sock, ssl.SSLSocket) else None
+        verify_cert_fingerprint(der, _ls_cert_pins())
+        # Prevent http.client from silently auto-reconnecting without running the pin check.
+        conn.auto_open = 0
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def _loopback_https_post(
+    url: str, headers: dict[str, str], body: bytes, timeout: float, max_bytes: int
+) -> tuple[int, Any]:
+    """POST to the loopback language server, sending nothing until its cert matches a pin.
+
+    A 3xx raises like an error: http.client never follows one, and the caller must not either.
+    → tests/test_antigravity_tls_pin.py::test_mismatched_cert_receives_no_request
+    """
+    parts = urllib.parse.urlsplit(url)
+    conn = _connect_pinned_loopback_https(parts.hostname or "", parts.port, timeout)
+    try:
+        target = parts.path or "/"
+        if parts.query:
+            target += "?" + parts.query
+        conn.request("POST", target, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read(max_bytes)
+        status = int(resp.status)
+        if status >= 300:
+            raise urllib.error.HTTPError(url, status, resp.reason, resp.headers, io.BytesIO(raw))
+        return status, json.loads(raw.decode("utf-8", errors="replace"))
+    finally:
+        conn.close()
 
 
 @functools.lru_cache(maxsize=1)
@@ -631,20 +704,18 @@ def _http_local_opener() -> urllib.request.OpenerDirector:
 
 
 def _open_local_request(request: urllib.request.Request, timeout: float) -> Any:
-    """Open a local RPC request with loopback-only TLS relaxation and strict 3xx refusal.
+    """Open a non-loopback-HTTPS local RPC request with verified TLS and strict 3xx refusal.
 
-    Passing ``context=`` to ``urllib.request.urlopen`` bypasses the installed opener and falls
-    back to CPython's default redirect handler, which would follow 3xx responses, leak
-    ``X-Codeium-Csrf-Token`` cross-origin, and reuse the ``CERT_NONE`` context on untrusted
-    targets. Building a dedicated opener with ``_RefuseRedirects`` keeps self-signed loopback
-    TLS working while turning any 3xx into an ``HTTPError``. Plain HTTP uses a cached
-    HTTP-only opener because ``build_opener`` without an ``HTTPSHandler`` constructs a default
-    one and reloads the OS CA bundle on every call.
+    ``urlopen(context=...)`` builds its own opener with CPython's redirect handler, which
+    would follow a 3xx and forward ``X-Codeium-Csrf-Token`` to the new origin. Plain HTTP uses
+    a cached HTTP-only opener because ``build_opener`` without an ``HTTPSHandler`` constructs a
+    default one and reloads the OS CA bundle on every call.
+    → tests/test_antigravity_hardening.py::test_local_rpc_helpers_refuse_all_http_redirect_codes
     """
     if urllib.parse.urlsplit(request.full_url).scheme == "https":
         opener = urllib.request.build_opener(
             _RefuseRedirects(),
-            urllib.request.HTTPSHandler(context=_local_ssl_context(request.full_url)),
+            urllib.request.HTTPSHandler(context=_verified_ssl_context()),
         )
     else:
         opener = _http_local_opener()
@@ -678,9 +749,12 @@ def _post_local_connect_json(
     }
     if token:
         headers["X-Codeium-Csrf-Token"] = token
+    payload = json.dumps(body).encode("utf-8")
+    if _is_loopback_https(url):
+        return _loopback_https_post(url, headers, payload, timeout, max_bytes)
     request = urllib.request.Request(
         url,
-        data=json.dumps(body).encode("utf-8"),
+        data=payload,
         method="POST",
         headers=headers,
     )
@@ -760,8 +834,9 @@ class _LocalRpcSession:
 
     Reuses one ``http.client`` connection across Connect-RPC calls on a worker thread so
     per-cascade metadata harvests avoid TCP/TLS handshake churn. Never follows 3xx responses,
-    uses ``_local_ssl_context`` for HTTPS, omits ``X-Codeium-Csrf-Token`` when empty, caps
-    reads at ``_LOCAL_RPC_MAX_BYTES``, and retries once on a stale keep-alive disconnect.
+    pins loopback HTTPS peer certs before sending any bytes (verified TLS for non-loopback
+    HTTPS), omits ``X-Codeium-Csrf-Token`` when empty, caps reads at ``_LOCAL_RPC_MAX_BYTES``,
+    and retries once on a stale keep-alive disconnect.
     """
 
     def __init__(self) -> None:
@@ -780,7 +855,9 @@ class _LocalRpcSession:
 
     def _connect(self, scheme: str, host: str, port: int | None, url: str, timeout: float) -> http.client.HTTPConnection:
         if scheme == "https":
-            return http.client.HTTPSConnection(host, port, timeout=timeout, context=_local_ssl_context(url))
+            if _is_loopback_https(url):
+                return _connect_pinned_loopback_https(host, port, timeout)
+            return http.client.HTTPSConnection(host, port, timeout=timeout, context=_verified_ssl_context())
         if scheme == "http":
             return http.client.HTTPConnection(host, port, timeout=timeout)
         raise ValueError(f"Unsupported local RPC scheme: {scheme!r}")
@@ -814,9 +891,9 @@ class _LocalRpcSession:
             headers["X-Codeium-Csrf-Token"] = token
 
         for attempt in range(2):
-            if self._conn is not None and self._target != target:
+            if self._conn is not None and (self._target != target or self._conn.sock is None):
                 self.close()
-            reused = self._conn is not None and self._conn.sock is not None
+            reused = self._conn is not None
             conn = self._conn
             if conn is None:
                 conn = self._connect(scheme, host, port, url, timeout)
@@ -1011,12 +1088,15 @@ def collect_antigravity_rpc_usage(
             daemon_targets = list(_daemon_endpoints.get(pid) or ())
             schemes = (scheme, "http" if scheme == "https" else "https")
             tried: set[tuple[str, int]] = set()
+            pin_failed_ports: set[int] = set()
+            suppress_http = False
 
             def _probe_targets(targets: Iterable[tuple[str, int]]) -> tuple[str | None, Any]:
+                nonlocal suppress_http
                 for s, port in targets:
                     if deadline_passed(deadline, inclusive=True):
                         break
-                    if (s, port) in tried:
+                    if (s, port) in tried or port in pin_failed_ports or (s == "http" and suppress_http):
                         continue
                     tried.add((s, port))
                     per_call = clamp_to_deadline(min(timeout, 3.0), deadline)
@@ -1025,6 +1105,10 @@ def collect_antigravity_rpc_usage(
                             f"{s}://127.0.0.1:{port}{_LS_RPC_BASE}/GetAllCascadeTrajectories",
                             token, _LS_RPC_METADATA, per_call,
                         )
+                    except CertPinError:
+                        pin_failed_ports.add(port)
+                        suppress_http = True
+                        continue
                     except Exception:
                         continue
                     if status == 200 and isinstance(data, dict):
@@ -2025,6 +2109,8 @@ def _probe_local_status(origin: str, port: int, token: str, timeout: float) -> d
     path = "/exa.language_server_pb.LanguageServerService/GetUserStatus"
     try:
         status, data = post_local_json(f"{origin}{path}", token, min(timeout, 3.0))
+    except CertPinError:
+        raise
     except Exception:
         return None
     if status != 200:
@@ -2078,13 +2164,22 @@ def run_antigravity_local(timeout: float) -> dict[str, Any]:
     pid, token, scheme = proc
     daemon_targets = list(_daemon_endpoints.get(pid) or ())
     tried: set[tuple[str, int]] = set()
+    pin_failed_ports: set[int] = set()
+    suppress_http = False
     session = _LocalRpcSession()
     prev_session = getattr(_LOCAL_RPC_SESSION, "session", None)
     _LOCAL_RPC_SESSION.session = session
     try:
         for s, port in daemon_targets:
+            if port in pin_failed_ports or (s == "http" and suppress_http):
+                continue
             tried.add((s, port))
-            provider = _probe_local_status(f"{s}://127.0.0.1:{port}", port, token, timeout)
+            try:
+                provider = _probe_local_status(f"{s}://127.0.0.1:{port}", port, token, timeout)
+            except CertPinError:
+                pin_failed_ports.add(port)
+                suppress_http = True
+                continue
             if provider is not None:
                 return provider
         ports, _lsof_error = antigravity_ports(pid)
@@ -2098,9 +2193,14 @@ def run_antigravity_local(timeout: float) -> dict[str, Any]:
         schemes = (scheme, "http" if scheme == "https" else "https")
         for port in ports:
             for s in schemes:
-                if (s, port) in tried:
+                if (s, port) in tried or port in pin_failed_ports or (s == "http" and suppress_http):
                     continue
-                provider = _probe_local_status(f"{s}://127.0.0.1:{port}", port, token, timeout)
+                try:
+                    provider = _probe_local_status(f"{s}://127.0.0.1:{port}", port, token, timeout)
+                except CertPinError:
+                    pin_failed_ports.add(port)
+                    suppress_http = True
+                    break
                 if provider is not None:
                     return provider
         result.update(

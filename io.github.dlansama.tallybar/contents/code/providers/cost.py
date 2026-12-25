@@ -1147,6 +1147,39 @@ _MODEL_ENUM_NAMES: dict[int, str] = {
     1417: "Gemini 4 Argon (High)",
     1418: "Gemini 4 Argon (Medium)",
     1419: "Gemini 4 Argon (Low)",
+    # Gemini Carbon (M427/M437/M438; live picker omits the generation number).
+    1427: "Gemini Carbon (High)",
+    1437: "Gemini Carbon (Medium)",
+    1438: "Gemini Carbon (Low)",
+    1461: "Gemini 4 Hydrogen (High)",
+    1462: "Gemini 4 Hydrogen (Medium)",
+    1463: "Gemini 4 Hydrogen (Low)",
+    1464: "Gemini 4 Hydrogen (XHigh)",
+    1465: "Gemini 4 Neon (Low)",
+    1466: "Gemini 4 Neon (Medium)",
+    1467: "Gemini 4 Neon (High)",
+    1468: "Gemini 4 Neon (XHigh)",
+    1470: "Nano Banana 3",
+    1525: "Gemini Hydrogen (High)",
+    1526: "Gemini Hydrogen (Medium)",
+    1527: "Gemini Hydrogen (Low)",
+    1528: "Gemini Hydrogen (XHigh)",
+    1530: "Gemini Hydrogen (High)",
+    1531: "Gemini Hydrogen (XHigh)",
+    1532: "Gemini Neon (High)",
+    1533: "Gemini Neon (Medium)",
+    1534: "Gemini Neon (Low)",
+    1535: "Gemini Neon (XHigh)",
+    1537: "Orchestrator (Neon)",
+    1556: "Gemini Helium (High)",
+    1557: "Gemini Helium (Medium)",
+    1558: "Gemini Helium (Low)",
+    1559: "Gemini Helium (XHigh)",
+    1561: "Gemini Helium (High)",
+    1562: "Gemini Helium (XHigh)",
+    1667: "Orchestrator (Carbon)",
+    1669: "Gemini Helium (Orchestrator)",
+    1681: "Orchestrator (Argon)",
 }
 
 
@@ -1206,14 +1239,33 @@ def _rpc_model_pricing_key(placeholder: str, api_provider: str) -> str:
     return "gemini-3.1-pro"
 
 
+# Antigravity lists orchestrator aliases as "Orchestrator (<Model>)", where the
+# parenthetical names the underlying model rather than reasoning effort.
+_ORCHESTRATOR_MODEL_RE = re.compile(r"^orchestrator\s*\(([^)]+)\)$", re.IGNORECASE)
+_ORCHESTRATOR_PRICING_KEYS = {
+    "argon": "gemini-4-argon",
+    "carbon": "gemini-carbon",
+    "helium": "gemini-helium",
+    "hydrogen": "gemini-hydrogen",
+    "neon": "gemini-neon",
+}
+
+
 @functools.lru_cache(maxsize=128)
 def _normalize_model_name(name: str) -> str:
     """Map a model *display* name to a pricing-catalog key.
 
     "Gemini 3.5 Flash (High)" -> "gemini-3.5-flash"; "Gemini 3.1 Pro (High)" -> "gemini-3.1-pro".
     Drops the reasoning-effort parenthetical, lowercases, and hyphenates spaces.
+    Orchestrator aliases unwrap to their underlying Gemini model key so pricing stays exact.
     """
-    s = re.sub(r"\(.*?\)", "", str(name)).strip().lower()
+    raw = str(name).strip()
+    m = _ORCHESTRATOR_MODEL_RE.match(raw)
+    if m:
+        inner = m.group(1).strip().lower()
+        if inner in _ORCHESTRATOR_PRICING_KEYS:
+            return _ORCHESTRATOR_PRICING_KEYS[inner]
+    s = re.sub(r"\(.*?\)", "", raw).strip().lower()
     return re.sub(r"\s+", "-", s)
 
 
@@ -1226,7 +1278,13 @@ def _model_family(name: Any) -> str:
     Pricing is unaffected — cost_of/_prices_for resolve the exact per-entry
     name BEFORE this grouping, so Opus vs Sonnet (etc.) still bill correctly.
     """
-    s = re.sub(r"\(.*?\)", "", str(name or "")).strip()
+    raw = str(name or "").strip()
+    orch = _ORCHESTRATOR_MODEL_RE.match(raw)
+    if orch:
+        inner = orch.group(1).strip()
+        if inner.lower() in _ORCHESTRATOR_PRICING_KEYS:
+            return f"Orchestrator ({inner.capitalize()})"
+    s = re.sub(r"\(.*?\)", "", raw).strip()
     low = s.lower()
     if not s or low == "unknown":
         return "Unknown"

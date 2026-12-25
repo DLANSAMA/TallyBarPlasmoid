@@ -123,6 +123,29 @@ def test_offline_fallback_prices_gemini_at_the_published_rates(monkeypatch, tmp_
         assert pricing_data.get_pricing(model, _INTRO_DAY) == pytest.approx(prices), model
 
 
+def test_offline_fallback_prices_gemini_helium_and_4_series_models(monkeypatch, tmp_path):
+    """Offline (no catalog on disk), Gemini Helium, Carbon, Neon, Hydrogen (both numbered
+    API keys and un-numbered Antigravity picker keys), and the Antigravity image models
+    resolve to exact embedded rows with no prompt-length tier."""
+    monkeypatch.setattr(pricing_data, "PRICING_CACHE_PATH", tmp_path / "missing" / "pricing_cache.json")
+    expected_intro = {
+        "gemini-helium": {"input": 1.50, "output": 7.50, "cache_read": 0.075},
+        "gemini-4-hydrogen": {"input": 1.50, "output": 7.50, "cache_read": 0.075},
+        "gemini-hydrogen": {"input": 1.50, "output": 7.50, "cache_read": 0.075},
+        "gemini-4-neon": {"input": 3.00, "output": 15.00, "cache_read": 0.15},
+        "gemini-neon": {"input": 3.00, "output": 15.00, "cache_read": 0.15},
+        "gemini-4-carbon": {"input": 2.00, "output": 10.00, "cache_read": 0.10},
+        "gemini-carbon": {"input": 2.00, "output": 10.00, "cache_read": 0.10},
+        "gemini-3.1-flash-image": {"input": 0.50, "output": 3.00, "cache_read": 0.05},
+        "nano-banana-3": {"input": 1.50, "output": 7.50, "cache_read": 0.15},
+    }
+    for model, prices in expected_intro.items():
+        match = pricing_data.resolve_pricing(model, _INTRO_DAY)
+        assert match.same_model is True, model
+        assert match.prices == pytest.approx(prices), model
+        assert "long_context_threshold" not in match.prices, model
+
+
 def test_embedded_exact_match_grok_46_not_grok_4():
     """grok-4.6 must not inherit grok-4 via ``"grok-4" in "grok-4.6"``."""
     with patch.object(pricing_data, "_load_cache", return_value=None), \
@@ -810,6 +833,12 @@ def test_intro_rate_moves_to_list_rate_on_its_date():
     assert pricing_data._list_rates_for("gemini-4-argon", argon, "2026-12-01") == {
         "input": 4.00, "output": 20.00, "cache_read": 0.20,
     }
+    for key in ("gemini-4-carbon", "gemini-carbon"):
+        carbon = fb[key]
+        assert pricing_data._list_rates_for(key, carbon, "2026-11-30")["input"] == 2.00
+        assert pricing_data._list_rates_for(key, carbon, "2026-12-01") == {
+            "input": 4.00, "output": 20.00, "cache_read": 0.20,
+        }
     assert pricing_data._list_rates_for("gemini-3.8-flash", flash, "2026-12-01")["input"] == 0.75  # its list rate starts 2027-01-01
     assert pricing_data._list_rates_for("gemini-3.8-flash", flash, "2027-01-01")["input"] == 1.50
     # A fetched catalog that already moved to a different rate is left alone.
