@@ -292,10 +292,14 @@ tallybar --mcp                              # stdio JSON-RPC 2.0 MCP server for 
 
 ### MCP server (Claude Code, Cursor, Claude Desktop)
 
-Run `tallybar --mcp` (or `python3 .../contents/code/backend.py --mcp`) as a read-only
-stdio MCP server to let AI coding agents query cached quotas (`tallybar_snapshot`),
-spend summaries (`tallybar_cost`), active 5-hour billing blocks (`tallybar_blocks`), and
-offline cost history (`tallybar_cost_history`) across all seven providers. Copy the
+Run `tallybar --mcp` (or `python3 .../contents/code/backend.py --mcp`) as a stdio MCP
+server so AI coding agents can check their own quota and spend across all nine providers.
+`tallybar_headroom` is the one to call first: a small per-provider pacing verdict (used and
+remaining %, reset, and `ok`/`watch`/`slow`/`stop`, or `unknown` when the reading is stale
+or failing). `tallybar_cost`, `tallybar_blocks` and `tallybar_cost_history` answer spend
+questions, `tallybar_doctor` explains a provider that reads empty, and `tallybar_snapshot`
+is the large raw dump. Apart from the live `tallybar_doctor`, the tools read TallyBar's cache unless asked to
+refresh; none raises a wallet prompt, and all write your home directory as `~`. Copy the
 ready-to-paste `mcpServers` JSON snippet from **Settings → INTEGRATIONS → TallyBar MCP
 server**, or see [`integrations/README.md`](integrations/README.md#tallybar-mcp-server---mcp)
 for client paths and full tool schemas.

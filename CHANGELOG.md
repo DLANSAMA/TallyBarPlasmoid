@@ -14,9 +14,11 @@ Notable changes to TallyBar. Format follows
   - **OpenCode** parses local session files under `~/.local/share/opencode/storage/` (`$XDG_DATA_HOME/opencode/storage/`) with incremental sharded caching and deadline checkpointing, wired into local cost summaries, All AI totals, and historical cost navigation, and stays hidden automatically when no OpenCode sessions exist.
   - Expanded the LiteLLM pricing cache (`PRICING_CACHE_VERSION = 4`) to include `openrouter` and major routed upstream providers (`deepseek`, `mistral`, `cohere`, `qwen`/`dashscope`, `perplexity`, `meta_llama`, `moonshot`, `minimax`, `zhipu`) while keeping `openrouter/*` keys distinct from direct provider bare keys.
 - Stdlib-only stdio JSON-RPC 2.0 **MCP server** mode (`tallybar --mcp` / `backend.py --mcp`)
-  exposing four read-only tools (`tallybar_snapshot`, `tallybar_cost`, `tallybar_blocks`,
-  and `tallybar_cost_history`) for AI coding agents (Claude Code, Cursor, Claude Desktop)
-  with credential scrubbing and non-interactive background refreshes, plus a read-only
+  exposing six tools for AI coding agents (Claude Code, Cursor, Claude Desktop):
+  `tallybar_headroom` (a small per-provider pacing verdict that reads `unknown` rather than
+  `ok` when the reading is stale, failing or missing), `tallybar_cost`, `tallybar_blocks`,
+  `tallybar_cost_history`, `tallybar_snapshot` and `tallybar_doctor`. Results are scrubbed
+  of credentials and of the home directory, refreshes are opt-in and non-interactive, plus a read-only
   **TallyBar MCP server** status card and `Copy snippet` action in **Settings → INTEGRATIONS**.
 - Global **Browser profile** pinning in Settings (`browserProfile` in `config.json`): pin
   TallyBar to a single discovered browser profile so Gemini, Google One, Claude, and Codex
