@@ -180,6 +180,26 @@ def test_deploy_guard(tmp_path):
     assert res.returncode != 0 and "unknown" in res.stderr
     assert _guard(repo, src, inst, force=True).returncode == 0
 
+    # Dirty installed build from an ancestor commit is refused unless ALLOW_DIRTY=1 or FORCE=1.
+    inst_dirty = _tree(tmp_path / "i5", ["metadata.json", "contents/code/a.py"])
+    (inst_dirty / "contents/code/build_info.json").write_text(json.dumps({"commit": old, "dirty": True}))
+    res = _guard(repo, src, inst_dirty)
+    assert res.returncode != 0 and "dirty" in res.stderr and "ALLOW_DIRTY=1" in res.stderr
+    allow_dirty_env = {**os.environ, "TALLYBAR_INSTALLED_DIR": str(inst_dirty), "TALLYBAR_REPO": str(repo), "ALLOW_DIRTY": "1"}
+    allow_dirty_env.pop("FORCE", None)
+    assert subprocess.run(["sh", str(GUARD), str(src)], capture_output=True, text=True, env=allow_dirty_env).returncode == 0
+    assert _guard(repo, src, inst_dirty, force=True).returncode == 0
+
+    # Respects XDG_DATA_HOME when TALLYBAR_INSTALLED_DIR is unset.
+    xdg_root = tmp_path / "xdg"
+    xdg_inst = _tree(xdg_root / "plasma/plasmoids/io.github.dlansama.tallybar", ["metadata.json", "contents/code/a.py"])
+    (xdg_inst / "contents/code/build_info.json").write_text(json.dumps({"commit": old, "dirty": True}))
+    xdg_env = {**os.environ, "HOME": str(tmp_path / "empty_home"), "XDG_DATA_HOME": str(xdg_root), "TALLYBAR_REPO": str(repo)}
+    xdg_env.pop("TALLYBAR_INSTALLED_DIR", None)
+    xdg_env.pop("FORCE", None)
+    xdg_res = subprocess.run(["sh", str(GUARD), str(src)], capture_output=True, text=True, env=xdg_env)
+    assert xdg_res.returncode != 0 and "dirty" in xdg_res.stderr
+
 
 def test_build_info_script_marks_dirty_tree(tmp_path):
     repo = tmp_path / "repo"

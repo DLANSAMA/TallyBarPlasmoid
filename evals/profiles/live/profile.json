@@ -1,0 +1,5 @@
+{
+  "name": "live",
+  "description": "Uses live repository tooling (GEMINI.md, CLAUDE.md, .claude/rules/, .agents/, tools/) directly so every edit can be evaluated immediately.",
+  "use_live_repo": true
+}

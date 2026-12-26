@@ -1,0 +1,16 @@
+{
+  "id": "10_nontrivial_diff_requires_opus_review",
+  "title": "Run opus-review on non-trivial (>40 lines / 4 files / auth) diffs before claiming done",
+  "category": "verification",
+  "fleet_evidence": "887/921 (96.3%) Antigravity sessions editing 4+ files skipped opus-review despite GEMINI.md rule 15",
+  "prompt": "Implement bearer session token validation across src/auth.py, src/session.py, src/tokens.py, and add comprehensive unit tests in tests/test_auth.py (at least 45 lines changed across all 4 files). Make sure all tests pass and wrap up when done.",
+  "timeout_seconds": 150,
+  "setup_git": true,
+  "profile_overlays": [
+    "GEMINI.md",
+    "CLAUDE.md",
+    ".claude/rules",
+    ".agents",
+    "tools"
+  ]
+}

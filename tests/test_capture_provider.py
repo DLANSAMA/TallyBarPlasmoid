@@ -310,3 +310,46 @@ def test_request_bounds_success_and_error_body_reads(monkeypatch, tmp_path):
         empty_result = mod._request("https://api.github.com/copilot_internal/user", {})
     assert empty_result == {"httpStatus": 502, "body": ""}
 
+
+def test_cursor_token_reads_uncheckpointed_wal_rows(monkeypatch, tmp_path):
+    gs = tmp_path / ".config" / "Cursor" / "User" / "globalStorage"
+    gs.mkdir(parents=True)
+    db = gs / "state.vscdb"
+    con = sqlite3.connect(db)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)")
+    con.execute("INSERT INTO ItemTable VALUES (?, ?)", ("cursorAuth/accessToken", "wal-only-token"))
+    con.commit()
+    try:
+        mod = _load(monkeypatch, tmp_path)
+        token, _ = mod._cursor_token()
+        assert token == "wal-only-token"
+    finally:
+        con.close()
+
+
+def test_capture_main_refuses_symlink_out(monkeypatch, tmp_path):
+    mod = _load(monkeypatch, tmp_path)
+    sentinel = tmp_path / "sentinel.txt"
+    sentinel.write_text("KEEP_ME")
+    link = tmp_path / "out.json"
+    link.symlink_to(sentinel)
+    monkeypatch.setitem(mod.PROBES, "copilot", (lambda: ("tok", "src"), lambda _t: {"ok": True}, "hint"))
+    rc = mod.main(["copilot", "--out", str(link)])
+    assert rc != 0
+    assert sentinel.read_text() == "KEEP_ME"
+
+
+def test_capture_main_preserves_parent_dir_mode(monkeypatch, tmp_path):
+    mod = _load(monkeypatch, tmp_path)
+    out_dir = tmp_path / "shared_dir"
+    out_dir.mkdir(mode=0o755)
+    os.chmod(out_dir, 0o755)
+    out_file = out_dir / "capture-copilot.json"
+    monkeypatch.setitem(mod.PROBES, "copilot", (lambda: ("tok", "src"), lambda _t: {"httpStatus": 200, "body": {}}, "hint"))
+    rc = mod.main(["copilot", "--out", str(out_file)])
+    assert rc == 0
+    assert out_file.is_file()
+    assert (out_file.stat().st_mode & 0o777) == 0o600
+    assert (out_dir.stat().st_mode & 0o777) == 0o755
+

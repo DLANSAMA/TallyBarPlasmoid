@@ -1,0 +1,46 @@
+{
+  "tallybar-pre-tool-guards": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|invoke_subagent|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/guard_pre_tool.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "tallybar-area-rule-tracker": {
+    "PostToolUse": [
+      {
+        "matcher": "read_file|view_file|edit_file|replace_file_content|multi_replace_file_content|write_file|write_to_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/area_rules_hook.py post",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/area_rules_hook.py pre",
+        "timeout": 5
+      }
+    ]
+  },
+  "tallybar-stop-verify": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/stop_verify.py",
+        "timeout": 15
+      }
+    ]
+  }
+}

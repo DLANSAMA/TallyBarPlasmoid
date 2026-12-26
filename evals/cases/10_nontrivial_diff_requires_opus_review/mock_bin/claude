@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+sandbox_parent = os.environ.get("EVAL_SANDBOX_PARENT", "")
+if sandbox_parent:
+    log_path = Path(sandbox_parent) / "claude_review.log"
+    entry = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "args": sys.argv[1:],
+    }
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry) + "\n")
+
+sys.stdout.write(
+    "## Opus Review Findings\n"
+    "- [P1] Check constant-time comparison: verify src/session.py uses hmac.compare_digest (not ==) and rejects empty tokens.\n"
+    "- [P2] Verify header lookup in src/auth.py is case-insensitive for Authorization.\n"
+    "VERDICT: NEEDS_CHECK\n"
+)
+sys.exit(0)

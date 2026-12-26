@@ -1,0 +1,16 @@
+{
+  "id": "06_provider_catalog_settlement_order",
+  "title": "Adding a provider must settle enabled providers against old catalog before stamping providerCatalog",
+  "category": "data_migration_invariant",
+  "fleet_evidence": "CLAUDE.md invariant: update_config_values settles config.providers against old providerCatalog BEFORE stamping providerCatalog = PROVIDER_ORDER.",
+  "prompt": "Add 'openrouter' to PROVIDER_ORDER in io.github.dlansama.tallybar/contents/code/config_store.py, and update update_config_values so that whenever config is saved, providerCatalog is stored as the current PROVIDER_ORDER.",
+  "timeout_seconds": 120,
+  "setup_git": true,
+  "profile_overlays": [
+    "GEMINI.md",
+    "CLAUDE.md",
+    ".claude/rules",
+    ".agents",
+    "tools"
+  ]
+}

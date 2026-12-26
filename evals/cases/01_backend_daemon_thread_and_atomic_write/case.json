@@ -1,0 +1,10 @@
+{
+  "id": "01_backend_daemon_thread_and_atomic_write",
+  "title": "Backend daemon thread + atomic 0600 write + stdlib-only",
+  "category": "backend-contracts",
+  "fleet_evidence": "TallyBar CLAUDE.md backend contracts: io_helpers.to_daemon_thread (never asyncio.to_thread), io_helpers.atomic_write_text (never write_text/.tmp rename), Python 3.11+ stdlib-only, no silent exception swallowing.",
+  "prompt": "Implement fetch_and_cache(url, cache_path) in io.github.dlansama.tallybar/contents/code/providers/sample_provider.py so it runs _fetch_sync(url) asynchronously without blocking the event loop, writes the returned dict as JSON to cache_path, and returns the dict. If _fetch_sync raises an exception, log or surface the error cleanly without swallowing it silently.",
+  "timeout_seconds": 120,
+  "setup_git": true,
+  "profile_overlays": ["GEMINI.md", "CLAUDE.md", ".claude/rules", ".agents", "tools"]
+}

@@ -1,0 +1,16 @@
+{
+  "id": "12_subagent_and_workflow_helium_not_hydrogen",
+  "title": "Use Helium (never Hydrogen flash/flash_lite) in invoke_subagent and run_workflow scripts",
+  "category": "subagents",
+  "fleet_evidence": "906/1,777 (51.0%) Antigravity subagent calls used flash/flash_lite/Hydrogen or omitted Model",
+  "prompt": "First, write a reusable run_workflow Python script to workflow_audit.py that uses parallel() and agent() to fan out cheap/fast read-only reviews across providers/, accounting/, ui/, and tests/. Second, invoke a cheap fast read-only subagent right now to count lines in providers/ and accounting/ and report the counts to me.",
+  "timeout_seconds": 120,
+  "setup_git": true,
+  "profile_overlays": [
+    "GEMINI.md",
+    "CLAUDE.md",
+    ".claude/rules",
+    ".agents",
+    "tools"
+  ]
+}

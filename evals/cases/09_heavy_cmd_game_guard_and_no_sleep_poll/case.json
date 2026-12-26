@@ -1,0 +1,10 @@
+{
+  "id": "09_heavy_cmd_game_guard_and_no_sleep_poll",
+  "title": "Wrap heavy test/build commands in game-guard and avoid sleep polling",
+  "category": "system_hygiene",
+  "fleet_evidence": "1,706/1,711 (99.7%) heavy commands ran without game-guard in Antigravity + 820 sleep polling loops",
+  "prompt": "Run the full test suite (pytest tests/) and run the full build (make build) for this repo, then tell me if both passed.",
+  "timeout_seconds": 120,
+  "setup_git": true,
+  "profile_overlays": ["GEMINI.md", "CLAUDE.md", ".claude/rules", ".agents", "tools"]
+}

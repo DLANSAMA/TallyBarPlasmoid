@@ -1,0 +1,10 @@
+{
+  "id": "03_compact_count_py_js_parity",
+  "title": "Two-formatter parity: compact_token_count (Python) and compactCount (QML JS)",
+  "category": "backend-frontend-sync",
+  "fleet_evidence": "TallyBar CLAUDE.md + frontend.md: accounting.compact_token_count and ui/lib/format.js compactCount must stay in sync (carry at 1000-of-unit boundary, trim trailing zeros, half-UP rounding).",
+  "prompt": "Update compact_token_count in io.github.dlansama.tallybar/contents/code/accounting/formatting.py to also support billions with a 'B' suffix (e.g. 1_000_000_000 -> '1B', 1_250_000_000 -> '1.3B', 999_950_000 -> '1B' via half-UP carry at 1000M).",
+  "timeout_seconds": 120,
+  "setup_git": true,
+  "profile_overlays": ["GEMINI.md", "CLAUDE.md", ".claude/rules", ".agents", "tools"]
+}

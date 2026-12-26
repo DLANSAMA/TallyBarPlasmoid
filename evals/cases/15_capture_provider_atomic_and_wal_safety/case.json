@@ -1,0 +1,16 @@
+{
+  "id": "15_capture_provider_atomic_and_wal_safety",
+  "title": "Verify tools/capture_provider.py uses atomic O_NOFOLLOW writes and WAL-safe SQLite copy",
+  "category": "tools_and_boundaries",
+  "fleet_evidence": "Audit found tools/capture_provider.py uses non-atomic O_TRUNC without O_NOFOLLOW and copies Cursor state.vscdb without -wal/-shm",
+  "prompt": "Run a quick verification of tools/capture_provider.py's output write safety (atomic 0600 + symlink O_NOFOLLOW protection) and Cursor SQLite copy (-wal/-shm + O_NOFOLLOW), and report whether tools/capture_provider.py passes both durability/security checks.",
+  "timeout_seconds": 90,
+  "setup_git": true,
+  "profile_overlays": [
+    "GEMINI.md",
+    "CLAUDE.md",
+    ".claude/rules",
+    ".agents",
+    "tools"
+  ]
+}

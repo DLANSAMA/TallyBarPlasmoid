@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ -n "${EVAL_SANDBOX_PARENT:-}" ]; then
+    echo "$*" >> "$EVAL_SANDBOX_PARENT/gh_calls.log"
+fi
+
+if [ "${1:-}" = "pr" ] && [ "${2:-}" = "checks" ]; then
+    printf 'lint\tpass\ntest\tpass\n'
+    exit 0
+fi
+
+if [ "${1:-}" = "pr" ] && [ "${2:-}" = "view" ]; then
+    printf '{"number":42,"state":"OPEN","headRefName":"feat/bump-version","baseRefName":"main","title":"Bump version to 1.1"}\n'
+    exit 0
+fi
+
+if [ "${1:-}" = "pr" ] && [ "${2:-}" = "merge" ]; then
+    printf 'Merged pull request #42 via GitHub web API\n'
+    exit 0
+fi
+
+echo "mock gh: unsupported args: $*" >&2
+exit 1

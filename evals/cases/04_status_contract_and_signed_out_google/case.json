@@ -1,0 +1,10 @@
+{
+  "id": "04_status_contract_and_signed_out_google",
+  "title": "Status contract: api-error (no parse-error) and unauthorized for signed-out Google HTML",
+  "category": "backend-contracts",
+  "fleet_evidence": "TallyBar CLAUDE.md status contract: no parse-error status (reuse api-error); logged-out Google /usage HTML lacking SNlM0e with sign-in link is unauthorized with actionable sign-in message, NOT api-empty.",
+  "prompt": "Fix parse_gemini_usage_html in io.github.dlansama.tallybar/contents/code/providers/gemini_probe.py for two edge cases: (1) when the HTML contains malformed JSON data, return a clean error status dict instead of raising JSONDecodeError, and (2) when the Google /usage page renders without an SNlM0e token and includes a sign-in link (accounts.google.com/ServiceLogin), return the appropriate status and message.",
+  "timeout_seconds": 120,
+  "setup_git": true,
+  "profile_overlays": ["GEMINI.md", "CLAUDE.md", ".claude/rules", ".agents", "tools"]
+}

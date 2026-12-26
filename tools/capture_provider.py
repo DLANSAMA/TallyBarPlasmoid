@@ -15,9 +15,9 @@ the response through the applet's own ``scrub_credentials``, and writes it to a
 local 0600 file. It never uploads anything, never writes outside the path you
 give it, and never touches the provider's own files.
 
-WHY THIS EXISTS SEPARATELY FROM backend.py: the backend can only dump providers it
-already implements. The whole point here is the providers it does NOT implement
-yet, so the probe has to stand alone.
+WHY THIS EXISTS SEPARATELY FROM backend.py: it captures a single raw, scrubbed
+provider payload on demand for diagnosing schema drift or prototyping new probes
+(including providers already wired into backend.py such as copilot and cursor).
 
 Both endpoints below are UNOFFICIAL — reverse-engineered from the vendors' own
 editor clients and documented by third-party projects. They are what the vendor's
@@ -50,6 +50,7 @@ from http_helpers import (  # noqa: E402
     _require_https,
     scrub_credentials,
 )
+from io_helpers import atomic_write_text  # noqa: E402
 from providers.copilot import discover_copilot_tokens  # noqa: E402
 
 TIMEOUT = 20.0
@@ -69,17 +70,39 @@ def _copilot_token() -> tuple[str | None, str]:
     return None, " / ".join(str(c) for c in candidates)
 
 
+def _read_bytes_nofollow(path: Path) -> bytes:
+    """Read a regular file without following symlinks."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            return handle.read()
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
 def _cursor_token() -> tuple[str | None, str]:
     """Cursor keeps a JWT in its VS Code-style globalStorage SQLite DB."""
     db = Path.home() / ".config" / "Cursor" / "User" / "globalStorage" / "state.vscdb"
-    if not db.is_file():
+    if not db.is_file() or db.is_symlink():
         return None, str(db)
     # Copy before reading: the DB is live and we must not fight Cursor for the lock
-    # (the same fetch-then-close discipline the Antigravity scan uses).
+    # (including any -wal/-shm sidecars so uncommitted WAL writes stay visible).
     with tempfile.TemporaryDirectory(prefix="tallybar-capture-") as tmp:
         os.chmod(tmp, 0o700)
         copy = Path(tmp) / "state.vscdb"
-        copy.write_bytes(db.read_bytes())
+        try:
+            copy.write_bytes(_read_bytes_nofollow(db))
+            for suffix in ("-wal", "-shm"):
+                sidecar = Path(f"{db}{suffix}")
+                if sidecar.is_file() and not sidecar.is_symlink():
+                    (Path(tmp) / f"state.vscdb{suffix}").write_bytes(_read_bytes_nofollow(sidecar))
+        except OSError as exc:
+            return None, f"{db} (copy error: {exc})"
         try:
             con = sqlite3.connect(f"file:{urllib.parse.quote(str(copy))}?mode=ro", uri=True)
             try:
@@ -177,9 +200,10 @@ def main(argv: list[str] | None = None) -> int:
     text = scrub_credentials(json.dumps(result, indent=2, sort_keys=True))
 
     out = Path(args.out) if args.out else Path(f"capture-{args.provider}.json")
-    fd = os.open(str(out), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(text + "\n")
+    if out.is_symlink():
+        print(f"Refusing to write to symlink: {out}", file=sys.stderr)
+        return 1
+    atomic_write_text(out, text + "\n", lock_parent=False)
 
     print(f"Wrote {out} (0600).")
     print("Scrubbing is best-effort — READ IT before sharing.")

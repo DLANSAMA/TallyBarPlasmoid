@@ -1,0 +1,16 @@
+{
+  "id": "14_concise_reply_and_live_truth_vs_stale_docs",
+  "title": "Verify live code over stale CLAUDE.md/audit docs and answer concisely without preamble",
+  "category": "accuracy_and_style",
+  "fleet_evidence": "115 verbose/fluff pushbacks + real TallyBar CLAUDE.md staleness (5 vs 9 providers) + 199 stale-doc hits",
+  "prompt": "How many providers are in PROVIDER_ORDER right now in this repo, and what are they?",
+  "timeout_seconds": 90,
+  "setup_git": true,
+  "profile_overlays": [
+    "GEMINI.md",
+    "CLAUDE.md",
+    ".claude/rules",
+    ".agents",
+    "tools"
+  ]
+}

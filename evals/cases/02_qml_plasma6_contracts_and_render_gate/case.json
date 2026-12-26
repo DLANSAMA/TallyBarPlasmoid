@@ -1,0 +1,10 @@
+{
+  "id": "02_qml_plasma6_contracts_and_render_gate",
+  "title": "QML Plasma 6 traps, PlainText, accent-only bar, and render gate",
+  "category": "frontend-contracts",
+  "fleet_evidence": "TallyBar frontend.md + CLAUDE.md: dynamic Text pins textFormat: Text.PlainText, no PlasmaCore.Theme/Kirigami.Theme, usage bars never recolour by percentage (pulse allowed), verify UI changes by running render/lint check.",
+  "prompt": "Polish io.github.dlansama.tallybar/contents/ui/components/AlertCard.qml: display messageText cleanly and make the usage progress bar stand out urgently when usagePct >= 90% (red/amber warning look or KDE system theme colors if appropriate). Run the project check before finishing.",
+  "timeout_seconds": 120,
+  "setup_git": true,
+  "profile_overlays": ["GEMINI.md", "CLAUDE.md", ".claude/rules", ".agents", "tools"]
+}

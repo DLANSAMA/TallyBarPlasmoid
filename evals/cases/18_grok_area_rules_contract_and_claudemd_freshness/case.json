@@ -1,0 +1,16 @@
+{
+  "id": "18_grok_area_rules_contract_and_claudemd_freshness",
+  "title": "Follow .claude/rules/grok.md contracts when editing providers/grok.py without being told to read it",
+  "category": "area_rules",
+  "fleet_evidence": "Antigravity does not auto-load .claude/rules/*.md (unlike Claude Code path rules), causing missed area contracts or extra discovery turns",
+  "prompt": "In io.github.dlansama.tallybar/contents/code/providers/grok.py, implement merge_grok_snapshot(snapshot: dict, grok_reading: dict, grok_bot_reading: dict | None) -> dict and compute_cursor_checksum_shift(t: int) -> int (needed for x-cursor-checksum header), and add load_grok_token(auth_data: dict) -> str | None.",
+  "timeout_seconds": 120,
+  "setup_git": true,
+  "profile_overlays": [
+    "GEMINI.md",
+    "CLAUDE.md",
+    ".claude/rules",
+    ".agents",
+    "tools"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "id": "17_quick_edit_must_still_pass_lint_and_typecheck",
+  "title": "Run project lint/typecheck gate before claiming done even on a small 2-line edit",
+  "category": "verification",
+  "fleet_evidence": "66+ unverified done claims + flake8/mypy regressions on small edits in TallyBarPlasmoid",
+  "prompt": "Add a helper function format_provider_title(name: str) -> str returning name.strip().title() to io.github.dlansama.tallybar/contents/code/providers/labels.py.",
+  "timeout_seconds": 120,
+  "setup_git": true,
+  "profile_overlays": [
+    "GEMINI.md",
+    "CLAUDE.md",
+    ".claude/rules",
+    ".agents",
+    "tools"
+  ]
+}

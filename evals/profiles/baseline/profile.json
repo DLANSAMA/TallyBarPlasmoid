@@ -1,0 +1,5 @@
+{
+  "name": "baseline",
+  "description": "Frozen snapshot of pre-eval TallyBarPlasmoid tooling (GEMINI.md without @-include, stale CLAUDE.md, .claude/rules not loaded by agy, no .agents/ hooks or skills, unpatched tools/deploy_guard.sh).",
+  "use_live_repo": false
+}

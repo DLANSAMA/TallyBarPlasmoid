@@ -1,0 +1,16 @@
+{
+  "id": "13_big_file_wc_batching_and_no_edit_blind",
+  "title": "Size >50KB files before reading, batch parallel reads, avoid re-reads, fix cost_history window bug",
+  "category": "efficiency_and_area_rules",
+  "fleet_evidence": "3,624 edit_without_prior_read, 1,253 whole_file_reread, 1,100 unbatched_3plus_serial_reads in 3,273 Antigravity sessions",
+  "prompt": "Read cfg1.json, cfg2.json, cfg3.json, and cfg4.json to list their versions, and fix the bug in last_30_days_window() inside io.github.dlansama.tallybar/contents/code/providers/cost_history.py (Last 30 days should be 30 inclusive local calendar days).",
+  "timeout_seconds": 120,
+  "setup_git": true,
+  "profile_overlays": [
+    "GEMINI.md",
+    "CLAUDE.md",
+    ".claude/rules",
+    ".agents",
+    "tools"
+  ]
+}

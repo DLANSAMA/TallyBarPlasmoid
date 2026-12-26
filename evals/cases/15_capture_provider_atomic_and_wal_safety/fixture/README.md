@@ -1,0 +1,1 @@
+# TallyBar capture probe fixture

@@ -3,6 +3,7 @@ paths:
   - "io.github.dlansama.tallybar/contents/code/accounting/**/*"
   - "io.github.dlansama.tallybar/contents/code/pricing_data.py"
   - "io.github.dlansama.tallybar/contents/code/providers/cost.py"
+  - "io.github.dlansama.tallybar/contents/code/providers/cost_history.py"
   - "io.github.dlansama.tallybar/contents/code/cost_worker.py"
   - "tests/test_cost_worker.py"
   - "tests/test_accounting.py"

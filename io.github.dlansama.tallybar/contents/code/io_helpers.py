@@ -127,29 +127,38 @@ def fsync_dir(path: Path | str) -> None:
         pass
 
 
-def atomic_write_text(path: Path | str, text: str, mode: int = 0o600, *, fsync: bool = True) -> None:
+def atomic_write_text(
+    path: Path | str,
+    text: str,
+    mode: int = 0o600,
+    *,
+    fsync: bool = True,
+    lock_parent: bool = True,
+) -> None:
     """Atomically write ``text`` to ``path`` at ``mode`` perms — the project's standard
     ~/.tallybar write recipe: a unique 0600 temp file (``mkstemp``, so no shared-.tmp
     corruption race) in the same dir, fsync'd when ``fsync`` is True, then ``os.replace``'d
     over the target, with the parent dir fsync'd when ``fsync`` is True so the rename is
-    crash-durable on POSIX. The parent dir is created 0700. Raises on an unrecoverable error
-    (after cleaning up the temp file); callers that treat the write as best-effort should
-    catch OSError."""
+    crash-durable on POSIX. When ``lock_parent`` is True (default for ~/.tallybar state),
+    the parent dir is chmodded 0700; pass ``lock_parent=False`` for user-chosen output dirs
+    whose permissions must stay untouched. Raises on an unrecoverable error (after cleaning
+    up the temp file); callers that treat the write as best-effort should catch OSError."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Lock down the immediate parent — and the ~/.tallybar root if we write into a subdir of it
-    # (e.g. ~/.tallybar/cache/…): mkdir(parents=True) creates intermediates at umask, so the root
-    # could be left group/world-traversable if this helper is the first writer to create it.
-    # chmod(0700) matches every other ~/.tallybar writer.
-    dirs_to_lock = {path.parent}
-    tallybar_root = Path.home() / ".tallybar"
-    if tallybar_root == path.parent or tallybar_root in path.parents:
-        dirs_to_lock.add(tallybar_root)
-    for d in dirs_to_lock:
-        try:
-            d.chmod(0o700)
-        except OSError:
-            pass
+    if lock_parent:
+        # Lock down the immediate parent — and the ~/.tallybar root if we write into a subdir of it
+        # (e.g. ~/.tallybar/cache/…): mkdir(parents=True) creates intermediates at umask, so the root
+        # could be left group/world-traversable if this helper is the first writer to create it.
+        # chmod(0700) matches every other ~/.tallybar writer.
+        dirs_to_lock = {path.parent}
+        tallybar_root = Path.home() / ".tallybar"
+        if tallybar_root == path.parent or tallybar_root in path.parents:
+            dirs_to_lock.add(tallybar_root)
+        for d in dirs_to_lock:
+            try:
+                d.chmod(0o700)
+            except OSError:
+                pass
     import tempfile
 
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")

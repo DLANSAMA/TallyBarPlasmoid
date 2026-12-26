@@ -8,10 +8,14 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .DS_Store
-.agents/
+.agents/*
+!.agents/hooks.json
+!.agents/hooks/
+!.agents/skills/
 .jules/
 .claude/*
 !.claude/rules/
 *.swp
 *.log
 io.github.dlansama.tallybar/contents/code/build_info.json
+evals/results/

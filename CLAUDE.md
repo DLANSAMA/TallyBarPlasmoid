@@ -6,7 +6,7 @@ changed and why belongs in commit messages and [`CHANGELOG.md`](CHANGELOG.md), n
 
 ## What this is
 
-TallyBar is a **KDE Plasma 6 widget (Plasmoid)** monitoring AI session usage (Codex/OpenAI, Gemini, Claude, Antigravity, Grok; Grok Bot is part of the Grok tab). Two halves:
+TallyBar is a **KDE Plasma 6 widget (Plasmoid)** monitoring AI session usage (`PROVIDER_ORDER`: Codex/OpenAI, Gemini, Claude, Antigravity, Grok [with Grok Bot folded into Grok], Copilot, Cursor, OpenRouter, OpenCode). Two halves:
 - **QML frontend** (`io.github.dlansama.tallybar/contents/ui/`) — `main.qml` (state), `CompactRepresentation.qml`, `FullRepresentation.qml`, `CostPopout.qml`, `SettingsPopout.qml`, modular sections in `ui/components/` (`UsageLimitCard.qml`, `ProviderTabBar.qml`, `CostSection.qml`, `ActionFooter.qml`, etc.) and helpers in `ui/lib/` (`format.js`, `ui_helpers.js`).
 - **Python backend** (`io.github.dlansama.tallybar/contents/code/`) — one-shot CLI, prints JSON, exits.
 
@@ -20,7 +20,7 @@ Communication is a process boundary: QML's `Plasma5Support.DataSource` runs `pyt
 .venv/bin/pytest tests/test_backend.py::test_sqlite_copy   # single test
 
 # Static gates — the same three CI and the release workflow run
-make check       # = make lint (flake8 --select=F) + make qmllint + make typecheck (mypy via uvx)
+make check       # = make lint (flake8 --select=F) + make qmllint + make typecheck (mypy via .venv/mypy/uvx)
 .venv/bin/python -m flake8 --select=F io.github.dlansama.tallybar/contents/code/ tests/ integrations/
 
 # Exercise the backend exactly as the widget does
@@ -30,7 +30,7 @@ python3 io.github.dlansama.tallybar/contents/code/backend.py --once --no-network
 # Package, install, upgrade, remove the plasmoid (kpackagetool6)
 make build      # produces io.github.dlansama.tallybar.plasmoid (a ZIP — the only container KPackage 6 opens)
 make install    # first install
-make upgrade    # reinstall after changes — use this during dev; refuses (FORCE=1 overrides) if the installed copy has files the source lacks or was built from a commit that is not an ancestor of HEAD (tools/deploy_guard.sh)
+make upgrade    # reinstall after changes — use this during dev; refuses (ALLOW_DIRTY=1 overrides dirty-only; FORCE=1 overrides all) if the installed copy has files the source lacks, is marked dirty, or was built from a commit that is not an ancestor of HEAD (tools/deploy_guard.sh)
                 # build/install/upgrade stamp contents/code/build_info.json (gitignored); `backend.py --version` and diagnostics.build report it
 make remove
 
@@ -51,6 +51,10 @@ Runtime: stdlib-only (no third-party deps). `.venv` is for pytest only. Release:
 - `providers/claude.py` — Claude browser-API path, the Claude Code sign-in (OAuth) fallback and the statusLine fallback.
 - `providers/grok.py` — the Grok tab: weekly credit bar (the one limit all Grok products share) read live from xAI's billing endpoint with the grok CLI's access token when the network is allowed, else from the local `unified.jsonl` log; token/cost history from the same log, no network; `fold_grok_bot` merges Grok Bot's reading into it.
 - `providers/grok_bot.py` — Grok Bot reading (plan, on-demand, prepaid, and a weekly bar for users without the CLI) from Cursor's dashboard service, signed in through the Grok Bot desktop app; network only.
+- `providers/copilot.py` — GitHub Copilot usage & token discovery (restricted to `github.com` hosts).
+- `providers/cursor.py` — Cursor usage reading from local `state.vscdb` + dashboard endpoint.
+- `providers/openrouter.py` — OpenRouter credit balance and API key spend (OpenCode log parsing lives in `accounting/log_parsers.py` and `providers/cost_history.py`).
+- `providers/cost_history.py` — local cost history, daily/30-day (`today - 29d`) windows, and sharded log store aggregation.
 - `cost_worker.py` — the cost scan as a detached process (script and module): lock, per-provider result file, and the backend's spawn/join/wait helpers.
 - `providers/cost.py` — cost enrichment + Antigravity token-capture pipeline (`update_antigravity_token_ledger`).
 - `providers/__init__.py` — re-exports public names backend.py imports.
@@ -71,7 +75,7 @@ Runtime: stdlib-only (no third-party deps). `.venv` is for pytest only. Release:
 
 **Backend must ALWAYS print parseable JSON.** `main()` catches `BaseException` and prints the last cached snapshot (or a minimal degraded one) on any fatal. The widget `JSON.parse`s stdout — a crash that prints nothing breaks the widget.
 
-**`status` strings are the QML contract.** Values: `ok`, `missing-cookies`, `unauthorized`, `api-error`, `api-empty`, `timeout`, `not-running`, `wallet-locked`, etc. Adding a new status requires handling it in the UI too (FullRepresentation `emptyStateMessage`/`tabStatusBad`/`degradedText`). There is NO `parse-error` status — a parse failure re-uses `api-error`. A logged-OUT Google session (the `/usage` HTML renders but lacks the `SNlM0e` auth token while carrying a sign-in URL — `gemini._looks_signed_out`) is `unauthorized` with an actionable "sign in" message, NOT `api-empty`.
+**`status` strings are the QML contract.** Values: `ok`, `missing-cookies`, `unauthorized`, `api-error`, `api-empty`, `timeout`, `not-running`, `wallet-locked`, etc. Adding a new status requires handling it in the UI too (FullRepresentation `emptyStateMessage`/`tabStatusBad`/`degradedText`). There is NO `parse-error` status — a parse failure re-uses `api-error`. A logged-OUT Google session (the `/usage` HTML renders but lacks the `SNlM0e` auth token while carrying a sign-in URL — `gemini._looks_signed_out`) returns `status="unauthorized"` with an actionable `"sign in"` string in the **`message`** field (not `error`), NOT `api-empty`.
 
 **All atomic-0600 writes go through the ONE `io_helpers.atomic_write_text` recipe — don't re-inline it.** `backend._atomic_write_text` IS that import; the `.bak`-mirroring savers (`_save_antigravity_ledger`, `_save_cost_archive`, `_save_grok_archive` — all `io_helpers.save_json_with_backup`, loaded by `load_json_with_backup`) and the cache savers (`pricing_data._save_cache`, `accounting._save_parse_cache`, `antigravity.save_antigravity_credentials`) delegate their inner write to it and keep only their format wrapper. A future durability fix must land in `io_helpers` alone. → `tests/test_io_durability.py::test_no_duplicate_atomic_write_definitions`.
 
@@ -95,6 +99,8 @@ Other agents (Gemini / Antigravity): read the matching file by hand before editi
 - `frontend.md` — `main.qml` state, Plasma 6 traps, QML helpers, accessibility, cost popout.
 
 ## Frontend contracts
+
+**Locked QML palette, bars & XSS contracts (see `.claude/rules/frontend.md`):** Use the fixed light-on-dark palette (`primaryTextColor`/`mutedTextColor`/`accentColor`), NEVER `PlasmaCore.Theme` or `Kirigami.Theme`. Usage bars stay the provider `accentColor` at every percentage (never red/amber warning recolor — opacity pulse only). Every dynamic QML `Text` pins `textFormat: Text.PlainText`. Plasma 6 enums live on `PlasmaCore.Types`, not `Plasmoid.*`.
 
 **Verify UI changes by rendering them.** Tests, lint and qmllint can all pass on a UI that renders empty. After touching QML, render it (`make render-baselines`, or the live widget) across tabs and an error-state fixture and compare against the previous render. → `tests/test_qml_render.py`.
 
