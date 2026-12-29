@@ -151,6 +151,10 @@ PlasmaCore.PopupPlasmaWindow {
             : controlBtn.uiRoot.scaledPx(controlBtn.minButtonWidth)
         Layout.preferredHeight: controlBtn.uiRoot.scaledPx(24)
         radius: 6
+        // On the Item itself: MouseArea.enabled leaves a disabled control in the Tab chain, where
+        // focusFallback would send Tab back to where it came from.
+        // → tests/test_qml_render.py::test_cost_popout_keyboard_navigation_and_copy
+        enabled: controlBtn.active
         opacity: controlBtn.active ? 1.0 : 0.45
         color: (controlArea.containsMouse && controlBtn.active)
             ? Qt.rgba(1, 1, 1, 0.14)

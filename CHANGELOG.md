@@ -170,6 +170,10 @@ Notable changes to TallyBar. Format follows
   and kept aside as `.corrupt`.
 
 ### Fixed
+- The popup scrolls its tab strip to the selected provider when it opens. With more tabs than
+  fit, a provider past the edge used to open with its own tab out of view.
+- Tab moves past the greyed-out **Current** and next-period buttons in the Token usage popout.
+  It used to bounce back to the previous-period button and never reach the chart.
 - The Antigravity language server's loopback HTTPS certificate is now pinned against the
   certificates bundled in its executable before the CSRF token is sent, instead of
   accepting any certificate, and a pin failure suppresses plain-HTTP fallback for that server.

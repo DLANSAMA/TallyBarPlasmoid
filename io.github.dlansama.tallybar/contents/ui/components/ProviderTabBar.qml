@@ -80,6 +80,9 @@ Item {
         }
     }
 
+    // The strip has no width yet when the popup opens; scroll once its layout says it overflows.
+    // → tests/test_qml_render.py::test_provider_tab_bar_opens_scrolled_to_the_selected_tab
+    onOverflowsChanged: Qt.callLater(providerDock.ensureSelectedVisible)
     Component.onCompleted: Qt.callLater(providerDock.ensureSelectedVisible)
 
     RowLayout {
