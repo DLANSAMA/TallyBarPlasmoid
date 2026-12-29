@@ -659,9 +659,9 @@ def test_compute_local_cost_summaries_runs_providers_concurrently_and_preserves_
     caller_thread = threading.current_thread()
     callback_threads = []
     callback_names = []
-    active = 0
-    max_active = 0
-    active_lock = threading.Lock()
+    # Every provider waits here for the other five, so a scan that runs fewer than all six
+    # at once breaks the barrier. Wall time can't show that on a busy machine.
+    all_running = threading.Barrier(len(cost_worker.COST_SCAN_ORDER), timeout=10.0)
     delays = {
         "codex": 0.06,
         "gemini": 0.09,
@@ -673,16 +673,9 @@ def test_compute_local_cost_summaries_runs_providers_concurrently_and_preserves_
 
     def make_runner(name):
         def _run(**_k):
-            nonlocal active, max_active
-            with active_lock:
-                active += 1
-                max_active = max(max_active, active)
-            try:
-                time.sleep(delays[name])
-                return {"source": name, "monthlyTokenUsage": []}
-            finally:
-                with active_lock:
-                    active -= 1
+            all_running.wait()
+            time.sleep(delays[name])
+            return {"source": name, "monthlyTokenUsage": []}
         return _run
 
     for name in ("codex", "claude", "gemini", "grok", "opencode"):
@@ -694,17 +687,13 @@ def test_compute_local_cost_summaries_runs_providers_concurrently_and_preserves_
         callback_names.append(name)
         assert error is None and summary["source"] == name
 
-    started = time.monotonic()
     summaries = costmod.compute_local_cost_summaries(
         deadline=time.time() + 10.0,
         on_provider_done=on_done,
         order=cost_worker.COST_SCAN_ORDER,
     )
-    elapsed = time.monotonic() - started
 
-    assert max_active >= 2
-    # Serial sum is 0.48 s; concurrent wall time should track the slowest provider (~0.18 s).
-    assert elapsed < 0.38, f"expected concurrent execution, took {elapsed:.3f}s"
+    assert not all_running.broken
     assert list(summaries) == list(cost_worker.COST_SCAN_ORDER)
     assert set(callback_names) == set(cost_worker.COST_SCAN_ORDER)
     assert all(t is caller_thread for t in callback_threads)
