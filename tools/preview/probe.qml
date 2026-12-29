@@ -117,7 +117,8 @@ Window {
             const url = repoRoot + "/io.github.dlansama.tallybar/contents/ui/" + comp + ".qml";
             // Drop the prior component instance before loading the next job so state never bleeds.
             loader.source = "";
-            loader.setSource(url);
+            nextLoad.url = url;
+            nextLoad.start();
         };
         req.send();
     }
@@ -165,6 +166,14 @@ Window {
                 ? probe.currentJob.settleMs : 400;
             settle.restart();
         }
+    }
+
+    // Loads the next job once the prior instance's deferred deletes have run.
+    Timer {
+        id: nextLoad
+        property string url: ""
+        interval: 30
+        onTriggered: loader.setSource(nextLoad.url)
     }
 
     // Bindings and Repeater delegates settle before the expressions run.
