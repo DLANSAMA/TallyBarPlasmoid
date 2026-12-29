@@ -65,8 +65,11 @@ def test_decrypt_unavailable_raises():
 def test_session_reuses_ctx_across_cbc_and_gcm_fallbacks(evp):
     # A single EVP_CIPHER_CTX session must cleanly handle interleaved CBC successes,
     # CBC failures, and GCM auth failures via EVP_CIPHER_CTX_reset.
-    key1 = os.urandom(16)
-    iv1 = os.urandom(16)
+    # Fixed inputs: CBC has no authentication, so about 1 wrong key in 256 decrypts to bytes that
+    # end in valid padding and raises nothing.
+    key1 = bytes(range(16))
+    iv1 = bytes(range(16, 32))
+    wrong_key = bytes(range(32, 48))
     pt1 = b"first-chromium-cookie-value!"
     ct1 = subprocess.run(
         [_OPENSSL, "enc", "-aes-128-cbc", "-K", key1.hex(), "-iv", iv1.hex()],
@@ -85,7 +88,7 @@ def test_session_reuses_ctx_across_cbc_and_gcm_fallbacks(evp):
         assert sess.decrypt_aes_128_cbc(key1, iv1, ct1) == pt1
         # Simulate failed CBC attempt with wrong key
         with pytest.raises(CryptoError):
-            sess.decrypt_aes_128_cbc(os.urandom(16), iv1, ct1)
+            sess.decrypt_aes_128_cbc(wrong_key, iv1, ct1)
         # Simulate failed GCM fallback on the same session
         with pytest.raises(CryptoError):
             sess.decrypt_aes_256_gcm(os.urandom(32), os.urandom(12), os.urandom(32), os.urandom(16))
