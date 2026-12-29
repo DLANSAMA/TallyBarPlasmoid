@@ -752,7 +752,9 @@
           "formattedDetailText": "",
           "formattedDetailLeft": "",
           "formattedDetailRight": "",
-          "pacePercent": 52.0
+          "pacePercent": 52.0,
+          "paceState": "deficit",
+          "paceDeltaPercent": 16
         },
         {
           "label": "Weekly",

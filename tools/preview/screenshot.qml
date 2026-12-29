@@ -321,8 +321,9 @@ Window {
             shot.keyHost.configSaving = name === "Saving";
         } else if (name === "ClickNext") {
             const target = win.activeFocusItem.nextItemInFocusChain(true);
-            console.log("clicked " + shot.focusLabel(target));
             shot.keyEvents.mouseClick(target, target.width / 2, target.height / 2, Qt.LeftButton, Qt.NoModifier, 0);
+            // Compared as items: selecting a section tab reflows the row, so its position moves.
+            console.log("clicked " + shot.focusLabel(target) + " focused=" + (win.activeFocusItem === target));
         } else if (name === "Copy") {
             shot.keyEvents.keyClick(Qt.Key_C, Qt.ControlModifier, 0);
         } else if (name === "Report") {

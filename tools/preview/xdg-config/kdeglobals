@@ -3,8 +3,14 @@
 # icon theme and General font come from kdeglobals, so without this file the glyphs and
 # system font scale would follow whatever the developer's desktop has. breeze-dark and a
 # 10pt Noto Sans General font match KDE Plasma's defaults so every machine reproduces them.
+# The window colours are Breeze Dark's: the panel text picks its shade against the theme
+# background, and the renders draw it on a dark backdrop.
 [General]
 font=Noto Sans,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
 
 [Icons]
 Theme=breeze-dark
+
+[Colors:Window]
+BackgroundNormal=32,35,38
+ForegroundNormal=252,252,252

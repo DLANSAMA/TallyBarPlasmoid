@@ -209,7 +209,7 @@ render-baselines:
 	    "component=CostPopout graphMode=month|cost-month.png" \
 	    "provider=grok|widget-grok.png" \
 	    "component=SettingsPopout|settings.png" \
-	    "component=SettingsPopout keys=Tab,Right|settings-focus.png" \
+	    "component=SettingsPopout keys=Tab,Tab,Tab,Tab,Right|settings-focus.png" \
 	    "component=CompactRepresentation panelMode=reset|panel-reset.png" \
 	    "component=CompactRepresentation panelMode=cost|panel-cost.png" \
 	    "component=CompactRepresentation panelMode=pace|panel-pace.png" \

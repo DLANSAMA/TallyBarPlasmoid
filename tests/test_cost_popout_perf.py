@@ -423,19 +423,20 @@ def test_settings_and_action_footer_runtime_probe_hidden_repeaters_and_delegate_
         const spRepeaters = findAll(spop.mainItem, (o) => o.count !== undefined && o.itemAt !== undefined, []);
         // Dynamic gated repeaters in tree order:
         // [2] panelTracksRepeater, [5] showProvidersRepeater, [6] openOnRepeater,
-        // [8] muteAlertsRepeater, [13] defaultBrowserProfileRepeater, [15] browserProfileRepeater.
+        // [8] muteAlertsRepeater, [13] defaultBrowserProfileRepeater, [16] browserProfileRepeater.
         const panelTracks = spRepeaters[2];
         const showProviders = spRepeaters[5];
         const openOn = spRepeaters[6];
         const muteAlerts = spRepeaters[8];
         const defaultBrowserProfiles = spRepeaters[13];
-        const advancedProfiles = spRepeaters[15];
+        const advancedProfiles = spRepeaters[16];
         const gatedSettingsRepeaters = [
             panelTracks, showProviders, openOn, muteAlerts, defaultBrowserProfiles, advancedProfiles
         ];
         const spCounts = () => gatedSettingsRepeaters.map((r) => r.count);
+        // SettingsChip (elideLabel) carries a tip of its own on every chip; count the rest.
         const tooltipCount = () => (spop.tooltipCoordinator && spop.tooltipCoordinator._tooltips)
-            ? spop.tooltipCoordinator._tooltips.length : -1;
+            ? spop.tooltipCoordinator._tooltips.filter((t) => !(t.parent && t.parent.elideLabel !== undefined)).length : -1;
 
         const breakdowns = findAll(root, (o) => o.entries !== undefined && o.spacing === 0 && o.visible !== undefined, []);
         if (breakdowns.length !== 1) return { error: "allAiBreakdown not found: " + breakdowns.length };
@@ -446,7 +447,7 @@ def test_settings_and_action_footer_runtime_probe_hidden_repeaters_and_delegate_
         const qaRepeater = findAll(strips[0], (o) => o.count !== undefined && o.itemAt !== undefined, [])[0];
 
         // 1. Hidden SettingsPopout and collapsed allAiBreakdown stay at 0 delegates across refresh,
-        //    with zero browser-profile PlainToolTip registrations (only static configErrorTip = 1).
+        //    with zero browser-profile PlainToolTip registrations (only the static tips).
         const settingsHiddenInit = spCounts();
         const tooltipsHiddenInit = tooltipCount();
         const breakdownHiddenInit = bdRepeater.count;
@@ -552,29 +553,32 @@ def test_settings_and_action_footer_runtime_probe_hidden_repeaters_and_delegate_
     assert "error" not in res, res
     assert res["settingsHiddenInit"] == [0, 0, 0, 0, 0, 0]
     assert res["settingsHiddenAfterRefresh"] == [0, 0, 0, 0, 0, 0]
-    assert res["tooltipsHiddenInit"] == 1
-    assert res["tooltipsHiddenAfterRefresh"] == 1
+    # The tips outside the gated repeaters. A browser-profile tip registered while hidden would be
+    # counted here too, and the Advanced sum below would come out short.
+    static_tips = res["tooltipsHiddenInit"]
+    assert static_tips >= 1
+    assert res["tooltipsHiddenAfterRefresh"] == static_tips
     assert res["breakdownHiddenInit"] == 0
     assert res["breakdownHiddenAfterRefresh"] == 0
     assert res["qaReused"] is True
     assert all(c > 0 for c in res["displayOpenCounts"][:3])
     assert res["displayOpenCounts"][3:] == [0, 0, 0]
-    assert res["displayTooltips"] == 1
+    assert res["displayTooltips"] == static_tips
     assert res["displayReused"] is True
     assert res["alertsOpenCounts"][3] > 0
     assert res["alertsOpenCounts"][4:] == [0, 0]
-    assert res["alertsTooltips"] == 1
+    assert res["alertsTooltips"] == static_tips
     assert res["muteReused"] is True
     assert res["advancedOpenCounts"][3] == 0
     assert all(c > 0 for c in res["advancedOpenCounts"][4:])
-    assert res["advancedTooltipsBefore"] == 1 + res["advancedOpenCounts"][4] + res["advancedOpenCounts"][5]
+    assert res["advancedTooltipsBefore"] == static_tips + res["advancedOpenCounts"][4] + res["advancedOpenCounts"][5]
     assert res["defaultBpReused"] is True
     assert res["advBpReusedOnRefresh"] is True
     assert res["advancedTooltipsAfterRefresh"] == res["advancedTooltipsBefore"]
     assert res["advBpReusedOnProviderSwitch"] is True
     assert res["advancedTooltipsAfterSwitch"] == res["advancedTooltipsBefore"]
     assert res["settingsAfterClose"] == [0, 0, 0, 0, 0, 0]
-    assert res["tooltipsAfterClose"] == 1
+    assert res["tooltipsAfterClose"] == static_tips
 
 
 def test_main_qml_demand_gated_timer_and_surface_scoped_ticks():

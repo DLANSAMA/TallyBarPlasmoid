@@ -197,13 +197,14 @@ def _render(tmp_path, name, *args, strict=False):
 
 @pytest.mark.parametrize("name,args", [
     ("settings", ["component=SettingsPopout"]),
-    ("settings-focus", ["component=SettingsPopout", "keys=Tab,Right"]),
+    ("settings-focus", ["component=SettingsPopout", "keys=Tab,Tab,Tab,Tab,Right"]),
     ("panel-reset", ["component=CompactRepresentation", "panelMode=reset"]),
     ("panel-cost", ["component=CompactRepresentation", "panelMode=cost"]),
     ("panel-pace", ["component=CompactRepresentation", "panelMode=pace"]),
 ])
 def test_settings_and_panel_text_modes_match_committed_render(name, args, tmp_path):
-    # settings-focus is the card after Tab + Right: the focus ring sits on the third chip.
+    # settings-focus: Tab past the three section tabs to the second chip, Right to the third;
+    # the focus ring sits on Cost.
     out, _ = _render(tmp_path, name, *args)
     assert out.read_bytes() == (SHOTS / f"{name}.png").read_bytes(), (
         f"render '{name}' no longer matches tests/render-baselines/{name}.png. "
@@ -212,8 +213,10 @@ def test_settings_and_panel_text_modes_match_committed_render(name, args, tmp_pa
 
 
 def test_settings_keys_activate_the_focused_control(tmp_path):
-    # Opening focuses the first chip (Bars); Tab, Right lands on Cost; Space and Return both save it.
-    _, err = _render(tmp_path, "keys", "component=SettingsPopout", "keys=Tab,Right,Space,Return", strict=True)
+    # Opening focuses the first section tab (Display). Three Tabs pass the section tabs to the first
+    # chip (Bars), a fourth reaches Reset, Right lands on Cost; Space and Return both save it.
+    _, err = _render(tmp_path, "keys", "component=SettingsPopout",
+                     "keys=Tab,Tab,Tab,Tab,Right,Space,Return", strict=True)
     assert err.count('configChangeRequested {"panelDisplayMode":"cost"}') == 2, err[-600:]
 
 
@@ -305,10 +308,9 @@ def test_settings_focus_returns_to_the_same_control_after_a_config_write(tmp_pat
 
 def test_a_mouse_click_moves_focus_to_the_clicked_control(tmp_path):
     # A click must move keyboard focus to the control, so the next key acts on it.
-    _, err = _render(tmp_path, "click", "component=SettingsPopout", "keys=ClickNext,Report", strict=True)
-    clicked = [line.rsplit(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: clicked ")]
-    focus = [line.rsplit(" ", 1)[1] for line in err.splitlines() if line.startswith("qml: focus ")]
-    assert clicked and clicked == focus, err[-600:]
+    _, err = _render(tmp_path, "click", "component=SettingsPopout", "keys=ClickNext", strict=True)
+    clicked = [line for line in err.splitlines() if line.startswith("qml: clicked ")]
+    assert len(clicked) == 1 and clicked[0].endswith(" focused=true"), err[-600:]
 
 
 def test_activate_area_takes_focus_on_press():
@@ -825,15 +827,16 @@ def test_every_cost_popout_control_is_keyboard_reachable():
 
 
 def test_cost_popout_keyboard_navigation_and_copy(tmp_path):
-    # Opens on Week tab -> Tab to Month tab -> Tab once into week chart (single roving Tab stop) ->
-    # Right to next bar -> Space expands breakdown -> Copy populates clipboard -> Tab leaves chart
+    # Opens on Week tab -> Tab to Month tab -> Tab to the previous-period button -> Tab to Copy CSV
+    # (Current and next are disabled on the current period) -> Tab once into week chart (single
+    # roving Tab stop) -> Right to next bar -> Space expands breakdown -> Copy populates clipboard -> Tab leaves chart
     # straight to the close button.
     _, err = _render(
         tmp_path,
         "cost-keys",
         "component=CostPopout",
         "graphMode=week",
-        "keys=Tab,Tab,ReportCost,Right,Space,Copy,ReportCost,Tab,ReportCost",
+        "keys=Tab,Tab,Tab,Tab,ReportCost,Right,Space,Copy,ReportCost,Tab,ReportCost",
         strict=True,
     )
     states = [line.split(" ", 2)[2] for line in err.splitlines() if line.startswith("qml: costState ")]
@@ -851,14 +854,15 @@ def test_cost_popout_keyboard_navigation_and_copy(tmp_path):
 
 
 def test_cost_popout_month_grid_keyboard_navigation(tmp_path):
-    # Month tab: Tab from selected Month tab enters first in-month cell, arrows move in 2D
+    # Month tab: Tab passes the previous-period and Copy CSV buttons, then enters the first
+    # in-month cell; arrows move in 2D
     # across in-month cells skipping padding cells, Return toggles breakdown.
     _, err = _render(
         tmp_path,
         "cost-month-keys",
         "component=CostPopout",
         "graphMode=month",
-        "keys=Tab,ReportCost,Right,Down,Return,ReportCost",
+        "keys=Tab,Tab,Tab,ReportCost,Right,Down,Return,ReportCost",
         strict=True,
     )
     states = [line.split(" ", 2)[2] for line in err.splitlines() if line.startswith("qml: costState ")]
@@ -1438,9 +1442,11 @@ Window {{
     assert "afterTab ringShown=true focus=true" in err, err
     assert err.count("toggleRequested") == 3, err
     cycles = [line.rsplit(" ", 1)[1] for line in err.splitlines() if "cycleModeRequested " in line]
-    assert cycles == ["1", "1", "-1", "-1", "1", "-1"], err
+    # Horizontal panels cycle on Up/PageUp/Down/PageDown; a vertical panel always shows bars, so
+    # those keys go to the panel along with Left/Right.
+    assert cycles == ["1", "1", "-1", "-1"], err
     parent_keys = [line.rsplit(" ", 1)[1] for line in err.splitlines() if "parentKey " in line]
-    assert len(parent_keys) == 4, err
+    assert len(parent_keys) == 6, err
 
 
 def test_empty_state_link_keyboard_activation_and_non_link_skip(tmp_path):
@@ -1473,7 +1479,9 @@ Window {{
         function emptyStateMessage() {{ return "Sign in to Gemini"; }}
         function emptyStateShowsSignIn() {{ return false; }}
         function emptyStateRecoveryActions() {{ return []; }}
+        function emptyStateShowsChangeProfile() {{ return false; }}
         function emptyStateShowsHideTab() {{ return false; }}
+        function emptyStateShowsStatusLineSetup() {{ return false; }}
         function emptyStateActionLabel() {{ return ""; }}
         function emptyStateActionAccessibleName() {{ return ""; }}
         function triggerRecoveryAction() {{}}
@@ -1790,8 +1798,8 @@ Window {{
             }}
 
             Keys.onEscapePressed: (event) => {{
-                if (host.tooltipCoordinator.dismissActiveTooltips())
-                    event.accepted = true;
+                // onEscapePressed accepts the event unless told otherwise.
+                event.accepted = host.tooltipCoordinator.dismissActiveTooltips();
             }}
 
             Item {{
@@ -2146,6 +2154,7 @@ Window {{
     UI.CompactRepresentation {{
         id: compact
         width: 48; height: 24
+        liveLoaded: true
         selectedProvider: "all"
         telemetry: ({{
             "config": {{ "panelDisplayMode": "percent", "providers": ["claude", "gemini", "grok"] }},
@@ -2295,13 +2304,19 @@ Window {{
             }}
         }})
         onRefreshRequested: console.log("refreshRequested")
-        onProviderRequested: (p) => console.log("providerRequested " + p)
+        onProviderRequested: (p) => {{
+            console.log("providerRequested " + p);
+            popup.selectedProvider = p;
+        }}
         onCloseRequested: console.log("closeRequested")
     }}
 
     property int step: 0
     Timer {{
-        interval: 60; running: true; repeat: true
+        id: stepTimer
+        // Not repeating: a synthetic key press runs the event loop, so a repeating timer would
+        // fire again in the middle of a step.
+        interval: 60; running: true; repeat: false
         onTriggered: {{
             if (win.step === 0) {{
                 popup.hostExpanded = true;
@@ -2343,8 +2358,10 @@ Window {{
                 console.log("afterEsc2 settings=" + popup.settingsDrawerOpen + " cost=" + popup.costDrawerOpen);
                 ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
                 Qt.exit(0);
+                return;
             }}
             win.step += 1;
+            stepTimer.start();
         }}
     }}
 }}
@@ -2360,7 +2377,7 @@ Window {{
     assert err.count("closeRequested") == 1, err
 
 
-def test_provider_tab_bar_arrow_activation_and_add_button_skip(tmp_path):
+def test_provider_tab_bar_arrow_activation_and_add_button_focus(tmp_path):
     comp_url = (UI / "components").resolve().as_uri()
     err = _run_qml_probe(tmp_path, "tab_arrows", f"""
 import QtQuick
@@ -2383,7 +2400,10 @@ Window {{
         property bool keyNavigating: false
         property string uiFont: "sans-serif"
         readonly property int switcherAddButtonWidth: 34
+        readonly property int minPointerTargetSize: 24
+        readonly property int providerTabBarHeight: 58
         function accentColor() {{ return "#4285f4"; }}
+        function scaledPx(px) {{ return px; }}
         function switcherTabs() {{ return ["codex", "claude"]; }}
         function switcherShowsAddButton() {{ return true; }}
         function switcherOuterPadding() {{ return 6; }}
@@ -2403,6 +2423,7 @@ Window {{
         function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
         function providerTabFontSize() {{ return 11; }}
         function tabLabel(k) {{ return k; }}
+        readonly property var tooltipCoordinator: Comp.TooltipCoordinator {{}}
         function providerRequested(k) {{
             selectedProvider = k;
             console.log("providerRequested " + k);
@@ -2412,9 +2433,10 @@ Window {{
 
     Item {{
         anchors.fill: parent
+        // As in FullRepresentation: Escape dismisses an open tooltip before anything else.
         Keys.onEscapePressed: (event) => {{
-            console.log("parentEscape");
-            event.accepted = true;
+            if (!stubRoot.tooltipCoordinator.dismissActiveTooltips())
+                console.log("parentEscape");
         }}
         Comp.ProviderTabBar {{
             id: bar
@@ -2426,7 +2448,13 @@ Window {{
     Timer {{
         interval: 200; running: true; repeat: false
         onTriggered: {{
-            const flick = bar.children[0];
+            // The bar lays out a chevron, the scrolling tab strip and the other chevron.
+            const kids = bar.children[0].children;
+            let flick = null;
+            for (let i = 0; i < kids.length; ++i) {{
+                if (kids[i].flickableDirection !== undefined)
+                    flick = kids[i];
+            }}
             const row = flick.contentItem.children[0];
             const areas = [];
             for (let i = 0; i < row.children.length; ++i) {{
@@ -2441,8 +2469,10 @@ Window {{
             ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
             ev.keyClick(Qt.Key_Escape, Qt.NoModifier, 0);
             ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
-            ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
             console.log("secondFocused=" + areas[1].activeFocus);
+            ev.keyClick(Qt.Key_Right, Qt.NoModifier, 0);
+            console.log("addFocused=" + areas[2].activeFocus);
+            ev.keyClick(Qt.Key_Left, Qt.NoModifier, 0);
             ev.keyClick(Qt.Key_Left, Qt.NoModifier, 0);
             Qt.exit(0);
         }}
@@ -2450,8 +2480,10 @@ Window {{
 }}
 """)
     providers = [line.rsplit(" ", 1)[1] for line in err.splitlines() if "providerRequested " in line]
-    assert providers == ["claude", "codex"], err
+    # Arrows switch provider as they step; the add button only takes focus, it does not open.
+    assert providers == ["claude", "claude", "codex"], err
     assert "secondFocused=true" in err, err
+    assert "addFocused=true" in err, err
     assert "toggleSettingsPopout" not in err, err
     assert err.count("parentEscape") == 1, err
 
@@ -2481,6 +2513,8 @@ Window {{
         property string uiFont: "sans-serif"
         readonly property int allAiRowBaseHeight: 28
         readonly property int allAiBreakdownRowHeight: 22
+        readonly property int quickActionStripHeight: 44
+        function scaledPx(px) {{ return px; }}
         function actionFooterHeight() {{ return 46; }}
         function allAiSectionHeight() {{ return 0; }}
         function allAiHeaderHeight() {{ return 0; }}
@@ -3132,8 +3166,10 @@ Window {{
         property string selectedProvider: "all"
         property int switcherAddButtonWidth: 34
         property int minPointerTargetSize: 24
+        property int providerTabBarHeight: 58
         property var telemetry: ({{ "providers": {{}} }})
         readonly property var tabsList: ["all", "claude", "codex", "gemini", "antigravity", "grok"]
+        function scaledPx(px) {{ return px; }}
         function switcherTabs() {{ return tabsList; }}
         function switcherShowsAddButton() {{ return true; }}
         function switcherOuterPadding() {{ return 16; }}
@@ -3183,7 +3219,7 @@ Window {{
                     return null;
                 for (let i = 0; i < node.children.length; ++i) {{
                     const child = node.children[i];
-                    if (child.contentWidth !== undefined)
+                    if (child.flickableDirection !== undefined)
                         return child;
                     const nested = findFlickable(child);
                     if (nested)
@@ -3255,6 +3291,64 @@ Window {{
     m = re.search(r"RIGHT_SCROLL contentX=(\d+)", err)
     assert m and int(m.group(1)) > 0, err
     assert "LEFT_SCROLL contentX=0" in err, err
+
+
+def test_provider_tab_bar_opens_scrolled_to_the_selected_tab(tmp_path):
+    """A popup that opens on a provider past the edge of the tab strip shows that tab."""
+    ui_url = UI.resolve().as_uri()
+    mock = (REPO / "tools" / "preview" / "mock-telemetry.json").resolve().as_uri()
+    err = _run_qml_probe(tmp_path, "tab_bar_open", f"""
+import QtQuick
+import QtQuick.Window
+import org.kde.plasma.core as PlasmaCore
+import "{ui_url}" as UI
+
+Window {{
+    id: win
+    width: 380; height: 620; visible: true
+    PlasmaCore.PopupPlasmaWindow {{ visible: false }}
+
+    property var snapshot: {{
+        const req = new XMLHttpRequest();
+        req.open("GET", "{mock}", false);
+        req.send();
+        return JSON.parse(req.responseText);
+    }}
+
+    UI.FullRepresentation {{
+        id: popup
+        anchors.fill: parent
+        telemetry: win.snapshot
+        tabs: ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor"]
+        selectedProvider: "cursor"
+        liveLoaded: true
+        hostExpanded: true
+    }}
+
+    function find(node, pred) {{
+        for (let i = 0; i < node.children.length; ++i) {{
+            const child = node.children[i];
+            const hit = pred(child) ? child : win.find(child, pred);
+            if (hit)
+                return hit;
+        }}
+        return null;
+    }}
+
+    // Longer than the strip's 160 ms scroll animation.
+    Timer {{
+        interval: 600; running: true; repeat: false
+        onTriggered: {{
+            const strip = win.find(popup, (it) => it.flickableDirection === Flickable.HorizontalFlick);
+            const tab = win.find(strip, (it) => it.providerKey === "cursor");
+            const x = tab.mapToItem(strip, 0, 0).x;
+            console.log("OPEN overflow=" + strip.interactive + " visible=" + (x >= 0 && x + tab.width <= strip.width));
+            Qt.exit(0);
+        }}
+    }}
+}}
+""")
+    assert "OPEN overflow=true visible=true" in err, err
 
 
 def test_cost_popout_empty_chart_states_and_budget_pace_alignment():

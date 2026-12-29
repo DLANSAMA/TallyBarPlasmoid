@@ -599,11 +599,13 @@ def test_compact_panel_suppresses_bad_status_badge_for_never_worked(tmp_path):
 
 def test_missing_dependency_names_the_package_and_offers_no_sign_in(tmp_path):
     snap = _snapshot(claude={"status": "missing-dependency", "limits": []})
-    msg, sign_in, actions, bad = _probe(
+    msg, command, sign_in, actions, bad = _probe(
         tmp_path, snap,
-        ["item.emptyStateMessage()", "item.emptyStateShowsSignIn()", "item.emptyStateRecoveryActions()",
-         "item.tabStatusBad('claude')"], provider="claude")
-    assert "python-gobject" in msg and "python3-gi" in msg and "python3-gobject" in msg
+        ["item.emptyStateMessage()", "item.emptyStateInstallCommand()", "item.emptyStateShowsSignIn()",
+         "item.emptyStateRecoveryActions()", "item.tabStatusBad('claude')"], provider="claude")
+    # The message points at the copy button, which carries the package name for each distro.
+    assert "Copy the install command" in msg and actions[0] == "copy-install"
+    assert "python-gobject" in command and "python3-gi" in command and "python3-gobject" in command
     assert (sign_in, bad) == (False, True)
     assert "unlock" not in actions
 
@@ -648,8 +650,10 @@ def test_signed_out_and_missing_tool_say_what_to_do(tmp_path):
     assert "open it" in _probe(tmp_path, snap, ["item.emptyStateMessage()"], provider="antigravity")[0]
 
 
+# The body's Flickable is the vertical one (Flickable.VerticalFlick); the provider tab strip
+# above it scrolls sideways.
 _SCROLLER = ("(function f(o){for(let i=0;i<o.children.length;++i){const c=o.children[i];"
-             "if(c.flickableDirection!==undefined)return [c.interactive,c.contentHeight,c.height];"
+             "if(c.flickableDirection===2)return [c.interactive,c.contentHeight,c.height];"
              "const r=f(c);if(r)return r;}return null;})(item)")
 
 
@@ -2576,6 +2580,7 @@ _DOCK_GEOMETRY = (
     "if(!dock)return null;"
     "const flick=byChildren(dock,o=>o.flickableDirection===1);"
     "const row=flick&&byChildren(flick.contentItem,o=>o.spacing!==undefined&&o.children&&o.children.length>=2);"
+    "if(row)row.forceLayout();"  # a Row positions its children on the next frame
     "let tabs=[],addBtn=null;"
     "if(row){for(let i=0;i<row.children.length;++i){const c=row.children[i];"
     "if(!c||!c.visible||c.width<=0)continue;"
@@ -2801,7 +2806,7 @@ def test_probe_full_empty_state_metrics_body_height_includes_statusline_setup(tm
     assert shows_false is False
     assert shows_true is True
     assert h_unconfigured > h_configured
-    assert scroller["interactive"] is False
+    assert scroller[0] is False, scroller
 
 
 def test_settings_open_on_provider_keys_scoped_to_enabled_via_node():
@@ -3843,7 +3848,8 @@ def test_probe_manual_cookie_mode_and_compact_wrap_height(tmp_path):
         assert shows_profile is False
         assert mode == "compact"
         assert wraps is False
-        assert height == 90
+        # unauthorized also offers the statusLine setup button, on its own 40 px row.
+        assert height == (130 if status == "unauthorized" else 90)
 
     # Browser-profile mode in compact state with Hide Tab (neverWorked) wraps to two rows and shows Change profile.
     snap_browser = _snapshot(claude={"status": "missing-cookies", "limits": []})
