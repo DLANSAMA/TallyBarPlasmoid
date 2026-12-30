@@ -1915,13 +1915,51 @@ def _summary_month_totals(summary: Any) -> dict[str, Any] | None:
     return entry
 
 
+_UTC_OFFSETS_KEY = "utcOffsets"
+
+
+def _merge_archived_month(old: dict[str, Any], new: dict[str, Any], same_zone: bool) -> dict[str, Any]:
+    """A provider's month entry from this scan (``new``) and the recorded one (``old``).
+
+    A scan sees only the logs still on disk, and the AI tools delete old ones, so a day the
+    scan has fewer tokens for (or lacks) keeps its recorded figures. Days are local dates: after
+    a time zone change the same usage falls on other days, and mixing the two would count it
+    twice, so then the entry with more tokens is taken whole."""
+    old_days, new_days = old.get("days"), new.get("days")
+    if not same_zone or not isinstance(old_days, dict) or not isinstance(new_days, dict):
+        return old if int(old.get("tokens") or 0) > int(new.get("tokens") or 0) else new
+    kept = {day: rec for day, rec in old_days.items()
+            if isinstance(rec, dict)
+            and (day not in new_days or int(rec.get("tokens") or 0) > new_days[day]["tokens"])}
+    if not kept:
+        return new
+    days = dict(sorted({**new_days, **kept}.items()))
+    month_models: dict[str, dict[str, Any]] = {}
+    for rec in days.values():
+        for row in _clean_model_rows(rec.get("models")):
+            slot = month_models.setdefault(row["model"], {"cost": 0.0, "tokens": 0})
+            slot["cost"] += row["cost"]
+            slot["tokens"] += row["tokens"]
+    entry: dict[str, Any] = {
+        "cost": round(sum(float(rec.get("cost") or 0.0) for rec in days.values()), 6),
+        "tokens": sum(int(rec.get("tokens") or 0) for rec in days.values()),
+        "days": days,
+    }
+    models = model_breakdown_rows(month_models, limit=6) or old.get("models") or new.get("models")
+    if models:
+        entry["models"] = models
+    return entry
+
+
 def update_cost_archive(summaries: dict[str, Any] | None,
                         now: dt.datetime | None = None,
                         deadline: float | None = None) -> None:
     """Upsert the CURRENT month's per-provider totals into the append-only archive.
 
     Past months freeze once present (we only ever rewrite ``months[<current>]``), so the
-    35-day Antigravity prune can't erode them. Change-gated exactly like the ledger's
+    35-day Antigravity prune can't erode them. Within the current month a recorded day never
+    shrinks and a provider never drops out when its logs disappear (``_merge_archived_month``).
+    ``utcOffsets`` records the zone each provider's days were bucketed in. Change-gated exactly like the ledger's
     ``new_marks != marks`` gate — when the recomputed current-month dict equals what's
     stored, we skip the write entirely (no double atomic write per refresh). The first
     month the archive ever records is flagged ``"partial": true`` (a mid-month install has
@@ -1933,7 +1971,6 @@ def update_cost_archive(summaries: dict[str, Any] | None,
     current = now.astimezone() if now is not None else dt.datetime.now(dt.UTC).astimezone()
     month_key = current.strftime("%Y-%m")
     cur: dict[str, Any] = {}
-    failed = (summaries or {}).get(COST_SUMMARY_ERRORS_KEY) or {}
     for prov, summary in (summaries or {}).items():
         if prov == COST_SUMMARY_ERRORS_KEY:
             continue
@@ -1957,11 +1994,26 @@ def update_cost_archive(summaries: dict[str, Any] | None,
         months = archive.setdefault("months", {})
         existing = months.get(month_key)
         target: dict[str, Any] = dict(cur)
-        # A provider whose summary raised this run keeps its recorded month, not a gap.
+        # The month's own offset, not today's: a DST change does not move past days.
+        month_offset = current.replace(day=1, tzinfo=None).astimezone().utcoffset() or dt.timedelta()
+        offset = int(month_offset.total_seconds() // 60)
+        offsets = dict.fromkeys(cur, offset)
+        # A provider whose summary raised, or found no logs, keeps its recorded month, not a gap.
         if isinstance(existing, dict):
-            for prov in failed:
-                if prov in existing and prov not in target:
-                    target[prov] = existing[prov]
+            saved_offsets = existing.get(_UTC_OFFSETS_KEY)
+            if not isinstance(saved_offsets, dict):
+                saved_offsets = {}
+            for prov, old in existing.items():
+                if prov == _UTC_OFFSETS_KEY or not isinstance(old, dict):
+                    continue
+                old_offset = saved_offsets.get(prov, offset)
+                if prov in cur:
+                    target[prov] = _merge_archived_month(old, cur[prov], old_offset == offset)
+                if prov not in cur or target[prov] is old:
+                    target[prov] = old
+                    offsets[prov] = old_offset
+        if offsets:
+            target[_UTC_OFFSETS_KEY] = offsets
         # Partial-month flag: set on the very first month the archive records, and preserved
         # thereafter for that month (a mid-month install never becomes "complete").
         if not months or (isinstance(existing, dict) and existing.get("partial")):

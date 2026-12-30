@@ -227,3 +227,67 @@ def test_completed_non_partial_past_months_are_sealed_on_rollover(monkeypatch, t
     costmod.update_cost_archive(aug_summary, now=_now(2026, 8, 2))
     assert saves == []
 
+
+
+def _day(iso, tokens, model="gpt-5"):
+    cost = tokens / 100
+    return {"date": iso, "inMonth": True, "cost": cost, "tokens": tokens,
+            "models": [{"model": model, "cost": cost, "tokens": tokens}]}
+
+
+def _june(arc):
+    return json.loads(arc.read_text())["months"]["2026-06"]
+
+
+def test_deleted_logs_do_not_shrink_the_recorded_month(monkeypatch, tmp_path):
+    arc = _point_at(monkeypatch, tmp_path)
+    costmod.update_cost_archive({"codex": _summary(_day("2026-06-01", 300, "old"), _day("2026-06-02", 200)),
+                                 "claude": _summary(_day("2026-06-01", 50))}, now=_now(2026, 6, 9))
+    # The 1st's logs are gone, the 2nd lost some, the 9th is new; every Claude log is gone.
+    later = {"codex": _summary(_day("2026-06-02", 80), _day("2026-06-09", 40)), "claude": None}
+    costmod.update_cost_archive(later, now=_now(2026, 6, 9))
+    june = _june(arc)
+    assert {d: r["tokens"] for d, r in june["codex"]["days"].items()} == {
+        "2026-06-01": 300, "2026-06-02": 200, "2026-06-09": 40}
+    assert (june["codex"]["tokens"], june["codex"]["cost"]) == (540, 5.4)
+    assert {m["model"]: m["tokens"] for m in june["codex"]["models"]} == {"old": 300, "gpt-5": 240}
+    assert june["claude"]["tokens"] == 50
+    # The merged month is stable: the same scan again writes nothing.
+    saves = []
+    monkeypatch.setattr(costmod, "_save_cost_archive", lambda a: saves.append(a))
+    costmod.update_cost_archive(later, now=_now(2026, 6, 9))
+    assert saves == []
+
+
+def test_reprice_of_unchanged_usage_still_updates_the_month(monkeypatch, tmp_path):
+    arc = _point_at(monkeypatch, tmp_path)
+    costmod.update_cost_archive({"codex": _summary(_day("2026-06-01", 300))}, now=_now(2026, 6, 9))
+    cheaper = {**_day("2026-06-01", 300), "cost": 1.0}
+    costmod.update_cost_archive({"codex": _summary(cheaper)}, now=_now(2026, 6, 9))
+    assert _june(arc)["codex"]["cost"] == 1.0
+
+
+def test_time_zone_change_does_not_count_usage_twice(monkeypatch, tmp_path):
+    import time
+    arc = _point_at(monkeypatch, tmp_path)
+    try:
+        monkeypatch.setenv("TZ", "America/New_York")
+        time.tzset()
+        costmod.update_cost_archive({"codex": _summary(_day("2026-06-01", 300), _day("2026-06-02", 100))},
+                                    now=_now(2026, 6, 9))
+        monkeypatch.setenv("TZ", "Asia/Tokyo")
+        time.tzset()
+        # The same 400 tokens, 100 of them now on the next local day.
+        moved = {"codex": _summary(_day("2026-06-01", 200), _day("2026-06-02", 200))}
+        costmod.update_cost_archive(moved, now=_now(2026, 6, 9))
+        june = _june(arc)
+        assert june["codex"]["tokens"] == 400
+        assert june["utcOffsets"] == {"codex": 540}
+        # Fewer tokens than recorded in another zone: the recorded entry stays whole, zone included.
+        monkeypatch.setenv("TZ", "America/New_York")
+        time.tzset()
+        costmod.update_cost_archive({"codex": _summary(_day("2026-06-01", 390))}, now=_now(2026, 6, 9))
+        assert _june(arc) == june
+    finally:
+        monkeypatch.undo()
+        time.tzset()

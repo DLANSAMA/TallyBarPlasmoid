@@ -46,7 +46,7 @@ def test_load_recovers_from_bak_and_quarantines_corrupt_main(monkeypatch, tmp_pa
     out = costmod._load_antigravity_ledger()
     assert out == good                                                    # recovered from .bak
     assert led.with_name(led.name + ".corrupt").exists()                  # main quarantined
-    assert not led.exists()                                               # main moved aside
+    assert json.loads(led.read_text(encoding="utf-8")) == good            # main restored
 
 
 def test_load_recovers_when_main_missing(monkeypatch, tmp_path):

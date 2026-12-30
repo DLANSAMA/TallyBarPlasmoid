@@ -616,8 +616,8 @@ def all_ai_projected_month_cost(
 
 def load_config() -> dict[str, Any]:
     """The saved config, falling back to its ``.bak`` mirror when the main file is unreadable
-    (quarantined as ``.corrupt``), so a corrupt file never reads as "no settings" and gets
-    overwritten by the next single-key save. A missing file is always deliberate (writes are
+    (kept as ``.corrupt`` and restored from the mirror), so a corrupt file never reads as "no
+    settings" and gets overwritten by the next single-key save. A missing file is always deliberate (writes are
     atomic replaces), so it reads as defaults, never as the backup."""
     if not CONFIG_PATH.exists():
         return {}

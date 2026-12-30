@@ -203,26 +203,63 @@ def save_json_with_backup(path: Path | str, data: Any, *, indent: int | None = N
         pass
 
 
+def _restore_from_backup(main: Path, damaged: os.stat_result, text: str) -> None:
+    """Set the damaged ``main`` aside as ``<main>.corrupt`` and put ``text`` in its place.
+
+    The damaged file stays at ``main`` until the atomic replace, so no crash or failed write
+    leaves the path missing (a missing config reads as "no settings", and the next save would
+    then overwrite the backup too). Skipped when another process replaced ``main`` meanwhile."""
+    corrupt = main.with_name(main.name + ".corrupt")
+    try:
+        corrupt.unlink(missing_ok=True)
+        os.link(main, corrupt)
+    except OSError:
+        pass  # evidence only (some filesystems have no hard links)
+    try:
+        now = main.stat()
+        if (now.st_ino, now.st_mtime_ns) == (damaged.st_ino, damaged.st_mtime_ns):
+            atomic_write_text(main, text)
+    except OSError:
+        pass
+
+
 def load_json_with_backup(path: Path | str, valid: Any, empty: Any) -> Any:
     """Load the JSON at ``path`` if ``valid(data)``, else the ``.bak`` mirror, else ``empty``.
 
-    A main file that is missing or fails to parse/validate is set aside as ``<path>.corrupt``
-    (best-effort, for forensics) before the backup is tried, so the next save can't overwrite
-    the evidence. Never falls through to an empty result while a good backup exists: a transient
-    failure that reset the data would re-stamp history from scratch."""
+    A main file that fails to parse/validate is kept as ``<path>.corrupt`` (best-effort, for
+    forensics) and, when the backup is good, replaced by it, so every later load sees the
+    recovered data and not a missing file. One that cannot be read at all (permissions, I/O
+    error) is left alone: it may be fine. Never falls through to an empty result while a good
+    backup exists: a transient failure that reset the data would re-stamp history from scratch.
+    → tests/test_backup_recovery.py"""
     main = Path(path)
-    for idx, candidate in enumerate((main, main.with_name(main.name + ".bak"))):
+    damaged: os.stat_result | None = None
+    try:
+        stat = main.stat()
+        raw = main.read_bytes()
         try:
-            data = json.loads(candidate.read_text(encoding="utf-8"))
+            data = json.loads(raw.decode("utf-8"))
             if valid(data):
                 return data
-        except (OSError, ValueError):
+        except ValueError:
             pass
-        if idx == 0:
-            try:
-                main.replace(main.with_name(main.name + ".corrupt"))
-            except OSError:
-                pass
+        damaged = stat
+    except OSError:
+        pass
+    try:
+        text = main.with_name(main.name + ".bak").read_text(encoding="utf-8")
+        data = json.loads(text)
+        if valid(data):
+            if damaged is not None:
+                _restore_from_backup(main, damaged, text)
+            return data
+    except (OSError, ValueError):
+        pass
+    if damaged is not None:
+        try:
+            main.replace(main.with_name(main.name + ".corrupt"))
+        except OSError:
+            pass
     return empty
 
 

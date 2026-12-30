@@ -243,6 +243,8 @@ Notable changes to TallyBar. Format follows
 - Very large counts (999.5 billion and up) no longer hang the popup.
 - `integrations/antigravity_cli/cli_statusline_capture.py` is now executable, matching
   the direct `"command"` path documented in `integrations/README.md`.
+- A damaged `config.json` no longer loses your settings. The backup is put back in place at once; before, it was read a single time and the next save overwrote it with defaults.
+- The monthly cost archive no longer shrinks when an AI tool deletes its old logs during the month: a recorded day keeps its figures, and a provider with no logs left keeps its month.
 
 ## [0.2.1] — 2026-11-05
 
