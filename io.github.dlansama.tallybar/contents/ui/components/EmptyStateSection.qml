@@ -119,10 +119,10 @@ ColumnLayout {
                     radius: 16
                     opacity: actionButton.isBusy ? 0.5 : 1.0
                     color: (!actionButton.isBusy && actionMouse.containsMouse)
-                        ? Qt.rgba(1, 1, 1, 0.18)
-                        : (actionButton.index === 0 ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.07))
+                        ? root.overlayColor(0.18)
+                        : (actionButton.index === 0 ? root.overlayColor(0.12) : root.buttonFillColor(0.07))
                     border.width: 1
-                    border.color: actionButton.index === 0 ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.14)
+                    border.color: actionButton.index === 0 ? root.overlayColor(0.22) : root.overlayColor(0.14)
 
                     Behavior on color {
                         ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
@@ -167,9 +167,9 @@ ColumnLayout {
                 height: emptyStateSection.sp(32)
                 width: compactChangeProfileLabel.implicitWidth + 18
                 radius: 16
-                color: compactChangeProfileMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
+                color: compactChangeProfileMouse.containsMouse ? root.overlayColor(0.12) : "transparent"
                 border.width: 1
-                border.color: Qt.rgba(1, 1, 1, 0.14)
+                border.color: root.overlayColor(0.14)
 
                 Text {
                     id: compactChangeProfileLabel
@@ -205,9 +205,9 @@ ColumnLayout {
                 height: emptyStateSection.sp(32)
                 width: compactHideTabLabel.implicitWidth + 18
                 radius: 16
-                color: compactHideTabMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
+                color: compactHideTabMouse.containsMouse ? root.overlayColor(0.12) : "transparent"
                 border.width: 1
-                border.color: Qt.rgba(1, 1, 1, 0.12)
+                border.color: root.overlayColor(0.12)
 
                 Text {
                     id: compactHideTabLabel
@@ -329,9 +329,9 @@ ColumnLayout {
         Layout.bottomMargin: emptyStateSection.compact ? 0 : 8
         visible: root.emptyStateShowsStatusLineSetup()
         radius: 8
-        color: statusLineSetupMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.05)
+        color: statusLineSetupMouse.containsMouse ? root.overlayColor(0.14) : root.buttonFillColor(0.05)
         border.width: 1
-        border.color: statusLineSetupMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.12)
+        border.color: statusLineSetupMouse.containsMouse ? root.overlayColor(0.18) : root.overlayColor(0.12)
 
         Behavior on color {
             ColorAnimation { duration: 120; easing.type: Easing.OutCubic }

@@ -79,7 +79,7 @@ ColumnLayout {
                 anchors.leftMargin: -4
                 anchors.rightMargin: -4
                 radius: 5
-                color: allAiMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
+                color: allAiMouse.containsMouse ? root.overlayColor(0.08) : "transparent"
 
                 Behavior on color {
                     ColorAnimation {
@@ -119,7 +119,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     Layout.alignment: Qt.AlignVCenter
-                    color: allAiRow.isOverrun ? "#ff665d" : (allAiRow.isWarning ? "#e0a23c" : root.primaryTextColor(0.9))
+                    color: allAiRow.isOverrun ? root.dangerColor() : (allAiRow.isWarning ? root.warningColor() : root.primaryTextColor(0.9))
                     elide: Text.ElideRight
                     font.family: root.uiFont
                     font.pixelSize: root.scaledPx(11)
@@ -142,7 +142,7 @@ ColumnLayout {
                 pct: Math.max(0, Math.min(100, allAiRow.budgetPercent))
                 barPct: Math.max(0, Math.min(100, allAiRow.budgetPercent))
                 pulseEnabled: false
-                fillColor: allAiRow.isOverrun ? "#ff665d" : (allAiRow.isWarning ? "#e0a23c" : root.accentColor())
+                fillColor: allAiRow.isOverrun ? root.dangerColor() : (allAiRow.isWarning ? root.warningColor() : root.accentColor())
                 fillOpacity: 1.0
                 accessibleName: i18n("Monthly AI budget")
                 accessibleDescription: allAiRow.spendText
@@ -217,7 +217,7 @@ ColumnLayout {
                         anchors.leftMargin: -4
                         anchors.rightMargin: -4
                         radius: 5
-                        color: entryMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
+                        color: entryMouse.containsMouse ? root.overlayColor(0.08) : "transparent"
                     }
 
                     RowLayout {
@@ -337,7 +337,7 @@ ColumnLayout {
                     Rectangle {
                         anchors.fill: parent
                         radius: 8
-                        color: (!quickAction.isBusy && quickActionMouse.containsMouse) ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
+                        color: (!quickAction.isBusy && quickActionMouse.containsMouse) ? root.overlayColor(0.12) : "transparent"
                         border.width: 0
 
                         Behavior on color {
@@ -416,7 +416,7 @@ ColumnLayout {
                 anchors.leftMargin: -2
                 anchors.rightMargin: -2
                 radius: 5
-                color: actionMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0)
+                color: actionMouse.containsMouse ? root.overlayColor(0.12) : root.overlayColor(0)
             }
 
             RowLayout {

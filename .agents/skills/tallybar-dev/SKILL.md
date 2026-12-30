@@ -10,7 +10,7 @@ description: >-
 ## Area Contracts (Read Before Editing Matching Files)
 
 - `io.github.dlansama.tallybar/contents/ui/**/*` -> `.claude/rules/frontend.md`
-  - Fixed light-on-dark palette (`primaryTextColor`/`mutedTextColor`/`accentColor`), **NEVER** `PlasmaCore.Theme` or `Kirigami.Theme`.
+  - Colours come from root's palette functions (`primaryTextColor`/`mutedTextColor`/`overlayColor`/`tone(dark, light)`), which follow the Plasma light or dark scheme; **NEVER** a bare white literal or `PlasmaCore.Theme`.
   - Usage bars stay `accentColor` at every percentage (opacity pulse only, **NEVER** red/amber warning recolor).
   - Every dynamic `Text` pins `textFormat: Text.PlainText`. Plasma 6 enums live on `PlasmaCore.Types`.
   - Keep `ui/lib/format.js` (`compactCount`) in lockstep with `accounting/formatting.py` (`compact_token_count`).

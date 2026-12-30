@@ -33,6 +33,9 @@
 //                     entry's path) instead of setting settingsDrawerOpen directly. 1 sets it
 //                     after the widget loaded, early sets it before the widget completes, and
 //                     deferred also starts the widget collapsed and expands it after loading.
+//   theme=light       draw Breeze Light's window colour behind the widget. The widget picks its own
+//                     palette from the colour scheme, so point XDG_CONFIG_HOME at
+//                     tools/preview/xdg-config-light as well (default: dark).
 //   lastError=<text>  the widget's `lastError` (a failed refresh); default empty.
 //   walk=<name>       CostPopout only: move a pointer through the flyout before grabbing.
 //                     The pointer is driven through Qt's own test events, so the widget's
@@ -98,6 +101,9 @@ Window {
     readonly property bool settings: componentName === "SettingsPopout"
     readonly property bool hosted: popout || settings
     readonly property bool hasKeys: argValue("keys", "").length > 0
+    readonly property bool lightTheme: argValue("theme", "dark") === "light"
+    readonly property color surfaceColor: lightTheme ? "#eff0f1" : (compact ? "#141416" : "#1c1c1e")
+    readonly property color surfaceBorder: lightTheme ? Qt.rgba(0, 0, 0, 0.12) : Qt.rgba(1, 1, 1, 0.08)
     property var popoutWindow: null
     property var popoutItem: null
 
@@ -240,7 +246,7 @@ Window {
         // INSIDE the mainItem (its parent is a QQuickRootItem, which grabToImage refuses).
         Qt.createQmlObject(
             'import QtQuick; Rectangle { anchors.fill: parent; z: -1000; radius: 18; '
-            + 'color: "#1c1c1e"; border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.08) }',
+            + 'color: "' + shot.surfaceColor + '"; border.width: 1; border.color: "' + shot.surfaceBorder + '" }',
             win.mainItem, "costPopoutBackdrop");
         shot.popoutWindow = win;
         shot.popoutItem = win.mainItem;
@@ -273,7 +279,7 @@ Window {
         }
         Qt.createQmlObject(
             'import QtQuick; Rectangle { anchors.fill: parent; z: -1000; radius: 18; '
-            + 'color: "#1c1c1e"; border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.08) }',
+            + 'color: "' + shot.surfaceColor + '"; border.width: 1; border.color: "' + shot.surfaceBorder + '" }',
             win.mainItem, "settingsPopoutBackdrop");
         shot.popoutWindow = win;
         shot.popoutItem = win.mainItem;
@@ -386,17 +392,17 @@ Window {
     // ---------------------------------------------------------------------
     // Backdrop. The real widget draws on Plasma's translucent popup surface (and
     // the compact representation on the panel), neither of which exists outside a
-    // Plasma session — paint an equivalent dark surface so the light-on-dark
-    // palette reads correctly in the PNG.
+    // Plasma session — paint an equivalent surface so the palette
+    // reads correctly in the PNG.
     // ---------------------------------------------------------------------
     Rectangle {
         id: backdrop
 
         anchors.fill: parent
         radius: shot.compact ? 10 : 18
-        color: shot.compact ? "#141416" : "#1c1c1e"
+        color: shot.surfaceColor
         border.width: 1
-        border.color: Qt.rgba(1, 1, 1, 0.08)
+        border.color: shot.surfaceBorder
 
         Loader {
             id: loader

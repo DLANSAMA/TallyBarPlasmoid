@@ -77,6 +77,9 @@ Four environment variables are required and set by the Makefile:
   `kdeglobals`, so without this the renders follow your desktop's icon theme and
   stop matching the committed PNGs whenever you switch themes.
 
+For a light-scheme render pass `theme=light` with `XDG_ICON_THEME=breeze` and
+`XDG_CONFIG_HOME=tools/preview/xdg-config-light` (`SHOT_ENV_LIGHT` in the Makefile).
+
 Renders are byte-stable across days and machines' desktop settings only with both
 `today=` and `XDG_CONFIG_HOME` pinned — `tests/test_qml_render.py` compares
 `tests/render-baselines/` byte for byte under exactly that environment.

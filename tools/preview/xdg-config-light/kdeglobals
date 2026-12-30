@@ -1,0 +1,11 @@
+# Light twin of ../xdg-config/kdeglobals: the same pinned font, with Breeze Light's icons and
+# window colours, for theme=light renders. → tests/test_light_theme.py
+[General]
+font=Noto Sans,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+
+[Icons]
+Theme=breeze
+
+[Colors:Window]
+BackgroundNormal=239,240,241
+ForegroundNormal=35,38,41

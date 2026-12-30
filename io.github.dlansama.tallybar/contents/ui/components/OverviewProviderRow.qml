@@ -79,7 +79,7 @@ Item {
         anchors.leftMargin: -6
         anchors.rightMargin: -6
         radius: 8
-        color: rowMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
+        color: rowMouse.containsMouse ? root.overlayColor(0.08) : "transparent"
 
         Behavior on color {
             ColorAnimation {
@@ -139,7 +139,7 @@ Item {
         visible: row.statusBad
         source: "data-warning"
         isMask: true
-        color: "#e0a23c"
+        color: root.warningColor()
     }
 
     Kirigami.Icon {
@@ -201,7 +201,7 @@ Item {
         anchors.top: track.bottom
         anchors.topMargin: 5
         color: (!row.hasLimit && row.statusBad)
-            ? "#e0a23c"
+            ? root.warningColor()
             : ((root && root.mutedTextColor) ? root.mutedTextColor(0.68) : "#aaaaaa")
         elide: Text.ElideRight
         font.family: (root && root.uiFont) ? root.uiFont : ""

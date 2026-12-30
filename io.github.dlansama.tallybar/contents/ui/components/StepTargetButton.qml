@@ -16,9 +16,9 @@ Rectangle {
     property bool busy: false
     property var keyNavHost: null
     property int ringRadius: 5
-    property color ringColor: Qt.rgba(1, 1, 1, 0.9)
-    property color fillColor: Qt.rgba(1, 1, 1, 0.04)
-    property color hoverColor: Qt.rgba(1, 1, 1, 0.14)
+    property color ringColor: btn.root && btn.root.focusRingColor ? btn.root.focusRingColor() : Qt.rgba(1, 1, 1, 0.9)
+    property color fillColor: btn.root && btn.root.buttonFillColor ? btn.root.buttonFillColor(0.04) : Qt.rgba(1, 1, 1, 0.04)
+    property color hoverColor: btn.root && btn.root.overlayColor ? btn.root.overlayColor(0.14) : Qt.rgba(1, 1, 1, 0.14)
     property real disabledOpacity: 0.28
     property color contentColor: btn.root ? btn.root.primaryTextColor(0.82) : Qt.rgba(0.96, 0.97, 1, 0.82)
     property color contentHoverColor: btn.root ? btn.root.primaryTextColor(0.95) : Qt.rgba(0.96, 0.97, 1, 0.95)

@@ -135,11 +135,11 @@ Item {
         anchors.top: headerTitleRow.bottom
         anchors.rightMargin: 8
         anchors.topMargin: root.scaledPx(7)
-        // Amber (fixed palette) once the snapshot is
+        // Amber once the snapshot is
         // stale (> 2× refresh interval), so an old "Updated 18m ago" actually reads as old.
         // Also amber when THIS provider's entry is a carried-forward (per-provider stale)
         // one, even if the overall snapshot timestamp is fresh.
-        color: (root.currentStalenessLevel > 0 || root.refreshPaused() || root.providerStale()) ? "#e0a23c" : root.mutedTextColor(0.66)
+        color: (root.currentStalenessLevel > 0 || root.refreshPaused() || root.providerStale()) ? root.warningColor() : root.mutedTextColor(0.66)
         elide: Text.ElideRight
         font.family: root.uiFont
         font.pixelSize: root.scaledPx(11)
@@ -184,7 +184,7 @@ Item {
         Rectangle {
             anchors.fill: parent
             radius: 6
-            color: (refreshProviderMouse.containsMouse && !root.loading) ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
+            color: (refreshProviderMouse.containsMouse && !root.loading) ? root.overlayColor(0.12) : "transparent"
 
             Behavior on color {
                 ColorAnimation {

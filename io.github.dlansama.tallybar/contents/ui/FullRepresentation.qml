@@ -516,7 +516,8 @@ Item {
     }
 
     function switcherIconSource(provider, selected) {
-        const suffix = selected ? "selected" : "inactive";
+        // Kirigami.Icon does not recolour an SVG loaded from a file, so the ink is baked in.
+        const suffix = selected ? (root.lightTheme ? "selected-light" : "selected") : "inactive";
         return Qt.resolvedUrl("../images/tallybar-provider-icons/" + provider + "-" + suffix + ".svg");
     }
 
@@ -545,16 +546,21 @@ Item {
 
     readonly property string currentAccentColor: root.tabAccentColor(root.selectedProvider)
 
-    // The popup paints its own fixed dark "glass" background (NoBackground), so colors
-    // are a fixed light palette — PlasmaCore.Theme does not exist in Plasma 6 and throws
-    // a silent TypeError. Per-provider accents come from the backend; the pre-telemetry
-    // fallback lives in lib/format.js (Fmt.providerAccent), shared with CompactRepresentation.
+    // Per-provider accents come from the backend; the pre-telemetry fallback lives in
+    // lib/format.js (Fmt.providerAccent), shared with CompactRepresentation.
     function accentColor() {
         return root.currentAccentColor;
     }
 
     function accentTextColor(minContrast) {
+        if (root.lightTheme)
+            return Fmt.accentTextColor(root.accentColor(), minContrast || 5.5, root.themeSurface);
         return Fmt.accentTextColor(root.accentColor(), minContrast);
+    }
+
+    // Accents are picked for dark surfaces; a pale one (Grok's grey) is lost on a light surface.
+    function themedAccent(hex) {
+        return root.lightTheme ? Fmt.accentFillColor(hex, root.themeSurface, 3.0) : hex;
     }
 
     function tabAccentColor(providerKey) {
@@ -563,10 +569,10 @@ Item {
             const enabled = root.overviewProviders();
             const best = root.highestPressureKey || (enabled.length > 0 ? enabled[0] : "claude");
             const bp = providers[best] || {};
-            return bp.accentColor || Fmt.providerAccent(best);
+            return root.themedAccent(bp.accentColor || Fmt.providerAccent(best));
         }
         const p = providers[providerKey] || {};
-        return p.accentColor || Fmt.providerAccent(providerKey);
+        return root.themedAccent(p.accentColor || Fmt.providerAccent(providerKey));
     }
 
     function tabAccentTintColor(providerKey, alpha) {
@@ -632,15 +638,28 @@ Item {
         return root.scaledPx(11);
     }
 
+    // Plasma draws the popup surface, so the palette follows the theme background's luminance.
+    // Dark themes get light ink; light themes get dark ink with higher alpha floors, because
+    // ink loses contrast faster than white does as it fades.
+    // → tests/test_light_theme.py
+    readonly property string themeSurface: String(Kirigami.Theme.backgroundColor)
+    readonly property bool lightTheme: Fmt.isLightSurface(root.themeSurface)
+
+    function tone(darkColor, lightColor) {
+        return root.lightTheme ? lightColor : darkColor;
+    }
+
     function primaryTextColor(alpha) {
-        // Fixed light-on-dark palette: the popup paints its own dark glass, so a light global
-        // theme must not leak in. → tests/test_enforced_rules.py::test_no_plasma5_theme_or_plasmoid_enum_constants_in_ui
-        return Qt.rgba(0.96, 0.97, 1, alpha === undefined ? 0.96 : alpha);
+        const a = alpha === undefined ? 0.96 : alpha;
+        return root.lightTheme ? Qt.rgba(0.09, 0.1, 0.13, Math.max(0.72, a)) : Qt.rgba(0.96, 0.97, 1, a);
     }
 
     function mutedTextColor(alpha) {
-        // 0.55 alpha floor keeps muted text >= 4.5:1 on #232629, #1c1c1e, and #141416.
+        // 0.55 alpha floor keeps muted text >= 4.5:1 on #232629, #1c1c1e, and #141416;
+        // on a light surface the same ratio needs 0.74.
         const a = Number(alpha);
+        if (root.lightTheme)
+            return Qt.rgba(0.17, 0.19, 0.25, isFinite(a) ? Math.max(0.74, a) : 0.74);
         return Qt.rgba(0.86, 0.9, 1, isFinite(a) ? Math.max(0.55, a) : 0.55);
     }
 
@@ -648,15 +667,53 @@ Item {
         // 0.48 alpha floor keeps control boundaries >= 3.0:1 on #232629, #1c1c1e, #141416,
         // and adjoining ToggleSwitch / AccessibleTextField fills (WCAG 2.2 SC 1.4.11).
         const a = Number(alpha);
+        if (root.lightTheme)
+            return Qt.rgba(0.09, 0.1, 0.13, isFinite(a) ? Math.max(0.56, a) : 0.56);
         return Qt.rgba(1, 1, 1, isFinite(a) ? Math.max(0.48, a) : 0.48);
     }
 
+    // Hover fills, hairlines and tracks: a veil of white on dark, of ink on light.
+    function overlayColor(alpha) {
+        return root.lightTheme ? Qt.rgba(0.09, 0.1, 0.13, alpha) : Qt.rgba(1, 1, 1, alpha);
+    }
+
+    // The selected segment of a tab row: brighter than its surroundings in both themes.
+    function selectedFillColor(alpha) {
+        return root.lightTheme ? Qt.rgba(1, 1, 1, 0.95) : Qt.rgba(1, 1, 1, alpha);
+    }
+
+    // Buttons and chips at rest: a faint veil on dark, a white key on light, where a grey
+    // fill reads as disabled.
+    function buttonFillColor(alpha) {
+        return root.lightTheme ? Qt.rgba(1, 1, 1, 0.72) : Qt.rgba(1, 1, 1, alpha);
+    }
+
+    function fieldFillColor() {
+        return root.lightTheme ? Qt.rgba(1, 1, 1, 0.9) : Qt.rgba(1, 1, 1, 0.06);
+    }
+
+    function focusRingColor() {
+        return root.overlayColor(0.9);
+    }
+
+    function warningColor() {
+        return root.tone("#e0a23c", "#8a5200");
+    }
+
+    function dangerColor() {
+        return root.tone("#ff665d", "#b3261e");
+    }
+
+    function bannerTextColor(alpha) {
+        return root.lightTheme ? Qt.rgba(0.32, 0.19, 0, Math.max(0.84, alpha)) : Qt.rgba(1, 0.92, 0.78, alpha);
+    }
+
     function separatorColor(alpha) {
-        return Qt.rgba(1, 1, 1, alpha);
+        return root.overlayColor(alpha);
     }
 
     function neutralUsageColor(alpha) {
-        return Qt.rgba(1, 1, 1, alpha);
+        return root.overlayColor(root.lightTheme ? alpha * 0.7 : alpha);
     }
 
     function usageOpacityFromRatio(ratio, minimum, maximum) {
@@ -2291,7 +2348,7 @@ Item {
         const tokens = Number(cell.tokens || 0);
         if (tokens > 0) {
             const effectiveOpacity = fillOpacity !== undefined ? fillOpacity : root.monthCellOpacity(cell);
-            return Fmt.contrastTextColor(root.accentColor(), effectiveOpacity);
+            return Fmt.contrastTextColor(root.accentColor(), effectiveOpacity, root.lightTheme ? root.themeSurface : undefined);
         }
         if (state === "today")
             return root.primaryTextColor(0.96);
@@ -3732,9 +3789,9 @@ Item {
             Layout.preferredHeight: visible ? root.scaledPx(28) : 0
             visible: root.incidentBannerText().length > 0
             radius: 6
-            color: incidentMouse.containsMouse ? Qt.rgba(0.92, 0.6, 0.2, 0.24) : Qt.rgba(0.92, 0.6, 0.2, 0.16)
+            color: incidentMouse.containsMouse ? root.tone(Qt.rgba(0.92, 0.6, 0.2, 0.24), "#fde3b0") : root.tone(Qt.rgba(0.92, 0.6, 0.2, 0.16), "#fdeecf")
             border.width: 1
-            border.color: Qt.rgba(0.96, 0.7, 0.3, 0.36)
+            border.color: root.tone(Qt.rgba(0.96, 0.7, 0.3, 0.36), Qt.rgba(0.7, 0.42, 0, 0.42))
 
             RowLayout {
                 anchors.fill: parent
@@ -3748,7 +3805,7 @@ Item {
                     Layout.alignment: Qt.AlignVCenter
                     source: "data-warning"
                     isMask: true
-                    color: "#e0a23c"
+                    color: root.warningColor()
                 }
 
                 AccessibleAlertText {
@@ -3759,7 +3816,7 @@ Item {
                     verticalAlignment: Text.AlignVCenter
                     horizontalAlignment: Text.AlignLeft
                     elide: Text.ElideRight
-                    color: Qt.rgba(1, 0.92, 0.78, 0.96)
+                    color: root.bannerTextColor(0.96)
                     font.family: root.uiFont
                     font.pixelSize: root.scaledPx(11)
                     font.weight: Font.Medium
@@ -3771,7 +3828,7 @@ Item {
 
                 Text {
                     Layout.alignment: Qt.AlignVCenter
-                    color: Qt.rgba(1, 0.88, 0.68, 0.8)
+                    color: root.tone(Qt.rgba(1, 0.88, 0.68, 0.8), root.bannerTextColor(0.84))
                     font.family: root.uiFont
                     font.pixelSize: root.scaledPx(11)
                     text: "↗"
@@ -3816,10 +3873,10 @@ Item {
             visible: root.degradedText().length > 0
             radius: root.degradedBannerExpanded ? 8 : 7
             color: degradedBannerToggle.containsMouse && !root.degradedBannerExpanded
-                ? Qt.rgba(0.92, 0.6, 0.2, 0.22)
-                : Qt.rgba(0.92, 0.6, 0.2, 0.16)
+                ? root.tone(Qt.rgba(0.92, 0.6, 0.2, 0.22), "#fde3b0")
+                : root.tone(Qt.rgba(0.92, 0.6, 0.2, 0.16), "#fdeecf")
             border.width: 1
-            border.color: Qt.rgba(0.96, 0.7, 0.3, 0.32)
+            border.color: root.tone(Qt.rgba(0.96, 0.7, 0.3, 0.32), Qt.rgba(0.7, 0.42, 0, 0.42))
 
             HoverHandler {
                 id: degradedBannerHover
@@ -3862,7 +3919,7 @@ Item {
                             verticalAlignment: Text.AlignVCenter
                             horizontalAlignment: Text.AlignLeft
                             elide: Text.ElideRight
-                            color: Qt.rgba(1, 0.92, 0.78, 0.95)
+                            color: root.bannerTextColor(0.95)
                             font.family: root.uiFont
                             font.pixelSize: root.scaledPx(11)
                             textFormat: Text.PlainText
@@ -3874,7 +3931,7 @@ Item {
                             id: degradedBannerChevron
 
                             Layout.alignment: Qt.AlignVCenter
-                            color: degradedBannerToggle.containsMouse ? Qt.rgba(1, 0.92, 0.78, 0.95) : Qt.rgba(1, 0.92, 0.78, 0.72)
+                            color: degradedBannerToggle.containsMouse ? root.bannerTextColor(0.95) : root.bannerTextColor(0.72)
                             font.family: root.uiFont
                             font.pixelSize: root.scaledPx(10)
                             textFormat: Text.PlainText
@@ -3915,7 +3972,7 @@ Item {
                     radius: 12
                     color: (!degradedActionButton.actionBusy && degradedActionMouse.containsMouse) ? Qt.rgba(0.98, 0.78, 0.36, 0.30) : Qt.rgba(0.98, 0.78, 0.36, 0.20)
                     border.width: 1
-                    border.color: Qt.rgba(0.99, 0.84, 0.48, 0.32)
+                    border.color: root.tone(Qt.rgba(0.99, 0.84, 0.48, 0.32), Qt.rgba(0.7, 0.42, 0, 0.42))
 
                     Behavior on color {
                         ColorAnimation { duration: 120; easing.type: Easing.OutCubic }
@@ -3926,7 +3983,7 @@ Item {
                         anchors.centerIn: parent
                         textFormat: Text.PlainText
                         text: degradedActionButton.actionBusy ? root.degradedActionBusyLabel(degradedActionButton.actionKind) : degradedActionButton.actionLabel
-                        color: Qt.rgba(1, 0.95, 0.84, 0.96)
+                        color: root.tone(Qt.rgba(1, 0.95, 0.84, 0.96), root.bannerTextColor(0.96))
                         font.family: root.uiFont
                         font.pixelSize: root.scaledPx(11)
                         font.weight: Font.DemiBold
@@ -3979,7 +4036,7 @@ Item {
                 Text {
                     id: degradedFullLabel
                     Layout.fillWidth: true
-                    color: Qt.rgba(1, 0.92, 0.78, 0.95)
+                    color: root.bannerTextColor(0.95)
                     font.family: root.uiFont
                     font.pixelSize: root.scaledPx(11)
                     wrapMode: Text.Wrap
@@ -4008,7 +4065,7 @@ Item {
                         opacity: bannerActionButton.actionBusy ? 0.5 : 1.0
                         color: (!bannerActionButton.actionBusy && bannerRetryMouse.containsMouse) ? Qt.rgba(0.96, 0.7, 0.3, 0.34) : Qt.rgba(0.96, 0.7, 0.3, 0.22)
                         border.width: 1
-                        border.color: Qt.rgba(0.96, 0.7, 0.3, 0.45)
+                        border.color: root.tone(Qt.rgba(0.96, 0.7, 0.3, 0.45), Qt.rgba(0.7, 0.42, 0, 0.42))
 
                         Text {
                             id: bannerRetryLabel
@@ -4019,7 +4076,7 @@ Item {
                             anchors.rightMargin: 10
                             horizontalAlignment: Text.AlignHCenter
                             elide: Text.ElideRight
-                            color: Qt.rgba(1, 0.92, 0.78, 0.98)
+                            color: root.bannerTextColor(0.98)
                             font.family: root.uiFont
                             font.pixelSize: root.scaledPx(11)
                             font.weight: Font.Medium
@@ -4067,9 +4124,9 @@ Item {
                         Layout.preferredWidth: Math.max(root.scaledPx(root.minPointerTargetSize), Math.ceil(bannerCopyLabel.implicitWidth) + 20)
                         Layout.minimumWidth: root.scaledPx(root.minPointerTargetSize)
                         radius: 12
-                        color: bannerCopyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)
+                        color: bannerCopyMouse.containsMouse ? root.overlayColor(0.16) : root.buttonFillColor(0.08)
                         border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.18)
+                        border.color: root.overlayColor(0.18)
 
                         Text {
                             id: bannerCopyLabel
@@ -4114,9 +4171,9 @@ Item {
                         Layout.preferredWidth: Math.max(root.scaledPx(root.minPointerTargetSize), Math.ceil(bannerCollapseRow.implicitWidth) + 18)
                         Layout.minimumWidth: Layout.preferredWidth
                         radius: 12
-                        color: degradedBannerCollapse.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)
+                        color: degradedBannerCollapse.containsMouse ? root.overlayColor(0.16) : root.buttonFillColor(0.08)
                         border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.18)
+                        border.color: root.overlayColor(0.18)
 
                         Row {
                             id: bannerCollapseRow
@@ -4269,6 +4326,7 @@ Item {
 
             // macOS overlay scrollbar: hidden at rest, fades in on scroll or hover.
             OverlayScrollBar {
+                lightTheme: root.lightTheme
                 flickable: metricsScroller
                 hovered: metricsHover.hovered
                 restingOpacity: 0
@@ -4328,9 +4386,9 @@ Item {
             width: Math.min(root.scaledPx(232), Math.max(root.scaledPx(180), root.width - 38))
             height: accountMenuColumn.implicitHeight + 12
             radius: 10
-            color: Qt.rgba(0.11, 0.12, 0.14, 0.96)
+            color: root.tone(Qt.rgba(0.11, 0.12, 0.14, 0.96), "#ffffff")
             border.width: 1
-            border.color: Qt.rgba(1, 1, 1, 0.14)
+            border.color: root.overlayColor(0.14)
 
             ColumnLayout {
                 id: accountMenuColumn
@@ -4356,7 +4414,7 @@ Item {
                         Layout.preferredHeight: root.scaledPx(28)
                         radius: 6
                         color: accountRowMouse.containsMouse
-                            ? Qt.rgba(1, 1, 1, 0.1)
+                            ? root.overlayColor(0.1)
                             : (isActive ? root.accentTintColor(0.14) : "transparent")
 
                         RowLayout {
@@ -4433,7 +4491,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.preferredHeight: root.scaledPx(28)
                     radius: 6
-                    color: manageAccountsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.1) : "transparent"
+                    color: manageAccountsMouse.containsMouse ? root.overlayColor(0.1) : "transparent"
 
                     RowLayout {
                         anchors.fill: parent

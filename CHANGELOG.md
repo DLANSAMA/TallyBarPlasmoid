@@ -173,6 +173,7 @@ Notable changes to TallyBar. Format follows
   and kept aside as `.corrupt`.
 
 ### Fixed
+- The popup, Settings and Cost windows are readable under a light Plasma colour scheme: text, buttons, borders, banners, icons and provider accents follow the scheme instead of staying light-on-dark. Dark schemes look the same as before.
 - The popup scrolls its tab strip to the selected provider when it opens. With more tabs than
   fit, a provider past the edge used to open with its own tab out of view.
 - Tab moves past the greyed-out **Current** and next-period buttons in the Token usage popout.

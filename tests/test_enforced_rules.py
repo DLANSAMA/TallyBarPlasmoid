@@ -43,12 +43,12 @@ def test_no_plasma5_theme_or_plasmoid_enum_constants_in_ui():
         code = _strip_qml_comments(f.read_text())
         for m in re.finditer(r"\bPlasmaCore\.Theme\b|\bPlasmoid\.[A-Z]\w*", code):
             bad.append(f"{f.relative_to(REPO)}: {m.group(0)}")
-        # Fixed-dark popup surfaces must not use Kirigami.Theme; only the frameless
-        # CompactRepresentation (NoBackground) adapts to the Plasma panel theme.
-        if f.name != "CompactRepresentation.qml":
+        # Two components read the theme: CompactRepresentation for the panel, and
+        # FullRepresentation, whose palette functions every popup surface goes through.
+        if f.name not in ("CompactRepresentation.qml", "FullRepresentation.qml"):
             for m in re.finditer(r"\bKirigami\.Theme\b", code):
                 bad.append(f"{f.relative_to(REPO)}: {m.group(0)}")
-    assert not bad, "Plasma 6 API traps (use PlasmaCore.Types / the fixed palette): " + ", ".join(bad)
+    assert not bad, "Plasma 6 API traps (use PlasmaCore.Types / root's palette functions): " + ", ".join(bad)
 
 
 # 2 -------------------------------------------------------------------------

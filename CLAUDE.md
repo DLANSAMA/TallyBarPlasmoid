@@ -52,7 +52,7 @@ Per-area contracts live in `.claude/rules/*.md` (auto-loaded by Claude Code on m
 - `cost-pricing.md` — cost scan worker, token semantics, `typeBreakdown`, cost archive, parse caches, price tiers.
 - `providers.md` — orchestrator, screen-lock gate, tiers, cookies, Claude/Codex quirks, statusLine fallback.
 - `grok.md` — Grok Build bar + log fallback, Grok Bot.
-- `frontend.md` — `main.qml` state, locked palette, Plasma 6 traps, QML helpers, accessibility, cost popout.
+- `frontend.md` — `main.qml` state, light/dark palette, Plasma 6 traps, QML helpers, accessibility, cost popout.
 
 ## Frontend verify & deploy
 

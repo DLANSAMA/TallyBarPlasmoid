@@ -1207,7 +1207,7 @@ def test_custom_budget_editor_morphs_in_place_and_validates():
     assert "function cancelBudgetEdit()" in src
     assert "customBudgetChip.takeFocus()" in _qml_block(src, r"function\s+cancelBudgetEdit\s*\(\)")
     assert "settingsPopout.budgetError = \"\"" in _qml_block(src, r"onVisibleChanged\s*:")
-    assert "textFormat: Text.PlainText" in err_text and '"#ff665d"' in err_text
+    assert "textFormat: Text.PlainText" in err_text and "root.dangerColor()" in err_text
 
 
 def test_custom_budget_editor_controls_have_accessibility_metadata():
@@ -1474,6 +1474,11 @@ Window {{
         function providerActionUrl() {{ return actionUrl; }}
         function accentColor() {{ return "#4285f4"; }}
         function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function overlayColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function buttonFillColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function selectedFillColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function warningColor() {{ return "#e0a23c"; }}
+        function dangerColor() {{ return "#ff665d"; }}
         function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
         function emptyStateHint() {{ return ""; }}
         function emptyStateMessage() {{ return "Sign in to Gemini"; }}
@@ -2110,6 +2115,11 @@ Window {{
         function switcherIconSource() {{ return ""; }}
         function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a || 1); }}
         function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a || 0.7); }}
+        function overlayColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function buttonFillColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function selectedFillColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function warningColor() {{ return "#e0a23c"; }}
+        function dangerColor() {{ return "#ff665d"; }}
         function neutralUsageColor(a) {{ return Qt.rgba(1, 1, 1, a || 0.2); }}
         function tabAccentColor() {{ return "#d97757"; }}
         function usageOpacityFromPercent() {{ return 0.9; }}
@@ -2421,6 +2431,11 @@ Window {{
         function switcherIconSource() {{ return ""; }}
         function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
         function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function overlayColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function buttonFillColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function selectedFillColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function warningColor() {{ return "#e0a23c"; }}
+        function dangerColor() {{ return "#ff665d"; }}
         function providerTabFontSize() {{ return 11; }}
         function tabLabel(k) {{ return k; }}
         readonly property var tooltipCoordinator: Comp.TooltipCoordinator {{}}
@@ -2525,6 +2540,11 @@ Window {{
         function accentColor() {{ return "#4285f4"; }}
         function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
         function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function overlayColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function buttonFillColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function selectedFillColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function warningColor() {{ return "#e0a23c"; }}
+        function dangerColor() {{ return "#ff665d"; }}
         function neutralUsageColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
         function compactUsd(v) {{ return "$" + v; }}
         function quickActionRows() {{
@@ -3191,6 +3211,11 @@ Window {{
         function switcherIconSource() {{ return ""; }}
         function primaryTextColor(a) {{ return Qt.rgba(1, 1, 1, a || 1); }}
         function mutedTextColor(a) {{ return Qt.rgba(1, 1, 1, a || 0.7); }}
+        function overlayColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function buttonFillColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function selectedFillColor(a) {{ return Qt.rgba(1, 1, 1, a); }}
+        function warningColor() {{ return "#e0a23c"; }}
+        function dangerColor() {{ return "#ff665d"; }}
         function providerTabFontSize() {{ return 11; }}
         function tabLabel(p) {{ return p; }}
         function accentColor() {{ return "#4285f4"; }}

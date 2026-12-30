@@ -19,6 +19,8 @@ PlasmaCore.PopupPlasmaWindow {
     // invisible left-edge anchor this window is placed against.
     property var root
     property Item anchorItem
+    // ActivateArea reads this off its window to pick its default focus ring.
+    readonly property bool lightTheme: root.lightTheme
 
     visualParent: anchorItem
     popupDirection: Qt.LeftEdge
@@ -157,10 +159,10 @@ PlasmaCore.PopupPlasmaWindow {
         enabled: controlBtn.active
         opacity: controlBtn.active ? 1.0 : 0.45
         color: (controlArea.containsMouse && controlBtn.active)
-            ? Qt.rgba(1, 1, 1, 0.14)
-            : Qt.rgba(1, 1, 1, 0.06)
+            ? controlBtn.uiRoot.overlayColor(0.14)
+            : controlBtn.uiRoot.buttonFillColor(0.06)
         border.width: 1
-        border.color: controlBtn.active ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.08)
+        border.color: controlBtn.active ? controlBtn.uiRoot.overlayColor(0.14) : controlBtn.uiRoot.overlayColor(0.08)
 
         Text {
             id: controlLabel
@@ -505,9 +507,9 @@ PlasmaCore.PopupPlasmaWindow {
                                 Layout.minimumWidth: Math.min(root.scaledPx(96), Math.max(root.scaledPx(56), Math.ceil(graphModeLabel.implicitWidth) + 16))
                                 Layout.preferredWidth: Math.max(root.scaledPx(84), Math.ceil(graphModeLabel.implicitWidth) + 16)
                                 radius: 7
-                                color: selected ? Qt.rgba(1, 1, 1, 0.18) : (graphModeMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.1) : Qt.rgba(1, 1, 1, 0.04))
+                                color: selected ? root.selectedFillColor(0.18) : (graphModeMouse.containsMouse ? root.overlayColor(0.1) : root.overlayColor(0.04))
                                 border.width: selected ? 1 : 0
-                                border.color: Qt.rgba(1, 1, 1, 0.18)
+                                border.color: root.overlayColor(0.18)
 
                                 Text {
                                     id: graphModeLabel
@@ -1277,9 +1279,9 @@ PlasmaCore.PopupPlasmaWindow {
                         visible: chartArea.showChartLoading
                         anchors.fill: parent
                         radius: 8
-                        color: Qt.rgba(1, 1, 1, 0.03)
+                        color: root.overlayColor(0.03)
                         border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.08)
+                        border.color: root.overlayColor(0.08)
 
                         ColumnLayout {
                             anchors.centerIn: parent
@@ -1337,9 +1339,9 @@ PlasmaCore.PopupPlasmaWindow {
                         visible: chartArea.showChartError
                         anchors.fill: parent
                         radius: 8
-                        color: Qt.rgba(1, 1, 1, 0.03)
+                        color: root.overlayColor(0.03)
                         border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.1)
+                        border.color: root.overlayColor(0.1)
 
                         ColumnLayout {
                             anchors.centerIn: parent
@@ -1370,9 +1372,9 @@ PlasmaCore.PopupPlasmaWindow {
                                 Layout.preferredWidth: Math.max(root.scaledPx(68), Math.ceil(retryHistoryLabel.implicitWidth) + 20)
                                 Layout.preferredHeight: root.scaledPx(26)
                                 radius: 6
-                                color: retryHistoryMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)
+                                color: retryHistoryMouse.containsMouse ? root.overlayColor(0.16) : root.buttonFillColor(0.08)
                                 border.width: 1
-                                border.color: Qt.rgba(1, 1, 1, 0.2)
+                                border.color: root.overlayColor(0.2)
 
                                 Text {
                                     id: retryHistoryLabel
@@ -1408,9 +1410,9 @@ PlasmaCore.PopupPlasmaWindow {
                         visible: chartArea.showArchivedAggregate
                         anchors.fill: parent
                         radius: 8
-                        color: Qt.rgba(1, 1, 1, 0.03)
+                        color: root.overlayColor(0.03)
                         border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.1)
+                        border.color: root.overlayColor(0.1)
 
                         ColumnLayout {
                             anchors.centerIn: parent
@@ -1484,7 +1486,7 @@ PlasmaCore.PopupPlasmaWindow {
                         scale: chartArea.tipShown ? 1 : 0.92
                         z: 50
                         radius: 5
-                        color: Qt.rgba(0.1, 0.11, 0.13, 0.96)
+                        color: root.tone(Qt.rgba(0.1, 0.11, 0.13, 0.96), "#ffffff")
                         border.width: 1
                         border.color: root.separatorColor(0.18)
                         width: Math.min(Math.max(0, chartArea.width + 20), chartTipMeasure.implicitWidth + 16)
@@ -1988,7 +1990,7 @@ PlasmaCore.PopupPlasmaWindow {
                             anchors.leftMargin: -4
                             anchors.rightMargin: -4
                             radius: 5
-                            color: budgetPaceMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
+                            color: budgetPaceMouse.containsMouse ? root.overlayColor(0.08) : "transparent"
                         }
 
                         RowLayout {
@@ -2017,9 +2019,9 @@ PlasmaCore.PopupPlasmaWindow {
                                         return root.primaryTextColor(0.86);
                                     const status = root.budgetPaceStatus();
                                     if (status === "over")
-                                        return "#e88358";
+                                        return root.tone("#e88358", "#a63c0c");
                                     if (status === "near")
-                                        return "#e0a23c";
+                                        return root.warningColor();
                                     return root.primaryTextColor(0.86);
                                 }
                                 elide: Text.ElideRight
@@ -2054,7 +2056,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 Text {
                                     id: budgetPaceStatusLabel
                                     anchors.centerIn: parent
-                                    color: budgetPaceStatusBadge.paceStatus === "over" ? "#e88358" : "#e0a23c"
+                                    color: budgetPaceStatusBadge.paceStatus === "over" ? root.tone("#e88358", "#a63c0c") : root.warningColor()
                                     font.family: root.uiFont
                                     font.pixelSize: root.scaledPx(10)
                                     font.weight: Font.DemiBold
@@ -2283,7 +2285,7 @@ PlasmaCore.PopupPlasmaWindow {
                         height: root.costModelHeaderHeight
                         width: Math.min(breakdownHeaderRow.width, Math.max(root.minPointerTargetSize, breakdownModelsLabel.implicitWidth + 10))
                         radius: 4
-                        color: selected ? Qt.rgba(1, 1, 1, 0.16) : (breakdownModelsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.09) : "transparent")
+                        color: selected ? root.selectedFillColor(0.16) : (breakdownModelsMouse.containsMouse ? root.overlayColor(0.09) : "transparent")
 
                         Text {
                             id: breakdownModelsLabel
@@ -2318,7 +2320,7 @@ PlasmaCore.PopupPlasmaWindow {
                         height: root.costModelHeaderHeight
                         width: Math.min(breakdownHeaderRow.width, Math.max(root.minPointerTargetSize, breakdownProjectsLabel.implicitWidth + 10))
                         radius: 4
-                        color: selected ? Qt.rgba(1, 1, 1, 0.16) : (breakdownProjectsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.09) : "transparent")
+                        color: selected ? root.selectedFillColor(0.16) : (breakdownProjectsMouse.containsMouse ? root.overlayColor(0.09) : "transparent")
 
                         Text {
                             id: breakdownProjectsLabel
@@ -2353,7 +2355,7 @@ PlasmaCore.PopupPlasmaWindow {
                         height: root.costModelHeaderHeight
                         width: Math.min(breakdownHeaderRow.width, Math.max(root.minPointerTargetSize, breakdownSessionsLabel.implicitWidth + 10))
                         radius: 4
-                        color: selected ? Qt.rgba(1, 1, 1, 0.16) : (breakdownSessionsMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.09) : "transparent")
+                        color: selected ? root.selectedFillColor(0.16) : (breakdownSessionsMouse.containsMouse ? root.overlayColor(0.09) : "transparent")
 
                         Text {
                             id: breakdownSessionsLabel
@@ -2501,6 +2503,7 @@ PlasmaCore.PopupPlasmaWindow {
         // A sibling of the Flickable, not a child: children land in its contentItem and
         // would scroll away with the content.
         OverlayScrollBar {
+            lightTheme: root.lightTheme
             flickable: costScroller
             hovered: costHover.hovered
             restingOpacity: 0
@@ -2520,7 +2523,7 @@ PlasmaCore.PopupPlasmaWindow {
             width: copiedLabel.implicitWidth + 16
             height: copiedLabel.implicitHeight + 8
             radius: 5
-            color: Qt.rgba(0.1, 0.11, 0.13, 0.96)
+            color: root.tone(Qt.rgba(0.1, 0.11, 0.13, 0.96), "#ffffff")
             border.width: 1
             border.color: root.separatorColor(0.22)
 

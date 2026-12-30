@@ -14,7 +14,8 @@ MouseArea {
 
     readonly property bool isActivateArea: true
     property int ringRadius: 7
-    property color ringColor: Qt.rgba(1, 1, 1, 0.9)
+    property color ringColor: (area.navHost && area.navHost.lightTheme === true)
+                              ? Qt.rgba(0.09, 0.1, 0.13, 0.9) : Qt.rgba(1, 1, 1, 0.9)
     property bool stepRow: true
     // Non-zero enables Up / Down stepping by `gridColumns` in a Grid container.
     property int gridColumns: 0

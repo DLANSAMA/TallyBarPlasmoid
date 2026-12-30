@@ -263,6 +263,13 @@ function accentFillColor(hexColor, surfaceHex, minContrast, alpha) {
     return _adjustAccentColor(hexColor, surfaceHex, minContrast, 3.0, 3.0, alpha);
 }
 
+// Whether a surface takes the light-theme palette: the same luminance > 0.5 split the accent
+// helpers use. An unreadable colour counts as dark.
+function isLightSurface(hex) {
+    const rgb = _parseHexRgb(typeof hex === "string" ? hex.trim().toLowerCase() : "");
+    return rgb ? _relativeLuminance(rgb[0], rgb[1], rgb[2]) > 0.5 : false;
+}
+
 // Pick #ffffff or #000000 for higher WCAG contrast against fillHex alpha-composited
 // over surfaceHex (default #1c1c1e). → tests/test_enforced_rules.py::test_contrast_text_color_meets_wcag_contrast
 function contrastTextColor(fillHex, fillAlpha, surfaceHex) {
@@ -310,5 +317,6 @@ if (typeof module !== 'undefined') {
                        accentTextColor: accentTextColor,
                        accentFillColor: accentFillColor,
                        contrastTextColor: contrastTextColor,
+                       isLightSurface: isLightSurface,
                        textScale: textScale, scaledPx: scaledPx };
 }

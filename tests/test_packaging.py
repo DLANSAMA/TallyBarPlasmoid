@@ -54,7 +54,7 @@ def test_notice_ships_and_points_at_logo_attribution():
 
 def test_provider_icons_match_provider_order():
     # Each provider in PROVIDER_ORDER (plus the merged "all" overview tab) needs an
-    # inactive and selected switcher SVG, and no orphaned icons should ship in the
+    # inactive and selected switcher SVG (the latter for dark and light themes), and no orphaned icons should ship in the
     # packaged applet.
     import backend
 
@@ -63,7 +63,7 @@ def test_provider_icons_match_provider_order():
     expected = {
         f"{tab}-{state}.svg"
         for tab in ("all", *backend.PROVIDER_ORDER)
-        for state in ("inactive", "selected")
+        for state in ("inactive", "selected", "selected-light")
     }
     assert actual == expected
 

@@ -105,7 +105,7 @@ Item {
             keyNavHost: providerDock.root
             ringColor: root.accentColor()
             fillColor: "transparent"
-            hoverColor: Qt.rgba(1, 1, 1, 0.08)
+            hoverColor: root.overlayColor(0.08)
             contentColor: root.mutedTextColor(0.65)
             contentHoverColor: root.primaryTextColor(0.95)
             iconSource: "arrow-left"
@@ -236,9 +236,9 @@ Item {
                             anchors.bottomMargin: 6
                             width: providerTab.tabContentWidth
                             radius: 9
-                            color: providerTab.selected ? Qt.rgba(1, 1, 1, 0.18) : (tabMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent")
+                            color: providerTab.selected ? root.selectedFillColor(0.18) : (tabMouse.containsMouse ? root.overlayColor(0.08) : "transparent")
                             border.width: 1
-                            border.color: providerTab.selected ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
+                            border.color: providerTab.selected ? root.overlayColor(0.12) : "transparent"
 
                             // Per-tab session-usage preview: faint track + a fill whose width is
                             // the provider's session percent, shown on every tab so usage is
@@ -323,7 +323,7 @@ Item {
                             visible: providerTab.statusBad
                             source: "data-warning"
                             isMask: true
-                            color: "#e0a23c"
+                            color: root.warningColor()
                         }
 
                         Kirigami.Icon {
@@ -396,9 +396,9 @@ Item {
                         width: root.scaledPx(34)
                         height: root.scaledPx(34)
                         radius: 9
-                        color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.06)
+                        color: addMouse.containsMouse ? root.overlayColor(0.14) : root.buttonFillColor(0.06)
                         border.width: 1
-                        border.color: addMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
+                        border.color: addMouse.containsMouse ? root.overlayColor(0.18) : root.overlayColor(0.10)
 
                         Behavior on color {
                             ColorAnimation {
@@ -451,7 +451,7 @@ Item {
             keyNavHost: providerDock.root
             ringColor: root.accentColor()
             fillColor: "transparent"
-            hoverColor: Qt.rgba(1, 1, 1, 0.08)
+            hoverColor: root.overlayColor(0.08)
             contentColor: root.mutedTextColor(0.65)
             contentHoverColor: root.primaryTextColor(0.95)
             iconSource: "arrow-right"

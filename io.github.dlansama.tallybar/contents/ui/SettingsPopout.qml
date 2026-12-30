@@ -18,6 +18,8 @@ PlasmaCore.PopupPlasmaWindow {
     // invisible left-edge anchor this window is placed against.
     property var root
     property Item anchorItem
+    // ActivateArea reads this off its window to pick its default focus ring.
+    readonly property bool lightTheme: root.lightTheme
     property bool verticalPanel: false
 
     // Free-entry monthly budget. The presets row stays; a "Custom…" chip morphs into a
@@ -59,11 +61,11 @@ PlasmaCore.PopupPlasmaWindow {
 
     function integrationStatusColor(status) {
         if (status === "active")
-            return "#30b795";
+            return root.tone("#30b795", "#0f6e58");
         if (status === "stale")
-            return "#f0a73a";
+            return root.tone("#f0a73a", "#8a5200");
         if (status === "configured-waiting")
-            return Fmt.accentTextColor("#2f74f5");
+            return root.tone(Fmt.accentTextColor("#2f74f5"), "#1d53bd");
         return root.mutedTextColor(0.65);
     }
 
@@ -839,7 +841,7 @@ PlasmaCore.PopupPlasmaWindow {
         opacity: chip.controlEnabled ? 1.0 : 0.4
         color: chip.selected
                ? chip.activeColor
-               : ((chip.controlEnabled && chipArea.containsMouse) ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+               : ((chip.controlEnabled && chipArea.containsMouse) ? settingsPopout.root.overlayColor(0.08) : settingsPopout.root.buttonFillColor(0.04))
         border.width: chip.highlightedBorder ? 1 : 0
         border.color: chip.activeBorderColor
 
@@ -910,7 +912,7 @@ PlasmaCore.PopupPlasmaWindow {
         Layout.minimumWidth: settingsPopout.root.minPointerTargetSize
         Layout.minimumHeight: settingsPopout.root.minPointerTargetSize
         radius: 12
-        color: toggle.checked ? settingsPopout.root.accentTintColor(0.55) : Qt.rgba(1, 1, 1, 0.12)
+        color: toggle.checked ? settingsPopout.root.accentTintColor(settingsPopout.root.lightTheme ? 1 : 0.55) : settingsPopout.root.overlayColor(0.12)
         border.width: toggle.checked ? 0 : 1
         border.color: toggle.checked ? "transparent" : settingsPopout.root.controlBorderColor()
 
@@ -924,7 +926,7 @@ PlasmaCore.PopupPlasmaWindow {
             radius: 10
             y: 2
             x: toggle.checked ? parent.width - width - 2 : 2
-            color: "#f5f6f8"
+            color: settingsPopout.root.tone("#f5f6f8", toggle.checked ? "#ffffff" : settingsPopout.root.controlBorderColor(0.62))
 
             Behavior on x {
                 NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
@@ -1113,9 +1115,9 @@ PlasmaCore.PopupPlasmaWindow {
                 Layout.preferredHeight: visible ? implicitHeight : 0
                 visible: !root.configSaving && root.configError.length > 0
                 radius: 9
-                color: Qt.rgba(58 / 255, 28 / 255, 30 / 255, 0.85)
+                color: root.tone(Qt.rgba(58 / 255, 28 / 255, 30 / 255, 0.85), "#fdeaea")
                 border.width: 1
-                border.color: Qt.rgba(248 / 255, 113 / 255, 113 / 255, 0.32)
+                border.color: root.tone(Qt.rgba(248 / 255, 113 / 255, 113 / 255, 0.32), Qt.rgba(0.7, 0.15, 0.12, 0.4))
 
                 HoverHandler {
                     id: configErrorHover
@@ -1142,7 +1144,7 @@ PlasmaCore.PopupPlasmaWindow {
 
                     Text {
                         Layout.fillWidth: true
-                        color: "#fca5a5"
+                        color: root.tone("#fca5a5", "#8f1d18")
                         font.family: root.uiFont
                         font.pixelSize: root.scaledPx(12)
                         font.weight: Font.DemiBold
@@ -1153,7 +1155,7 @@ PlasmaCore.PopupPlasmaWindow {
                     AccessibleAlertText {
                         id: configErrorDetail
                         Layout.fillWidth: true
-                        color: Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.88)
+                        color: root.tone(Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.88), "#8f1d18")
                         font.family: root.uiFont
                         font.pixelSize: root.scaledPx(11)
                         wrapMode: Text.Wrap
@@ -1178,15 +1180,15 @@ PlasmaCore.PopupPlasmaWindow {
                             Layout.preferredHeight: root.scaledPx(root.minPointerTargetSize)
                             radius: 6
                             color: copyConfigErrMouse.containsMouse
-                                ? Qt.rgba(1, 1, 1, 0.16)
-                                : Qt.rgba(1, 1, 1, 0.08)
+                                ? root.overlayColor(0.16)
+                                : root.buttonFillColor(0.08)
                             border.width: 1
-                            border.color: Qt.rgba(1, 1, 1, 0.16)
+                            border.color: root.overlayColor(0.16)
 
                             Text {
                                 id: copyConfigErrLabel
                                 anchors.centerIn: parent
-                                color: "#ffb4ab"
+                                color: root.tone("#ffb4ab", "#8f1d18")
                                 font.family: root.uiFont
                                 font.pixelSize: root.scaledPx(11)
                                 font.weight: Font.Medium
@@ -1211,15 +1213,15 @@ PlasmaCore.PopupPlasmaWindow {
                             Layout.preferredHeight: root.scaledPx(root.minPointerTargetSize)
                             radius: 6
                             color: retryConfigMouse.containsMouse
-                                ? Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.25)
-                                : Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.15)
+                                ? root.tone(Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.25), Qt.rgba(0.7, 0.15, 0.12, 0.2))
+                                : root.tone(Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.15), Qt.rgba(0.7, 0.15, 0.12, 0.12))
                             border.width: 1
-                            border.color: Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.32)
+                            border.color: root.tone(Qt.rgba(252 / 255, 165 / 255, 165 / 255, 0.32), Qt.rgba(0.7, 0.15, 0.12, 0.4))
 
                             Text {
                                 id: retryConfigLabel
                                 anchors.centerIn: parent
-                                color: "#fecaca"
+                                color: root.tone("#fecaca", "#8f1d18")
                                 font.family: root.uiFont
                                 font.pixelSize: root.scaledPx(11)
                                 font.weight: Font.Medium
@@ -1247,10 +1249,10 @@ PlasmaCore.PopupPlasmaWindow {
                             Layout.preferredHeight: root.scaledPx(root.minPointerTargetSize)
                             radius: 6
                             color: dismissConfigMouse.containsMouse
-                                ? Qt.rgba(1, 1, 1, 0.14)
-                                : Qt.rgba(1, 1, 1, 0.08)
+                                ? root.overlayColor(0.14)
+                                : root.buttonFillColor(0.08)
                             border.width: 1
-                            border.color: Qt.rgba(1, 1, 1, 0.12)
+                            border.color: root.overlayColor(0.12)
 
                             Text {
                                 id: dismissConfigLabel
@@ -1292,7 +1294,7 @@ PlasmaCore.PopupPlasmaWindow {
                 Layout.fillWidth: true
                 Layout.preferredHeight: root.scaledPx(30)
                 radius: 8
-                color: Qt.rgba(1, 1, 1, 0.04)
+                color: root.overlayColor(0.04)
                 border.width: 1
                 border.color: root.separatorColor(0.12)
 
@@ -1327,7 +1329,7 @@ PlasmaCore.PopupPlasmaWindow {
                             radius: 6
                             color: settingsTab.selected
                                    ? root.accentTintColor(0.22)
-                                   : (tabButton.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent")
+                                   : (tabButton.containsMouse ? root.overlayColor(0.08) : "transparent")
                             border.width: settingsTab.selected ? 1 : 0
                             border.color: root.accentTintColor(0.45)
 
@@ -1720,9 +1722,9 @@ PlasmaCore.PopupPlasmaWindow {
                         Layout.preferredHeight: root.scaledPx(24)
                         radius: 7
                         opacity: root.notificationsEnabledValue() ? 1.0 : 0.4
-                        color: testMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.06)
+                        color: testMouse.containsMouse ? root.overlayColor(0.12) : root.buttonFillColor(0.06)
                         border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.1)
+                        border.color: root.overlayColor(0.1)
 
                         Text {
                             id: testButtonLabel
@@ -1765,7 +1767,7 @@ PlasmaCore.PopupPlasmaWindow {
                         id: notifyErrorText
                         Layout.fillWidth: true
                         visible: root.notifyError.length > 0
-                        color: "#fca5a5"
+                        color: root.tone("#fca5a5", "#8f1d18")
                         font.family: root.uiFont
                         font.pixelSize: root.scaledPx(11)
                         wrapMode: Text.Wrap
@@ -1778,9 +1780,9 @@ PlasmaCore.PopupPlasmaWindow {
                         Layout.preferredWidth: Math.max(54, Math.ceil(dismissNotifyLabel.implicitWidth) + 18)
                         Layout.preferredHeight: root.scaledPx(root.minPointerTargetSize)
                         radius: 6
-                        color: dismissNotifyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.08)
+                        color: dismissNotifyMouse.containsMouse ? root.overlayColor(0.14) : root.buttonFillColor(0.08)
                         border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.12)
+                        border.color: root.overlayColor(0.12)
 
                         Text {
                             id: dismissNotifyLabel
@@ -2017,11 +2019,13 @@ PlasmaCore.PopupPlasmaWindow {
                             prefixText: "$"
                             prefixColor: root.primaryTextColor(0.6)
                             textColor: root.primaryTextColor()
+                            fillColor: root.fieldFillColor()
+                            ringColor: root.focusRingColor()
                             fontFamily: root.uiFont
                             fontPixelSize: root.scaledPx(12)
                             placeholderText: i18n("0–1,000,000")
                             placeholderColor: root.mutedTextColor(0.60)
-                            borderColor: settingsPopout.budgetError.length > 0 ? "#ff665d" : root.controlBorderColor()
+                            borderColor: settingsPopout.budgetError.length > 0 ? root.dangerColor() : root.controlBorderColor()
                             accessibleName: i18n("Custom monthly budget")
                             accessibleDescription: i18n("Enter a monthly budget in US dollars between 0 and 1,000,000")
                             errorText: settingsPopout.budgetError
@@ -2088,7 +2092,7 @@ PlasmaCore.PopupPlasmaWindow {
                         id: budgetErrorText
                         visible: settingsPopout.budgetEditing && settingsPopout.budgetError.length > 0
                         Layout.fillWidth: true
-                        color: "#ff665d"
+                        color: root.dangerColor()
                         font.family: root.uiFont
                         font.pixelSize: root.scaledPx(10)
                         wrapMode: Text.WordWrap
@@ -2200,9 +2204,9 @@ PlasmaCore.PopupPlasmaWindow {
                         Layout.fillWidth: true
                         implicitHeight: statusLineConfirmCol.implicitHeight + 18
                         radius: 10
-                        color: Qt.rgba(1, 1, 1, 0.04)
+                        color: root.overlayColor(0.04)
                         border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.09)
+                        border.color: root.overlayColor(0.09)
 
                         Keys.onEscapePressed: (event) => {
                             if (settingsPopout.tooltipCoordinator.dismissActiveTooltips()) {
@@ -2526,7 +2530,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 width: (root.settingsWidth - 28 - 6) / 2
                                 height: root.scaledPx(28)
                                 radius: 7
-                                color: sel ? root.accentTintColor(0.22) : (defaultBpChipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+                                color: sel ? root.accentTintColor(0.22) : (defaultBpChipMouse.containsMouse ? root.overlayColor(0.08) : root.buttonFillColor(0.04))
                                 border.width: sel ? 1 : 0
                                 border.color: root.accentTintColor(0.4)
 
@@ -2662,7 +2666,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 radius: 7
                                 color: isSelected
                                     ? root.tabAccentTintColor(settingsPopout.profileProvider, 0.20)
-                                    : (accountRowSelectMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+                                    : (accountRowSelectMouse.containsMouse ? root.overlayColor(0.08) : root.buttonFillColor(0.04))
                                 border.width: isSelected ? 1 : 0
                                 border.color: root.tabAccentTintColor(settingsPopout.profileProvider, 0.45)
 
@@ -2697,7 +2701,7 @@ PlasmaCore.PopupPlasmaWindow {
                                         radius: root.scaledPx(3)
                                         color: accountListRow.isActive
                                             ? root.tabAccentColor(settingsPopout.profileProvider)
-                                            : Qt.rgba(1, 1, 1, 0.2)
+                                            : root.overlayColor(0.2)
                                     }
 
                                     Text {
@@ -2744,7 +2748,7 @@ PlasmaCore.PopupPlasmaWindow {
                                         height: root.scaledPx(12)
                                         source: "edit-delete"
                                         isMask: true
-                                        color: accountDeleteMouse.containsMouse ? "#ff665d" : root.mutedTextColor(0.65)
+                                        color: accountDeleteMouse.containsMouse ? root.dangerColor() : root.mutedTextColor(0.65)
                                     }
 
                                     PlainToolTip {
@@ -2763,7 +2767,7 @@ PlasmaCore.PopupPlasmaWindow {
                                         busy: root.configSaving
                                         hoverEnabled: true
                                         ringRadius: 5
-                                        ringColor: "#ff665d"
+                                        ringColor: root.dangerColor()
                                         onActivated: settingsPopout.deleteProviderAccount(modelData.id)
                                         Accessible.role: Accessible.Button
                                         Accessible.name: i18n("Remove account %1", modelData.label)
@@ -2800,12 +2804,14 @@ PlasmaCore.PopupPlasmaWindow {
                         Layout.preferredHeight: root.scaledPx(28)
                         textScale: root.textScale
                         textColor: root.primaryTextColor()
+                        fillColor: root.fieldFillColor()
+                        ringColor: root.focusRingColor()
                         fontFamily: root.uiFont
                         fontPixelSize: root.scaledPx(11)
                         text: settingsPopout.selectedAccount().label || ""
                         placeholderText: i18n("Account label (e.g. Work, Personal)")
                         placeholderColor: root.mutedTextColor(0.55)
-                        borderColor: Qt.rgba(1, 1, 1, 0.14)
+                        borderColor: root.tone(Qt.rgba(1, 1, 1, 0.14), root.controlBorderColor())
                         accessibleName: i18n("Account label for %1", root.providerShortLabel(settingsPopout.profileProvider))
                         accessibleDescription: i18n("Edit the display label for the selected account")
                         onAccepted: settingsPopout.renameSelectedAccount()
@@ -2866,7 +2872,7 @@ PlasmaCore.PopupPlasmaWindow {
                                 width: (root.settingsWidth - 28 - 6) / 2
                                 height: root.scaledPx(28)
                                 radius: 7
-                                color: sel ? root.tabAccentTintColor(settingsPopout.profileProvider, 0.24) : (bpChipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.04))
+                                color: sel ? root.tabAccentTintColor(settingsPopout.profileProvider, 0.24) : (bpChipMouse.containsMouse ? root.overlayColor(0.08) : root.buttonFillColor(0.04))
                                 border.width: sel ? 1 : 0
                                 border.color: root.tabAccentTintColor(settingsPopout.profileProvider, 0.45)
 
@@ -2969,11 +2975,13 @@ PlasmaCore.PopupPlasmaWindow {
                         textScale: root.textScale
                         echoMode: TextInput.Password
                         textColor: root.primaryTextColor()
+                        fillColor: root.fieldFillColor()
+                        ringColor: root.focusRingColor()
                         fontFamily: root.uiFont
                         fontPixelSize: root.scaledPx(12)
                         placeholderText: i18n("Paste Cookie header (name=value; …)")
                         placeholderColor: root.mutedTextColor(0.55)
-                        borderColor: settingsPopout.manualCookieError.length > 0 ? "#ff665d" : Qt.rgba(1, 1, 1, 0.14)
+                        borderColor: settingsPopout.manualCookieError.length > 0 ? root.dangerColor() : root.tone(Qt.rgba(1, 1, 1, 0.14), root.controlBorderColor())
                         accessibleName: i18n("Manual cookie header for %1", root.providerShortLabel(settingsPopout.profileProvider))
                         accessibleDescription: i18n("Paste a browser Cookie header or import from clipboard. Input is masked and stored privately.")
                         errorText: settingsPopout.manualCookieError
@@ -3059,7 +3067,7 @@ PlasmaCore.PopupPlasmaWindow {
                             id: manualCookieErrorText
                             visible: manualCookieEditor.visible && settingsPopout.manualCookieError.length > 0
                             Layout.fillWidth: true
-                            color: "#ff665d"
+                            color: root.dangerColor()
                             font.family: root.uiFont
                             font.pixelSize: root.scaledPx(10)
                             wrapMode: Text.WordWrap
@@ -3076,7 +3084,7 @@ PlasmaCore.PopupPlasmaWindow {
                             labelPixelSize: root.scaledPx(10)
                             label: i18n("Retry")
                             selected: true
-                            activeColor: Qt.rgba(147 / 255, 0, 10 / 255, 0.45)
+                            activeColor: root.tone(Qt.rgba(147 / 255, 0, 10 / 255, 0.45), Qt.rgba(0.7, 0.15, 0.12, 0.14))
                             activeBorderColor: Qt.rgba(242 / 255, 95 / 255, 108 / 255, 0.6)
                             accessibleRole: Accessible.Button
                             accessibleName: i18n("Retry manual cookie action for %1", root.providerShortLabel(settingsPopout.profileProvider))
@@ -3149,11 +3157,13 @@ PlasmaCore.PopupPlasmaWindow {
                         textScale: root.textScale
                         echoMode: TextInput.Password
                         textColor: root.primaryTextColor()
+                        fillColor: root.fieldFillColor()
+                        ringColor: root.focusRingColor()
                         fontFamily: root.uiFont
                         fontPixelSize: root.scaledPx(12)
                         placeholderText: i18n("Paste OpenRouter API key (sk-or-…)")
                         placeholderColor: root.mutedTextColor(0.55)
-                        borderColor: settingsPopout.openrouterKeyError.length > 0 ? "#ff665d" : Qt.rgba(1, 1, 1, 0.14)
+                        borderColor: settingsPopout.openrouterKeyError.length > 0 ? root.dangerColor() : root.tone(Qt.rgba(1, 1, 1, 0.14), root.controlBorderColor())
                         accessibleName: i18n("OpenRouter API key")
                         accessibleDescription: i18n("Enter an OpenRouter API key to monitor credit balance and key limits. Stored privately at mode 0600.")
                         errorText: settingsPopout.openrouterKeyError
@@ -3200,7 +3210,7 @@ PlasmaCore.PopupPlasmaWindow {
                         id: openrouterKeyErrorText
                         visible: settingsPopout.openrouterKeyError.length > 0
                         Layout.fillWidth: true
-                        color: "#ff665d"
+                        color: root.dangerColor()
                         font.family: root.uiFont
                         font.pixelSize: root.scaledPx(10)
                         wrapMode: Text.WordWrap
@@ -3323,9 +3333,9 @@ PlasmaCore.PopupPlasmaWindow {
                             Layout.fillWidth: true
                             implicitHeight: hookColumn.implicitHeight + 14
                             radius: 7
-                            color: Qt.rgba(1, 1, 1, 0.04)
+                            color: root.overlayColor(0.04)
                             border.width: 1
-                            border.color: Qt.rgba(1, 1, 1, 0.08)
+                            border.color: root.overlayColor(0.08)
 
                             ColumnLayout {
                                 id: hookColumn
@@ -3457,9 +3467,9 @@ PlasmaCore.PopupPlasmaWindow {
                                 Layout.preferredWidth: Math.max(root.scaledPx(32), Math.ceil(shortcutKeyLabel.implicitWidth) + 12)
                                 Layout.preferredHeight: root.scaledPx(20)
                                 radius: 5
-                                color: Qt.rgba(1, 1, 1, 0.06)
+                                color: root.overlayColor(0.06)
                                 border.width: 1
-                                border.color: Qt.rgba(1, 1, 1, 0.12)
+                                border.color: root.overlayColor(0.12)
 
                                 Text {
                                     id: shortcutKeyLabel
@@ -3505,9 +3515,9 @@ PlasmaCore.PopupPlasmaWindow {
                     Layout.fillWidth: true
                     Layout.preferredHeight: root.scaledPx(30)
                     radius: 7
-                    color: diagCopyMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.06)
+                    color: diagCopyMouse.containsMouse ? root.overlayColor(0.12) : root.buttonFillColor(0.06)
                     border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, 0.12)
+                    border.color: root.overlayColor(0.12)
 
                     Text {
                         anchors.centerIn: parent
@@ -3539,6 +3549,7 @@ PlasmaCore.PopupPlasmaWindow {
         // whenever overflow makes the view interactive (e.g. high DPI scaling), brightening
         // on scroll or hover.
         OverlayScrollBar {
+            lightTheme: root.lightTheme
             flickable: settingsScroller
             hovered: settingsHover.hovered
             restingOpacity: 0.35

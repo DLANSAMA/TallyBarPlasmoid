@@ -158,6 +158,9 @@ SHOT_DAY := 2026-09-17
 SHOT_ENV := $(QML_ENV) QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
             XDG_ICON_THEME=breeze-dark QT_QPA_PLATFORMTHEME=kde \
             XDG_CONFIG_HOME=$(CURDIR)/tools/preview/xdg-config
+# The same under Breeze Light, for theme=light renders. Later assignments win in `env`.
+SHOT_ENV_LIGHT := env $(SHOT_ENV) XDG_ICON_THEME=breeze \
+                  XDG_CONFIG_HOME=$(CURDIR)/tools/preview/xdg-config-light
 SHOT := tools/preview/screenshot.qml
 BACKEND := $(APPLET)/contents/code/backend.py
 
@@ -216,6 +219,15 @@ render-baselines:
 	    "component=CostPopout graphMode=day walk=hover cursors=$$tmp|cost-day-hover.png"; do \
 	    args=$${spec%%|*}; out=$${spec#*|}; \
 	    $(SHOT_ENV) qml6 $(SHOT) -- today=$(SHOT_DAY) $$args out=tests/render-baselines/$$out & \
+	    pids="$$pids $$!"; \
+	done; \
+	for spec in \
+	    "provider=claude|light-widget-claude.png" \
+	    "provider=all|light-widget-all.png" \
+	    "component=CostPopout graphMode=month|light-cost-month.png" \
+	    "component=SettingsPopout keys=Right,Space|light-settings-alerts.png"; do \
+	    args=$${spec%%|*}; out=$${spec#*|}; \
+	    $(SHOT_ENV_LIGHT) qml6 $(SHOT) -- today=$(SHOT_DAY) theme=light $$args out=tests/render-baselines/$$out & \
 	    pids="$$pids $$!"; \
 	done; \
 	rc=0; for p in $$pids; do wait $$p || rc=1; done; exit $$rc
