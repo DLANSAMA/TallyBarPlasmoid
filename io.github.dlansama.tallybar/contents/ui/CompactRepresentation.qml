@@ -47,7 +47,7 @@ Item {
             return cfg.providers;
         const providers = root.telemetry && root.telemetry.providers ? root.telemetry.providers : ({});
         const keys = Object.keys(providers);
-        return keys.length > 0 ? keys : UIHelpers.ALL_PROVIDER_KEYS;
+        return keys.length > 0 ? keys : UIHelpers.DEFAULT_PROVIDER_KEYS;
     }
 
     function mutedProviders() {

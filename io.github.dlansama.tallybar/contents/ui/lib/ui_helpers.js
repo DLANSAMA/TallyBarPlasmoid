@@ -4,6 +4,8 @@
 
 const CANONICAL_LABEL_KEYS = ["session", "weekly", "plan", "credits", "on-demand"];
 const ALL_PROVIDER_KEYS = ["codex", "claude", "gemini", "antigravity", "grok", "copilot", "cursor", "openrouter", "opencode"];
+// What a setup with no saved choice shows: every provider but backend.py's OPT_IN_PROVIDERS.
+const DEFAULT_PROVIDER_KEYS = ALL_PROVIDER_KEYS.filter((k) => k !== "copilot" && k !== "cursor");
 
 function isRemainingUsageMode(telemetry) {
     const cfg = telemetry && telemetry.config;
@@ -600,7 +602,7 @@ function panelHealthState(opts) {
             ? cfg.providers
             : Object.keys(providers));
     if (!enabled || enabled.length === 0)
-        enabled = ALL_PROVIDER_KEYS;
+        enabled = DEFAULT_PROVIDER_KEYS;
 
     const muted = Array.isArray(o.mutedProviders) ? o.mutedProviders : mutedProviders(telemetry);
     const neverWorked = Array.isArray(o.neverWorkedProviders) ? o.neverWorkedProviders : neverWorkedProviders(telemetry);
@@ -2130,6 +2132,7 @@ function shouldReloadChartHistoryAfterRefresh(drawerOpen, wasSingleProvider, deg
 if (typeof module !== 'undefined') {
     module.exports = {
         ALL_PROVIDER_KEYS: ALL_PROVIDER_KEYS,
+        DEFAULT_PROVIDER_KEYS: DEFAULT_PROVIDER_KEYS,
         MAX_ACCOUNTS_PER_PROVIDER: MAX_ACCOUNTS_PER_PROVIDER,
         isRemainingUsageMode: isRemainingUsageMode,
         mutedProviders: mutedProviders,

@@ -333,7 +333,7 @@ Item {
 
     function overviewProviders() {
         const source = root.tabs || [];
-        return source.length > 0 ? source : root.allProviderKeys;
+        return source.length > 0 ? source : UIHelpers.DEFAULT_PROVIDER_KEYS;
     }
 
     function headerTitleText() {
@@ -2838,8 +2838,8 @@ Item {
 
     readonly property var allProviderKeys: UIHelpers.ALL_PROVIDER_KEYS
     function providersValue() {
-        const p = root.configValue("providers", root.allProviderKeys);
-        return Array.isArray(p) && p.length > 0 ? p : root.allProviderKeys;
+        const p = root.configValue("providers", UIHelpers.DEFAULT_PROVIDER_KEYS);
+        return Array.isArray(p) && p.length > 0 ? p : UIHelpers.DEFAULT_PROVIDER_KEYS;
     }
     function orderedProviderKeys() {
         const enabled = root.providersValue();

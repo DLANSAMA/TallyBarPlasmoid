@@ -2057,8 +2057,8 @@ async def test_grok_reads_only_its_log_with_no_network():
 
 # --- Enabled-tab migration: a provider added in a release is new, not "turned off" ----
 
-def test_public_config_without_a_saved_list_enables_every_provider():
-    assert backend.public_config({})["providers"] == list(backend.PROVIDER_ORDER)
+def test_public_config_without_a_saved_list_enables_every_provider_but_the_opt_in_ones():
+    assert backend.public_config({})["providers"] == ["codex", "claude", "gemini", "antigravity", "grok", "openrouter", "opencode"]
     assert "grokbot" not in backend.PROVIDER_ORDER
 
 
@@ -2073,7 +2073,7 @@ def test_public_config_auto_detects_active_providers_in_canonical_order():
     assert backend.public_config({}, providers)["providers"] == ["codex", "gemini"]
 
 
-def test_public_config_auto_detect_falls_back_to_all_when_zero_active():
+def test_public_config_auto_detect_falls_back_to_the_defaults_when_zero_active():
     providers = {
         "codex": {"status": "missing-cli", "limits": []},
         "claude": {"status": "missing-cookies", "limits": []},
@@ -2081,7 +2081,9 @@ def test_public_config_auto_detect_falls_back_to_all_when_zero_active():
         "antigravity": {"status": "not-running", "limits": []},
         "grok": {"status": "not-running", "limits": []},
     }
-    assert backend.public_config({}, providers)["providers"] == list(backend.PROVIDER_ORDER)
+    assert backend.public_config({}, providers)["providers"] == [
+        p for p in backend.PROVIDER_ORDER if p not in backend.OPT_IN_PROVIDERS
+    ]
 
 
 def test_public_config_auto_detect_respects_saved_list_and_keeps_config_untouched(tmp_path, monkeypatch):
@@ -2117,7 +2119,7 @@ def test_public_config_pre_catalog_list_gains_a_provider_added_since_but_keeps_r
     # Saved before the catalog existed, with Grok switched off by the user.
     old = {"providers": ["codex", "claude", "gemini", "antigravity"]}
     assert backend.public_config(old)["providers"] == [
-        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "openrouter", "opencode", "newprov",
+        "codex", "claude", "gemini", "antigravity", "openrouter", "opencode", "newprov",
     ]
 
 
@@ -2145,7 +2147,7 @@ def test_update_config_values_settles_the_old_list_before_stamping_the_catalog(t
     out = backend.update_config_values({"notificationsEnabled": False})
     assert out["providerCatalog"] == list(backend.PROVIDER_ORDER)
     assert out["providers"] == [
-        "codex", "claude", "gemini", "antigravity", "copilot", "cursor", "openrouter", "opencode", "newprov",
+        "codex", "claude", "gemini", "antigravity", "openrouter", "opencode", "newprov",
     ]
     # Now the user turns it off: it stays off.
     out = backend.update_config_values({"providers": ["codex", "claude", "gemini", "antigravity"]})
@@ -3117,7 +3119,7 @@ async def test_non_cookie_providers_start_before_cookies_resolve():
         _record_non_cookie("refresh_pricing")
         return True
 
-    with patch("backend.load_config", return_value={}), \
+    with patch("backend.load_config", return_value={"providers": list(backend.PROVIDER_ORDER), "providerCatalog": list(backend.PROVIDER_ORDER)}), \
          patch("backend.load_snapshot", return_value={}), \
          patch("backend.collect_browser_sessions", side_effect=gated_cookies), \
          patch("backend.run_threaded_provider", side_effect=fake_threaded), \
@@ -3173,7 +3175,7 @@ async def test_cookie_timeout_isolates_non_cookie_providers():
     async def noop_pricing(*a, **k):
         return True
 
-    with patch("backend.load_config", return_value={}), \
+    with patch("backend.load_config", return_value={"providers": list(backend.PROVIDER_ORDER), "providerCatalog": list(backend.PROVIDER_ORDER)}), \
          patch("backend.load_snapshot", return_value={}), \
          patch("backend.collect_browser_sessions", side_effect=stalled_cookies), \
          patch("backend.run_threaded_provider", side_effect=fake_threaded), \
@@ -4203,7 +4205,7 @@ async def test_offline_and_task_failure_paths_never_retain_stale_placeholder_key
         path="/", value="tok", secure=True, expires_unix=now_ts + 3600,
         last_used_unix=now_ts - 10,
     )
-    with patch("backend.load_config", return_value={"providerSources": {"claude": "oauth"}}), \
+    with patch("backend.load_config", return_value={"providerSources": {"claude": "oauth"}, "providers": list(backend.PROVIDER_ORDER), "providerCatalog": list(backend.PROVIDER_ORDER)}), \
          patch("backend.load_snapshot", return_value={}), \
          patch("backend.collect_browser_sessions", return_value=([gemini_cookie], {"stores": []})), \
          patch("backend.run_antigravity_local", return_value={"label": "Antigravity", "status": "not-running", "source": "local", "message": "not running", "limits": []}), \

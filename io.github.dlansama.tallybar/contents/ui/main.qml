@@ -704,18 +704,18 @@ PlasmoidItem {
 
     function activeProviderTabs() {
         // Respect the user's provider-visibility and ordering choice (config.providers);
-        // fall back to canonical order if unset or empty (never 0 tabs).
+        // fall back to the default set if unset or empty (never 0 tabs).
         const cfg = root.telemetry && root.telemetry.config;
         const enabled = cfg && Array.isArray(cfg.providers) ? cfg.providers : null;
         if (!enabled || enabled.length === 0)
-            return root.providerOrder;
+            return UIHelpers.DEFAULT_PROVIDER_KEYS;
         const tabs = [];
         for (let i = 0; i < enabled.length; ++i) {
             const p = enabled[i];
             if (root.providerOrder.indexOf(p) >= 0 && tabs.indexOf(p) < 0)
                 tabs.push(p);
         }
-        return tabs.length > 0 ? tabs : root.providerOrder;
+        return tabs.length > 0 ? tabs : UIHelpers.DEFAULT_PROVIDER_KEYS;
     }
 
     function neverWorkedList() {

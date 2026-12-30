@@ -295,6 +295,10 @@ COST_SCAN_IN_PROCESS = False
 # `providers` list is the ENABLED set, so a key missing from it means "turned off" only
 # if the catalog the list was saved under knew that key (see _enabled_providers).
 _LEGACY_PROVIDER_CATALOG = ("codex", "claude", "gemini", "antigravity", "grok")
+# Off until the user turns them on: reading these sends an editor's or the `gh` CLI's sign-in
+# token, which nobody chose to share by installing the widget. ui_helpers.js mirrors this set.
+# → tests/test_copilot_cursor.py::test_new_setup_leaves_copilot_and_cursor_off
+OPT_IN_PROVIDERS = frozenset(("copilot", "cursor"))
 CONFIG_PATH = Path.home() / ".tallybar" / "config.json"
 MANUAL_COOKIES_PATH = Path.home() / ".tallybar" / "manual_cookies.json"
 OPENROUTER_KEY_PATH = Path.home() / ".tallybar" / "openrouter_api_key.json"
@@ -635,6 +639,16 @@ def _is_active_provider(provider: Any) -> bool:
     return _has_live_reading(provider) or _has_cost_summary(provider)
 
 
+def _unused_opt_in_providers() -> set[str]:
+    """Opt-in providers that have never produced a reading on this machine. One that has was
+    in use before it became opt-in, so it stays on until the user turns it off."""
+    fired, ever = _load_notify_state()
+    if ever is None:
+        cached = load_snapshot()
+        ever = _ever_ok_seed(fired, (cached.get("providers") if isinstance(cached, dict) else None) or {})
+    return set(OPT_IN_PROVIDERS - ever)
+
+
 def _enabled_providers(config: dict[str, Any], providers: dict[str, Any] | None = None) -> list[str]:
     """The enabled provider tabs, in the user's saved order.
 
@@ -643,20 +657,23 @@ def _enabled_providers(config: dict[str, Any], providers: dict[str, Any] | None 
     not know is NEW, not switched off, so it is appended; one the catalog knew and the list
     omits stays off. Without a saved list, auto-detect active providers (live reading or
     local costSummary) when ``providers`` is supplied, falling back to every provider
-    when none are active."""
+    when none are active. An OPT_IN_PROVIDERS key never used here is not enabled by any of
+    these defaults, only by the saved list."""
     saved = config.get("providers")
     if not isinstance(saved, list):
         if isinstance(providers, dict):
             active = [p for p in PROVIDER_ORDER if _is_active_provider(providers.get(p))]
             if active:
                 return active
-        return list(PROVIDER_ORDER)
+        unused = _unused_opt_in_providers()
+        return [p for p in PROVIDER_ORDER if p not in unused]
     catalog = config.get("providerCatalog")
     if not isinstance(catalog, list):
         catalog = list(_LEGACY_PROVIDER_CATALOG)
     known = set(PROVIDER_ORDER)
     seen: set[str] = set()
     enabled: list[str] = []
+    unused = _unused_opt_in_providers() if OPT_IN_PROVIDERS.difference(catalog, saved) else set()
     # Grok Bot was its own tab before all Grok usage shared one limit; keeping it on keeps Grok on.
     for raw in saved:
         p = "grok" if raw == "grokbot" else raw
@@ -664,13 +681,13 @@ def _enabled_providers(config: dict[str, Any], providers: dict[str, Any] | None 
             seen.add(p)
             enabled.append(p)
     for p in PROVIDER_ORDER:
-        if p not in catalog and p not in seen:
+        if p not in catalog and p not in seen and p not in unused:
             # Local-only OpenCode stays hidden when no session files exist unless explicitly enabled.
             if p == "opencode" and isinstance(providers, dict) and not _is_active_provider(providers.get(p)):
                 continue
             seen.add(p)
             enabled.append(p)
-    return enabled or list(PROVIDER_ORDER)
+    return enabled or [p for p in PROVIDER_ORDER if p not in OPT_IN_PROVIDERS]
 
 
 def _effective_default_provider(config: dict[str, Any], enabled: list[str]) -> str:

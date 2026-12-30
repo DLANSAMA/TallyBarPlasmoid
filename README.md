@@ -47,6 +47,8 @@ as a month heat grid. Clicking any bar or day expands it into a per-model breakd
 | **Gemini**      | daily usage, Google One AI credit pool            | gemini.google.com and one.google.com, using your browser's existing session |
 | **Antigravity** | 5-hour and weekly windows for Gemini and for Claude/GPT, plan | the local Antigravity language server, plus Google's Cloud Code API     |
 | **Grok**        | the one weekly limit all Grok products share, split by product; plan and on-demand spend | xAI's billing service via the `grok` CLI's sign-in; else the CLI's log; the Grok Bot desktop app's sign-in adds plan and spend |
+| **Copilot** (off by default) | premium requests, chat and completions quota, plan | GitHub's Copilot API, using your editor's Copilot sign-in; else the `gh` CLI's |
+| **Cursor** (off by default) | plan usage, on-demand spend | Cursor's dashboard service, using the Cursor app's sign-in |
 | **OpenRouter**  | credit balance and API key daily/weekly/monthly spend limits | OpenRouter API (`/api/v1/credits` and `/api/v1/auth/key`) using `OPENROUTER_API_KEY` or a `0600` key saved in Settings |
 | **OpenCode**    | local token usage and pay-per-use cost estimates (no remote quota API) | local OpenCode session JSON files under `~/.local/share/opencode/storage/` (`$XDG_DATA_HOME/opencode/storage/`) |
 
@@ -177,6 +179,11 @@ Each provider connects itself:
   Headers are stored privately in `~/.tallybar/manual_cookies.json` (`0600`) and
   never written to `config.json` or snapshots; click **Clear** or switch back to
   **Auto** to delete a saved header and resume automatic discovery.
+- **Copilot** and **Cursor** are off until you turn them on under **Settings → Show
+  providers**, because reading them uses a sign-in token from another app: your editor's
+  Copilot sign-in or the `gh` CLI's token (sent only to `api.github.com`), and the Cursor
+  app's token (sent only to `api2.cursor.sh`). A setup where either has already worked
+  keeps it on.
 - **Claude** can also read Claude Code's own sign-in (`~/.claude/.credentials.json`)
   when the browser route has nothing: no cookie, a locked KWallet, or a rejected
   session. It is off until you turn on **Claude Code sign-in fallback** in Settings,
@@ -212,7 +219,7 @@ The sliders button in the popup footer opens the settings flyout:
 |---|---|
 | **Panel icon shows** | Bars, Reset, Cost or Pace |
 | **Refresh every** | 1, 2, 5, 15 or 30 minutes |
-| **Show providers** | which providers get a tab |
+| **Show providers** | which providers get a tab and are checked (Copilot and Cursor are off until you turn them on) |
 | **Opens on** | the tab the widget starts on |
 | **Mute alerts** | silence notifications per provider |
 | **Usage notifications** | on or off, with a **Test** button |
@@ -394,7 +401,7 @@ with them:
   parent — temp file, `fsync`, `os.replace` — and the files that matter carry a
   `.bak` mirror with corruption quarantine on load.
 - **Requests that carry a bearer token refuse redirects.** CPython's redirect handler
-  copies the `Authorization` header cross-origin; the Anthropic, Google, xAI and Cursor
+  copies the `Authorization` header cross-origin; the Anthropic, Google, xAI, GitHub and Cursor
   endpoints that receive one never legitimately redirect, so a `3xx` from one is treated
   as an attack and raised instead of followed. Cookie requests follow HTTPS redirects
   only.
@@ -412,7 +419,9 @@ with them:
 | `cloudcode-pa.googleapis.com`, or the `daily-` channel host Antigravity itself uses | Antigravity plan and quota |
 | `oauth2.googleapis.com` | renewing Antigravity's own sign-in |
 | `cli-chat-proxy.grok.com` | xAI's billing service, for the Grok bar |
-| `api2.cursor.sh` | the dashboard service the Grok Bot app itself uses |
+| `api.github.com` | Copilot quota, only with Copilot turned on, using your editor's Copilot sign-in or the `gh` CLI's token |
+| `api2.cursor.sh` | the dashboard service the Grok Bot app itself uses; also Cursor usage, only with Cursor turned on |
+| `openrouter.ai` | OpenRouter credits and key limits, only with an API key set |
 | `raw.githubusercontent.com` | the price catalog (no credentials sent) |
 | `status.claude.com` | Claude service status feed (no credentials sent) |
 | `status.openai.com` | OpenAI / Codex service status feed (no credentials sent) |

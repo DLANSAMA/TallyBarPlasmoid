@@ -409,6 +409,8 @@ async def test_build_snapshot_no_network_sets_copilot_and_cursor_idle(monkeypatc
 
 @pytest.mark.asyncio
 async def test_build_snapshot_live_copilot_and_cursor_and_carry_forward(monkeypatch):
+    monkeypatch.setattr(backend, "load_config", lambda: {
+        "providers": list(backend.PROVIDER_ORDER), "providerCatalog": list(backend.PROVIDER_ORDER)})
     # Prepare mocked local credentials for both
     apps = copilot.COPILOT_CREDENTIAL_PATHS[0]
     apps.parent.mkdir(parents=True, exist_ok=True)
@@ -489,18 +491,73 @@ def test_missing_copilot_and_cursor_emit_zero_notifications():
     assert notifs == []
 
 
-def test_legacy_five_provider_config_auto_enables_copilot_and_cursor():
-    legacy_no_catalog = {"providers": ["codex", "claude"]}
-    assert backend.public_config(legacy_no_catalog)["providers"] == [
-        "codex", "claude", "copilot", "cursor", "openrouter", "opencode",
-    ]
-    legacy_five_catalog = {
-        "providers": ["codex", "claude", "gemini"],
-        "providerCatalog": ["codex", "claude", "gemini", "antigravity", "grok"],
-    }
-    assert backend.public_config(legacy_five_catalog)["providers"] == [
-        "codex", "claude", "gemini", "copilot", "cursor", "openrouter", "opencode",
-    ]
+_FIVE = ["codex", "claude", "gemini", "antigravity", "grok"]
+
+
+@pytest.mark.parametrize("config", [
+    {},
+    {"providers": ["codex", "claude"]},
+    {"providers": ["codex", "claude"], "providerCatalog": _FIVE},
+])
+def test_new_setup_leaves_copilot_and_cursor_off(config):
+    enabled = backend.public_config(config)["providers"]
+    assert not backend.OPT_IN_PROVIDERS & set(enabled)
+    assert {"openrouter", "opencode"} <= set(enabled)
+
+
+@pytest.mark.asyncio
+async def test_new_setup_never_reads_copilot_or_cursor_credentials(monkeypatch):
+    called = []
+
+    async def fake_threaded(func, *a, **k):
+        called.append(func.__name__)
+        return backend.default_provider("Stub", "stub")
+
+    async def fake_async(*a, **k):
+        return backend.default_provider("Stub", "stub")
+
+    async def fake_cookies(*a, **k):
+        return [], {"status": "ok", "stores": []}
+
+    monkeypatch.setattr(backend, "run_threaded_provider", fake_threaded)
+    monkeypatch.setattr(backend, "collect_browser_sessions", fake_cookies)
+    monkeypatch.setattr(backend, "run_claude_api", fake_async)
+    monkeypatch.setattr(backend, "run_codex_rpc", fake_async)
+    monkeypatch.setattr(backend, "compute_local_cost_summaries", lambda d=None: {})
+    with patch("pricing_data.cache_is_current", return_value=True):
+        await backend.build_snapshot(_args(no_network=False))
+    assert "run_openrouter_api" in called
+    assert "run_copilot_api" not in called and "run_cursor_api" not in called
+
+
+@pytest.mark.parametrize("config", [
+    {},
+    {"providers": ["codex", "claude"]},
+    {"providers": ["codex", "claude"], "providerCatalog": _FIVE},
+])
+def test_copilot_or_cursor_already_in_use_stays_on(config):
+    """A provider that has worked here was on before it became opt-in, also while its
+    sign-in is currently broken."""
+    backend._save_notify_state(set(), {"claude", "copilot"})
+    enabled = backend.public_config(config)["providers"]
+    assert "copilot" in enabled and "cursor" not in enabled
+
+
+def test_an_unrelated_save_keeps_copilot_on_only_where_it_was_in_use():
+    backend.CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    backend.CONFIG_PATH.write_text(json.dumps({"providers": ["codex"], "providerCatalog": _FIVE}))
+    backend._save_notify_state(set(), {"copilot"})
+    saved = backend.update_config_values({"notificationsEnabled": False})
+    assert "copilot" in saved["providers"] and "cursor" not in saved["providers"]
+
+
+def test_a_saved_choice_wins_over_past_use():
+    order = list(backend.PROVIDER_ORDER)
+    backend._save_notify_state(set(), {"copilot", "cursor"})
+    assert backend.public_config({"providers": ["codex"], "providerCatalog": order})["providers"] == ["codex"]
+    backend._save_notify_state(set(), set())
+    on = {"providers": ["codex", "cursor"], "providerCatalog": order}
+    assert backend.public_config(on)["providers"] == ["codex", "cursor"]
 
 
 # --- Copilot multi-source fallback & XDG / gh CLI tests ---------------------
